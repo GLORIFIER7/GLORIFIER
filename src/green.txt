@@ -1,0 +1,130 @@
+TAP version 13
+# Subtest: reject Origin path
+ok 1 - reject Origin path
+  ---
+  duration_ms: 21.854543
+  type: 'test'
+  ...
+# Subtest: reject Origin trailing slash
+ok 2 - reject Origin trailing slash
+  ---
+  duration_ms: 0.305206
+  type: 'test'
+  ...
+# Subtest: reject Origin query
+ok 3 - reject Origin query
+  ---
+  duration_ms: 0.228543
+  type: 'test'
+  ...
+# Subtest: reject Origin fragment
+ok 4 - reject Origin fragment
+  ---
+  duration_ms: 0.207163
+  type: 'test'
+  ...
+# Subtest: reject Origin percent-encoded authority
+ok 5 - reject Origin percent-encoded authority
+  ---
+  duration_ms: 0.306131
+  type: 'test'
+  ...
+# Subtest: reject Host trailing slash
+ok 6 - reject Host trailing slash
+  ---
+  duration_ms: 0.204482
+  type: 'test'
+  ...
+# Subtest: reject Host empty query
+ok 7 - reject Host empty query
+  ---
+  duration_ms: 0.190225
+  type: 'test'
+  ...
+# Subtest: reject Host empty fragment
+ok 8 - reject Host empty fragment
+  ---
+  duration_ms: 0.168344
+  type: 'test'
+  ...
+# Subtest: reject Host percent-encoded authority
+ok 9 - reject Host percent-encoded authority
+  ---
+  duration_ms: 0.468566
+  type: 'test'
+  ...
+# Subtest: reject Host with a normalized dot path
+ok 10 - reject Host with a normalized dot path
+  ---
+  duration_ms: 0.440654
+  type: 'test'
+  ...
+# Subtest: reject Host and Origin mismatch
+ok 11 - reject Host and Origin mismatch
+  ---
+  duration_ms: 0.413145
+  type: 'test'
+  ...
+# Subtest: reject Host userinfo
+ok 12 - reject Host userinfo
+  ---
+  duration_ms: 0.097943
+  type: 'test'
+  ...
+# Subtest: reject Origin null
+ok 13 - reject Origin null
+  ---
+  duration_ms: 0.065697
+  type: 'test'
+  ...
+# Subtest: reject Multiple origins
+ok 14 - reject Multiple origins
+  ---
+  duration_ms: 0.250155
+  type: 'test'
+  ...
+# Subtest: accept no Origin
+ok 15 - accept no Origin
+  ---
+  duration_ms: 0.118736
+  type: 'test'
+  ...
+# Subtest: accept matching Host and Origin
+ok 16 - accept matching Host and Origin
+  ---
+  duration_ms: 0.085594
+  type: 'test'
+  ...
+# Subtest: accept case-insensitive Host
+ok 17 - accept case-insensitive Host
+  ---
+  duration_ms: 0.10784
+  type: 'test'
+  ...
+# Subtest: accept explicit default port
+ok 18 - accept explicit default port
+  ---
+  duration_ms: 0.067114
+  type: 'test'
+  ...
+# Subtest: accept local development
+ok 19 - accept local development
+  ---
+  duration_ms: 0.078663
+  type: 'test'
+  ...
+# Subtest: accept IPv6 local development
+ok 20 - accept IPv6 local development
+  ---
+  duration_ms: 0.076074
+  type: 'test'
+  ...
+1..20
+# tests 20
+# suites 0
+# pass 20
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 120.782416

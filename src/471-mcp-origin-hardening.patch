@@ -1,0 +1,49 @@
+diff --git a/src/lib/github-mcp.ts b/src/lib/github-mcp.ts
+--- a/src/lib/github-mcp.ts
++++ b/src/lib/github-mcp.ts
+@@ -127,7 +127,7 @@
+     const requestUrl = new URL(request.url);
+     const hostHeader = request.headers.get('host');
+     if (hostHeader !== null) {
+-      if (!hostHeader || hostHeader.trim() !== hostHeader) return false;
++      if (!hostHeader || /[\s\\/?#@%,]/u.test(hostHeader)) return false;
+       // The HTTP authority must agree with the URL Cloudflare routed. Otherwise
+       // an attacker can pair a hostile Host and Origin and make both compare
+       // equal while rebinding the endpoint's authority.
+@@ -140,7 +140,9 @@
+ 
+     const origin = request.headers.get('origin');
+     if (origin === null) return true;
+-    if (!origin || origin.trim() !== origin) return false;
++    // Origin is a serialized origin, not a navigable URL. Reject syntax
++    // that URL normalization would otherwise silently discard or decode.
++    if (!/^https?:\/\/[^\s\\/?#@%,]+$/u.test(origin)) return false;
+     const parsedOrigin = new URL(origin);
+     return !parsedOrigin.username && !parsedOrigin.password &&
+       parsedOrigin.origin === requestUrl.origin;
+diff --git a/src/worker.test.ts b/src/worker.test.ts
+--- a/src/worker.test.ts
++++ b/src/worker.test.ts
+@@ -1001,6 +1001,22 @@
+             Host: 'glorifier.glorifier.workers.dev',
+             Origin: '',
+           },
++          ...['/unexpected', '/', '?x=1', '#fragment'].map((suffix) => ({
++            'Content-Type': 'application/json',
++            Origin: `https://glorifier.glorifier.workers.dev${suffix}`,
++          })),
++          {
++            'Content-Type': 'application/json',
++            Origin: 'https://%67lorifier.glorifier.workers.dev',
++          },
++          ...['/', '?', '#', '/.'].map((suffix) => ({
++            'Content-Type': 'application/json',
++            Host: `glorifier.glorifier.workers.dev${suffix}`,
++          })),
++          {
++            'Content-Type': 'application/json',
++            Host: '%67lorifier.glorifier.workers.dev',
++          },
+         ];
+         for (const headers of hostileOriginHeaderCases) {
+           const rejectedRebinding = await worker.fetch(
