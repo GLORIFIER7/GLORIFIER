@@ -816,6 +816,49 @@ const run = async (): Promise<void> => {
           capturedRequest = null;
         }
 
+        // A real GitHub read streams request-local milestones only when explicitly requested.
+        const progressCall = (token: unknown, accept = 'application/json, text/event-stream') => worker.fetch(
+          new Request('https://glorifier.glorifier.workers.dev/mcp', {
+            method: 'POST',
+            headers: { ...modernMcpHeaders, Accept: accept, 'Mcp-Method': 'tools/call',
+              'Mcp-Name': 'github_get_repository', 'cf-connecting-ip': '203.0.113.42' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 'progress-check', method: 'tools/call',
+              params: { name: 'github_get_repository', arguments: {}, _meta: { ...modernMetadata, progressToken: token } } }),
+          }), env,
+        );
+        const previousProgressUpstream = upstreamResponse;
+        try {
+          for (const token of ['request-1', 0]) {
+            upstreamResponse = new Response(JSON.stringify({ full_name: 'GLORIFIER7/GLORIFIER' }));
+            const response = await progressCall(token);
+            assert.equal(response.status, 200);
+            assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/);
+            assert.equal(response.headers.get('cache-control'), 'no-store');
+            const frames = (await response.text()).trim().split('\n\n').map(frame => {
+              const data = frame.split('\n').find(line => line.startsWith('data: '));
+              assert.ok(data);
+              return JSON.parse(data.slice(6));
+            });
+            assert.equal(frames.length, 4);
+            for (const [i, frame] of frames.slice(0, 3).entries()) {
+              assert.equal(frame.method, 'notifications/progress');
+              assert.deepEqual(frame.params, { progressToken: token, progress: i, total: 2 });
+              assert.equal(Object.hasOwn(frame, 'id'), false);
+            }
+            assert.equal(frames[3].id, 'progress-check');
+            assert.equal(frames[3].result.resultType, 'complete');
+            assert.equal(JSON.parse(frames[3].result.content[0].text).full_name, 'GLORIFIER7/GLORIFIER');
+          }
+          upstreamResponse = new Response(JSON.stringify({ full_name: 'GLORIFIER7/GLORIFIER' }));
+          const jsonOnly = await progressCall('request-2', 'application/json, text/event-stream;q=0');
+          assert.match(jsonOnly.headers.get('content-type') ?? '', /application\/json/);
+          assert.equal((await jsonOnly.json() as { result: { resultType: string } }).result.resultType, 'complete');
+        } finally {
+          upstreamResponse = previousProgressUpstream;
+          mcpRateLimitKeys.length = 0;
+          capturedRequest = null;
+        }
+
         const modernUnknownMethod = await worker.fetch(
           new Request('https://glorifier.glorifier.workers.dev/mcp', {
             method: 'POST',
