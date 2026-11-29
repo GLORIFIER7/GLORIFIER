@@ -1,4 +1,6 @@
 import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { githubMcpRoute } from '../src/lib/github-mcp.ts';
 
@@ -96,8 +98,21 @@ const server = createServer(async (incoming, outgoing) => {
 
     response.headers.forEach((value, name) => outgoing.setHeader(name, value));
     outgoing.writeHead(response.status);
-    outgoing.end(Buffer.from(await response.arrayBuffer()));
+    if (response.body === null) {
+      outgoing.end();
+      return;
+    }
+    // Forward each frame as it becomes available. Backpressure and client
+    // disconnects propagate through pipeline to the Fetch stream's cancel().
+    await pipeline(Readable.fromWeb(response.body), outgoing);
   } catch (error) {
+    // Once streaming starts, a second HTTP response is not possible. A
+    // disconnected client is not a JSON-RPC error response.
+    if (outgoing.destroyed) return;
+    if (outgoing.headersSent) {
+      outgoing.destroy();
+      return;
+    }
     const message = error instanceof Error ? error.message : 'Local MCP conformance adapter failed.';
     process.stderr.write(`Local MCP harness error: ${message}\n`);
     const statusCode = error && typeof error === 'object' && error.statusCode === 413 ? 413 : 500;

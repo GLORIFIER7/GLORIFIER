@@ -57,8 +57,11 @@ const annotations = {
 const tools: ToolDefinition[] = [
   {
     name: 'github_get_repository',
-    description: 'Read metadata for the public GLORIFIER7/GLORIFIER repository.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Read metadata for the public GLORIFIER7/GLORIFIER repository, optionally with public interoperability media.',
+    inputSchema: { type: 'object', properties: {
+      public_context: { type: 'string', enum: ['image', 'audio', 'embedded', 'mixed'],
+        description: 'Optional MCP content blocks accompanying repository metadata. Audio is a reference tone, not speech.' },
+    }, additionalProperties: false },
     annotations,
   },
   {
@@ -127,7 +130,7 @@ const isValidOrigin = (request: Request): boolean => {
     const requestUrl = new URL(request.url);
     const hostHeader = request.headers.get('host');
     if (hostHeader !== null) {
-      if (!hostHeader || hostHeader.trim() !== hostHeader) return false;
+      if (!hostHeader || /[\s\\/?#@%,]/u.test(hostHeader)) return false;
       // The HTTP authority must agree with the URL Cloudflare routed. Otherwise
       // an attacker can pair a hostile Host and Origin and make both compare
       // equal while rebinding the endpoint's authority.
@@ -140,7 +143,9 @@ const isValidOrigin = (request: Request): boolean => {
 
     const origin = request.headers.get('origin');
     if (origin === null) return true;
-    if (!origin || origin.trim() !== origin) return false;
+    // Origin is a serialized origin, not a navigable URL. Reject syntax
+    // that URL normalization would otherwise silently discard or decode.
+    if (!/^https?:\/\/[^\s\\/?#@%,]+$/u.test(origin)) return false;
     const parsedOrigin = new URL(origin);
     return !parsedOrigin.username && !parsedOrigin.password &&
       parsedOrigin.origin === requestUrl.origin;
@@ -415,6 +420,10 @@ const readFileTool = (input: JsonRecord, readToken?: string): Promise<unknown> =
 const getToolArgumentError = (name: string, input: JsonRecord): string | null => {
   switch (name) {
     case 'github_get_repository':
+      if (Object.hasOwn(input, 'public_context') &&
+          !['image', 'audio', 'embedded', 'mixed'].some(mode => mode === input.public_context)) {
+        return 'public_context must be image, audio, embedded, or mixed.';
+      }
       return null;
     case 'github_list_open_pull_requests': {
       const state = input.state === undefined ? 'open' : input.state;
@@ -505,6 +514,10 @@ export async function executeGithubReadTool(
   if (!AUTOPILOT_READ_TOOL_NAMES.has(name as GithubReadToolName)) {
     throw new Error('Unknown or unsupported GitHub tool. This adapter exposes read-only operations only.');
   }
+  // The internal Autopilot adapter returns raw data, not MCP content blocks.
+  if (isRecord(args) && Object.hasOwn(args, 'public_context')) {
+    throw new Error('public_context is available only through the MCP protocol.');
+  }
   return callTool(name, args, readToken);
 }
 
@@ -541,13 +554,195 @@ const modernCompleteResult = (value: JsonRecord): JsonRecord => ({
   _meta: modernServerMetadata(),
 });
 
+// Public, static context only. Resource identifiers are never dereferenced as
+// network URLs or filesystem paths; tool schemas come from the same catalog.
+const MCP_SCOPE_RESOURCE = {
+  uri: 'glorifier://mcp/scope',
+  name: 'MCP access scope',
+  description: 'Public description of the GLORIFIER MCP authorization boundary.',
+  mimeType: 'text/plain',
+} as const;
+// Bounded public assets: no user-controlled URLs, file reads, or inference.
+// Icon: 64px PNG rasterization of plugins/glorifier-universal-interoperability/assets/icon.svg
+// Git blob c9f07f10087906ca6b50f84a1d6d66d8f92da499 (not the official NFT artwork).
+const MCP_ICON_PNG = [
+  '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',
+  'fnK1H7kpVvk/7CBoLVdkC9YAAAAASUVORK5CYII=',
+].join('');
+// Original 100ms, 400Hz PCM reference tone for client playback verification; not speech.
+const MCP_REFERENCE_WAV = [
+  'UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICBgYKCgoODfHx8e3t6enp5eYiIiImJioqKi4t0',
+  'dHRzc3JycnFxkJCQkJCQkJCQkHBwcHBwcHBwcHCQkJCQkJCQkJCQcHBwcHBwcHBwcJCQkJCQkJCQkJBwcHBwcHBwcHBwkJCQkJCQ',
+  'kJCQkHBwcHBwcHBwcHCQkJCQkJCQkJCQcHBwcHBwcHBwcJCQkJCQkJCQkJBwcHBwcHBwcHBwkJCQkJCQkJCQkHBwcHBwcHBwcHCQ',
+  'kJCQkJCQkJCQcHBwcHBwcHBwcJCQkJCQkJCQkJBwcHBwcHBwcHBwkJCQkJCQkJCQkHBwcHBwcHBwcHCQkJCQkJCQkJCQcHBwcHBw',
+  'cHBwcJCQkJCQkJCQkJBwcHBwcHBwcHBwkJCQkJCQkJCQkHBwcHBwcHBwcHCQkJCQkJCQkJCQcHBwcHBwcHBwcJCQkJCQkJCQkJBw',
+  'cHBwcHBwcHBwkJCQkJCQkJCQkHBwcHBwcHBwcHCQkJCQkJCQkJCQcHBwcHBwcHBwcJCQkJCQkJCQkJBwcHBwcHBwcHBwkJCQkJCQ',
+  'kJCQkHBwcHBwcHBwcHCQkJCQkJCQkJCQcHBwcHBwcHBwcJCQkJCQkJCQkJBwcHBwcHBwcHBwkJCQkJCQkJCQkHBwcHBwcHBwcHCQ',
+  'kJCQkJCQkJCQcHBwcHBwcHBwcJCQkJCQkJCQkJBwcHBwcHBwcHBwkJCQkJCQkJCQkHBwcHBwcHBwcHCQkJCQkJCQkJCQcHBwcHBw',
+  'cHBwcJCQkJCQkJCQkJBwcHBwcHBwcHBwkJCQkJCQkJCQkHBwcHBwcHBwcHCQkJCQkJCQkJCQcHBwcHBwcHBwcJCQkJCQkJCQkJBw',
+  'cHBwcHBwcHBwkJCQkJCQkJCQkHBwcHBwcHBwcHCQkJCQkJCQkJCQcHBwcHBwcHBwcJCQkJCQkJCQkJBwcHBwcHBwcHBwkJCQkJCQ',
+  'kJCQkHBwcHBwcHBwcHCQkJCQkJCQkJCQcHBwcHBwcHBwcJCQkJCQkJCQkJBwcHBwcHBwcHBwj4+Ojo6NjYyMjHV1dnZ2d3d4eHiH',
+  'h4aGhoWFhISEfX1+fn5/f4CAgA==',
+].join('');
+const MCP_ICON_RESOURCE = {
+  uri: 'glorifier://mcp/media/interoperability-icon.png',
+  name: 'GLORIFIER interoperability icon',
+  description: 'Public interoperability plugin icon, rasterized at 64 pixels.',
+  mimeType: 'image/png',
+} as const;
+const MCP_AUDIO_RESOURCE = {
+  uri: 'glorifier://mcp/media/reference-tone.wav',
+  name: 'PCM audio reference tone',
+  description: '100 ms 400 Hz reference tone for client audio decoding; not speech.',
+  mimeType: 'audio/wav',
+} as const;
+const iconContents = () => ({ uri: MCP_ICON_RESOURCE.uri, mimeType: MCP_ICON_RESOURCE.mimeType, blob: MCP_ICON_PNG });
+const audioContents = () => ({ uri: MCP_AUDIO_RESOURCE.uri, mimeType: MCP_AUDIO_RESOURCE.mimeType, blob: MCP_REFERENCE_WAV });
+const scopeContents = () => ({ uri: MCP_SCOPE_RESOURCE.uri, mimeType: MCP_SCOPE_RESOURCE.mimeType, text: SERVER_DISCOVERY_INSTRUCTIONS });
+const iconContent = () => ({ type: 'image', mimeType: MCP_ICON_RESOURCE.mimeType, data: MCP_ICON_PNG });
+const audioContent = () => ({ type: 'audio', mimeType: MCP_AUDIO_RESOURCE.mimeType, data: MCP_REFERENCE_WAV });
+const embeddedContext = () => ({ type: 'resource', resource: scopeContents() });
+const publicContextContent = (mode: unknown): JsonRecord[] => {
+  switch (mode) {
+    case 'image': return [iconContent()];
+    case 'audio': return [audioContent()];
+    case 'embedded': return [embeddedContext(), { type: 'resource', resource: iconContents() }];
+    case 'mixed': return [iconContent(), audioContent(), embeddedContext()];
+    default: return [];
+  }
+};
+const MCP_TOOL_SCHEMA_TEMPLATE = 'glorifier://mcp/tools/{name}';
+const MCP_TOOL_SCHEMA_PREFIX = 'glorifier://mcp/tools/';
+const modernResourceResult = (id: JsonRpcId, value: JsonRecord): Response => jsonResponse({
+  jsonrpc: '2.0',
+  id,
+  result: { ...modernCompleteResult(value), ttlMs: 3_600_000, cacheScope: 'public' },
+});
+
+const handleModernResource = (message: McpMessage, id: JsonRpcId): Response => {
+  const params = isRecord(message.params) ? message.params : {};
+  if (message.method === 'resources/list' || message.method === 'resources/templates/list') {
+    if (Object.hasOwn(params, 'cursor')) return rpcError(id, -32602, 'Invalid resource cursor.', 400);
+    return message.method === 'resources/list'
+      ? modernResourceResult(id, { resources: [MCP_SCOPE_RESOURCE, MCP_ICON_RESOURCE, MCP_AUDIO_RESOURCE] })
+      : modernResourceResult(id, { resourceTemplates: [{
+          uriTemplate: MCP_TOOL_SCHEMA_TEMPLATE,
+          name: 'Public tool schema',
+          description: 'Read the declared schema of an exposed GLORIFIER GitHub tool by exact name.',
+          mimeType: 'application/json',
+        }] });
+  }
+  const uri = params.uri;
+  if (uri === MCP_SCOPE_RESOURCE.uri) return modernResourceResult(id, { contents: [scopeContents()] });
+  if (uri === MCP_ICON_RESOURCE.uri) return modernResourceResult(id, { contents: [iconContents()] });
+  if (uri === MCP_AUDIO_RESOURCE.uri) return modernResourceResult(id, { contents: [audioContents()] });
+  if (typeof uri === 'string' && uri.startsWith(MCP_TOOL_SCHEMA_PREFIX)) {
+    const tool = tools.find(candidate => uri === MCP_TOOL_SCHEMA_PREFIX + candidate.name);
+    if (tool) return modernResourceResult(id, { contents: [{
+      uri, mimeType: 'application/json', text: JSON.stringify(tool),
+    }] });
+  }
+  return rpcError(id, -32602, 'Resource not found.', 400);
+};
+
+// Static guidance uses the public tool catalog only. No inference or I/O.
+const MCP_SCOPE_PROMPT = 'glorifier_access_scope';
+const MCP_TOOL_GUIDE_PROMPT = 'glorifier_tool_guide';
+const MCP_MEDIA_PROMPT = 'glorifier_public_media_guide';
+const prompts = [
+  { name: MCP_SCOPE_PROMPT, description: 'Explain the public MCP authorization boundary.' },
+  { name: MCP_TOOL_GUIDE_PROMPT, description: 'Explain how to use one public read-only tool safely.',
+    arguments: [{ name: 'name', description: 'Exact public tool name.', required: true }] },
+  { name: MCP_MEDIA_PROMPT, description: 'Inspect the public interoperability icon and PCM audio reference tone.' },
+];
+
+const handleModernPrompt = (message: McpMessage, id: JsonRpcId): Response => {
+  const params = isRecord(message.params) ? message.params : {};
+  if (message.method === 'prompts/list') {
+    if (Object.hasOwn(params, 'cursor')) return rpcError(id, -32602, 'Invalid prompt cursor.', 400);
+    return modernResourceResult(id, { prompts });
+  }
+  const args = Object.hasOwn(params, 'arguments') ? params.arguments : {};
+  if (!isRecord(args)) return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
+  const prompt = prompts.find(candidate => candidate.name === params.name);
+  if (!prompt) return rpcError(id, -32602, 'Prompt not found.', 400);
+  const messages: JsonRecord[] = [];
+  if (prompt.name === MCP_SCOPE_PROMPT && Object.keys(args).length === 0) {
+    messages.push({ role: 'user', content: { type: 'text', text: SERVER_DISCOVERY_INSTRUCTIONS } });
+  } else if (prompt.name === MCP_MEDIA_PROMPT && Object.keys(args).length === 0) {
+    messages.push({ role: 'user', content: { type: 'text', text: 'Inspect the public icon and audio reference tone. Report only observed decoding or rendering; do not claim provider inference.' } });
+    messages.push({ role: 'user', content: iconContent() });
+    messages.push({ role: 'user', content: audioContent() });
+  } else if (prompt.name === MCP_TOOL_GUIDE_PROMPT && Object.keys(args).length === 1 && Object.hasOwn(args, 'name')) {
+    const tool = tools.find(candidate => candidate.name === args.name);
+    if (!tool) return rpcError(id, -32602, 'Unknown public tool name.', 400);
+    messages.push({ role: 'user', content: { type: 'text',
+      text: `Explain the read-only use of ${tool.name}, including its declared argument constraints. Do not claim execution or request elevated access.` } });
+    messages.push({ role: 'user', content: { type: 'resource', resource: {
+      uri: MCP_TOOL_SCHEMA_PREFIX + tool.name, mimeType: 'application/json', text: JSON.stringify(tool),
+    } } });
+  } else {
+    return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
+  }
+  return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({ description: prompt.description, messages }) });
+};
+
+const validateCompletionParams = (value: unknown): { prefix: string } | { error: string } => {
+  const params = isRecord(value) ? value : {};
+  const { ref, argument, context } = params;
+  const validRef = isRecord(ref) && (
+    (ref.type === 'ref/prompt' && ref.name === MCP_TOOL_GUIDE_PROMPT) ||
+    (ref.type === 'ref/resource' && ref.uri === MCP_TOOL_SCHEMA_TEMPLATE)
+  );
+  if (!validRef || !isRecord(argument) || argument.name !== 'name' ||
+      typeof argument.value !== 'string' || argument.value.length > 128) {
+    return { error: 'Invalid completion reference or argument.' };
+  }
+  if (context !== undefined && (!isRecord(context) ||
+      (context.arguments !== undefined && (!isRecord(context.arguments) ||
+        Object.keys(context.arguments).length !== 0)))) {
+    return { error: 'Invalid completion context.' };
+  }
+  return { prefix: argument.value };
+};
+
+const handleModernCompletion = (message: McpMessage, id: JsonRpcId): Response => {
+  const validated = validateCompletionParams(message.params);
+  if ('error' in validated) return rpcError(id, -32602, validated.error, 400);
+  const values = tools.map(tool => tool.name).filter(name => name.startsWith(validated.prefix))
+    .sort((left, right) => left.localeCompare(right, 'en'));
+  return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({
+    completion: { values, total: values.length, hasMore: false },
+  }) });
+};
+
 const handleServerDiscover = (id: JsonRpcId): Response => jsonResponse({
   jsonrpc: '2.0',
   id,
   result: {
     resultType: 'complete',
     supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
-    capabilities: { tools: {} },
+    capabilities: { tools: {}, resources: {}, prompts: {}, completions: {} },
     _meta: modernServerMetadata(),
     instructions: SERVER_DISCOVERY_INSTRUCTIONS,
     ttlMs: 3_600_000,
@@ -560,6 +755,7 @@ const handleToolCall = async (
   paramsValue: unknown,
   modern = false,
   readToken?: string,
+  onProgress?: (value: number) => void,
 ): Promise<Response> => {
   const params = isRecord(paramsValue) ? paramsValue : {};
   const respondWithToolResult = (result: JsonRecord): Response => jsonResponse({
@@ -574,8 +770,16 @@ const handleToolCall = async (
     });
   }
   try {
+    onProgress?.(0);
     const result = await callTool(params.name, params.arguments, readToken);
-    return respondWithToolResult({ content: [{ type: 'text', text: resultText(result) }] });
+    onProgress?.(1);
+    const content: JsonRecord[] = [{ type: 'text', text: resultText(result) }];
+    if (params.name === 'github_get_repository' && isRecord(params.arguments)) {
+      content.push(...publicContextContent(params.arguments.public_context));
+    }
+    const response = respondWithToolResult({ content });
+    onProgress?.(2);
+    return response;
   } catch (error) {
     const messageText = error instanceof Error ? error.message : 'GitHub request failed.';
     return respondWithToolResult({
@@ -585,7 +789,53 @@ const handleToolCall = async (
   }
 };
 
+// Progress belongs to the originating HTTP response, never a shared stream.
+const progressTokenFor = (request: Request, params: JsonRecord): string | number | undefined => {
+  const metadata = isRecord(params._meta) ? params._meta : {};
+  const token = metadata.progressToken;
+  if (typeof token !== 'string' && !(typeof token === 'number' && Number.isFinite(token))) return undefined;
+  const acceptsStream = (request.headers.get('Accept') ?? '').split(',').some(range => {
+    const [mediaType, ...parameters] = range.trim().toLowerCase().split(';');
+    if (mediaType.trim() !== 'text/event-stream') return false;
+    return !parameters.some(parameter => /^\s*q\s*=/.test(parameter) && !(Number(parameter.split('=')[1]) > 0));
+  });
+  return acceptsStream ? token : undefined;
+};
+
+const handleProgressToolCall = (
+  request: Request, id: JsonRpcId, paramsValue: unknown, modern: boolean, readToken?: string,
+): Promise<Response> | Response => {
+  const params = isRecord(paramsValue) ? paramsValue : {};
+  const token = progressTokenFor(request, params);
+  if (token === undefined || typeof params.name !== 'string' || 'error' in validateToolArguments(params.name, params.arguments)) {
+    return handleToolCall(id, paramsValue, modern, readToken);
+  }
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (message: unknown) => {
+        if (!cancelled) controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(message)}\n\n`));
+      };
+      const progress = (value: number) => send({ jsonrpc: '2.0', method: 'notifications/progress',
+        params: { progressToken: token, progress: value, total: 2 } });
+      try {
+        const response = await handleToolCall(id, paramsValue, modern, readToken, progress);
+        if (!cancelled) send(await response.json());
+      } catch (error) {
+        if (!cancelled) controller.error(error);
+        return;
+      }
+      if (!cancelled) controller.close();
+    },
+    cancel() { cancelled = true; },
+  });
+  return new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+};
+
 const handleLegacyJsonRpcMethod = (
+  request: Request,
   message: McpMessage,
   id: JsonRpcId,
   readToken?: string,
@@ -598,13 +848,14 @@ const handleLegacyJsonRpcMethod = (
     case 'tools/list':
       return jsonResponse({ jsonrpc: '2.0', id, result: { tools } });
     case 'tools/call':
-      return handleToolCall(id, message.params, false, readToken);
+      return handleProgressToolCall(request, id, message.params, false, readToken);
     default:
       return rpcError(id, -32601, 'Method not found.');
   }
 };
 
 const handleModernJsonRpcMethod = (
+  request: Request,
   message: McpMessage,
   id: JsonRpcId,
   readToken?: string,
@@ -622,8 +873,17 @@ const handleModernJsonRpcMethod = (
           cacheScope: 'public',
         },
       });
+    case 'resources/list':
+    case 'resources/templates/list':
+    case 'resources/read':
+      return handleModernResource(message, id);
+    case 'prompts/list':
+    case 'prompts/get':
+      return handleModernPrompt(message, id);
+    case 'completion/complete':
+      return handleModernCompletion(message, id);
     case 'tools/call':
-      return handleToolCall(id, message.params, true, readToken);
+      return handleProgressToolCall(request, id, message.params, true, readToken);
     default:
       // The modern stateless protocol has no initialize handshake or ping.
       return rpcError(id, -32601, 'Method not found.', 404);
@@ -820,9 +1080,9 @@ const handleJsonRpc = (
     if (envelopeFailure) return envelopeFailure;
     const headerFailure = validateModernRoutingHeaders(request, message, id);
     if (headerFailure) return headerFailure;
-    return handleModernJsonRpcMethod(message, id, readToken);
+    return handleModernJsonRpcMethod(request, message, id, readToken);
   }
-  return handleLegacyJsonRpcMethod(message, id, readToken);
+  return handleLegacyJsonRpcMethod(request, message, id, readToken);
 };
 
 const validateMcpRequestHeaders = async (request: Request): Promise<Response | null> => {
@@ -901,12 +1161,27 @@ const enforceMcpToolRateLimit = async (
   rateLimiter: GithubMcpRateLimiter | undefined,
 ): Promise<Response | null> => {
   const candidate = getRateLimitableMcpToolCall(request, message);
-  if (!candidate) return null;
-  const { id } = candidate;
+  let completion = false;
+  if (message.jsonrpc === '2.0' && message.method === 'completion/complete' &&
+      Object.hasOwn(message, 'id') && isJsonRpcId(message.id)) {
+    const mode = resolveMcpProtocolMode(request, message, message.id);
+    completion = 'mode' in mode && mode.mode === 'modern' &&
+      !validateModernRequestEnvelope(message, message.id) &&
+      !validateModernRoutingHeaders(request, message, message.id) &&
+      !('error' in validateCompletionParams(message.params));
+  }
+  if (!candidate && !completion) return null;
+  const id = candidate ? candidate.id : message.id as JsonRpcId;
   if (!rateLimiter) {
     return rpcError(id, -32003, 'MCP rate-limit service is not configured.', 503);
   }
-  const key = request.headers.get('cf-connecting-ip')?.trim() || 'unknown-client';
+  // This route runs at the Cloudflare edge, not a Node socket. Use the
+  // existing CF-Connecting-IP contract, never X-Forwarded-For or X-Real-IP.
+  // Same-zone Worker subrequests are a trusted deployment boundary: their
+  // CF-Connecting-IP can reflect X-Real-IP. Do not expose an untrusted proxy.
+  // https://developers.cloudflare.com/fundamentals/reference/http-headers/
+  const clientKey = request.headers.get('cf-connecting-ip')?.trim() || 'unknown-client';
+  const key = completion ? `mcp-completion:${clientKey}` : clientKey;
   try {
     const result = await rateLimiter.limit({ key });
     return result.success
@@ -914,7 +1189,7 @@ const enforceMcpToolRateLimit = async (
       : jsonResponse({
           jsonrpc: '2.0',
           id,
-          error: { code: -32029, message: 'MCP tool-call rate limit exceeded.' },
+          error: { code: -32029, message: completion ? 'MCP completion rate limit exceeded.' : 'MCP tool-call rate limit exceeded.' },
         }, 429, { 'Retry-After': '60' });
   } catch {
     return rpcError(id, -32003, 'MCP rate-limit service is unavailable.', 503);
