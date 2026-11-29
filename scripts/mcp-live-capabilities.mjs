@@ -91,10 +91,14 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
     assert.equal(matching.length, 1, 'Missing or duplicate final response ID');
     const final = matching[0];
     assert.equal(final.error, undefined, `JSON-RPC failure: ${method}`);
-    assert.equal(final.result?.resultType, 'complete');
-    assert(final.result._meta?.[META], 'Missing server identity');
-    assert.notEqual(final.result.isError, true, `Tool returned error: ${method}`);
-    return { result: final.result, frames };
+    const result = final.result;
+    if (result === null || typeof result !== 'object' || Array.isArray(result)) {
+      throw new Error(`Missing or invalid JSON-RPC result: ${method}`);
+    }
+    assert.equal(result.resultType, 'complete');
+    assert(result._meta?.[META], 'Missing server identity');
+    assert.notEqual(result.isError, true, `Tool returned error: ${method}`);
+    return { result, frames };
   }
   async function check(name, operation) {
     try { await operation(); checks.push({ name, passed: true }); }
