@@ -17,6 +17,23 @@ const MAX_BYTES = 2_000_000;
 const PNG_HASH = '1950ab3dae9953a6fa14e2cae5444a8aab41f0e544db643c0e7b55d336cbf099';
 const WAV_HASH = 'af3d5aad6de92ab10a264357ac494c7f353549f0fcb70719fd313007996f8ea3';
 
+// Only emit fixed categories or numeric HTTP status; never serialize exception
+// messages, response bodies, headers, credentials or assertion actual/expected.
+class DiagnosticFailure extends Error {
+  constructor(reason) { super(reason); this.reason = reason; }
+}
+function requestFailure(error) {
+  return new DiagnosticFailure(error instanceof DOMException &&
+    (error.name === 'TimeoutError' || error.name === 'AbortError')
+    ? 'request_timeout' : 'request_failed');
+}
+function failureReason(error) {
+  if (error instanceof DiagnosticFailure) return error.reason;
+  if (error instanceof assert.AssertionError) return 'assertion_failed';
+  if (error instanceof SyntaxError || error instanceof TypeError) return 'malformed_response';
+  return 'unexpected_failure';
+}
+
 async function boundedText(response) {
   assert(response.body, 'Missing response body');
   const reader = response.body.getReader();
@@ -77,12 +94,27 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
       'MCP-Protocol-Version': VERSION, 'Mcp-Method': method, Origin: new URL(ENDPOINT).origin };
     if (typeof params.name === 'string') headers['Mcp-Name'] = params.name;
     else if (typeof params.uri === 'string') headers['Mcp-Name'] = params.uri;
-    const response = await fetchImpl(ENDPOINT, { method: 'POST', headers, redirect: 'manual',
-      signal: AbortSignal.timeout(15_000), body: JSON.stringify({ jsonrpc: '2.0', id: requestId,
-        method, params: { ...params, _meta: metadata } }) });
-    assert.equal(response.status, 200, `HTTP failure: ${method}`);
+    let response;
+    try {
+      response = await fetchImpl(ENDPOINT, { method: 'POST', headers, redirect: 'manual',
+        signal: AbortSignal.timeout(15_000), body: JSON.stringify({ jsonrpc: '2.0', id: requestId,
+          method, params: { ...params, _meta: metadata } }) });
+    } catch (error) {
+      throw requestFailure(error);
+    }
+    if (response.status !== 200) {
+      const status = response.status;
+      await response.body?.cancel().catch(() => {});
+      throw new DiagnosticFailure(Number.isInteger(status) && status >= 100 && status <= 599
+        ? `http_${status}` : 'invalid_http_status');
+    }
     const type = (response.headers.get('content-type') || '').split(';')[0].trim();
-    const raw = await boundedText(response);
+    let raw;
+    try { raw = await boundedText(response); }
+    catch (error) {
+      if (error instanceof DOMException) throw requestFailure(error);
+      throw error;
+    }
     if (stream) assert.equal(type, 'text/event-stream', 'Expected SSE transport');
     assert(['application/json', 'text/event-stream'].includes(type), 'Unexpected response type');
     const frames = type === 'text/event-stream' ? parseFrames(raw) : [JSON.parse(raw)];
@@ -93,7 +125,7 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
     assert.equal(final.error, undefined, `JSON-RPC failure: ${method}`);
     const result = final.result;
     if (result === null || typeof result !== 'object' || Array.isArray(result)) {
-      throw new Error(`Missing or invalid JSON-RPC result: ${method}`);
+      throw new DiagnosticFailure('invalid_result');
     }
     assert.equal(result.resultType, 'complete');
     assert(result._meta?.[META], 'Missing server identity');
@@ -102,7 +134,7 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
   }
   async function check(name, operation) {
     try { await operation(); checks.push({ name, passed: true }); }
-    catch { checks.push({ name, passed: false }); }
+    catch (error) { checks.push({ name, passed: false, failureReason: failureReason(error) }); }
   }
   await check('catalog_and_schema_template', async () => {
     const { result } = await rpc('tools/list');

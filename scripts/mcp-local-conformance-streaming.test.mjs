@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -68,22 +68,49 @@ async function startHarness(t) {
 
 const boundedFetch = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(2000) });
 
+// HTTP chunks need not align with SSE event boundaries. Retain leftovers and
+// decode incrementally so split multibyte characters survive as well.
+function createFrameReader(reader) {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let pending = '', ended = false;
+  return async () => {
+    while (true) {
+      const delimiter = /\r?\n\r?\n/.exec(pending);
+      if (delimiter) {
+        const end = delimiter.index + delimiter[0].length;
+        const frame = pending.slice(0, end);
+        pending = pending.slice(end);
+        return frame;
+      }
+      if (ended) {
+        assert.equal(pending, '', 'Truncated SSE frame');
+        return null;
+      }
+      const { done, value } = await reader.read();
+      ended = done;
+      pending += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      assert(pending.length <= 65536, 'SSE fixture exceeds buffer limit');
+    }
+  };
+}
+
 test('sends the first SSE frame before the upstream response closes', async t => {
   const base = await startHarness(t);
   const response = await boundedFetch(`${base}/mcp`);
   assert.equal(response.headers.get('content-type'), 'text/event-stream');
-  const reader = response.body.getReader();
-  assert.equal(new TextDecoder().decode((await reader.read()).value), 'data: first\n\n');
+  const next = createFrameReader(response.body.getReader());
+  assert.equal(await next(), 'data: first\n\n');
   assert.equal(await (await boundedFetch(`${base}/release`)).text(), 'released');
-  assert.equal(new TextDecoder().decode((await reader.read()).value), 'data: final\n\n');
-  assert.equal((await reader.read()).done, true);
+  assert.equal(await next(), 'data: final\n\n');
+  assert.equal(await next(), null);
 });
 
 test('client disconnect cancels the upstream stream', async t => {
   const base = await startHarness(t);
   const abort = new AbortController();
   const response = await fetch(`${base}/mcp`, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(2000)]) });
-  assert.equal(new TextDecoder().decode((await response.body.getReader().read()).value), 'data: first\n\n');
+  const next = createFrameReader(response.body.getReader());
+  assert.equal(await next(), 'data: first\n\n');
   abort.abort();
   const deadline = Date.now() + 2000;
   while (Date.now() < deadline) {
@@ -99,4 +126,25 @@ test('preserves ordinary JSON and empty responses', async t => {
   const empty = await boundedFetch(`${base}/empty`);
   assert.equal(empty.status, 204);
   assert.equal(await empty.text(), '');
+});
+
+test('reads fragmented and coalesced SSE frames without losing UTF-8 bytes', async () => {
+  const bytes = new TextEncoder().encode('data: café\r\n\r\ndata: final\n\n');
+  const stream = new ReadableStream({ start(controller) {
+    for (const chunk of [bytes.slice(0, 10), bytes.slice(10, 14), bytes.slice(14)]) controller.enqueue(chunk);
+    controller.close();
+  } });
+  const next = createFrameReader(stream.getReader());
+  assert.equal(await next(), 'data: café\r\n\r\n');
+  assert.equal(await next(), 'data: final\n\n');
+  assert.equal(await next(), null);
+});
+
+test('both Linux workflow path filters include every new MCP diagnostic and regression test', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/interoperability-linux.yml', import.meta.url), 'utf8');
+  for (const section of [workflow.split('  pull_request:\n')[1].split('  push:\n')[0], workflow.split('  push:\n')[1].split('\npermissions:')[0]]) {
+    for (const path of ['scripts/mcp-local-conformance-streaming.test.mjs', 'scripts/mcp-live-capabilities.mjs', 'scripts/mcp-live-capabilities.test.mjs']) {
+      assert(section.includes(`- "${path}"`), `Missing path filter: ${path}`);
+    }
+  }
 });

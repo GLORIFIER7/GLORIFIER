@@ -71,3 +71,20 @@ test('redirects and HTTP errors cannot produce passing capability evidence', asy
   assert.equal(result.passed, 0);
   assert.equal(result.failed, 6);
 });
+
+test('failure evidence distinguishes assertion, HTTP, transport, timeout and invalid result without leaking input', async () => {
+  const secret = 'SECRET-response-body-and-token';
+  const cases = [
+    [boundary({ badPng: true }), 'binary_png_resource', 'assertion_failed'],
+    [async () => new Response(secret, { status: 503 }), 'catalog_and_schema_template', 'http_503'],
+    [async () => { throw new Error(secret); }, 'catalog_and_schema_template', 'request_failed'],
+    [async () => { throw new DOMException(secret, 'TimeoutError'); }, 'catalog_and_schema_template', 'request_timeout'],
+    [async () => new Response(secret, { headers: { 'content-type': 'application/json' } }), 'catalog_and_schema_template', 'malformed_response'],
+    ...[null, false, [], 'secret', undefined].map(value => [async (_url, init) => Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: value }), 'catalog_and_schema_template', 'invalid_result']),
+  ];
+  for (const [fetchImpl, check, reason] of cases) {
+    const evidence = await verifyLiveCapabilities({ fetchImpl });
+    assert.equal(evidence.checks.find(item => item.name === check)?.failureReason, reason);
+    assert(!JSON.stringify(evidence).includes(secret));
+  }
+});
