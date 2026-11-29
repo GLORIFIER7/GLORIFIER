@@ -88,3 +88,43 @@ test('failure evidence distinguishes assertion, HTTP, transport, timeout and inv
     assert(!JSON.stringify(evidence).includes(secret));
   }
 });
+
+// The first body fragment is delivered after headers, then the transport fails.
+for (const [label, makeError, reason] of [
+  ['connection reset', () => new TypeError('PRIVATE transport detail'), 'request_failed'],
+  ['timeout', () => new DOMException('PRIVATE timeout detail', 'TimeoutError'), 'request_timeout'],
+  ['abort', () => new DOMException('PRIVATE abort detail', 'AbortError'), 'request_timeout'],
+]) {
+  test(`classifies post-header ${label} without exposing transport details`, async () => {
+    const fetchImpl = async () => {
+      let first = true;
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (first) {
+            first = false;
+            controller.enqueue(new TextEncoder().encode('{"jsonrpc":'));
+          } else {
+            controller.error(makeError());
+          }
+        },
+      }, { highWaterMark: 0 }), { headers: { 'content-type': 'application/json' } });
+    };
+    const evidence = await verifyLiveCapabilities({ fetchImpl });
+    assert.equal(evidence.failed, 6);
+    assert(evidence.checks.every(check => check.failureReason === reason));
+    assert(!JSON.stringify(evidence).includes('PRIVATE'));
+  });
+}
+
+test('invalid UTF-8 and invalid JSON remain malformed response failures', async () => {
+  for (const body of [new Uint8Array([0xff]), '{"invalid":']) {
+    const evidence = await verifyLiveCapabilities({ fetchImpl: async (_url, init) => {
+      const streaming = JSON.parse(init.body).method === 'tools/call';
+      return new Response(streaming && typeof body === 'string' ? `data: ${body}\n\n` : body, {
+        headers: { 'content-type': streaming ? 'text/event-stream' : 'application/json' },
+      });
+    } });
+    assert.equal(evidence.failed, 6);
+    assert(evidence.checks.every(check => check.failureReason === 'malformed_response'));
+  }
+});
