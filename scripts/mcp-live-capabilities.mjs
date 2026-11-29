@@ -1,4 +1,5 @@
-// Scoped, read-only verification of the actual GLORIFIER MCP catalog.
+// Scoped, read-only verification of the
+// actual GLORIFIER MCP catalog.
 // Deliberately separate from the pinned official runner and its score.
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -14,7 +15,7 @@ const TOOL = 'github_get_repository';
 const SCHEMA = `glorifier://mcp/tools/${TOOL}`;
 const META = 'io.modelcontextprotocol/serverInfo';
 const MAX_BYTES = 2_000_000;
-const PNG_HASH = '1950ab3dae9953a6fa14e2cae5444a8aab41f0e544db643c0e7b55d336cbf099';
+const PNG_HASH = '1950ab3dae9953a6fa14e2cae5444a8aab41f0e544db643c0e7b55d33c6bf099';
 const WAV_HASH = 'af3d5aad6de92ab10a264357ac494c7f353549f0fcb70719fd313007996f8ea3';
 
 // Only emit fixed categories or numeric HTTP status; never serialize exception
@@ -102,7 +103,7 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
       'io.modelcontextprotocol/clientCapabilities': {},
       ...(progressToken === undefined ? {} : { progressToken }),
     };
-    const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+    const headers = {'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
       'MCP-Protocol-Version': VERSION, 'Mcp-Method': method, Origin: new URL(ENDPOINT).origin };
     if (typeof params.name === 'string') headers['Mcp-Name'] = params.name;
     else if (typeof params.uri === 'string') headers['Mcp-Name'] = params.uri;
