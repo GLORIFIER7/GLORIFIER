@@ -755,6 +755,7 @@ const handleToolCall = async (
   paramsValue: unknown,
   modern = false,
   readToken?: string,
+  onProgress?: (value: number) => void,
 ): Promise<Response> => {
   const params = isRecord(paramsValue) ? paramsValue : {};
   const respondWithToolResult = (result: JsonRecord): Response => jsonResponse({
@@ -769,12 +770,16 @@ const handleToolCall = async (
     });
   }
   try {
+    onProgress?.(0);
     const result = await callTool(params.name, params.arguments, readToken);
+    onProgress?.(1);
     const content: JsonRecord[] = [{ type: 'text', text: resultText(result) }];
     if (params.name === 'github_get_repository' && isRecord(params.arguments)) {
       content.push(...publicContextContent(params.arguments.public_context));
     }
-    return respondWithToolResult({ content });
+    const response = respondWithToolResult({ content });
+    onProgress?.(2);
+    return response;
   } catch (error) {
     const messageText = error instanceof Error ? error.message : 'GitHub request failed.';
     return respondWithToolResult({
@@ -784,7 +789,53 @@ const handleToolCall = async (
   }
 };
 
+// Progress belongs to the originating HTTP response, never a shared stream.
+const progressTokenFor = (request: Request, params: JsonRecord): string | number | undefined => {
+  const metadata = isRecord(params._meta) ? params._meta : {};
+  const token = metadata.progressToken;
+  if (typeof token !== 'string' && !(typeof token === 'number' && Number.isFinite(token))) return undefined;
+  const acceptsStream = (request.headers.get('Accept') ?? '').split(',').some(range => {
+    const [mediaType, ...parameters] = range.trim().toLowerCase().split(';');
+    if (mediaType.trim() !== 'text/event-stream') return false;
+    return !parameters.some(parameter => /^\s*q\s*=/.test(parameter) && !(Number(parameter.split('=')[1]) > 0));
+  });
+  return acceptsStream ? token : undefined;
+};
+
+const handleProgressToolCall = (
+  request: Request, id: JsonRpcId, paramsValue: unknown, modern: boolean, readToken?: string,
+): Promise<Response> | Response => {
+  const params = isRecord(paramsValue) ? paramsValue : {};
+  const token = progressTokenFor(request, params);
+  if (token === undefined || typeof params.name !== 'string' || 'error' in validateToolArguments(params.name, params.arguments)) {
+    return handleToolCall(id, paramsValue, modern, readToken);
+  }
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (message: unknown) => {
+        if (!cancelled) controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(message)}\n\n`));
+      };
+      const progress = (value: number) => send({ jsonrpc: '2.0', method: 'notifications/progress',
+        params: { progressToken: token, progress: value, total: 2 } });
+      try {
+        const response = await handleToolCall(id, paramsValue, modern, readToken, progress);
+        if (!cancelled) send(await response.json());
+      } catch (error) {
+        if (!cancelled) controller.error(error);
+        return;
+      }
+      if (!cancelled) controller.close();
+    },
+    cancel() { cancelled = true; },
+  });
+  return new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+};
+
 const handleLegacyJsonRpcMethod = (
+  request: Request,
   message: McpMessage,
   id: JsonRpcId,
   readToken?: string,
@@ -797,13 +848,14 @@ const handleLegacyJsonRpcMethod = (
     case 'tools/list':
       return jsonResponse({ jsonrpc: '2.0', id, result: { tools } });
     case 'tools/call':
-      return handleToolCall(id, message.params, false, readToken);
+      return handleProgressToolCall(request, id, message.params, false, readToken);
     default:
       return rpcError(id, -32601, 'Method not found.');
   }
 };
 
 const handleModernJsonRpcMethod = (
+  request: Request,
   message: McpMessage,
   id: JsonRpcId,
   readToken?: string,
@@ -831,7 +883,7 @@ const handleModernJsonRpcMethod = (
     case 'completion/complete':
       return handleModernCompletion(message, id);
     case 'tools/call':
-      return handleToolCall(id, message.params, true, readToken);
+      return handleProgressToolCall(request, id, message.params, true, readToken);
     default:
       // The modern stateless protocol has no initialize handshake or ping.
       return rpcError(id, -32601, 'Method not found.', 404);
@@ -1028,9 +1080,9 @@ const handleJsonRpc = (
     if (envelopeFailure) return envelopeFailure;
     const headerFailure = validateModernRoutingHeaders(request, message, id);
     if (headerFailure) return headerFailure;
-    return handleModernJsonRpcMethod(message, id, readToken);
+    return handleModernJsonRpcMethod(request, message, id, readToken);
   }
-  return handleLegacyJsonRpcMethod(message, id, readToken);
+  return handleLegacyJsonRpcMethod(request, message, id, readToken);
 };
 
 const validateMcpRequestHeaders = async (request: Request): Promise<Response | null> => {
