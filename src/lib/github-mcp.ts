@@ -587,13 +587,72 @@ const handleModernResource = (message: McpMessage, id: JsonRpcId): Response => {
   return rpcError(id, -32602, 'Resource not found.', 400);
 };
 
+// Static guidance uses the public tool catalog only. No inference or I/O.
+const MCP_SCOPE_PROMPT = 'glorifier_access_scope';
+const MCP_TOOL_GUIDE_PROMPT = 'glorifier_tool_guide';
+const prompts = [
+  { name: MCP_SCOPE_PROMPT, description: 'Explain the public MCP authorization boundary.' },
+  { name: MCP_TOOL_GUIDE_PROMPT, description: 'Explain how to use one public read-only tool safely.',
+    arguments: [{ name: 'name', description: 'Exact public tool name.', required: true }] },
+];
+
+const handleModernPrompt = (message: McpMessage, id: JsonRpcId): Response => {
+  const params = isRecord(message.params) ? message.params : {};
+  if (message.method === 'prompts/list') {
+    if (Object.hasOwn(params, 'cursor')) return rpcError(id, -32602, 'Invalid prompt cursor.', 400);
+    return modernResourceResult(id, { prompts });
+  }
+  const args = Object.hasOwn(params, 'arguments') ? params.arguments : {};
+  if (!isRecord(args)) return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
+  const prompt = prompts.find(candidate => candidate.name === params.name);
+  if (!prompt) return rpcError(id, -32602, 'Prompt not found.', 400);
+  const messages: JsonRecord[] = [];
+  if (prompt.name === MCP_SCOPE_PROMPT && Object.keys(args).length === 0) {
+    messages.push({ role: 'user', content: { type: 'text', text: SERVER_DISCOVERY_INSTRUCTIONS } });
+  } else if (prompt.name === MCP_TOOL_GUIDE_PROMPT && Object.keys(args).length === 1 && Object.hasOwn(args, 'name')) {
+    const tool = tools.find(candidate => candidate.name === args.name);
+    if (!tool) return rpcError(id, -32602, 'Unknown public tool name.', 400);
+    messages.push({ role: 'user', content: { type: 'text',
+      text: `Explain the read-only use of ${tool.name}, including its declared argument constraints. Do not claim execution or request elevated access.` } });
+    messages.push({ role: 'user', content: { type: 'resource', resource: {
+      uri: MCP_TOOL_SCHEMA_PREFIX + tool.name, mimeType: 'application/json', text: JSON.stringify(tool),
+    } } });
+  } else {
+    return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
+  }
+  return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({ description: prompt.description, messages }) });
+};
+
+const handleModernCompletion = (message: McpMessage, id: JsonRpcId): Response => {
+  const params = isRecord(message.params) ? message.params : {};
+  const { ref, argument, context } = params;
+  const validRef = isRecord(ref) && (
+    (ref.type === 'ref/prompt' && ref.name === MCP_TOOL_GUIDE_PROMPT) ||
+    (ref.type === 'ref/resource' && ref.uri === MCP_TOOL_SCHEMA_TEMPLATE)
+  );
+  if (!validRef || !isRecord(argument) || argument.name !== 'name' ||
+      typeof argument.value !== 'string' || argument.value.length > 128) {
+    return rpcError(id, -32602, 'Invalid completion reference or argument.', 400);
+  }
+  if (context !== undefined && (!isRecord(context) ||
+      (context.arguments !== undefined && (!isRecord(context.arguments) ||
+        Object.keys(context.arguments).length !== 0)))) {
+    return rpcError(id, -32602, 'Invalid completion context.', 400);
+  }
+  const prefix = argument.value;
+  const values = tools.map(tool => tool.name).filter(name => name.startsWith(prefix)).sort();
+  return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({
+    completion: { values, total: values.length, hasMore: false },
+  }) });
+};
+
 const handleServerDiscover = (id: JsonRpcId): Response => jsonResponse({
   jsonrpc: '2.0',
   id,
   result: {
     resultType: 'complete',
     supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
-    capabilities: { tools: {}, resources: {} },
+    capabilities: { tools: {}, resources: {}, prompts: {}, completions: {} },
     _meta: modernServerMetadata(),
     instructions: SERVER_DISCOVERY_INSTRUCTIONS,
     ttlMs: 3_600_000,
@@ -672,6 +731,11 @@ const handleModernJsonRpcMethod = (
     case 'resources/templates/list':
     case 'resources/read':
       return handleModernResource(message, id);
+    case 'prompts/list':
+    case 'prompts/get':
+      return handleModernPrompt(message, id);
+    case 'completion/complete':
+      return handleModernCompletion(message, id);
     case 'tools/call':
       return handleToolCall(id, message.params, true, readToken);
     default:
@@ -951,12 +1015,21 @@ const enforceMcpToolRateLimit = async (
   rateLimiter: GithubMcpRateLimiter | undefined,
 ): Promise<Response | null> => {
   const candidate = getRateLimitableMcpToolCall(request, message);
-  if (!candidate) return null;
-  const { id } = candidate;
+  let completion = false;
+  if (message.jsonrpc === '2.0' && message.method === 'completion/complete' &&
+      Object.hasOwn(message, 'id') && isJsonRpcId(message.id)) {
+    const mode = resolveMcpProtocolMode(request, message, message.id);
+    completion = 'mode' in mode && mode.mode === 'modern' &&
+      !validateModernRequestEnvelope(message, message.id) &&
+      !validateModernRoutingHeaders(request, message, message.id);
+  }
+  if (!candidate && !completion) return null;
+  const id = candidate ? candidate.id : message.id as JsonRpcId;
   if (!rateLimiter) {
     return rpcError(id, -32003, 'MCP rate-limit service is not configured.', 503);
   }
-  const key = request.headers.get('cf-connecting-ip')?.trim() || 'unknown-client';
+  const clientKey = request.headers.get('cf-connecting-ip')?.trim() || 'unknown-client';
+  const key = completion ? `mcp-completion:${clientKey}` : clientKey;
   try {
     const result = await rateLimiter.limit({ key });
     return result.success
@@ -964,7 +1037,7 @@ const enforceMcpToolRateLimit = async (
       : jsonResponse({
           jsonrpc: '2.0',
           id,
-          error: { code: -32029, message: 'MCP tool-call rate limit exceeded.' },
+          error: { code: -32029, message: completion ? 'MCP completion rate limit exceeded.' : 'MCP tool-call rate limit exceeded.' },
         }, 429, { 'Retry-After': '60' });
   } catch {
     return rpcError(id, -32003, 'MCP rate-limit service is unavailable.', 503);
