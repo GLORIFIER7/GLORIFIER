@@ -654,7 +654,9 @@ const run = async (): Promise<void> => {
         assert.equal(resourceListBody.result.resultType, 'complete');
         assert.equal(resourceListBody.result.cacheScope, 'public');
         assert.equal(resourceListBody.result.ttlMs, 3_600_000);
-        assert.deepEqual(resourceListBody.result.resources.map(resource => resource.uri), ['glorifier://mcp/scope']);
+        const iconUri = 'glorifier://mcp/media/interoperability-icon.png';
+        const audioUri = 'glorifier://mcp/media/reference-tone.wav';
+        assert.deepEqual(resourceListBody.result.resources.map(resource => resource.uri), ['glorifier://mcp/scope', iconUri, audioUri]);
         const resourceRead = await resourceCall('resources/read', 'glorifier://mcp/scope');
         assert.equal(resourceRead.status, 200);
         const resourceReadBody = await resourceRead.json() as { result: { contents: Array<{ uri: string; text: string }> } };
@@ -668,7 +670,31 @@ const run = async (): Promise<void> => {
         assert.equal(schemaRead.status, 200);
         const schemaReadBody = await schemaRead.json() as { result: { contents: Array<{ text: string }> } };
         assert.equal(JSON.parse(schemaReadBody.result.contents[0]?.text || '{}').name, 'github_read_file');
-        for (const uri of ['file:///etc/passwd', 'https://example.org/', 'glorifier://mcp/tools/constructor', 'glorifier://mcp/tools/../scope']) {
+        const readMedia = async (uri: string, mimeType: string) => {
+          const response = await resourceCall('resources/read', uri);
+          assert.equal(response.status, 200);
+          const body = await response.json() as { result: { contents: Array<{ uri: string; mimeType: string; blob: string }> } };
+          const content = body.result.contents[0];
+          assert.equal(content.uri, uri);
+          assert.equal(content.mimeType, mimeType);
+          assert.ok(content.blob.length > 0 && content.blob.length < 8192);
+          assert.equal(Buffer.from(content.blob, 'base64').toString('base64'), content.blob);
+          return content.blob;
+        };
+        const iconBlob = await readMedia(iconUri, 'image/png');
+        const png = Buffer.from(iconBlob, 'base64');
+        assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+        assert.equal(png.readUInt32BE(16), 64);
+        assert.equal(png.readUInt32BE(20), 64);
+        const audioBlob = await readMedia(audioUri, 'audio/wav');
+        const wav = Buffer.from(audioBlob, 'base64');
+        assert.equal(wav.subarray(0, 4).toString(), 'RIFF');
+        assert.equal(wav.subarray(8, 12).toString(), 'WAVE');
+        assert.equal(wav.readUInt32LE(4), wav.length - 8);
+        assert.equal(wav.readUInt32LE(24), 8000);
+        assert.equal(wav.readUInt32LE(40), 800);
+        assert.ok(wav.subarray(44).some(sample => sample !== 128));
+        for (const uri of ['file:///etc/passwd', 'https://example.org/', 'glorifier://mcp/tools/constructor', 'glorifier://mcp/tools/../scope', iconUri + '?x=1', audioUri + '/..']) {
           const rejected = await resourceCall('resources/read', uri);
           assert.equal(rejected.status, 400);
           const rejectedBody = await rejected.json() as { error: { code: number } };
@@ -690,8 +716,15 @@ const run = async (): Promise<void> => {
         const promptList = await contextCall('prompts/list');
         assert.equal(promptList.status, 200);
         const promptListBody = await promptList.json() as { result: { prompts: Array<{ name: string }>; cacheScope: string; ttlMs: number } };
-        assert.deepEqual(promptListBody.result.prompts.map(prompt => prompt.name), ['glorifier_access_scope', 'glorifier_tool_guide']);
+        assert.deepEqual(promptListBody.result.prompts.map(prompt => prompt.name), ['glorifier_access_scope', 'glorifier_tool_guide', 'glorifier_public_media_guide']);
         assert.equal(promptListBody.result.cacheScope, 'public');
+        const mediaPrompt = await contextCall('prompts/get', { name: 'glorifier_public_media_guide' }, 'glorifier_public_media_guide');
+        assert.equal(mediaPrompt.status, 200);
+        const mediaPromptBody = await mediaPrompt.json() as { result: { messages: Array<{ content: { type: string; data?: string } }> } };
+        assert.deepEqual(mediaPromptBody.result.messages.map(message => message.content.type), ['text', 'image', 'audio']);
+        assert.equal(mediaPromptBody.result.messages[1].content.data, iconBlob);
+        assert.equal(mediaPromptBody.result.messages[2].content.data, audioBlob);
+        assert.equal((await contextCall('prompts/get', { name: 'glorifier_public_media_guide', arguments: { extra: 'x' } }, 'glorifier_public_media_guide')).status, 400);
         assert.equal(promptListBody.result.ttlMs, 3_600_000);
         const simplePrompt = await contextCall('prompts/get', { name: 'glorifier_access_scope' }, 'glorifier_access_scope');
         assert.equal(simplePrompt.status, 200);
@@ -749,6 +782,39 @@ const run = async (): Promise<void> => {
           mcpRateLimitKeys.length = 0;
         }
         assert.equal(capturedRequest, null);
+
+        // Optional media is additive: the original repository text result remains first.
+        const previousMediaUpstreamResponse = upstreamResponse;
+        try {
+          for (const [mode, types] of [
+            ['image', ['text', 'image']], ['audio', ['text', 'audio']],
+            ['embedded', ['text', 'resource', 'resource']],
+            ['mixed', ['text', 'image', 'audio', 'resource']],
+          ] as const) {
+            upstreamResponse = new Response(JSON.stringify({ full_name: 'GLORIFIER7/GLORIFIER', visibility: 'public' }));
+            const response = await contextCall('tools/call', { name: 'github_get_repository', arguments: { public_context: mode } }, 'github_get_repository');
+            assert.equal(response.status, 200);
+            const body = await response.json() as { result: { isError?: boolean; content: Array<{ type: string; text?: string; data?: string; resource?: { uri: string; blob?: string } }> } };
+            assert.equal(body.result.isError, undefined);
+            assert.deepEqual(body.result.content.map(block => block.type), types);
+            assert.equal(JSON.parse(body.result.content[0].text || '{}').full_name, 'GLORIFIER7/GLORIFIER');
+            for (const block of body.result.content) {
+              if (block.type === 'image') assert.equal(block.data, iconBlob);
+              if (block.type === 'audio') assert.equal(block.data, audioBlob);
+              if (block.resource?.uri === iconUri) assert.equal(block.resource.blob, iconBlob);
+            }
+          }
+          assert.equal(mcpRateLimitKeys.length, 4);
+          capturedRequest = null;
+          const invalidMedia = await contextCall('tools/call', { name: 'github_get_repository', arguments: { public_context: 'https://example.org/' } }, 'github_get_repository');
+          assert.equal((await invalidMedia.json() as { result: { isError?: boolean } }).result.isError, true);
+          assert.equal(capturedRequest, null);
+          assert.equal(mcpRateLimitKeys.length, 4);
+        } finally {
+          upstreamResponse = previousMediaUpstreamResponse;
+          mcpRateLimitKeys.length = 0;
+          capturedRequest = null;
+        }
 
         const modernUnknownMethod = await worker.fetch(
           new Request('https://glorifier.glorifier.workers.dev/mcp', {
