@@ -75,6 +75,19 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/mcp-conformance-results"
           node scripts/mcp-live-smoke.mjs | tee "$GITHUB_WORKSPACE/mcp-conformance-results/modern-stateless-smoke.json"
 
+      - name: Test scoped MCP capability diagnostic client
+        id: scoped_capability_tests
+        if: always()
+        run: node --test scripts/mcp-live-capabilities.test.mjs
+
+      - name: Verify actual GLORIFIER media and progress (not official conformance)
+        if: ${{ always() && steps.validate_target.outcome == 'success' && steps.scoped_capability_tests.outcome == 'success' && steps.validate_target.outputs.url == 'https://glorifier.pages.dev/mcp' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/mcp-conformance-results"
+          node scripts/mcp-live-capabilities.mjs | tee "$GITHUB_WORKSPACE/mcp-conformance-results/scoped-live-capabilities.json"
+
       - name: Run official MCP legacy tools-list scenario (2025-11-25)
         id: official_mcp_legacy
         if: ${{ always() && steps.validate_target.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}
