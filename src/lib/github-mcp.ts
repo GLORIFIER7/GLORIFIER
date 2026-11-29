@@ -140,7 +140,9 @@ const isValidOrigin = (request: Request): boolean => {
 
     const origin = request.headers.get('origin');
     if (origin === null) return true;
-    if (!origin || origin.trim() !== origin) return false;
+    // Origin is a serialized origin, not a navigable URL. Reject syntax
+    // that URL normalization would otherwise silently discard or decode.
+    if (!/^https?:\/\/[^\s\\/?#@%,]+$/u.test(origin)) return false;
     const parsedOrigin = new URL(origin);
     return !parsedOrigin.username && !parsedOrigin.password &&
       parsedOrigin.origin === requestUrl.origin;

@@ -1001,6 +1001,22 @@ const run = async (): Promise<void> => {
             Host: 'glorifier.glorifier.workers.dev',
             Origin: '',
           },
+          ...['/unexpected', '/', '?x=1', '#fragment'].map((suffix) => ({
+            'Content-Type': 'application/json',
+            Origin: `https://glorifier.glorifier.workers.dev${suffix}`,
+          })),
+          {
+            'Content-Type': 'application/json',
+            Origin: 'https://%67lorifier.glorifier.workers.dev',
+          },
+          ...['/', '?', '#', '/.'].map((suffix) => ({
+            'Content-Type': 'application/json',
+            Host: `glorifier.glorifier.workers.dev${suffix}`,
+          })),
+          {
+            'Content-Type': 'application/json',
+            Host: '%67lorifier.glorifier.workers.dev',
+          },
         ];
         for (const headers of hostileOriginHeaderCases) {
           const rejectedRebinding = await worker.fetch(
