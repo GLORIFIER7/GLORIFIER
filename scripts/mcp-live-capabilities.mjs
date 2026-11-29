@@ -39,13 +39,25 @@ async function boundedText(response) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let text = '', bytes = 0;
+  function decodeBody(value, options) {
+    try { return decoder.decode(value, options); }
+    catch (error) {
+      if (error instanceof TypeError || error instanceof DOMException) {
+        throw new DiagnosticFailure('malformed_response');
+      }
+      throw error;
+    }
+  }
   try {
     while (true) {
-      const { done, value } = await reader.read();
-      if (done) return text + decoder.decode();
+      let chunk;
+      try { chunk = await reader.read(); }
+      catch (error) { throw requestFailure(error); }
+      const { done, value } = chunk;
+      if (done) return text + decodeBody();
       bytes += value.byteLength;
       assert(bytes <= MAX_BYTES, 'Response exceeds diagnostic byte limit');
-      text += decoder.decode(value, { stream: true });
+      text += decodeBody(value, { stream: true });
     }
   } finally {
     await reader.cancel().catch(() => {});
@@ -109,12 +121,7 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
         ? `http_${status}` : 'invalid_http_status');
     }
     const type = (response.headers.get('content-type') || '').split(';')[0].trim();
-    let raw;
-    try { raw = await boundedText(response); }
-    catch (error) {
-      if (error instanceof DOMException) throw requestFailure(error);
-      throw error;
-    }
+    const raw = await boundedText(response);
     if (stream) assert.equal(type, 'text/event-stream', 'Expected SSE transport');
     assert(['application/json', 'text/event-stream'].includes(type), 'Unexpected response type');
     const frames = type === 'text/event-stream' ? parseFrames(raw) : [JSON.parse(raw)];
