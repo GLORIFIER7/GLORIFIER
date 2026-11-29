@@ -453,8 +453,8 @@ const run = async (): Promise<void> => {
         assert.equal(modernDiscoverBody.id, 'discover-1');
         assert.equal(modernDiscoverBody.result.resultType, 'complete');
         assert.deepEqual(modernDiscoverBody.result.supportedVersions, ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26']);
-        assert.deepEqual(modernDiscoverBody.result.capabilities, { tools: {} },
-          'modern discovery must advertise only the read-only tool capability actually implemented');
+        assert.deepEqual(modernDiscoverBody.result.capabilities, { tools: {}, resources: {} },
+          'modern discovery must advertise only the implemented read-only tools and resources');
         assert.deepEqual(
           modernDiscoverBody.result._meta['io.modelcontextprotocol/serverInfo'],
           { name: 'GLORIFIER GitHub Read-Only', version: '1.1.0' },
@@ -638,14 +638,54 @@ const run = async (): Promise<void> => {
         assert.deepEqual(unsupportedModernBody.error.data.supported, ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26']);
         assert.equal(unsupportedModernBody.error.data.requested, '2026-01-01');
 
+        // Static resources do not perform upstream GitHub reads or consume tool quota.
+        capturedRequest = null;
+        const resourceCall = async (method: string, uri?: string, cursor?: string) => worker.fetch(
+          new Request('https://glorifier.glorifier.workers.dev/mcp', {
+            method: 'POST',
+            headers: { ...modernMcpHeaders, 'Mcp-Method': method, ...(uri === undefined ? {} : { 'Mcp-Name': uri }) },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 'resource-check', method,
+              params: { _meta: modernMetadata, ...(uri === undefined ? {} : { uri }), ...(cursor === undefined ? {} : { cursor }) } }),
+          }), env,
+        );
+        const resourceList = await resourceCall('resources/list');
+        assert.equal(resourceList.status, 200);
+        const resourceListBody = await resourceList.json() as { result: { resources: Array<{ uri: string }>; ttlMs: number; cacheScope: string; resultType: string } };
+        assert.equal(resourceListBody.result.resultType, 'complete');
+        assert.equal(resourceListBody.result.cacheScope, 'public');
+        assert.equal(resourceListBody.result.ttlMs, 3_600_000);
+        assert.deepEqual(resourceListBody.result.resources.map(resource => resource.uri), ['glorifier://mcp/scope']);
+        const resourceRead = await resourceCall('resources/read', 'glorifier://mcp/scope');
+        assert.equal(resourceRead.status, 200);
+        const resourceReadBody = await resourceRead.json() as { result: { contents: Array<{ uri: string; text: string }> } };
+        assert.equal(resourceReadBody.result.contents[0]?.uri, 'glorifier://mcp/scope');
+        assert.match(resourceReadBody.result.contents[0]?.text || '', /read-only/i);
+        const templateList = await resourceCall('resources/templates/list');
+        assert.equal(templateList.status, 200);
+        const templateListBody = await templateList.json() as { result: { resourceTemplates: Array<{ uriTemplate: string }> } };
+        assert.equal(templateListBody.result.resourceTemplates[0]?.uriTemplate, 'glorifier://mcp/tools/{name}');
+        const schemaRead = await resourceCall('resources/read', 'glorifier://mcp/tools/github_read_file');
+        assert.equal(schemaRead.status, 200);
+        const schemaReadBody = await schemaRead.json() as { result: { contents: Array<{ text: string }> } };
+        assert.equal(JSON.parse(schemaReadBody.result.contents[0]?.text || '{}').name, 'github_read_file');
+        for (const uri of ['file:///etc/passwd', 'https://example.org/', 'glorifier://mcp/tools/constructor', 'glorifier://mcp/tools/../scope']) {
+          const rejected = await resourceCall('resources/read', uri);
+          assert.equal(rejected.status, 400);
+          const rejectedBody = await rejected.json() as { error: { code: number } };
+          assert.equal(rejectedBody.error.code, -32602);
+        }
+        assert.equal((await resourceCall('resources/list', undefined, 'bogus')).status, 400);
+        assert.equal(capturedRequest, null);
+        assert.equal(mcpRateLimitKeys.length, 0);
+
         const modernUnknownMethod = await worker.fetch(
           new Request('https://glorifier.glorifier.workers.dev/mcp', {
             method: 'POST',
-            headers: { ...modernMcpHeaders, 'Mcp-Method': 'resources/list' },
+            headers: { ...modernMcpHeaders, 'Mcp-Method': 'unknown/method' },
             body: JSON.stringify({
               jsonrpc: '2.0',
               id: 'modern-unknown-method',
-              method: 'resources/list',
+              method: 'unknown/method',
               params: { _meta: modernMetadata },
             }),
           }),

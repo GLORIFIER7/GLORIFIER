@@ -543,13 +543,57 @@ const modernCompleteResult = (value: JsonRecord): JsonRecord => ({
   _meta: modernServerMetadata(),
 });
 
+// Public, static context only. Resource identifiers are never dereferenced as
+// network URLs or filesystem paths; tool schemas come from the same catalog.
+const MCP_SCOPE_RESOURCE = {
+  uri: 'glorifier://mcp/scope',
+  name: 'MCP access scope',
+  description: 'Public description of the GLORIFIER MCP authorization boundary.',
+  mimeType: 'text/plain',
+} as const;
+const MCP_TOOL_SCHEMA_TEMPLATE = 'glorifier://mcp/tools/{name}';
+const MCP_TOOL_SCHEMA_PREFIX = 'glorifier://mcp/tools/';
+const modernResourceResult = (id: JsonRpcId, value: JsonRecord): Response => jsonResponse({
+  jsonrpc: '2.0',
+  id,
+  result: { ...modernCompleteResult(value), ttlMs: 3_600_000, cacheScope: 'public' },
+});
+
+const handleModernResource = (message: McpMessage, id: JsonRpcId): Response => {
+  const params = isRecord(message.params) ? message.params : {};
+  if (message.method === 'resources/list' || message.method === 'resources/templates/list') {
+    if (Object.hasOwn(params, 'cursor')) return rpcError(id, -32602, 'Invalid resource cursor.', 400);
+    return message.method === 'resources/list'
+      ? modernResourceResult(id, { resources: [MCP_SCOPE_RESOURCE] })
+      : modernResourceResult(id, { resourceTemplates: [{
+          uriTemplate: MCP_TOOL_SCHEMA_TEMPLATE,
+          name: 'Public tool schema',
+          description: 'Read the declared schema of an exposed GLORIFIER GitHub tool by exact name.',
+          mimeType: 'application/json',
+        }] });
+  }
+  const uri = params.uri;
+  if (uri === MCP_SCOPE_RESOURCE.uri) {
+    return modernResourceResult(id, { contents: [{
+      uri, mimeType: MCP_SCOPE_RESOURCE.mimeType, text: SERVER_DISCOVERY_INSTRUCTIONS,
+    }] });
+  }
+  if (typeof uri === 'string' && uri.startsWith(MCP_TOOL_SCHEMA_PREFIX)) {
+    const tool = tools.find(candidate => uri === MCP_TOOL_SCHEMA_PREFIX + candidate.name);
+    if (tool) return modernResourceResult(id, { contents: [{
+      uri, mimeType: 'application/json', text: JSON.stringify(tool),
+    }] });
+  }
+  return rpcError(id, -32602, 'Resource not found.', 400);
+};
+
 const handleServerDiscover = (id: JsonRpcId): Response => jsonResponse({
   jsonrpc: '2.0',
   id,
   result: {
     resultType: 'complete',
     supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
-    capabilities: { tools: {} },
+    capabilities: { tools: {}, resources: {} },
     _meta: modernServerMetadata(),
     instructions: SERVER_DISCOVERY_INSTRUCTIONS,
     ttlMs: 3_600_000,
@@ -624,6 +668,10 @@ const handleModernJsonRpcMethod = (
           cacheScope: 'public',
         },
       });
+    case 'resources/list':
+    case 'resources/templates/list':
+    case 'resources/read':
+      return handleModernResource(message, id);
     case 'tools/call':
       return handleToolCall(id, message.params, true, readToken);
     default:
