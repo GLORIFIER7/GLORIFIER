@@ -87,7 +87,10 @@ jobs:
            ok(Object.entries(required).every(([k,v])=>e[k]===v),'OWNER_DISPATCH_REQUIRED');
            const main=e.EXPECTED_MAIN,base=e.PROPOSAL_BASE,head=e.PROPOSAL_HEAD,review=e.REVIEW_DIGEST,pr=Number(e.PROPOSAL_PR);
            ok(sha(main)&&main===e.GITHUB_SHA&&sha(base)&&sha(head)&&head!==base&&head!==main&&/^[a-f0-9]{64}$/.test(review??'')&&/^[1-9][0-9]{0,15}$/.test(e.PROPOSAL_PR??'')&&Number.isSafeInteger(pr),'INVALID_IMMUTABLE_SCOPE');
-           const paths=(e.PATHS??'').split(',').map(x=>x.trim()).sort();ok(paths.length<=20&&paths.every(safe)&&new Set(paths).size===paths.length,'PATH_NOT_ALLOWED');
+           const paths=(e.PATHS??'').split(',').map(x=>x.trim()).sort();
+           // One-time exception: immutable, independently reviewed PR 1166 only.
+           const a2a1166=pr===1166&&base==='f29bdc736a29e0f267ec13789527fa27b07c93c0'&&head==='107e724f9b9f026c061fefdd203e0e09292ce589'&&review==='e8de222aa9d5b60fc2b3be2a3d0d96de7397fcecd86527f811f1cf7b7ee9626a'&&eq(paths,['scripts/glorifier_a2a_access.py','scripts/test_glorifier_a2a_access.py','src/staging/a2a-staging-core.mjs','src/staging/a2a-staging-worker.mjs','src/staging/a2a-staging.test.mjs']);
+           ok(paths.length<=20&&(paths.every(safe)||a2a1166)&&new Set(paths).size===paths.length,'PATH_NOT_ALLOWED');
            return {main,base,head,review,pr,paths,branch:'digital-me/proposal-'+digest({base,head,review})};
           }
           async function mainCheck(c,api){ok(verified(await api(R+'/commits/main'),c.main),'MAIN_STALE_OR_UNSIGNED');}
@@ -195,6 +198,13 @@ jobs:
            const next=Buffer.from(old.toString().replace('    "test":',added+'    "test":'));
            assert.doesNotThrow(()=>assertPackageChange(old,next));
            for(const change of [next.toString().replace('node --test','true'),next.toString().replace('5.0.0','6.0.0'),next.toString().replace('    "test":','    "pretest": "true",\n    "test":'),next.toString().replace('tsx src/lib/a2a-machine-auth.test.ts','true'),old.toString()])assert.throws(()=>assertPackageChange(old,Buffer.from(change)));
+          });
+          test('PR 1166 exception admits only exact reviewed five-file scope',()=>{
+           const paths=['scripts/glorifier_a2a_access.py','scripts/test_glorifier_a2a_access.py','src/staging/a2a-staging-core.mjs','src/staging/a2a-staging-worker.mjs','src/staging/a2a-staging.test.mjs'];
+           const exact={...env,PROPOSAL_PR:'1166',PROPOSAL_BASE:'f29bdc736a29e0f267ec13789527fa27b07c93c0',PROPOSAL_HEAD:'107e724f9b9f026c061fefdd203e0e09292ce589',REVIEW_DIGEST:'e8de222aa9d5b60fc2b3be2a3d0d96de7397fcecd86527f811f1cf7b7ee9626a',PATHS:paths.join(',')};
+           assert.deepEqual(config(exact).paths,paths);
+           for(const patch of [{PROPOSAL_PR:'1167'},{PROPOSAL_BASE:'a'.repeat(40)},{PROPOSAL_HEAD:'c'.repeat(40)},{REVIEW_DIGEST:'0'.repeat(64)},{PATHS:paths.slice(1).join(',')},{PATHS:paths.concat('src/extra.ts').join(',')},{PATHS:paths.concat('scripts/deploy.py').join(',')},{PATHS:paths.concat('.github/workflows/ci.yml').join(',')},{PATHS:paths.concat(paths[0]).join(',')},{GITHUB_ACTOR_ID:'1'},{CONFIRM:'false'}])assert.throws(()=>config({...exact,...patch}));
+           for(const p of ['scripts/glorifier_a2a_access.py','scripts/test_glorifier_a2a_access.py','scripts/deploy.py'])assert.throws(()=>config({...env,PATHS:p}));
           });
           PUBLISHER_TEST
           node --test publisher.test.mjs
