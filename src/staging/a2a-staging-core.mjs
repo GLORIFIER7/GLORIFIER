@@ -89,15 +89,51 @@ async function validate(request,env,compatibleVersion){
   const authorization=request.headers.get('authorization')||'';const token=/^Bearer ([A-Za-z0-9_-]{43,128})$/i.exec(authorization)?.[1];
   const requester=token && await equalSecret(token,primary) ? REQUESTER : token && secondary!==undefined && await equalSecret(token,secondary) ? VERIFIER : null;
   if(!requester)return {response:error(401,-32600,'Authentication required',{'WWW-Authenticate':'Bearer'})};
-  if(!compatibleVersion(request.headers.get('A2A-Version')??undefined))return {response:error(400,-32600,'Unsupported A2A version')};
   const media=(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();if(!['application/json','application/a2a+json'].includes(media))return {response:error(415,-32600,'Unsupported content type')};
   let body;try{body=await readBounded(request);}catch{return {response:error(400,-32700,'Invalid body')};}if(body===null)return {response:error(413,-32600,'Request too large')};
-  try{return {payload:JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body)),body,requester};}catch{return {response:error(400,-32700,'Invalid JSON')};}
+  let payload;try{payload=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));}catch{return {response:error(400,-32700,'Invalid JSON')};}
+  if(!compatibleVersion(request.headers.get('A2A-Version')??undefined))return {response:json({jsonrpc:'2.0',id:rpcId(payload),error:{code:-32009,message:'Unsupported A2A version'}},400)};
+  return {payload,body,requester};
+}
+const record=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+const own=(v,k)=>Object.prototype.hasOwnProperty.call(v,k);
+const rpcId=p=>record(p)&&(typeof p.id==='string'||(typeof p.id==='number'&&Number.isFinite(p.id)))?p.id:null;
+const pushMethods=new Set(['CreateTaskPushNotificationConfig','GetTaskPushNotificationConfig','ListTaskPushNotificationConfigs','DeleteTaskPushNotificationConfig']);
+const unsupportedMethods=new Set(['SendStreamingMessage','SubscribeToTask','GetExtendedAgentCard']);
+function unsupportedProtocolOperation(p){
+  if(!record(p)||p.jsonrpc!=='2.0'||rpcId(p)===null||typeof p.method!=='string'||!record(p.params))return null;
+  const reject=(code,message)=>({jsonrpc:'2.0',id:p.id,error:{code,message}});
+  if(pushMethods.has(p.method))return reject(-32003,'Push notifications are not supported');
+  if(unsupportedMethods.has(p.method))return reject(-32004,'Operation is not supported');
+  if(p.method!=='SendMessage')return null;
+  const m=p.params.message;
+  if(!record(m)||m.role!=='ROLE_USER'||typeof m.messageId!=='string'||!m.messageId.trim()||m.messageId.length>256||!Array.isArray(m.parts)||m.parts.length<1||m.parts.length>20)return null;
+  if(record(p.params.configuration)&&own(p.params.configuration,'taskPushNotificationConfig'))return null;
+  // Only classify structurally valid parts. Malformed messages retain normal validation.
+  for(const part of m.parts){
+    if(!record(part)||['text','raw','url','data'].filter(k=>own(part,k)).length!==1||(own(part,'mediaType')&&typeof part.mediaType!=='string')||(own(part,'metadata')&&!record(part.metadata)))return null;
+    if(['text','raw','url'].some(k=>own(part,k)&&typeof part[k]!=='string'))return null;
+  }
+  for(const part of m.parts){
+    const media=typeof part.mediaType==='string'?part.mediaType.split(';')[0].trim().toLowerCase():null;
+    if(own(part,'raw')||own(part,'url')||(media!==null&&media!==(own(part,'text')?'text/plain':'application/json')))return reject(-32005,'Message media type is not supported');
+  }
+  return null;
 }
 export function makeIngress(buildCard,compatibleVersion){return async(request,env)=>{
   if(env.STAGING_ORIGIN!==STAGING_ORIGIN)return error(503,-32603,'Staging configuration unavailable');
   const u=new URL(request.url);if(u.origin!==STAGING_ORIGIN||u.search||u.hash)return error(404,-32600,'Not found');
-  if(u.pathname===CARD){if(!['GET','HEAD'].includes(request.method))return error(405,-32600,'GET or HEAD required',{Allow:'GET, HEAD'});if(request.method==='HEAD')return new Response(null,{headers:{...headers,'Content-Type':'application/json'}});return json(buildCard(STAGING_ORIGIN));}
+  if(u.pathname===CARD){
+    if(!['GET','HEAD'].includes(request.method))return error(405,-32600,'GET or HEAD required',{Allow:'GET, HEAD'});
+    const body=JSON.stringify(buildCard(STAGING_ORIGIN));
+    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes(body)));
+    const etag='"'+Array.from(digest,v=>v.toString(16).padStart(2,'0')).join('')+'"';
+    // Access-protected discovery can be revalidated but must not be shared-cached.
+    const cardHeaders={...headers,'Cache-Control':'private, max-age=0, must-revalidate','Content-Type':'application/json',ETag:etag};
+    const matches=(request.headers.get('If-None-Match')||'').split(',').some(v=>v.trim()==='*'||v.trim().replace(/^W\//,'')===etag);
+    if(matches)return new Response(null,{status:304,headers:cardHeaders});
+    return new Response(request.method==='HEAD'?null:body,{headers:cardHeaders});
+  }
   const checked=await validate(request,env,compatibleVersion);if(checked.response)return checked.response;
   if(!env.A2A_STAGING_TASKS)return error(503,-32603,'Staging storage unavailable');
   const stub=env.A2A_STAGING_TASKS.get(env.A2A_STAGING_TASKS.idFromName('isolated-'+checked.requester+'-v1'));
@@ -107,6 +143,10 @@ export function makeIngress(buildCard,compatibleVersion){return async(request,en
 export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
   initStore(storage);
   return async request=>{const checked=await validate(request,env,compatibleVersion);if(checked.response)return checked.response;
-    try{return json(await createHandler(makeTaskDependencies(storage,checked.requester))(checked.payload));}catch{return error(500,-32603,'Staging request failed');}
+    try{
+      const rejection=unsupportedProtocolOperation(checked.payload);
+      if(rejection)return json(rejection);
+      return json(await createHandler(makeTaskDependencies(storage,checked.requester))(checked.payload));
+    }catch{return error(500,-32603,'Staging request failed');}
   };
 }
