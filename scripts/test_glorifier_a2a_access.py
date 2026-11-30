@@ -42,6 +42,41 @@ class AccessTests(unittest.TestCase):
     def test_explicit_nonrpc_trailing_slash_not_rewritten(self):
         self.client.post(ORIGIN+'/api/a2a/v1/')
         url,h=self.sent[-1]; self.assertEqual(url,ORIGIN+'/api/a2a/v1/'); self.assertNotIn('authorization',h)
+    def test_artifact_get_and_head_authenticate_and_remove_credentials(self):
+        path = '/api/a2a/v1/artifacts/12345678-1234-1234-1234-123456789abc'
+        for method in ('GET', 'HEAD'):
+            with self.subTest(method=method):
+                response = self.client.request(method, ORIGIN + path)
+                self.assertEqual(self.sent[-1][1].get('authorization'), 'Bearer ' + 'a'*64)
+                self.assertNotIn('authorization', response.request.headers)
+                self.assertNotIn('cf-access-client-secret', response.request.headers)
+
+    def test_artifact_noncanonical_requests_do_not_get_bearer(self):
+        path = '/api/a2a/v1/artifacts/12345678-1234-1234-1234-123456789abc'
+        cases = [('POST', ORIGIN + path), ('DELETE', ORIGIN + path),
+                 ('GET', ORIGIN + path + '/'), ('GET', ORIGIN + path + '?x=1'),
+                 ('GET', ORIGIN + path + '#fragment'), ('GET', ORIGIN + path.upper()),
+                 ('GET', ORIGIN + path.replace('12345678', '%312345678', 1)),
+                 ('GET', ORIGIN + '/api/a2a/v1/artifacts/not-a-uuid'),
+                 ('GET', 'https://other.invalid' + path)]
+        for method, url in cases:
+            with self.subTest(method=method, url=url):
+                self.client.request(method, url)
+                self.assertNotIn('authorization', self.sent[-1][1])
+
+    def test_artifact_explicit_authorization_is_preserved(self):
+        url = ORIGIN + '/api/a2a/v1/artifacts/12345678-1234-1234-1234-123456789abc'
+        self.client.get(url, headers={'Authorization': 'Bearer invalid'})
+        self.assertEqual(self.sent[-1][1]['authorization'], 'Bearer invalid')
+
+    def test_artifact_rejects_noncanonical_origin(self):
+        path = '/api/a2a/v1/artifacts/12345678-1234-1234-1234-123456789abc'
+        for origin in (ORIGIN.replace('https:', 'http:'), ORIGIN + ':444',
+                       ORIGIN.replace('https://', 'https://user@')):
+            with self.subTest(origin=origin), self.assertRaises(ValueError):
+                self.client.get(origin + path)
+        self.assertEqual(self.sent, [])
+
     def test_no_secrets_missing(self):
         uninstall()
         with self.assertRaises(ValueError): install('a'*64,'','')

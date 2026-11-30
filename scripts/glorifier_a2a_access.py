@@ -10,6 +10,9 @@ import httpx
 HOST = 'glorifier-a2a-staging.glorifier.workers.dev'
 ORIGIN = 'https://' + HOST
 RPC = '/api/a2a/v1'
+ARTIFACT_PATH = re.compile(
+    rb'/api/a2a/v1/artifacts/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+)
 _original_send = None
 
 
@@ -41,7 +44,10 @@ def install(token, client_id, client_secret):
             request.url = url.copy_with(path=RPC)
             url = request.url
         values = dict(edge)
-        if url.path == RPC and 'authorization' not in request.headers:
+        artifact_download = (request.method in ('GET', 'HEAD')
+                             and not url.query and not url.fragment
+                             and ARTIFACT_PATH.fullmatch(url.raw_path) is not None)
+        if (url.path == RPC or artifact_download) and 'authorization' not in request.headers:
             values['Authorization'] = 'Bearer ' + token
         # Preserve explicit negative Authorization values. Edge credentials are
         # controlled by the fixture and never accepted from arbitrary tests.
