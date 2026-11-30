@@ -41,3 +41,72 @@ test('timestamp filter includes the exact returned status timestamp',()=>{const 
 
 // Include the protocol regressions in the existing staging CI entrypoint.
 import "./a2a-staging-protocol.test.mjs";
+
+// Use the real shared JSON-RPC handler with the isolated SQLite staging store.
+import {createA2AJsonRpcHandler,isCompatibleA2AProtocolVersion} from '../lib/a2a-v1.ts';
+const artifactOperation='glorifier.staging.render-artifact';
+const artifactMessage=(messageId,format,value)=>({message:{role:'ROLE_USER',messageId,parts:[{data:{operation:artifactOperation,format,value},mediaType:'application/json'}]}});
+function artifactFixture(){
+  const {db,storage}=fixture();
+  const handler=makeObjectHandler(storage,env,isCompatibleA2AProtocolVersion,createA2AJsonRpcHandler);
+  return {db,call:async(method,params,headers={})=>{
+    const response=await handler(rpc({headers,body:JSON.stringify({jsonrpc:'2.0',id:'artifact-test',method,params})}));
+    return {status:response.status,body:await response.json()};
+  }};
+}
+test('explicit local rendering completes with genuine text, structured data and UTF-8 binary artifacts',async()=>{
+  const f=artifactFixture();try{
+    for(const [format,value,expected] of [
+      ['text','A real output',{text:'A real output',mediaType:'text/plain'}],
+      ['data',{z:2,a:[true,null]},{data:{a:[true,null],z:2},mediaType:'application/json'}],
+      ['raw','Lao ສະບາຍດີ',{raw:Buffer.from('Lao ສະບາຍດີ','utf8').toString('base64'),mediaType:'application/octet-stream'}]
+    ]){
+      const request=artifactMessage('render-'+format,format,value);
+      const {body}=await f.call('SendMessage',request);const task=body.result?.task;
+      assert.equal(task?.status.state,'TASK_STATE_COMPLETED');
+      assert.deepEqual(task.artifacts[0].parts,[expected]);
+      assert.equal((await f.call('GetTask',{id:task.id})).body.result.artifacts[0].artifactId,task.artifacts[0].artifactId);
+      assert.deepEqual((await f.call('SendMessage',request)).body.result.task,task);
+      const changed=artifactMessage('render-'+format,format,format==='data'?{changed:1}:'changed');
+      assert.equal((await f.call('SendMessage',changed)).body.error.code,-32602);
+      assert.equal((await f.call('CancelTask',{id:task.id})).body.error.code,-32002);
+    }
+    const withArtifacts=(await f.call('ListTasks',{status:'TASK_STATE_COMPLETED',includeArtifacts:true})).body.result;
+    assert.equal(withArtifacts.totalSize,3);assert.ok(withArtifacts.tasks.every(t=>t.artifacts.length===1));
+    const withoutArtifacts=(await f.call('ListTasks',{status:'TASK_STATE_COMPLETED',includeArtifacts:false})).body.result;
+    assert.ok(withoutArtifacts.tasks.every(t=>t.artifacts.length===0));
+  }finally{f.db.close();}
+});
+test('ordinary intake stays queued, malformed render commands do not create tasks, auth still precedes rendering',async()=>{
+  const f=artifactFixture();try{
+    const queued=(await f.call('SendMessage',{message:{role:'ROLE_USER',messageId:'ordinary',parts:[{text:'Please review this task'}]}})).body.result.task;
+    assert.equal(queued.status.state,'TASK_STATE_SUBMITTED');assert.deepEqual(queued.artifacts,[]);
+    for(const params of [artifactMessage('bad-type','raw',{no:'string'}),artifactMessage('bad-format','url','https://example.invalid/file'),artifactMessage('too-long','text','x'.repeat(17000))]){
+      assert.equal((await f.call('SendMessage',params)).body.error.code,-32602);
+    }
+    const denied=await f.call('SendMessage',artifactMessage('unauthorized','text','no'),{Authorization:'Bearer wrong'});assert.equal(denied.status,401);
+    assert.equal((await f.call('ListTasks',{})).body.result.totalSize,1);
+  }finally{f.db.close();}
+});
+
+test('rendered artifact is durable after reopening SQLite and cannot be retrieved by a different staging credential',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'a2a-artifact-'));let db;
+  try{
+    const path=join(dir,'task.sqlite');let f=dbFixture(path);db=f.db;
+    const verifier='b'.repeat(43), scopedEnv={...env,STAGING_VERIFIER_BEARER_TOKEN:verifier};
+    let handler=makeObjectHandler(f.storage,scopedEnv,isCompatibleA2AProtocolVersion,createA2AJsonRpcHandler);
+    const call=async(method,params,credential=secret)=>{
+      const response=await handler(rpc({headers:{Authorization:'Bearer '+credential},body:JSON.stringify({jsonrpc:'2.0',id:'artifact-isolation',method,params})}));return response.json();
+    };
+    const request=artifactMessage('durable','raw','bounded bytes');
+    const original=(await call('SendMessage',request)).result.task;
+    db.close();db=undefined;f=dbFixture(path);db=f.db;
+    handler=makeObjectHandler(f.storage,scopedEnv,isCompatibleA2AProtocolVersion,createA2AJsonRpcHandler);
+    assert.deepEqual((await call('GetTask',{id:original.id})).result,original);
+    assert.deepEqual((await call('SendMessage',request)).result.task,original);
+    assert.equal((await call('GetTask',{id:original.id},verifier)).error.code,-32001);
+    assert.equal((await call('ListTasks',{includeArtifacts:true},verifier)).result.totalSize,0);
+    const different=(await call('SendMessage',request,verifier)).result.task;
+    assert.notEqual(different.id,original.id);
+  }finally{db?.close();rmSync(dir,{recursive:true,force:true});}
+});

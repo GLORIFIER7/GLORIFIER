@@ -1,4 +1,6 @@
 // Staging only. No production binding, provider invocation, or network egress.
+const ARTIFACT_OPERATION = 'glorifier.staging.render-artifact';
+const MAX_ARTIFACT_BYTES = 16384;
 export const STAGING_ORIGIN = 'https://glorifier-a2a-staging.glorifier.workers.dev';
 const RPC = '/api/a2a/v1';
 const CARD = '/.well-known/agent-card.json';
@@ -18,6 +20,38 @@ const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v==='object' 
 const fingerprint = input => JSON.stringify(stable(input));
 const rows = (storage,query,...args) => storage.sql.exec(query,...args).toArray();
 const decode = row => row ? JSON.parse(row.task_json) : null;
+
+// Explicit, deterministic local rendering. No external URL fetching, inference or authority.
+function renderArtifact(parts) {
+  if(!Array.isArray(parts))return null;
+  const marked=parts.filter(part=>record(part)&&record(part.data)&&part.data.operation===ARTIFACT_OPERATION);
+  if(!marked.length)return null;
+  const part=marked[0],input=part.data;
+  if(parts.length!==1||Object.keys(input).length!==3||!own(input,'value')||!own(input,'format')||
+     !['text','data','raw'].includes(input.format)||['text','raw','url','data'].filter(k=>own(part,k)).length!==1)throw Error('Invalid staging artifact request');
+  const {format,value}=input;
+  if(format==='data'){
+    const encoded=JSON.stringify(stable(value));
+    if(typeof encoded!=='string'||bytes(encoded).length>MAX_ARTIFACT_BYTES)throw Error('Invalid staging artifact value');
+    return {data:JSON.parse(encoded),mediaType:'application/json'};
+  }
+  if(typeof value!=='string'||bytes(value).length>MAX_ARTIFACT_BYTES)throw Error('Invalid staging artifact value');
+  if(format==='text')return {text:value,mediaType:'text/plain'};
+  return {raw:btoa(String.fromCharCode(...bytes(value))),mediaType:'application/octet-stream'};
+}
+function addRenderedArtifacts(response,payload,deps){
+  if(!record(response?.result))return response;
+  const attach=task=>{
+    if(!record(task)||typeof task.id!=='string'||!Array.isArray(task.artifacts)||task.artifacts.length!==1)return task;
+    const stored=deps.getTask(task.id),part=stored?.result?.stagingArtifact;
+    if(stored?.status!=='completed'||!record(part))return task;
+    return {...task,artifacts:[{...task.artifacts[0],name:'Staging rendered artifact',parts:[part]}]};
+  };
+  if(payload.method==='SendMessage'&&record(response.result.task))return {...response,result:{...response.result,task:attach(response.result.task)}};
+  if(payload.method==='GetTask')return {...response,result:attach(response.result)};
+  if(payload.method==='ListTasks'&&payload.params.includeArtifacts===true&&Array.isArray(response.result.tasks))return {...response,result:{...response.result,tasks:response.result.tasks.map(attach)}};
+  return response;
+}
 
 export function initStore(storage) {
   rows(storage,`CREATE TABLE IF NOT EXISTS tasks (
@@ -42,7 +76,8 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
         if(previous){if(previous.fingerprint!==fp) throw namedError('A2AIdempotencyConflictError','Replay payload differs');return decode(previous);}
         if(input.parentTaskId){const parent=decode(find(input.parentTaskId));if(!parent || parent.parentTaskId)throw Error('Unknown staging context');}
         if(rows(storage,'SELECT COUNT(*) AS n FROM tasks WHERE requester=?',requesterAgentId)[0].n>=maxTasks)throw Error('Staging task limit reached');
-        const task={id:crypto.randomUUID(),requesterAgentId,capability:input.capability,objective:input.objective,status:'queued',updatedAt:new Date().toISOString(),parentTaskId:input.parentTaskId??null};
+        const rendered=renderArtifact(input.input?.parts);
+        const task={id:crypto.randomUUID(),requesterAgentId,capability:input.capability,objective:input.objective,status:rendered?'completed':'queued',updatedAt:new Date().toISOString(),parentTaskId:input.parentTaskId??null,...(rendered?{result:{stagingArtifact:rendered}}:{})};
         rows(storage,'INSERT INTO tasks (id,requester,replay_key,fingerprint,task_json) VALUES (?,?,?,?,?)',task.id,requesterAgentId,input.idempotencyKey,fp,JSON.stringify(task));
         return task;
       });
@@ -152,7 +187,13 @@ export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
     try{
       const rejection=unsupportedProtocolOperation(checked.payload);
       if(rejection)return json(rejection);
-      return json(await createHandler(makeTaskDependencies(storage,checked.requester))(checked.payload));
+      const payload=checked.payload;
+      if(record(payload)&&payload.jsonrpc==='2.0'&&rpcId(payload)!==null&&payload.method==='SendMessage'&&record(payload.params)&&record(payload.params.message)){
+        try{renderArtifact(payload.params.message.parts);}catch{return json({jsonrpc:'2.0',id:rpcId(payload),error:{code:-32602,message:'Invalid staging artifact request'}});}
+      }
+      const deps=makeTaskDependencies(storage,checked.requester);
+      const result=await createHandler(deps)(payload);
+      return json(addRenderedArtifacts(result,payload,deps));
     }catch{return error(500,-32603,'Staging request failed');}
   };
 }
