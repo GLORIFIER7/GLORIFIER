@@ -1,3 +1,4 @@
+diff --git a/src/lib/github-mcp.ts b/src/lib/github-mcp.ts
 --- a/src/lib/github-mcp.ts
 +++ b/src/lib/github-mcp.ts
 @@ -1,7 +1,7 @@
@@ -82,6 +83,7 @@
      if (!tool) return rpcError(id, -32602, 'Unknown public tool name.', 400);
      messages.push({ role: 'user', content: { type: 'text',
        text: `Explain the read-only use of ${tool.name}, including its declared argument constraints. Do not claim execution or request elevated access.` } });
+diff --git a/src/worker.test.ts b/src/worker.test.ts
 --- a/src/worker.test.ts
 +++ b/src/worker.test.ts
 @@ -1,9 +1,40 @@
