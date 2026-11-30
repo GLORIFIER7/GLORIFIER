@@ -1,0 +1,34 @@
+name: A2A staging Wrangler preflight
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/a2a-staging-preflight.yml'
+      - 'wrangler.a2a-staging.jsonc'
+      - 'src/staging/**'
+      - 'src/lib/a2a-v1.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  staging-dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install pinned Wrangler CLI without lifecycle scripts
+        run: npm install --global --ignore-scripts --no-audit --no-fund wrangler@4.151.1
+      - name: Validate isolated staging bundle without deploying
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: wrangler deploy --dry-run --config wrangler.a2a-staging.jsonc --outdir "$RUNNER_TEMP/a2a-staging-bundle"
