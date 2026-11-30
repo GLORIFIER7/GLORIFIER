@@ -672,7 +672,7 @@ const MCP_MEDIA_PROMPT = 'glorifier_public_media_guide';
 const prompts = [
   { name: MCP_SCOPE_PROMPT, description: 'Explain the public MCP authorization boundary.' },
   { name: MCP_TOOL_GUIDE_PROMPT, description: 'Explain how to use one public read-only tool safely.',
-    arguments: [{ name: 'name', description: 'Exact public tool name.', required: true }] },
+    arguments: [{ name: 'name', description: 'Exact public tool name; omit to select using client form elicitation.', required: false }] },
   { name: MCP_MEDIA_PROMPT, description: 'Inspect the public interoperability icon and PCM audio reference tone.' },
 ];
 
@@ -682,10 +682,60 @@ const handleModernPrompt = (message: McpMessage, id: JsonRpcId): Response => {
     if (Object.hasOwn(params, 'cursor')) return rpcError(id, -32602, 'Invalid prompt cursor.', 400);
     return modernResourceResult(id, { prompts });
   }
-  const args = Object.hasOwn(params, 'arguments') ? params.arguments : {};
-  if (!isRecord(args)) return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
+  const rawArgs = Object.hasOwn(params, 'arguments') ? params.arguments : {};
+  if (!isRecord(rawArgs)) return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
+  let args: JsonRecord = rawArgs;
   const prompt = prompts.find(candidate => candidate.name === params.name);
   if (!prompt) return rpcError(id, -32602, 'Prompt not found.', 400);
+  // This prompt selects only already-public static guidance. No continuation
+  // state is issued or trusted, no authorization is derived from elicitation,
+  // and retrying the same selection has no side effects.
+  if (Object.hasOwn(params, 'requestState')) {
+    return rpcError(id, -32602, 'Unexpected request state.', 400);
+  }
+  if (Object.hasOwn(params, 'inputResponses') && !isRecord(params.inputResponses)) {
+    return rpcError(id, -32602, 'Invalid input responses.', 400);
+  }
+  if (prompt.name === MCP_TOOL_GUIDE_PROMPT && Object.keys(args).length === 0) {
+    const metadata = isRecord(params._meta) ? params._meta : {};
+    const capabilities = metadata['io.modelcontextprotocol/clientCapabilities'];
+    const elicitation = isRecord(capabilities) ? capabilities.elicitation : undefined;
+    if (!isRecord(elicitation) ||
+        !(Object.keys(elicitation).length === 0 || isRecord(elicitation.form))) {
+      return jsonResponse({ jsonrpc: '2.0', id, error: {
+        code: -32021, message: 'Missing required client capability: form elicitation.',
+        data: { requiredCapabilities: { elicitation: { form: {} } } },
+      } }, 400);
+    }
+    const responses = isRecord(params.inputResponses) ? params.inputResponses : {};
+    if (!Object.hasOwn(responses, 'tool_selection')) {
+      return jsonResponse({ jsonrpc: '2.0', id, result: {
+        resultType: 'input_required', _meta: modernServerMetadata(),
+        inputRequests: { tool_selection: { method: 'elicitation/create', params: {
+          mode: 'form', message: 'Select a public GLORIFIER tool to view its read-only guide.',
+          requestedSchema: { type: 'object', properties: {
+            name: { type: 'string', enum: tools.map(tool => tool.name) },
+          }, required: ['name'] },
+        } } },
+      } });
+    }
+    const selection = responses.tool_selection;
+    if (!isRecord(selection)) return rpcError(id, -32602, 'Invalid tool selection.', 400);
+    if (selection.action === 'decline' || selection.action === 'cancel') {
+      return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({
+        description: prompt.description, messages: [{ role: 'user', content: {
+          type: 'text', text: 'No public tool was selected. No tool was executed.',
+        } }],
+      }) });
+    }
+    const content = selection.content;
+    if (selection.action !== 'accept' || !isRecord(content) ||
+        Object.keys(content).length !== 1 ||
+        !tools.some(tool => tool.name === content.name)) {
+      return rpcError(id, -32602, 'Invalid tool selection.', 400);
+    }
+    args = { name: content.name };
+  }
   const messages: JsonRecord[] = [];
   if (prompt.name === MCP_SCOPE_PROMPT && Object.keys(args).length === 0) {
     messages.push({ role: 'user', content: { type: 'text', text: SERVER_DISCOVERY_INSTRUCTIONS } });
@@ -694,7 +744,8 @@ const handleModernPrompt = (message: McpMessage, id: JsonRpcId): Response => {
     messages.push({ role: 'user', content: iconContent() });
     messages.push({ role: 'user', content: audioContent() });
   } else if (prompt.name === MCP_TOOL_GUIDE_PROMPT && Object.keys(args).length === 1 && Object.hasOwn(args, 'name')) {
-    const tool = tools.find(candidate => candidate.name === args.name);
+    const selectedName = args.name;
+    const tool = tools.find(candidate => candidate.name === selectedName);
     if (!tool) return rpcError(id, -32602, 'Unknown public tool name.', 400);
     messages.push({ role: 'user', content: { type: 'text',
       text: `Explain the read-only use of ${tool.name}, including its declared argument constraints. Do not claim execution or request elevated access.` } });
