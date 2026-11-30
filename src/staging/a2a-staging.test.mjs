@@ -63,7 +63,8 @@ test('explicit local rendering completes with genuine text, structured data and 
     ]){
       const request=artifactMessage('render-'+format,format,value);
       const {body}=await f.call('SendMessage',request);const task=body.result?.task;
-      assert.equal(task?.status.state,'TASK_STATE_COMPLETED');
+      if (!task) throw new Error('SendMessage did not return an artifact task');
+      assert.equal(task.status.state,'TASK_STATE_COMPLETED');
       assert.deepEqual(task.artifacts[0].parts,[expected]);
       assert.equal((await f.call('GetTask',{id:task.id})).body.result.artifacts[0].artifactId,task.artifacts[0].artifactId);
       assert.deepEqual((await f.call('SendMessage',request)).body.result.task,task);
