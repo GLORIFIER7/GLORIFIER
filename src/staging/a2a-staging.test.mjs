@@ -132,3 +132,61 @@ test('escaped artifact data respects the output byte limit without relaxing ordi
     assert.equal((await f.call('ListTasks',{})).body.result.totalSize,2);
   }finally{f.db.close();}
 });
+
+const directMessage=(messageId,value)=>({message:{role:'ROLE_USER',messageId,parts:[{data:{operation:'glorifier.staging.respond-message',value},mediaType:'application/json'}]}});
+test('explicit direct message returns a stable agent Message without creating a Task',async()=>{
+  const f=artifactFixture();try{
+    const request=directMessage('direct-1','actual response');
+    const response=(await f.call('SendMessage',request)).body.result;
+    assert.equal(response?.message?.role,'ROLE_AGENT');
+    assert.ok(response.message.messageId);
+    assert.deepEqual(response.message.parts,[{text:'actual response',mediaType:'text/plain'}]);
+    assert.equal(Object.hasOwn(response,'task'),false);
+    assert.deepEqual((await f.call('SendMessage',request)).body.result,response);
+    assert.equal((await f.call('SendMessage',directMessage('direct-1','changed'))).body.error.code,-32602);
+    assert.equal((await f.call('SendMessage',artifactMessage('direct-1','text','collision'))).body.error.code,-32602);
+    assert.equal((await f.call('ListTasks',{})).body.result.totalSize,0);
+  }finally{f.db.close();}
+});
+test('direct response preserves requester isolation and replay across storage reopen',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'a2a-direct-'));let db;
+  try{
+    const path=join(dir,'task.sqlite');let f=dbFixture(path);db=f.db;
+    const verifier='b'.repeat(43),scopedEnv={...env,STAGING_VERIFIER_BEARER_TOKEN:verifier};
+    let h=makeObjectHandler(f.storage,scopedEnv,isCompatibleA2AProtocolVersion,createA2AJsonRpcHandler);
+    const call=async(params,token=secret)=>(await h(rpc({headers:{Authorization:'Bearer '+token},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'SendMessage',params})}))).json();
+    const request=directMessage('durable-direct','actual text');
+    const first=(await call(request)).result;
+    assert.ok(first?.message?.messageId);
+    db.close();db=undefined;f=dbFixture(path);db=f.db;
+    h=makeObjectHandler(f.storage,scopedEnv,isCompatibleA2AProtocolVersion,createA2AJsonRpcHandler);
+    assert.deepEqual((await call(request)).result,first);
+    const other=(await call(directMessage('durable-direct','different principal'),verifier)).result;
+    assert.notEqual(other.message.messageId,first.message.messageId);
+    assert.equal(other.message.parts[0].text,'different principal');
+  }finally{db?.close();rmSync(dir,{recursive:true,force:true});}
+});
+test('direct commands reject malformed, context-bound, and oversized input without writing receipts',async()=>{
+  const f=artifactFixture();try{
+    const ordinary=(await f.call('SendMessage',{message:{role:'ROLE_USER',messageId:'task-first',parts:[{text:'queued'}]}})).body.result.task;
+    assert.equal((await f.call('SendMessage',directMessage('task-first','collision'))).body.error.code,-32602);
+    const bound=directMessage('bound','text');bound.message.taskId=ordinary.id;
+    for(const request of [bound,directMessage('invalid',42),directMessage('oversize','x'.repeat(16385))]){
+      assert.equal((await f.call('SendMessage',request)).body.error.code,-32602);
+    }
+    assert.equal((await f.call('ListTasks',{})).body.result.totalSize,1);
+    assert.equal((await f.call('SendMessage',directMessage('invalid','valid now'))).body.result.message.parts[0].text,'valid now');
+  }finally{f.db.close();}
+});
+test('direct responses and tasks share the existing requester quota',()=>{
+  const {storage,db}=fixture();try{
+    const a=makeTaskDependencies(storage,'staging-a',2),b=makeTaskDependencies(storage,'staging-b',2);
+    const direct={...input('direct'),input:{messageId:'direct',parts:[{data:{operation:'glorifier.staging.respond-message',value:'hello'}}]}};
+    const message=a.createDirectMessage(direct);assert.equal(message.role,'ROLE_AGENT');
+    a.createTask(input('task'));
+    assert.throws(()=>a.createTask(input('over')));
+    assert.throws(()=>a.createDirectMessage({...direct,idempotencyKey:'over',input:{...direct.input,messageId:'over'}}));
+    assert.deepEqual(a.createDirectMessage(direct),message);
+    assert.notEqual(b.createDirectMessage({...direct,requesterAgentId:'staging-b'}).messageId,message.messageId);
+  }finally{db.close();}
+});

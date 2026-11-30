@@ -1,5 +1,6 @@
 // Staging only. No production binding, provider invocation, or network egress.
 const ARTIFACT_OPERATION = 'glorifier.staging.render-artifact';
+const DIRECT_OPERATION = 'glorifier.staging.respond-message';
 const MAX_ARTIFACT_BYTES = 16384;
 export const STAGING_ORIGIN = 'https://glorifier-a2a-staging.glorifier.workers.dev';
 const RPC = '/api/a2a/v1';
@@ -39,6 +40,16 @@ function renderArtifact(parts) {
   if(format==='text')return {text:value,mediaType:'text/plain'};
   return {raw:btoa(String.fromCharCode(...bytes(value))),mediaType:'application/octet-stream'};
 }
+// Only an explicit single data part can request a direct reply.
+function directPart(parts){
+  if(!Array.isArray(parts))return null;
+  const marked=parts.filter(part=>record(part)&&record(part.data)&&part.data.operation===DIRECT_OPERATION);
+  if(!marked.length)return null;
+  const part=marked[0],input=part.data;
+  if(parts.length!==1||Object.keys(input).length!==2||!own(input,'value')||typeof input.value!=='string'||
+     !input.value.trim()||bytes(input.value).length>MAX_ARTIFACT_BYTES||['text','raw','url','data'].filter(k=>own(part,k)).length!==1)throw Error('Invalid staging direct message');
+  return {text:input.value,mediaType:'text/plain'};
+}
 function addRenderedArtifacts(response,payload,deps){
   if(!record(response?.result))return response;
   const attach=task=>{
@@ -58,6 +69,10 @@ export function initStore(storage) {
     id TEXT PRIMARY KEY, requester TEXT NOT NULL, replay_key TEXT NOT NULL,
     fingerprint TEXT NOT NULL, task_json TEXT NOT NULL,
     UNIQUE(requester,replay_key))`);
+  rows(storage,`CREATE TABLE IF NOT EXISTS direct_messages (
+    requester TEXT NOT NULL, replay_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL, message_json TEXT NOT NULL,
+    PRIMARY KEY(requester,replay_key))`);
 }
 
 export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
@@ -65,20 +80,46 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
   const find = id => rows(storage,'SELECT * FROM tasks WHERE id=? AND requester=?',id,requesterAgentId)[0];
   const replay = key => rows(storage,'SELECT * FROM tasks WHERE requester=? AND replay_key=?',requesterAgentId,key)[0];
   const invalidCursor = () => namedError('A2AInvalidPageTokenError','Invalid staging page token');
+  const directReplay = key => rows(storage,'SELECT * FROM direct_messages WHERE requester=? AND replay_key=?',requesterAgentId,key)[0];
+  const conflict = () => namedError('A2AIdempotencyConflictError','Replay payload differs');
+  const checkQuota = () => {
+    const tasks=rows(storage,'SELECT COUNT(*) AS n FROM tasks WHERE requester=?',requesterAgentId)[0].n;
+    const messages=rows(storage,'SELECT COUNT(*) AS n FROM direct_messages WHERE requester=?',requesterAgentId)[0].n;
+    if(tasks+messages>=maxTasks)throw Error('Staging request limit reached');
+  };
   return {
     requesterAgentId,
     // Compact only explicitly validated render commands. Keep full data in the
     // normalized input so the byte bound and exact replay fingerprint still apply.
-    describeSingleDataPart: data=>renderArtifact([{data}])?'Render staging artifact':undefined,
+    describeSingleDataPart: data=>directPart([{data}])?'Respond with staging message':renderArtifact([{data}])?'Render staging artifact':undefined,
+    createDirectMessage(input){
+      const part=directPart(input.input?.parts);
+      if(!part)return null;
+      if(input.requesterAgentId!==requesterAgentId||input.capability!=='a2a-message-intake'||input.parentTaskId||
+         typeof input.idempotencyKey!=='string'||!input.idempotencyKey.trim()||input.idempotencyKey.length>256||
+         input.input?.messageId!==input.idempotencyKey)throw Error('Invalid staging direct message');
+      const fp=fingerprint(input);
+      if(bytes(fp).length>MAX_BYTES)throw Error('Staging message too large');
+      return storage.transactionSync(()=>{
+        if(replay(input.idempotencyKey))throw conflict();
+        const previous=directReplay(input.idempotencyKey);
+        if(previous){if(previous.fingerprint!==fp)throw conflict();return JSON.parse(previous.message_json);}
+        checkQuota();
+        const message={messageId:crypto.randomUUID(),role:'ROLE_AGENT',parts:[part]};
+        rows(storage,'INSERT INTO direct_messages (requester,replay_key,fingerprint,message_json) VALUES (?,?,?,?)',requesterAgentId,input.idempotencyKey,fp,JSON.stringify(message));
+        return message;
+      });
+    },
     createTask(input) {
       if(input.requesterAgentId!==requesterAgentId || input.capability!=='a2a-message-intake' || typeof input.idempotencyKey!=='string' || !input.idempotencyKey.trim() || input.idempotencyKey.length>256 || typeof input.objective!=='string' || !input.objective.trim()) throw Error('Invalid staging task');
       const fp=fingerprint(input);
       if(bytes(fp).length>MAX_BYTES) throw Error('Staging task too large');
       return storage.transactionSync(()=>{
+        if(directReplay(input.idempotencyKey))throw conflict();
         const previous=replay(input.idempotencyKey);
         if(previous){if(previous.fingerprint!==fp) throw namedError('A2AIdempotencyConflictError','Replay payload differs');return decode(previous);}
         if(input.parentTaskId){const parent=decode(find(input.parentTaskId));if(!parent || parent.parentTaskId)throw Error('Unknown staging context');}
-        if(rows(storage,'SELECT COUNT(*) AS n FROM tasks WHERE requester=?',requesterAgentId)[0].n>=maxTasks)throw Error('Staging task limit reached');
+        checkQuota();
         const rendered=renderArtifact(input.input?.parts);
         const task={id:crypto.randomUUID(),requesterAgentId,capability:input.capability,objective:input.objective,status:rendered?'completed':'queued',updatedAt:new Date().toISOString(),parentTaskId:input.parentTaskId??null,...(rendered?{result:{stagingArtifact:rendered}}:{})};
         rows(storage,'INSERT INTO tasks (id,requester,replay_key,fingerprint,task_json) VALUES (?,?,?,?,?)',task.id,requesterAgentId,input.idempotencyKey,fp,JSON.stringify(task));
@@ -192,7 +233,10 @@ export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
       if(rejection)return json(rejection);
       const payload=checked.payload;
       if(record(payload)&&payload.jsonrpc==='2.0'&&rpcId(payload)!==null&&payload.method==='SendMessage'&&record(payload.params)&&record(payload.params.message)){
-        try{renderArtifact(payload.params.message.parts);}catch{return json({jsonrpc:'2.0',id:rpcId(payload),error:{code:-32602,message:'Invalid staging artifact request'}});}
+        try{
+          renderArtifact(payload.params.message.parts);
+          if(directPart(payload.params.message.parts)&&(own(payload.params.message,'taskId')||own(payload.params.message,'contextId')))throw Error('Direct replies do not accept task context');
+        }catch{return json({jsonrpc:'2.0',id:rpcId(payload),error:{code:-32602,message:'Invalid staging render or direct-message request'}});}
       }
       const deps=makeTaskDependencies(storage,checked.requester);
       const result=await createHandler(deps)(payload);
