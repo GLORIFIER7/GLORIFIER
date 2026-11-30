@@ -138,7 +138,8 @@ test('explicit direct message returns a stable agent Message without creating a 
   const f=artifactFixture();try{
     const request=directMessage('direct-1','actual response');
     const response=(await f.call('SendMessage',request)).body.result;
-    assert.equal(response?.message?.role,'ROLE_AGENT');
+    if (!response || !response.message) throw new Error('SendMessage did not return a direct message');
+    assert.equal(response.message.role,'ROLE_AGENT');
     assert.ok(response.message.messageId);
     assert.deepEqual(response.message.parts,[{text:'actual response',mediaType:'text/plain'}]);
     assert.equal(Object.hasOwn(response,'task'),false);
@@ -157,11 +158,13 @@ test('direct response preserves requester isolation and replay across storage re
     const call=async(params,token=secret)=>(await h(rpc({headers:{Authorization:'Bearer '+token},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'SendMessage',params})}))).json();
     const request=directMessage('durable-direct','actual text');
     const first=(await call(request)).result;
-    assert.ok(first?.message?.messageId);
+    if (!first || !first.message) throw new Error('Missing original direct message');
+    assert.ok(first.message.messageId);
     db.close();db=undefined;f=dbFixture(path);db=f.db;
     h=makeObjectHandler(f.storage,scopedEnv,isCompatibleA2AProtocolVersion,createA2AJsonRpcHandler);
     assert.deepEqual((await call(request)).result,first);
     const other=(await call(directMessage('durable-direct','different principal'),verifier)).result;
+    if (!other || !other.message) throw new Error('Missing isolated direct message');
     assert.notEqual(other.message.messageId,first.message.messageId);
     assert.equal(other.message.parts[0].text,'different principal');
   }finally{db?.close();rmSync(dir,{recursive:true,force:true});}
@@ -170,6 +173,7 @@ test('direct commands reject malformed, context-bound, and oversized input witho
   const f=artifactFixture();try{
     const ordinary=(await f.call('SendMessage',{message:{role:'ROLE_USER',messageId:'task-first',parts:[{text:'queued'}]}})).body.result.task;
     assert.equal((await f.call('SendMessage',directMessage('task-first','collision'))).body.error.code,-32602);
+    if (!ordinary) throw new Error('Missing ordinary task');
     const bound=directMessage('bound','text');bound.message.taskId=ordinary.id;
     for(const request of [bound,directMessage('invalid',42),directMessage('oversize','x'.repeat(16385))]){
       assert.equal((await f.call('SendMessage',request)).body.error.code,-32602);
