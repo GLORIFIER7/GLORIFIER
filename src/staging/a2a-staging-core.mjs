@@ -89,9 +89,15 @@ async function validate(request,env,compatibleVersion){
   const authorization=request.headers.get('authorization')||'';const token=/^Bearer ([A-Za-z0-9_-]{43,128})$/i.exec(authorization)?.[1];
   const requester=token && await equalSecret(token,primary) ? REQUESTER : token && secondary!==undefined && await equalSecret(token,secondary) ? VERIFIER : null;
   if(!requester)return {response:error(401,-32600,'Authentication required',{'WWW-Authenticate':'Bearer'})};
-  const media=(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();if(!['application/json','application/a2a+json'].includes(media))return {response:error(415,-32600,'Unsupported content type')};
+  const media=(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+  const supportedMedia=['application/json','application/a2a+json'].includes(media);
   let body;try{body=await readBounded(request);}catch{return {response:error(400,-32700,'Invalid body')};}if(body===null)return {response:error(413,-32600,'Request too large')};
-  let payload;try{payload=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));}catch{return {response:error(400,-32700,'Invalid JSON')};}
+  let payload;try{payload=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));}catch{
+    if(!supportedMedia)return {response:error(415,-32005,'Unsupported content type')};
+    return {response:error(400,-32700,'Invalid JSON')};
+  }
+  // Wrong HTTP media never reaches storage or dispatch; a bounded JSON body can supply the correlation ID.
+  if(!supportedMedia)return {response:json({jsonrpc:'2.0',id:record(payload)&&payload.jsonrpc==='2.0'?rpcId(payload):null,error:{code:-32005,message:'Unsupported content type'}},415)};
   if(!compatibleVersion(request.headers.get('A2A-Version')??undefined))return {response:json({jsonrpc:'2.0',id:rpcId(payload),error:{code:-32009,message:'Unsupported A2A version'}},400)};
   return {payload,body,requester};
 }

@@ -15,3 +15,25 @@ test('unsupported version returns the protocol error and request ID',async()=>{f
 test('unsupported message media returns ContentTypeNotSupportedError',async()=>{for(const f of Object.values(endpoints())){for(const part of [{raw:'dGNr',mediaType:'application/x-unsupported'},{url:'https://invalid.example/file',mediaType:'image/png'},{text:'hello',mediaType:'image/png'}]){const res=await f(rpc('SendMessage',{message:{role:'ROLE_USER',messageId:'m',parts:[part]}}));assert.equal(res.status,200);const body=await res.json();assert.equal(body.id,'request-1');assert.equal(body.error.code,-32005);}}});
 test('authentication still precedes all protocol errors and RPC responses cannot be cached',async()=>{for(const f of Object.values(endpoints())){const res=await f(rpc('GetExtendedAgentCard',{}, {Authorization:'Bearer invalid','A2A-Version':'99.0'}));assert.equal(res.status,401);assert.equal(res.headers.get('cache-control'),'no-store');}});
 test('unknown operations and malformed message parts still delegate to normal validation',async()=>{const {ingress}=endpoints();for(const [method,params] of [['Unrecognized',{}],['SendMessage',{message:{role:'ROLE_USER',messageId:'m',parts:[{text:'x',raw:'dGNr'}]}}]]){const r=await ingress(rpc(method,params));assert.equal((await r.json()).error.code,-32601);}});
+
+test('wrong HTTP Content-Type returns A2A -32005 with correlated ID without accessing storage',async()=>{
+  for(const f of Object.values(endpoints())){
+    const r=await f(rpc('SendMessage',{message:{role:'ROLE_USER',messageId:'media-1',parts:[{text:'test'}]}},{'Content-Type':'text/plain'}));
+    assert.equal(r.status,415);assert.equal(r.headers.get('cache-control'),'no-store');
+    const body=await r.json();assert.equal(body.id,'request-1');assert.equal(body.error.code,-32005);
+  }
+});
+test('wrong HTTP Content-Type with malformed or oversized body remains bounded',async()=>{
+  for(const f of Object.values(endpoints())){
+    for(const [body,status,code] of [['not json',415,-32005],['x'.repeat(65537),413,-32600]]){
+      const r=await f(new Request(STAGING_ORIGIN+'/api/a2a/v1',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'text/plain','A2A-Version':'1.0'},body}));
+      assert.equal(r.status,status);const result=await r.json();assert.equal(result.id,null);assert.equal(result.error.code,code);
+    }
+  }
+});
+test('wrong HTTP Content-Type never bypasses bearer authorization',async()=>{
+  for(const f of Object.values(endpoints())){
+    const r=await f(rpc('SendMessage',{}, {'Content-Type':'text/plain',Authorization:'Bearer invalid'}));
+    assert.equal(r.status,401);assert.equal((await r.json()).error.code,-32600);
+  }
+});
