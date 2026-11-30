@@ -737,10 +737,41 @@ const run = async (): Promise<void> => {
         assert.equal(guideBody.result.messages[1]?.content.type, 'resource');
         assert.equal(guideBody.result.messages[1]?.content.resource?.uri, 'glorifier://mcp/tools/github_read_file');
         assert.equal(JSON.parse(guideBody.result.messages[1]?.content.resource?.text || '{}').name, 'github_read_file');
-        for (const args of [{}, { name: 'constructor' }, { name: 'github_read_file', extra: 'x' }, null]) {
+        for (const args of [{ name: 'constructor' }, { name: 'github_read_file', extra: 'x' }, null]) {
           const invalid = await contextCall('prompts/get', { name: 'glorifier_tool_guide', arguments: args }, 'glorifier_tool_guide');
           assert.equal(invalid.status, 400);
           assert.equal((await invalid.json() as { error: { code: number } }).error.code, -32602);
+        }
+        const guideRound = (id: number, capabilities: Record<string, unknown>, extra: Record<string, unknown> = {}) => worker.fetch(
+          new Request('https://glorifier.glorifier.workers.dev/mcp', {
+            method: 'POST',
+            headers: { ...modernMcpHeaders, 'Mcp-Method': 'prompts/get', 'Mcp-Name': 'glorifier_tool_guide' },
+            body: JSON.stringify({ jsonrpc: '2.0', id, method: 'prompts/get', params: {
+              name: 'glorifier_tool_guide', ...extra, _meta: { ...modernMetadata,
+                'io.modelcontextprotocol/clientCapabilities': capabilities },
+            } }),
+          }), env,
+        );
+        const noForm = await guideRound(1, { elicitation: { url: {} } });
+        assert.equal(noForm.status, 400);
+        const noFormBody = await noForm.json() as { error: { code: number; data: unknown } };
+        assert.equal(noFormBody.error.code, -32021);
+        assert.deepEqual(noFormBody.error.data, { requiredCapabilities: { elicitation: { form: {} } } });
+        const form = { elicitation: { form: {} } };
+        const firstRound = await guideRound(2, form);
+        assert.equal(firstRound.status, 200);
+        const firstBody = await firstRound.json() as { result: { resultType: string; inputRequests: Record<string, { method: string }>; requestState?: string } };
+        assert.equal(firstBody.result.resultType, 'input_required');
+        assert.equal(firstBody.result.inputRequests.tool_selection.method, 'elicitation/create');
+        assert.equal(firstBody.result.requestState, undefined);
+        const secondRound = await guideRound(3, form, { inputResponses: { tool_selection: { action: 'accept', content: { name: 'github_read_file' } } } });
+        assert.equal(secondRound.status, 200);
+        const secondBody = await secondRound.json() as { id: number; result: { resultType: string; messages: Array<{ content: { resource?: { uri: string } } }> } };
+        assert.equal(secondBody.id, 3);
+        assert.equal(secondBody.result.resultType, 'complete');
+        assert.equal(secondBody.result.messages[1].content.resource?.uri, 'glorifier://mcp/tools/github_read_file');
+        for (const extra of [{ requestState: 'forged' }, { inputResponses: { tool_selection: { action: 'accept', content: { name: 'constructor' } } } }]) {
+          assert.equal((await guideRound(4, form, extra)).status, 400);
         }
         assert.equal((await contextCall('prompts/list', { cursor: 'bogus' })).status, 400);
         assert.equal((await contextCall('prompts/get', { name: 'glorifier_access_scope' }, 'wrong')).status, 400);
