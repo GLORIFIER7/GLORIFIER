@@ -61,9 +61,9 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
       const {pageSize,pageToken,contextId,statuses,statusTimestampAfter}=input;
       if(!Number.isInteger(pageSize)||pageSize<1||pageSize>100)throw invalidCursor();
       const scope=JSON.stringify([requesterAgentId,contextId??null,statuses??null,statusTimestampAfter??null]);
-      const tasks=rows(storage,'SELECT task_json FROM tasks WHERE requester=? ORDER BY id',requesterAgentId).map(decode).filter(t=>(!contextId || (t.parentTaskId||t.id)===contextId)&&(!statuses||statuses.includes(t.status))&&(!statusTimestampAfter||Date.parse(t.updatedAt)>Date.parse(statusTimestampAfter)));
+      const tasks=rows(storage,'SELECT task_json FROM tasks WHERE requester=? ORDER BY id',requesterAgentId).map(decode).filter(t=>(!contextId || (t.parentTaskId||t.id)===contextId)&&(!statuses||statuses.includes(t.status))&&(!statusTimestampAfter||Date.parse(t.updatedAt)>=Date.parse(statusTimestampAfter)));
       let start=0;
-      if(pageToken){try{const cursor=JSON.parse(pageToken);if(cursor.scope!==scope||typeof cursor.after!=='string'||Object.keys(cursor).length!==2)throw invalidCursor();const i=tasks.findIndex(t=>t.id===cursor.after);if(i<0)throw invalidCursor();start=i+1;}catch{throw invalidCursor();}}
+      if(pageToken){try{const cursor=JSON.parse(pageToken);if(cursor.scope!==scope||typeof cursor.after!=='string'||Object.keys(cursor).length!==2)throw invalidCursor();if(!find(cursor.after))throw invalidCursor();const i=tasks.findIndex(t=>t.id>cursor.after);start=i<0?tasks.length:i;}catch{throw invalidCursor();}}
       const page=tasks.slice(start,start+pageSize);
       return {tasks:page,nextPageToken:start+page.length<tasks.length?JSON.stringify({scope,after:page.at(-1).id}):'',pageSize,totalSize:tasks.length};
     },
