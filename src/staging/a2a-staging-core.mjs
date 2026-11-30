@@ -110,6 +110,16 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
         return message;
       });
     },
+    // Upgrade compatibility is read-only: only an exact historical task
+    // fingerprint can be returned, never a new task or direct receipt.
+    replayStoredTask(input){
+      if(input.requesterAgentId!==requesterAgentId)throw conflict();
+      return storage.transactionSync(()=>{
+        const previous=replay(input.idempotencyKey);
+        if(!previous||previous.fingerprint!==fingerprint(input)||directReplay(input.idempotencyKey))throw conflict();
+        return decode(previous);
+      });
+    },
     createTask(input) {
       if(input.requesterAgentId!==requesterAgentId || input.capability!=='a2a-message-intake' || typeof input.idempotencyKey!=='string' || !input.idempotencyKey.trim() || input.idempotencyKey.length>256 || typeof input.objective!=='string' || !input.objective.trim()) throw Error('Invalid staging task');
       const fp=fingerprint(input);
@@ -232,13 +242,22 @@ export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
       const rejection=unsupportedProtocolOperation(checked.payload);
       if(rejection)return json(rejection);
       const payload=checked.payload;
+      const deps=makeTaskDependencies(storage,checked.requester);
       if(record(payload)&&payload.jsonrpc==='2.0'&&rpcId(payload)!==null&&payload.method==='SendMessage'&&record(payload.params)&&record(payload.params.message)){
+        const message=payload.params.message;
+        const hasDirectMarker=Array.isArray(message.parts)&&message.parts.some(part=>record(part)&&record(part.data)&&part.data.operation===DIRECT_OPERATION);
+        const existing=hasDirectMarker&&typeof message.messageId==='string'&&message.messageId.length<=256&&deps.getTaskForIdempotencyKey(message.messageId,checked.requester);
+        if(existing){
+          // Reapply the previous parser and authorization checks. A historical
+          // marker was ordinary data, not a request to create a direct reply.
+          const legacy={...deps,describeSingleDataPart:data=>renderArtifact([{data}])?'Render staging artifact':undefined,createDirectMessage:undefined,createTask:deps.replayStoredTask};
+          return json(addRenderedArtifacts(await createHandler(legacy)(payload),payload,deps));
+        }
         try{
-          renderArtifact(payload.params.message.parts);
-          if(directPart(payload.params.message.parts)&&(own(payload.params.message,'taskId')||own(payload.params.message,'contextId')))throw Error('Direct replies do not accept task context');
+          renderArtifact(message.parts);
+          if(directPart(message.parts)&&(own(message,'taskId')||own(message,'contextId')))throw Error('Direct replies do not accept task context');
         }catch{return json({jsonrpc:'2.0',id:rpcId(payload),error:{code:-32602,message:'Invalid staging render or direct-message request'}});}
       }
-      const deps=makeTaskDependencies(storage,checked.requester);
       const result=await createHandler(deps)(payload);
       return json(addRenderedArtifacts(result,payload,deps));
     }catch{return error(500,-32603,'Staging request failed');}

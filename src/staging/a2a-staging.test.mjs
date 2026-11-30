@@ -194,3 +194,40 @@ test('direct responses and tasks share the existing requester quota',()=>{
     assert.notEqual(b.createDirectMessage({...direct,requesterAgentId:'staging-b'}).messageId,message.messageId);
   }finally{db.close();}
 });
+
+test('historical direct-marker tasks replay exactly across staging upgrade without creating replies',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'a2a-legacy-direct-'));let db;
+  try{
+    const path=join(dir,'tasks.sqlite');let f=dbFixture(path);db=f.db;initStore(f.storage);
+    // Before direct replies existed, the shared parser serialized these data parts
+    // into the task objective and stored them as ordinary tasks.
+    const legacy=createA2AJsonRpcHandler({...makeTaskDependencies(f.storage,'a2a-staging-tck'),describeSingleDataPart:undefined,createDirectMessage:undefined});
+    const send=params=>({jsonrpc:'2.0',id:1,method:'SendMessage',params});
+    const request=directMessage('historical-direct','old task');
+    const original=(await legacy(send(request))).result;
+    if(!original||!original.task)throw Error('Missing historical task');
+    const bound=directMessage('historical-bound','old continuation');bound.message.taskId=original.task.id;
+    const child=(await legacy(send(bound))).result;
+    if(!child||!child.task)throw Error('Missing historical continuation');
+    const malformed=directMessage('historical-malformed',42);
+    const priorMalformed=(await legacy(send(malformed))).result;
+    if(!priorMalformed||!priorMalformed.task)throw Error('Missing historical data task');
+    db.close();db=undefined;f=dbFixture(path);db=f.db;
+    const verifier='b'.repeat(43),scopedEnv={...env,STAGING_VERIFIER_BEARER_TOKEN:verifier};
+    const handler=makeObjectHandler(f.storage,scopedEnv,isCompatibleA2AProtocolVersion,createA2AJsonRpcHandler);
+    const call=async(params,token=secret)=>(await handler(rpc({headers:{Authorization:'Bearer '+token},body:JSON.stringify(send(params))}))).json();
+    assert.deepEqual((await call(request)).result,original);
+    assert.deepEqual((await call(bound)).result,child);
+    assert.deepEqual((await call(malformed)).result,priorMalformed);
+    assert.equal((await call(directMessage('historical-direct','changed'))).error.code,-32602);
+    assert.equal((await call(directMessage('historical-malformed',43))).error.code,-32602);
+    const other=(await call(request,verifier)).result;
+    if(!other||!other.message)throw Error('Missing independent reply');
+    assert.equal(other.message.role,'ROLE_AGENT');
+    const fresh=(await call(directMessage('fresh-direct','new reply'))).result;
+    if(!fresh||!fresh.message)throw Error('Missing new reply');
+    assert.equal(fresh.message.parts[0].text,'new reply');
+    assert.equal(makeTaskDependencies(f.storage,'a2a-staging-tck').listTasks({pageSize:10}).totalSize,3);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM direct_messages WHERE requester=?').get('a2a-staging-tck').n,1);
+  }finally{db?.close();rmSync(dir,{recursive:true,force:true});}
+});
