@@ -111,3 +111,24 @@ test('rendered artifact is durable after reopening SQLite and cannot be retrieve
     assert.notEqual(different.id,original.id);
   }finally{db?.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('escaped artifact data respects the output byte limit without relaxing ordinary message limits',async()=>{
+  const f=artifactFixture();try{
+    const value='\n'.repeat(16384);
+    assert.ok(JSON.stringify(artifactMessage('escaped','text',value)).length>20000);
+    for(const format of ['text','raw']){
+      const request=artifactMessage('escaped-'+format,format,value);
+      const response=await f.call('SendMessage',request);
+      const task=response.body.result?.task;
+      if(!task)throw Error('Expected a completed escaped artifact');
+      assert.equal(task.status.state,'TASK_STATE_COMPLETED');
+      assert.deepEqual(task.artifacts[0].parts,[format==='text'?{text:value,mediaType:'text/plain'}:{raw:Buffer.from(value).toString('base64'),mediaType:'application/octet-stream'}]);
+      assert.deepEqual((await f.call('SendMessage',request)).body.result.task,task);
+      assert.equal((await f.call('SendMessage',artifactMessage('escaped-'+format,format,'x'+value.slice(1)))).body.error.code,-32602);
+    }
+    const ordinary={message:{role:'ROLE_USER',messageId:'oversized-ordinary',parts:[{data:{value}}]}};
+    assert.equal((await f.call('SendMessage',ordinary)).body.error.code,-32602);
+    assert.equal((await f.call('SendMessage',artifactMessage('over-output','text','\n'.repeat(16385)))).body.error.code,-32602);
+    assert.equal((await f.call('ListTasks',{})).body.result.totalSize,2);
+  }finally{f.db.close();}
+});

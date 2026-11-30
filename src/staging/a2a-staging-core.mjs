@@ -67,6 +67,9 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
   const invalidCursor = () => namedError('A2AInvalidPageTokenError','Invalid staging page token');
   return {
     requesterAgentId,
+    // Compact only explicitly validated render commands. Keep full data in the
+    // normalized input so the byte bound and exact replay fingerprint still apply.
+    describeSingleDataPart: data=>renderArtifact([{data}])?'Render staging artifact':undefined,
     createTask(input) {
       if(input.requesterAgentId!==requesterAgentId || input.capability!=='a2a-message-intake' || typeof input.idempotencyKey!=='string' || !input.idempotencyKey.trim() || input.idempotencyKey.length>256 || typeof input.objective!=='string' || !input.objective.trim()) throw Error('Invalid staging task');
       const fp=fingerprint(input);
