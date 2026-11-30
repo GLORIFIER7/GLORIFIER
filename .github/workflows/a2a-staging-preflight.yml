@@ -32,3 +32,23 @@ jobs:
         env:
           WRANGLER_SEND_METRICS: 'false'
         run: wrangler deploy --dry-run --config wrangler.a2a-staging.jsonc --outdir "$RUNNER_TEMP/a2a-staging-bundle"
+      - name: Record exact dry-run bundle provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/a2a-staging-bundle"
+          test -d "$bundle"
+          git rev-parse HEAD > "$bundle/source-commit.txt"
+          printf '%s\n' "$GITHUB_RUN_ID" > "$bundle/workflow-run-id.txt"
+          wrangler --version > "$bundle/wrangler-version.txt"
+          cd "$bundle"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          test -s SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Preserve verified staging bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: a2a-staging-bundle-${{ github.sha }}
+          path: ${{ runner.temp }}/a2a-staging-bundle/
+          if-no-files-found: error
+          retention-days: 1
