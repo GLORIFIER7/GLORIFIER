@@ -38,3 +38,6 @@ test('distinct staging credentials remain isolated even in a shared object; dupl
 
 test('filtered pagination advances after a canceled cursor anchor and still rejects cross-requester anchors',()=>{const {a,b}=fixture();for(let i=0;i<3;i++)a.createTask(input('cursor-'+i));const first=a.listTasks({pageSize:1,statuses:['queued']});const anchor=first.tasks[0].id;a.cancelTask(anchor,'staging-a');const next=a.listTasks({pageSize:10,statuses:['queued'],pageToken:first.nextPageToken});assert.equal(next.tasks.length,2);assert.ok(next.tasks.every(t=>t.id>anchor));assert.equal(next.nextPageToken,'');const other=b.createTask(input('foreign','synthetic task','staging-b'));const forged=JSON.parse(first.nextPageToken);forged.after=other.id;assert.throws(()=>a.listTasks({pageSize:10,statuses:['queued'],pageToken:JSON.stringify(forged)}),{name:'A2AInvalidPageTokenError'});});
 test('timestamp filter includes the exact returned status timestamp',()=>{const {a}=fixture();const task=a.createTask(input());const list=a.listTasks({pageSize:10,statusTimestampAfter:task.updatedAt});assert.deepEqual(list.tasks.map(t=>t.id),[task.id]);});
+
+// Include the protocol regressions in the existing staging CI entrypoint.
+import "./a2a-staging-protocol.test.mjs";
