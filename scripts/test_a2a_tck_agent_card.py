@@ -1,4 +1,4 @@
-"""Exercise the staging workflow's Python preflight with an in-memory HTTP response."""
+"""Exercise the actual staging workflow preflight without external HTTP calls."""
 
 import io
 import json
@@ -8,15 +8,20 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
-
+from urllib.error import HTTPError
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/a2a-tck-conformance.yml"
-HOST = "staging.unit-fixture.org"
+HOST = "glorifier-a2a-staging.glorifier.workers.dev"
 ORIGIN = f"https://{HOST}"
+RPC = ORIGIN + "/api/a2a/v1"
+CARD = ORIGIN + "/.well-known/agent-card.json"
+TOKEN = "a" * 64  # Synthetic fixture, never a live credential.
+CLIENT_ID = "fixture-client-id"
+CLIENT_SECRET = "fixture-client-secret"
 
 
 def preflight_script():
-    step = WORKFLOW.read_text().split("- name: Validate staging origin,", 1)[1]
+    step = WORKFLOW.read_text(encoding="utf-8").split("- name: Validate staging origin,", 1)[1]
     source = step.split("python - <<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
     return compile(textwrap.dedent(source), str(WORKFLOW), "exec")
 
@@ -25,33 +30,67 @@ class AgentCardTests(unittest.TestCase):
     def setUp(self):
         self.card = {
             "supportedInterfaces": [
-                {"protocolBinding": "JSONRPC", "protocolVersion": "1.0", "url": ORIGIN + "/rpc"}
+                {"protocolBinding": "JSONRPC", "protocolVersion": "1.0", "url": RPC}
             ],
             "securitySchemes": {"bearer": {"httpAuthSecurityScheme": {"scheme": "Bearer"}}},
         }
+        self.calls = []
 
-    def run_preflight(self, redirect=False):
+    def run_preflight(self, *, overrides=None, redirect=False, card_status=200,
+                      missing_status=401, incorrect_status=401, valid_status=200,
+                      valid_result=None, card_bytes=None):
+        self.calls = []
         with tempfile.TemporaryDirectory() as temp_dir:
             output = Path(temp_dir) / "workflow-outputs"
-            env = {"SUT_HOST": ORIGIN, "ALLOWED_HOST": HOST, "A2A_TCK_TOKEN": "fixture", "GITHUB_OUTPUT": str(output)}
+            env = {"SUT_HOST": ORIGIN, "ALLOWED_HOST": HOST, "A2A_TCK_TOKEN": TOKEN,
+                   "CF_ACCESS_CLIENT_ID": CLIENT_ID, "CF_ACCESS_CLIENT_SECRET": CLIENT_SECRET,
+                   "GITHUB_OUTPUT": str(output)}
+            env.update(overrides or {})
             with patch.dict(os.environ, env, clear=True), patch("urllib.request.build_opener") as opener:
                 def respond(request, timeout):
-                    self.assertEqual(request.full_url, ORIGIN + "/.well-known/agent-card.json")
-                    self.assertFalse(request.has_header("Authorization"))
-                    if redirect:
-                        handler, = opener.call_args.args
-                        return handler.redirect_request(request, None, 302, "Found", {}, ORIGIN + "/moved")
-                    response = io.BytesIO(json.dumps(self.card).encode())
-                    response.status = 200
+                    self.assertEqual(timeout, 20)
+                    headers = {k.lower(): v for k, v in request.header_items()}
+                    self.assertEqual(headers.get("cf-access-client-id"), CLIENT_ID)
+                    self.assertEqual(headers.get("cf-access-client-secret"), CLIENT_SECRET)
+                    auth = headers.get("authorization")
+                    self.calls.append((request.get_method(), request.full_url, auth))
+                    if request.full_url == CARD:
+                        self.assertEqual(request.get_method(), "GET")
+                        self.assertIsNone(auth)
+                        self.assertIsNone(request.data)
+                        if redirect:
+                            handler, = opener.call_args.args
+                            return handler.redirect_request(request, None, 302, "Found", {}, "https://other.invalid/")
+                        status = card_status
+                        body = self.card
+                    else:
+                        self.assertEqual(request.full_url, RPC)
+                        self.assertEqual(request.get_method(), "POST")
+                        self.assertEqual(headers.get("a2a-version"), "1.0")
+                        self.assertEqual(headers.get("content-type"), "application/json")
+                        self.assertEqual(json.loads(request.data), {"jsonrpc": "2.0", "id": "auth-preflight", "method": "ListTasks", "params": {"pageSize": 1}})
+                        expected_auth = {2: None, 3: "Bearer invalid", 4: "Bearer " + TOKEN}
+                        self.assertEqual(auth, expected_auth[len(self.calls)])
+                        status = {None: missing_status, "Bearer invalid": incorrect_status,
+                                  "Bearer " + TOKEN: valid_status}[auth]
+                        body = valid_result if valid_result is not None else {
+                            "jsonrpc": "2.0", "id": "auth-preflight", "result": {"tasks": []}}
+                    if status >= 300:
+                        raise HTTPError(request.full_url, status, "fixture error", {}, io.BytesIO(b"{}"))
+                    payload = card_bytes if request.full_url == CARD and card_bytes is not None else json.dumps(body).encode()
+                    response = io.BytesIO(payload)
+                    response.status = status
                     return response
 
                 opener.return_value.open.side_effect = respond
                 try:
                     exec(preflight_script(), {})
                 except SystemExit:
-                    self.assertFalse(output.exists())
+                    self.assertFalse(output.exists(), "Rejected preflight must not publish a target")
                     raise
                 self.assertEqual(output.read_text(), f"sut_host={ORIGIN}\n")
+                self.assertEqual(self.calls, [("GET", CARD, None), ("POST", RPC, None),
+                                             ("POST", RPC, "Bearer invalid"), ("POST", RPC, "Bearer " + TOKEN)])
 
     def test_accepts_http_bearer_case_insensitively(self):
         for spelling in ("Bearer", "bearer", "BEARER"):
@@ -60,27 +99,76 @@ class AgentCardTests(unittest.TestCase):
                 self.run_preflight()
 
     def test_rejects_missing_or_malformed_bearer_scheme(self):
-        for schemes in (
-            None, {}, {"bearer": None}, {"bearer": "Bearer"}, {"bearer": {}},
-            {"bearer": {"apiKeySecurityScheme": {}}},
-            {"bearer": {"httpAuthSecurityScheme": None}},
-            {"bearer": {"httpAuthSecurityScheme": {}}},
-            {"bearer": {"httpAuthSecurityScheme": {"scheme": 1}}},
-            {"bearer": {"httpAuthSecurityScheme": {"scheme": "Basic"}}},
-        ):
+        for schemes in (None, {}, {"bearer": None}, {"bearer": "Bearer"}, {"bearer": {}},
+                        {"bearer": {"apiKeySecurityScheme": {}}}, {"bearer": {"httpAuthSecurityScheme": None}},
+                        {"bearer": {"httpAuthSecurityScheme": {}}},
+                        {"bearer": {"httpAuthSecurityScheme": {"scheme": 1}}},
+                        {"bearer": {"httpAuthSecurityScheme": {"scheme": "Basic"}}}):
             with self.subTest(schemes=schemes):
                 self.card["securitySchemes"] = schemes
                 with self.assertRaisesRegex(SystemExit, "expected bearer security scheme"):
                     self.run_preflight()
+                self.assertEqual(len(self.calls), 1)
 
     def test_rejects_redirect_with_a_bounded_error(self):
-        with self.assertRaisesRegex(SystemExit, r"preflight failed: HTTPError\.$"):
+        with self.assertRaisesRegex(SystemExit, r"preflight failed: HTTP 302\.$"):
             self.run_preflight(redirect=True)
+        self.assertEqual(len(self.calls), 1)
 
     def test_validates_every_advertised_jsonrpc_interface(self):
-        self.card["supportedInterfaces"].append({
-            **self.card["supportedInterfaces"][0],
-            "url": "https://other.example.org/rpc",
-        })
-        with self.assertRaisesRegex(SystemExit, "allowlisted HTTPS staging host"):
-            self.run_preflight()
+        for url in ("https://other.example.org/rpc", ORIGIN + "/rpc", RPC + "?x=1", RPC + "/"):
+            with self.subTest(url=url):
+                self.card["supportedInterfaces"] = [self.card["supportedInterfaces"][0],
+                    {"protocolBinding": "JSONRPC", "protocolVersion": "1.0", "url": url}]
+                with self.assertRaisesRegex(SystemExit, "exact staging A2A 1.0 JSONRPC endpoint"):
+                    self.run_preflight()
+                self.assertEqual(len(self.calls), 1)
+
+    def test_invalid_origins_fail_before_network(self):
+        for overrides in ({"ALLOWED_HOST": "other.invalid"}, {"SUT_HOST": "https://other.invalid"},
+                          {"SUT_HOST": ORIGIN.replace("https:", "http:")}, {"SUT_HOST": RPC}):
+            with self.subTest(overrides=overrides), self.assertRaisesRegex(SystemExit, "authorized|allowlisted staging hostname"):
+                self.run_preflight(overrides=overrides)
+            self.assertEqual(self.calls, [])
+
+    def test_invalid_credentials_fail_before_network(self):
+        for overrides in ({"CF_ACCESS_CLIENT_ID": ""}, {"CF_ACCESS_CLIENT_SECRET": ""},
+                          {"CF_ACCESS_CLIENT_SECRET": "bad\nsecret"}, {"A2A_TCK_TOKEN": "short"}):
+            with self.subTest(overrides=overrides), self.assertRaisesRegex(SystemExit, "credential"):
+                self.run_preflight(overrides=overrides)
+            self.assertEqual(self.calls, [])
+
+    def test_agent_card_access_denied(self):
+        for status in (401, 403):
+            with self.subTest(status=status), self.assertRaisesRegex(SystemExit, f"HTTP {status}"):
+                self.run_preflight(card_status=status)
+            self.assertEqual(len(self.calls), 1)
+
+    def test_missing_bearer_must_be_rejected(self):
+        with self.assertRaisesRegex(SystemExit, "missing bearer must receive HTTP 401"):
+            self.run_preflight(missing_status=200)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_incorrect_bearer_must_be_rejected(self):
+        with self.assertRaisesRegex(SystemExit, "incorrect bearer must receive HTTP 401"):
+            self.run_preflight(incorrect_status=200)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_valid_bearer_must_succeed(self):
+        with self.assertRaisesRegex(SystemExit, "Authenticated ListTasks preflight failed"):
+            self.run_preflight(valid_status=401)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_rpc_error_or_wrong_id_fails_closed(self):
+        for result in ({"jsonrpc": "2.0", "id": "wrong", "result": {}},
+                       {"jsonrpc": "2.0", "id": "auth-preflight", "error": {"code": -32603}},
+                       {"jsonrpc": "2.0", "id": "auth-preflight", "result": []}):
+            with self.subTest(result=result), self.assertRaisesRegex(SystemExit, "Authenticated ListTasks preflight failed"):
+                self.run_preflight(valid_result=result)
+            self.assertEqual(len(self.calls), 4)
+
+    def test_bad_or_oversized_card_fails_closed(self):
+        for body, message in ((b"not-json", "not valid JSON"), (b"x" * (256 * 1024 + 1), "exceeds 256 KiB")):
+            with self.subTest(message=message), self.assertRaisesRegex(SystemExit, message):
+                self.run_preflight(card_bytes=body)
+            self.assertEqual(len(self.calls), 1)
