@@ -1,0 +1,230 @@
+diff --git a/src/staging/a2a-staging-core.mjs b/src/staging/a2a-staging-core.mjs
+new file mode 100644
+index 0000000..e43a4f4
+--- /dev/null
++++ b/src/staging/a2a-staging-core.mjs
+@@ -0,0 +1,105 @@
++// Staging only. No production binding, provider invocation, or network egress.
++export const STAGING_ORIGIN = 'https://glorifier-a2a-staging.glorifier.workers.dev';
++const RPC = '/api/a2a/v1';
++const CARD = '/.well-known/agent-card.json';
++const MAX_BYTES = 65536;
++const REQUESTER = 'a2a-staging-tck';
++const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
++const json = (body, status=200, extra={}) => Response.json(body,{status,headers:{...headers,...extra}});
++const error = (status,code,message,extra={}) => json({jsonrpc:'2.0',id:null,error:{code,message}},status,extra);
++const namedError = (name,message) => Object.assign(new Error(message),{name});
++const bytes = value => new TextEncoder().encode(value);
++const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v==='object' ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])) : v;
++const fingerprint = input => JSON.stringify(stable(input));
++const rows = (storage,query,...args) => storage.sql.exec(query,...args).toArray();
++const decode = row => row ? JSON.parse(row.task_json) : null;
++
++export function initStore(storage) {
++  rows(storage,`CREATE TABLE IF NOT EXISTS tasks (
++    id TEXT PRIMARY KEY, requester TEXT NOT NULL, replay_key TEXT NOT NULL,
++    fingerprint TEXT NOT NULL, task_json TEXT NOT NULL,
++    UNIQUE(requester,replay_key))`);
++}
++
++export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
++  if (!requesterAgentId || !Number.isInteger(maxTasks) || maxTasks<1 || maxTasks>512) throw Error('Invalid staging storage scope');
++  const find = id => rows(storage,'SELECT * FROM tasks WHERE id=? AND requester=?',id,requesterAgentId)[0];
++  const replay = key => rows(storage,'SELECT * FROM tasks WHERE requester=? AND replay_key=?',requesterAgentId,key)[0];
++  const invalidCursor = () => namedError('A2AInvalidPageTokenError','Invalid staging page token');
++  return {
++    requesterAgentId,
++    createTask(input) {
++      if(input.requesterAgentId!==requesterAgentId || input.capability!=='a2a-message-intake' || typeof input.idempotencyKey!=='string' || !input.idempotencyKey.trim() || input.idempotencyKey.length>256 || typeof input.objective!=='string' || !input.objective.trim()) throw Error('Invalid staging task');
++      const fp=fingerprint(input);
++      if(bytes(fp).length>MAX_BYTES) throw Error('Staging task too large');
++      return storage.transactionSync(()=>{
++        const previous=replay(input.idempotencyKey);
++        if(previous){if(previous.fingerprint!==fp) throw namedError('A2AIdempotencyConflictError','Replay payload differs');return decode(previous);}
++        if(input.parentTaskId){const parent=decode(find(input.parentTaskId));if(!parent || parent.parentTaskId)throw Error('Unknown staging context');}
++        if(rows(storage,'SELECT COUNT(*) AS n FROM tasks')[0].n>=maxTasks)throw Error('Staging task limit reached');
++        const task={id:crypto.randomUUID(),requesterAgentId,capability:input.capability,objective:input.objective,status:'queued',updatedAt:new Date().toISOString(),parentTaskId:input.parentTaskId??null};
++        rows(storage,'INSERT INTO tasks (id,requester,replay_key,fingerprint,task_json) VALUES (?,?,?,?,?)',task.id,requesterAgentId,input.idempotencyKey,fp,JSON.stringify(task));
++        return task;
++      });
++    },
++    getTask:id=>decode(find(id)),
++    getTaskForIdempotencyKey:(key,requester)=>requester===requesterAgentId?decode(replay(key)):null,
++    cancelTask(id,requester){
++      if(requester!==requesterAgentId)return null;
++      return storage.transactionSync(()=>{
++        const task=decode(find(id));if(!task || task.status!=='queued')return task;
++        const canceled={...task,status:'canceled',updatedAt:new Date().toISOString()};
++        rows(storage,'UPDATE tasks SET task_json=? WHERE id=? AND requester=?',JSON.stringify(canceled),id,requesterAgentId);return canceled;
++      });
++    },
++    listTasks(input){
++      const {pageSize,pageToken,contextId,statuses,statusTimestampAfter}=input;
++      if(!Number.isInteger(pageSize)||pageSize<1||pageSize>100)throw invalidCursor();
++      const scope=JSON.stringify([requesterAgentId,contextId??null,statuses??null,statusTimestampAfter??null]);
++      const tasks=rows(storage,'SELECT task_json FROM tasks WHERE requester=? ORDER BY id',requesterAgentId).map(decode).filter(t=>(!contextId || (t.parentTaskId||t.id)===contextId)&&(!statuses||statuses.includes(t.status))&&(!statusTimestampAfter||Date.parse(t.updatedAt)>Date.parse(statusTimestampAfter)));
++      let start=0;
++      if(pageToken){try{const cursor=JSON.parse(pageToken);if(cursor.scope!==scope||typeof cursor.after!=='string'||Object.keys(cursor).length!==2)throw invalidCursor();const i=tasks.findIndex(t=>t.id===cursor.after);if(i<0)throw invalidCursor();start=i+1;}catch{throw invalidCursor();}}
++      const page=tasks.slice(start,start+pageSize);
++      return {tasks:page,nextPageToken:start+page.length<tasks.length?JSON.stringify({scope,after:page.at(-1).id}):'',pageSize,totalSize:tasks.length};
++    },
++  };
++}
++
++async function equalSecret(a,b){
++  const [x,y]=await Promise.all([crypto.subtle.digest('SHA-256',bytes(a)),crypto.subtle.digest('SHA-256',bytes(b))]);
++  const l=new Uint8Array(x),r=new Uint8Array(y);let diff=0;for(let i=0;i<l.length;i++)diff|=l[i]^r[i];return diff===0;
++}
++async function readBounded(request){
++  const length=request.headers.get('content-length');if(length!==null&&(!/^\d+$/.test(length)||Number(length)>MAX_BYTES))return null;
++  if(!request.body)return new Uint8Array();
++  const reader=request.body.getReader();let size=0;const chunks=[];
++  try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>MAX_BYTES){await reader.cancel();return null;}chunks.push(value);}}finally{reader.releaseLock();}
++  const all=new Uint8Array(size);let offset=0;for(const c of chunks){all.set(c,offset);offset+=c.byteLength;}return all;
++}
++async function validate(request,env,compatibleVersion){
++  if(env.STAGING_ORIGIN!==STAGING_ORIGIN || typeof env.STAGING_BEARER_TOKEN!=='string'||!/^[A-Za-z0-9_-]{43,128}$/.test(env.STAGING_BEARER_TOKEN))return {response:error(503,-32603,'Staging configuration unavailable')};
++  const u=new URL(request.url);if(u.origin!==STAGING_ORIGIN||u.search||u.hash||u.pathname!==RPC)return {response:error(404,-32600,'Not found')};
++  if(request.method!=='POST')return {response:error(405,-32600,'POST required',{Allow:'POST'})};
++  const authorization=request.headers.get('authorization')||'';const token=/^Bearer ([A-Za-z0-9_-]{43,128})$/i.exec(authorization)?.[1];
++  if(!token||!(await equalSecret(token,env.STAGING_BEARER_TOKEN)))return {response:error(401,-32600,'Authentication required',{'WWW-Authenticate':'Bearer'})};
++  if(!compatibleVersion(request.headers.get('A2A-Version')??undefined))return {response:error(400,-32600,'Unsupported A2A version')};
++  const media=(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();if(!['application/json','application/a2a+json'].includes(media))return {response:error(415,-32600,'Unsupported content type')};
++  let body;try{body=await readBounded(request);}catch{return {response:error(400,-32700,'Invalid body')};}if(body===null)return {response:error(413,-32600,'Request too large')};
++  try{return {payload:JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body)),body};}catch{return {response:error(400,-32700,'Invalid JSON')};}
++}
++export function makeIngress(buildCard,compatibleVersion){return async(request,env)=>{
++  if(env.STAGING_ORIGIN!==STAGING_ORIGIN)return error(503,-32603,'Staging configuration unavailable');
++  const u=new URL(request.url);if(u.origin!==STAGING_ORIGIN||u.search||u.hash)return error(404,-32600,'Not found');
++  if(u.pathname===CARD){if(!['GET','HEAD'].includes(request.method))return error(405,-32600,'GET or HEAD required',{Allow:'GET, HEAD'});if(request.method==='HEAD')return new Response(null,{headers:{...headers,'Content-Type':'application/json'}});return json(buildCard(STAGING_ORIGIN));}
++  const checked=await validate(request,env,compatibleVersion);if(checked.response)return checked.response;
++  if(!env.A2A_STAGING_TASKS)return error(503,-32603,'Staging storage unavailable');
++  const stub=env.A2A_STAGING_TASKS.get(env.A2A_STAGING_TASKS.idFromName('isolated-tck-v1'));
++  const forwarded=new Request(STAGING_ORIGIN+RPC,{method:'POST',headers:{Authorization:request.headers.get('authorization'),'Content-Type':request.headers.get('content-type'),'A2A-Version':request.headers.get('A2A-Version')||''},body:checked.body});
++  try{return await stub.fetch(forwarded);}catch{return error(503,-32603,'Staging storage unavailable');}
++};}
++export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
++  initStore(storage);
++  return async request=>{const checked=await validate(request,env,compatibleVersion);if(checked.response)return checked.response;
++    try{return json(await createHandler(makeTaskDependencies(storage,REQUESTER))(checked.payload));}catch{return error(500,-32603,'Staging request failed');}
++  };
++}
+diff --git a/src/staging/a2a-staging-integration.test.mjs b/src/staging/a2a-staging-integration.test.mjs
+new file mode 100644
+index 0000000..4e68689
+--- /dev/null
++++ b/src/staging/a2a-staging-integration.test.mjs
+@@ -0,0 +1,33 @@
++// Run from the full reviewed GLORIFIER repository with Node 24.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { DatabaseSync } from 'node:sqlite';
++import { createA2AJsonRpcHandler, buildA2AAgentCard, isCompatibleA2AProtocolVersion } from '../lib/a2a-v1.ts';
++import { makeIngress, makeObjectHandler, STAGING_ORIGIN } from './a2a-staging-core.mjs';
++
++test('actual GLORIFIER A2A handler performs isolated authenticated intake, replay, list, get and cancel',async()=>{
++  const db=new DatabaseSync(':memory:');
++  const storage={sql:{exec(q,...args){return {toArray:()=>db.prepare(q).all(...args)};}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}};
++  const secret='a'.repeat(43);
++  const env={STAGING_ORIGIN,STAGING_BEARER_TOKEN:secret};
++  const handle=makeObjectHandler(storage,env,isCompatibleA2AProtocolVersion,createA2AJsonRpcHandler);
++  const ingress=makeIngress(buildA2AAgentCard,isCompatibleA2AProtocolVersion);
++  const binding={idFromName:n=>n,get:()=>({fetch:handle})};
++  let id=0;
++  async function call(method,params,token=secret){
++    const response=await ingress(new Request(STAGING_ORIGIN+'/api/a2a/v1',{method:'POST',headers:{'Content-Type':'application/a2a+json','A2A-Version':'1.0',Authorization:'Bearer '+token},body:JSON.stringify({jsonrpc:'2.0',id:++id,method,params})}),{...env,A2A_STAGING_TASKS:binding});
++    return {status:response.status,body:await response.json()};
++  }
++  try{
++    assert.equal((await call('ListTasks',{},'wrong')).status,401);
++    const message={messageId:'synthetic-1',role:'ROLE_USER',parts:[{text:'Synthetic conformance task'}]};
++    const sent=await call('SendMessage',{message});assert.equal(sent.status,200);const task=sent.body.result.task;assert.equal(task.status.state,'TASK_STATE_SUBMITTED');assert.equal(task.artifacts.length,0);
++    assert.equal((await call('SendMessage',{message})).body.result.task.id,task.id);
++    assert.equal((await call('SendMessage',{message:{...message,parts:[{text:'different'}]}})).body.error.code,-32602);
++    assert.equal((await call('GetTask',{id:task.id})).body.result.id,task.id);
++    assert.equal((await call('ListTasks',{pageSize:10})).body.result.totalSize,1);
++    assert.equal((await call('CancelTask',{id:task.id})).body.result.status.state,'TASK_STATE_CANCELED');
++    assert.equal((await call('GetTask',{id:task.id})).body.result.status.state,'TASK_STATE_CANCELED');
++    assert.equal((await call('GetTask',{id:'unknown'})).body.error.code,-32001);
++  }finally{db.close();}
++});
+diff --git a/src/staging/a2a-staging-worker.mjs b/src/staging/a2a-staging-worker.mjs
+new file mode 100644
+index 0000000..55819fe
+--- /dev/null
++++ b/src/staging/a2a-staging-worker.mjs
+@@ -0,0 +1,17 @@
++import { DurableObject } from 'cloudflare:workers';
++import { buildA2AAgentCard, createA2AJsonRpcHandler, isCompatibleA2AProtocolVersion } from '../lib/a2a-v1.ts';
++import { makeIngress, makeObjectHandler } from './a2a-staging-core.mjs';
++
++// Do not import the production Worker or any provider/database runtime.
++function stagingCard(origin) {
++  const card=buildA2AAgentCard(origin,'0.2.1-staging',false);
++  return {...card,name:'GLORIFIER A2A conformance staging',description:'Isolated synthetic task intake, listing, replay and cancellation. No task execution, production data, external provider or financial access.',skills:card.skills.map(skill=>({...skill,description:'Record synthetic conformance tasks in isolated staging storage. Tasks never execute.',examples:['Submit a synthetic conformance message.']}))};
++}
++export class A2AStagingTasks extends DurableObject {
++  constructor(ctx,env) {
++    super(ctx,env);
++    this.handle=makeObjectHandler(ctx.storage,env,isCompatibleA2AProtocolVersion,createA2AJsonRpcHandler);
++  }
++  fetch(request) { return this.handle(request); }
++}
++export default {fetch:makeIngress(stagingCard,isCompatibleA2AProtocolVersion)};
+diff --git a/src/staging/a2a-staging.test.mjs b/src/staging/a2a-staging.test.mjs
+new file mode 100644
+index 0000000..828cf66
+--- /dev/null
++++ b/src/staging/a2a-staging.test.mjs
+@@ -0,0 +1,33 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { DatabaseSync } from 'node:sqlite';
++import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { makeTaskDependencies, initStore, makeIngress, makeObjectHandler } from './a2a-staging-core.mjs';
++const origin='https://glorifier-a2a-staging.glorifier.workers.dev';
++const secret='a'.repeat(43);
++const env={STAGING_ORIGIN:origin,STAGING_BEARER_TOKEN:secret};
++function dbFixture(path=':memory:'){const db=new DatabaseSync(path); const storage={sql:{exec(q,...args){const stmt=db.prepare(q);return {toArray:()=>stmt.all(...args)};}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}};return {db,storage};}
++const input=(key='key-1',text='synthetic task', requesterAgentId='staging-a')=>({requesterAgentId,capability:'a2a-message-intake',objective:text,input:{messageId:key,parts:[{text}]},idempotencyKey:key});
++function fixture(){const {db,storage}=dbFixture();initStore(storage);return {db,storage,a:makeTaskDependencies(storage,'staging-a'),b:makeTaskDependencies(storage,'staging-b')};}
++const rpc=(opts={})=>new Request(origin+'/api/a2a/v1',{method:'POST',headers:{'Authorization':'Bearer '+secret,'Content-Type':'application/a2a+json','A2A-Version':'1.0',...opts.headers},body:opts.body??JSON.stringify({jsonrpc:'2.0',id:1,method:'GetTask',params:{id:'missing'}})});
++const card=(o)=>({supportedInterfaces:[{url:o+'/api/a2a/v1',protocolBinding:'JSONRPC',protocolVersion:'1.0'}]});
++const version=v=>v==='1.0'||v==='1.0.1';
++test('creation persists across adapter instances and never executes a task',()=>{const {a,storage}=fixture();const t=a.createTask(input());assert.equal(t.status,'queued');assert.equal(t.result,undefined);assert.deepEqual(makeTaskDependencies(storage,'staging-a').getTask(t.id),t);});
++test('exact replay returns original task and changed payload fails',()=>{const {a}=fixture();const t=a.createTask(input());assert.equal(a.createTask(input()).id,t.id);assert.throws(()=>a.createTask(input('key-1','different')),{name:'A2AIdempotencyConflictError'});assert.equal(a.listTasks({pageSize:10}).totalSize,1);});
++test('requester isolation protects lookup, replay, listing and cancellation',()=>{const {a,b}=fixture();const t=a.createTask(input());assert.equal(b.getTask(t.id),null);assert.equal(b.getTaskForIdempotencyKey('key-1','staging-a'),null);assert.equal(b.cancelTask(t.id,'staging-b'),null);assert.equal(b.listTasks({pageSize:10}).totalSize,0);assert.throws(()=>b.createTask(input()));assert.notEqual(b.createTask(input('key-1','synthetic task','staging-b')).id,t.id);});
++test('cancellation is durable and idempotent',()=>{const {a,storage}=fixture();const t=a.createTask(input());assert.equal(a.cancelTask(t.id,'staging-a').status,'canceled');assert.equal(makeTaskDependencies(storage,'staging-a').cancelTask(t.id,'staging-a').status,'canceled');});
++test('continuation only accepts owned root and retains context',()=>{const {a,b}=fixture();const t=a.createTask(input());const child=a.createTask({...input('key-2'),parentTaskId:t.id});assert.equal(child.parentTaskId,t.id);assert.throws(()=>b.createTask({...input('key-3','x','staging-b'),parentTaskId:t.id}));assert.equal(a.listTasks({pageSize:10,contextId:t.id}).totalSize,2);});
++test('pagination covers distinct tasks and rejects incompatible cursor',()=>{const {a}=fixture();for(let i=0;i<3;i++)a.createTask(input('k'+i));const p=a.listTasks({pageSize:2});const q=a.listTasks({pageSize:2,pageToken:p.nextPageToken});assert.equal(p.totalSize,3);assert.equal(q.tasks.length,1);assert.equal(q.nextPageToken,'');assert.equal(new Set([...p.tasks,...q.tasks].map(t=>t.id)).size,3);assert.throws(()=>a.listTasks({pageSize:2,pageToken:p.nextPageToken,statuses:['canceled']}),{name:'A2AInvalidPageTokenError'});assert.throws(()=>a.listTasks({pageSize:2,pageToken:'forged'}),{name:'A2AInvalidPageTokenError'});});
++test('status filtering and timestamp filtering',()=>{const {a}=fixture();const t=a.createTask(input());a.cancelTask(t.id,'staging-a');assert.equal(a.listTasks({pageSize:10,statuses:['queued']}).totalSize,0);assert.equal(a.listTasks({pageSize:10,statuses:['canceled']}).totalSize,1);assert.equal(a.listTasks({pageSize:10,statusTimestampAfter:'2099-01-01T00:00:00Z'}).totalSize,0);});
++test('storage size and task count are bounded',()=>{const {storage}=fixture();const a=makeTaskDependencies(storage,'staging-a',2);assert.throws(()=>a.createTask(input('large','x'.repeat(70000))));a.createTask(input('1'));a.createTask(input('2'));assert.throws(()=>a.createTask(input('3')));assert.equal(a.createTask(input('1')).status,'queued');});
++test('public discovery and wrong host fail closed; no task binding accessed',async()=>{const f=makeIngress(card,version);assert.equal((await f(new Request(origin+'/.well-known/agent-card.json'),env)).status,200);assert.equal((await f(new Request(origin+'/.well-known/agent-card.json',{method:'HEAD'}),env)).status,200);assert.equal((await f(new Request('https://glorifier.pages.dev/.well-known/agent-card.json'),env)).status,404);assert.equal((await f(rpc(),{...env,STAGING_ORIGIN:'https://glorifier.pages.dev'})).status,503);});
++test('auth rejects missing, malformed, incorrect and absent configured secret before storage',async()=>{const f=makeIngress(card,version);for(const Authorization of ['', 'Basic x','Bearer wrong','Bearer '+'b'.repeat(43),'Bearer '+secret+' extra'])assert.equal((await f(rpc({headers:{Authorization}}),env)).status,401);assert.equal((await f(rpc(),{STAGING_ORIGIN:origin})).status,503);});
++test('media, version, size and malformed JSON fail closed',async()=>{const f=makeIngress(card,version);assert.equal((await f(rpc({headers:{'Content-Type':'text/plain'}}),env)).status,415);assert.equal((await f(rpc({headers:{'A2A-Version':'0.3'}}),env)).status,400);assert.equal((await f(rpc({body:'x'.repeat(65537)}),env)).status,413);assert.equal((await f(rpc({body:'{'}),env)).status,400);});
++test('only validated request reaches dedicated object; object reauthenticates',async()=>{const {storage}=fixture();let calls=0;const handler=makeObjectHandler(storage,env,version,(deps)=>async payload=>{calls++;const t=deps.createTask(input('test','synthetic task','a2a-staging-tck'));return {jsonrpc:'2.0',id:payload.id,result:{task:t}};});const binding={idFromName:n=>n,get:()=>({fetch:handler})};const f=makeIngress(card,version);const res=await f(rpc(),{...env,A2A_STAGING_TASKS:binding});assert.equal(res.status,200);assert.equal((await res.json()).result.task.status,'queued');assert.equal(calls,1);assert.equal((await handler(rpc({headers:{Authorization:'Bearer wrong'}}))).status,401);assert.equal(calls,1);});
++
++test('file-backed SQLite retains cancellation and replay after closing and reopening',()=>{const dir=mkdtempSync(join(tmpdir(),'a2a-stage-'));try{const path=join(dir,'task.sqlite');let f=dbFixture(path);initStore(f.storage);let a=makeTaskDependencies(f.storage,'staging-a');const t=a.createTask(input());a.cancelTask(t.id,'staging-a');f.db.close();f=dbFixture(path);initStore(f.storage);a=makeTaskDependencies(f.storage,'staging-a');assert.equal(a.getTask(t.id).status,'canceled');assert.equal(a.createTask(input()).id,t.id);f.db.close();}finally{rmSync(dir,{recursive:true,force:true});}});
++
++test('failed database insert does not leave a replay or partial task',()=>{const {a,db}=fixture();db.exec("CREATE TRIGGER reject_task BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'test failure'); END");assert.throws(()=>a.createTask(input()));assert.equal(a.listTasks({pageSize:10}).totalSize,0);assert.equal(a.getTaskForIdempotencyKey('key-1','staging-a'),null);db.exec('DROP TRIGGER reject_task');assert.equal(a.createTask(input()).status,'queued');});
++test('staging config has exactly one isolated binding and no production services, databases, inference or cron',()=>{const config=JSON.parse(readFileSync(new URL('../../wrangler.a2a-staging.jsonc',import.meta.url),'utf8'));assert.equal(config.name,'glorifier-a2a-staging');assert.equal(config.main,'src/staging/a2a-staging-worker.mjs');assert.deepEqual(Object.keys(config.vars),['STAGING_ORIGIN']);assert.equal(config.vars.STAGING_ORIGIN,origin);assert.deepEqual(config.durable_objects.bindings,[{name:'A2A_STAGING_TASKS',class_name:'A2AStagingTasks'}]);assert.deepEqual(config.migrations,[{tag:'v1',new_sqlite_classes:['A2AStagingTasks']}]);assert.equal(config.preview_urls,false);for(const k of ['services','hyperdrive','d1_databases','ai','assets','triggers','kv_namespaces','r2_buckets','queues','workflows','vectorize','analytics_engine_datasets','secrets'])assert.equal(Object.hasOwn(config,k),false,k);});
+diff --git a/wrangler.a2a-staging.jsonc b/wrangler.a2a-staging.jsonc
+new file mode 100644
+index 0000000..90b9661
+--- /dev/null
++++ b/wrangler.a2a-staging.jsonc
+@@ -0,0 +1,12 @@
++{
++  "$schema": "node_modules/wrangler/config-schema.json",
++  "name": "glorifier-a2a-staging",
++  "main": "src/staging/a2a-staging-worker.mjs",
++  "compatibility_date": "2026-10-12",
++  "workers_dev": true,
++  "preview_urls": false,
++  "vars": {"STAGING_ORIGIN":"https://glorifier-a2a-staging.glorifier.workers.dev"},
++  "durable_objects": {"bindings":[{"name":"A2A_STAGING_TASKS","class_name":"A2AStagingTasks"}]},
++  "migrations": [{"tag":"v1","new_sqlite_classes":["A2AStagingTasks"]}],
++  "observability": {"enabled":false}
++}
