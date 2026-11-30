@@ -99,10 +99,18 @@ export interface A2ATaskListPage {
   totalSize: number;
 }
 
+export interface A2ADirectMessage {
+  messageId: string;
+  role: 'ROLE_AGENT';
+  parts: Array<{ text: string; mediaType: 'text/plain' }>;
+}
+
 export interface A2AJsonRpcDependencies {
   requesterAgentId: string;
   /** Optional trusted adapter summary for a single validated data part; the full part remains in task input. */
   describeSingleDataPart?(data: unknown): string | undefined;
+  /** Optional trusted adapter for direct replies to validated new messages. */
+  createDirectMessage?(input: A2ACreateTaskInput): A2ADirectMessage | null | Promise<A2ADirectMessage | null>;
   createTask(input: A2ACreateTaskInput): A2ATaskLike | Promise<A2ATaskLike>;
   getTask(id: string): A2ATaskLike | null | Promise<A2ATaskLike | null>;
   /** Requester-scoped replay lookup; the create/upsert remains responsible for payload fingerprint validation. */
@@ -408,7 +416,7 @@ export function createA2AJsonRpcHandler(dependencies: A2AJsonRpcDependencies) {
           parentTaskId = contextId;
         }
 
-        const task = await dependencies.createTask({
+        const taskInput: A2ACreateTaskInput = {
           requesterAgentId: dependencies.requesterAgentId,
           capability: 'a2a-message-intake',
           objective: parsed.text,
@@ -418,7 +426,12 @@ export function createA2AJsonRpcHandler(dependencies: A2AJsonRpcDependencies) {
           },
           idempotencyKey: parsed.messageId,
           ...(parentTaskId ? { parentTaskId } : {}),
-        });
+        };
+        if (!referenceTaskId && dependencies.createDirectMessage) {
+          const direct = await dependencies.createDirectMessage(taskInput);
+          if (direct) return rpcResult(id, { message: direct });
+        }
+        const task = await dependencies.createTask(taskInput);
         return rpcResult(id, { task: toA2ATask(task) });
       } catch (error) {
         if (error instanceof Error && error.name === 'A2AIdempotencyConflictError') {
