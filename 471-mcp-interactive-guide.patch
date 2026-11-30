@@ -1,7 +1,7 @@
 diff --git a/src/lib/github-mcp.ts b/src/lib/github-mcp.ts
 --- a/src/lib/github-mcp.ts
 +++ b/src/lib/github-mcp.ts
-@@ -1,7 +1,7 @@
+@@ -672,7 +672,7 @@
  const prompts = [
    { name: MCP_SCOPE_PROMPT, description: 'Explain the public MCP authorization boundary.' },
    { name: MCP_TOOL_GUIDE_PROMPT, description: 'Explain how to use one public read-only tool safely.',
@@ -10,7 +10,7 @@ diff --git a/src/lib/github-mcp.ts b/src/lib/github-mcp.ts
    { name: MCP_MEDIA_PROMPT, description: 'Inspect the public interoperability icon and PCM audio reference tone.' },
  ];
  
-@@ -11,10 +11,60 @@
+@@ -682,10 +682,60 @@
      if (Object.hasOwn(params, 'cursor')) return rpcError(id, -32602, 'Invalid prompt cursor.', 400);
      return modernResourceResult(id, { prompts });
    }
@@ -73,7 +73,7 @@ diff --git a/src/lib/github-mcp.ts b/src/lib/github-mcp.ts
    const messages: JsonRecord[] = [];
    if (prompt.name === MCP_SCOPE_PROMPT && Object.keys(args).length === 0) {
      messages.push({ role: 'user', content: { type: 'text', text: SERVER_DISCOVERY_INSTRUCTIONS } });
-@@ -23,7 +73,8 @@
+@@ -694,7 +744,8 @@
      messages.push({ role: 'user', content: iconContent() });
      messages.push({ role: 'user', content: audioContent() });
    } else if (prompt.name === MCP_TOOL_GUIDE_PROMPT && Object.keys(args).length === 1 && Object.hasOwn(args, 'name')) {
@@ -86,7 +86,7 @@ diff --git a/src/lib/github-mcp.ts b/src/lib/github-mcp.ts
 diff --git a/src/worker.test.ts b/src/worker.test.ts
 --- a/src/worker.test.ts
 +++ b/src/worker.test.ts
-@@ -1,9 +1,40 @@
+@@ -739,9 +739,40 @@
          assert.equal(JSON.parse(guideBody.result.messages[1]?.content.resource?.text || '{}').name, 'github_read_file');
 -        for (const args of [{}, { name: 'constructor' }, { name: 'github_read_file', extra: 'x' }, null]) {
 +        for (const args of [{ name: 'constructor' }, { name: 'github_read_file', extra: 'x' }, null]) {
