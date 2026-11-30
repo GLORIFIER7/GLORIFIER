@@ -101,11 +101,11 @@ const rpcId=p=>record(p)&&(typeof p.id==='string'||(typeof p.id==='number'&&Numb
 const pushMethods=new Set(['CreateTaskPushNotificationConfig','GetTaskPushNotificationConfig','ListTaskPushNotificationConfigs','DeleteTaskPushNotificationConfig']);
 const unsupportedMethods=new Set(['SendStreamingMessage','SubscribeToTask','GetExtendedAgentCard']);
 function unsupportedProtocolOperation(p){
-  if(!record(p)||p.jsonrpc!=='2.0'||rpcId(p)===null||typeof p.method!=='string'||!record(p.params))return null;
+  if(!record(p)||p.jsonrpc!=='2.0'||rpcId(p)===null||typeof p.method!=='string'||(own(p,'params')&&!record(p.params)))return null;
   const reject=(code,message)=>({jsonrpc:'2.0',id:p.id,error:{code,message}});
   if(pushMethods.has(p.method))return reject(-32003,'Push notifications are not supported');
   if(unsupportedMethods.has(p.method))return reject(-32004,'Operation is not supported');
-  if(p.method!=='SendMessage')return null;
+  if(p.method!=='SendMessage'||!record(p.params))return null;
   const m=p.params.message;
   if(!record(m)||m.role!=='ROLE_USER'||typeof m.messageId!=='string'||!m.messageId.trim()||m.messageId.length>256||!Array.isArray(m.parts)||m.parts.length<1||m.parts.length>20)return null;
   if(record(p.params.configuration)&&own(p.params.configuration,'taskPushNotificationConfig'))return null;
