@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "glorifier-a2a-staging",
+  "main": "src/staging/a2a-staging-worker.mjs",
+  "compatibility_date": "2026-10-12",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {"STAGING_ORIGIN":"https://glorifier-a2a-staging.glorifier.workers.dev"},
+  "durable_objects": {"bindings":[{"name":"A2A_STAGING_TASKS","class_name":"A2AStagingTasks"}]},
+  "migrations": [{"tag":"v1","new_sqlite_classes":["A2AStagingTasks"]}],
+  "observability": {"enabled":false}
+}
