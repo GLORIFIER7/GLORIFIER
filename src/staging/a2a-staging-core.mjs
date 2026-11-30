@@ -3,13 +3,18 @@ export const STAGING_ORIGIN = 'https://glorifier-a2a-staging.glorifier.workers.d
 const RPC = '/api/a2a/v1';
 const CARD = '/.well-known/agent-card.json';
 const MAX_BYTES = 65536;
+// Two fixed staging principals; the optional verifier never shares the TCK credential.
 const REQUESTER = 'a2a-staging-tck';
+const VERIFIER = 'a2a-staging-verifier';
+const validSecret = value => typeof value==='string' && /^[A-Za-z0-9_-]{43,128}$/.test(value);
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const json = (body, status=200, extra={}) => Response.json(body,{status,headers:{...headers,...extra}});
 const error = (status,code,message,extra={}) => json({jsonrpc:'2.0',id:null,error:{code,message}},status,extra);
 const namedError = (name,message) => Object.assign(new Error(message),{name});
 const bytes = value => new TextEncoder().encode(value);
-const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v==='object' ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])) : v;
+// Canonical JSON requires exact UTF-16 code-unit order, not locale-sensitive collation.
+const compareKeys = (a,b) => a<b ? -1 : a>b ? 1 : 0;
+const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v==='object' ? Object.fromEntries(Object.keys(v).sort(compareKeys).map(k=>[k,stable(v[k])])) : v;
 const fingerprint = input => JSON.stringify(stable(input));
 const rows = (storage,query,...args) => storage.sql.exec(query,...args).toArray();
 const decode = row => row ? JSON.parse(row.task_json) : null;
@@ -36,7 +41,7 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
         const previous=replay(input.idempotencyKey);
         if(previous){if(previous.fingerprint!==fp) throw namedError('A2AIdempotencyConflictError','Replay payload differs');return decode(previous);}
         if(input.parentTaskId){const parent=decode(find(input.parentTaskId));if(!parent || parent.parentTaskId)throw Error('Unknown staging context');}
-        if(rows(storage,'SELECT COUNT(*) AS n FROM tasks')[0].n>=maxTasks)throw Error('Staging task limit reached');
+        if(rows(storage,'SELECT COUNT(*) AS n FROM tasks WHERE requester=?',requesterAgentId)[0].n>=maxTasks)throw Error('Staging task limit reached');
         const task={id:crypto.randomUUID(),requesterAgentId,capability:input.capability,objective:input.objective,status:'queued',updatedAt:new Date().toISOString(),parentTaskId:input.parentTaskId??null};
         rows(storage,'INSERT INTO tasks (id,requester,replay_key,fingerprint,task_json) VALUES (?,?,?,?,?)',task.id,requesterAgentId,input.idempotencyKey,fp,JSON.stringify(task));
         return task;
@@ -77,15 +82,17 @@ async function readBounded(request){
   const all=new Uint8Array(size);let offset=0;for(const c of chunks){all.set(c,offset);offset+=c.byteLength;}return all;
 }
 async function validate(request,env,compatibleVersion){
-  if(env.STAGING_ORIGIN!==STAGING_ORIGIN || typeof env.STAGING_BEARER_TOKEN!=='string'||!/^[A-Za-z0-9_-]{43,128}$/.test(env.STAGING_BEARER_TOKEN))return {response:error(503,-32603,'Staging configuration unavailable')};
+  const primary=env.STAGING_BEARER_TOKEN, secondary=env.STAGING_VERIFIER_BEARER_TOKEN;
+  if(env.STAGING_ORIGIN!==STAGING_ORIGIN || !validSecret(primary) || (secondary!==undefined && (!validSecret(secondary)||await equalSecret(primary,secondary))))return {response:error(503,-32603,'Staging configuration unavailable')};
   const u=new URL(request.url);if(u.origin!==STAGING_ORIGIN||u.search||u.hash||u.pathname!==RPC)return {response:error(404,-32600,'Not found')};
   if(request.method!=='POST')return {response:error(405,-32600,'POST required',{Allow:'POST'})};
   const authorization=request.headers.get('authorization')||'';const token=/^Bearer ([A-Za-z0-9_-]{43,128})$/i.exec(authorization)?.[1];
-  if(!token||!(await equalSecret(token,env.STAGING_BEARER_TOKEN)))return {response:error(401,-32600,'Authentication required',{'WWW-Authenticate':'Bearer'})};
+  const requester=token && await equalSecret(token,primary) ? REQUESTER : token && secondary!==undefined && await equalSecret(token,secondary) ? VERIFIER : null;
+  if(!requester)return {response:error(401,-32600,'Authentication required',{'WWW-Authenticate':'Bearer'})};
   if(!compatibleVersion(request.headers.get('A2A-Version')??undefined))return {response:error(400,-32600,'Unsupported A2A version')};
   const media=(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();if(!['application/json','application/a2a+json'].includes(media))return {response:error(415,-32600,'Unsupported content type')};
   let body;try{body=await readBounded(request);}catch{return {response:error(400,-32700,'Invalid body')};}if(body===null)return {response:error(413,-32600,'Request too large')};
-  try{return {payload:JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body)),body};}catch{return {response:error(400,-32700,'Invalid JSON')};}
+  try{return {payload:JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body)),body,requester};}catch{return {response:error(400,-32700,'Invalid JSON')};}
 }
 export function makeIngress(buildCard,compatibleVersion){return async(request,env)=>{
   if(env.STAGING_ORIGIN!==STAGING_ORIGIN)return error(503,-32603,'Staging configuration unavailable');
@@ -93,13 +100,13 @@ export function makeIngress(buildCard,compatibleVersion){return async(request,en
   if(u.pathname===CARD){if(!['GET','HEAD'].includes(request.method))return error(405,-32600,'GET or HEAD required',{Allow:'GET, HEAD'});if(request.method==='HEAD')return new Response(null,{headers:{...headers,'Content-Type':'application/json'}});return json(buildCard(STAGING_ORIGIN));}
   const checked=await validate(request,env,compatibleVersion);if(checked.response)return checked.response;
   if(!env.A2A_STAGING_TASKS)return error(503,-32603,'Staging storage unavailable');
-  const stub=env.A2A_STAGING_TASKS.get(env.A2A_STAGING_TASKS.idFromName('isolated-tck-v1'));
+  const stub=env.A2A_STAGING_TASKS.get(env.A2A_STAGING_TASKS.idFromName('isolated-'+checked.requester+'-v1'));
   const forwarded=new Request(STAGING_ORIGIN+RPC,{method:'POST',headers:{Authorization:request.headers.get('authorization'),'Content-Type':request.headers.get('content-type'),'A2A-Version':request.headers.get('A2A-Version')||''},body:checked.body});
   try{return await stub.fetch(forwarded);}catch{return error(503,-32603,'Staging storage unavailable');}
 };}
 export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
   initStore(storage);
   return async request=>{const checked=await validate(request,env,compatibleVersion);if(checked.response)return checked.response;
-    try{return json(await createHandler(makeTaskDependencies(storage,REQUESTER))(checked.payload));}catch{return error(500,-32603,'Staging request failed');}
+    try{return json(await createHandler(makeTaskDependencies(storage,checked.requester))(checked.payload));}catch{return error(500,-32603,'Staging request failed');}
   };
 }
