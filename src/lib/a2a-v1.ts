@@ -101,6 +101,8 @@ export interface A2ATaskListPage {
 
 export interface A2AJsonRpcDependencies {
   requesterAgentId: string;
+  /** Optional trusted adapter summary for a single validated data part; the full part remains in task input. */
+  describeSingleDataPart?(data: unknown): string | undefined;
   createTask(input: A2ACreateTaskInput): A2ATaskLike | Promise<A2ATaskLike>;
   getTask(id: string): A2ATaskLike | null | Promise<A2ATaskLike | null>;
   /** Requester-scoped replay lookup; the create/upsert remains responsible for payload fingerprint validation. */
@@ -290,7 +292,7 @@ function rpcResult(id: string | number, result: unknown): A2AJsonRpcResponse {
   return { jsonrpc: '2.0', id, result };
 }
 
-function messageText(message: JsonRecord): {
+function messageText(message: JsonRecord, describeSingleDataPart?: A2AJsonRpcDependencies['describeSingleDataPart']): {
   text: string;
   normalizedParts: Array<{ text?: string; data?: unknown; mediaType?: string; metadata?: JsonRecord }>;
   messageId: string;
@@ -327,7 +329,7 @@ function messageText(message: JsonRecord): {
       if (!isJsonValue(part.data)) return null;
       let serialized: string | undefined;
       try {
-        serialized = JSON.stringify(part.data);
+        serialized = (message.parts.length === 1 ? describeSingleDataPart?.(part.data) : undefined) ?? JSON.stringify(part.data);
       } catch {
         return null;
       }
@@ -368,7 +370,7 @@ export function createA2AJsonRpcHandler(dependencies: A2AJsonRpcDependencies) {
       if (isRecord(params.configuration) && hasOwn(params.configuration, 'taskPushNotificationConfig')) {
         return rpcError(id, -32003, 'Push notifications are not supported by this agent.');
       }
-      const parsed = messageText(params.message);
+      const parsed = messageText(params.message, dependencies.describeSingleDataPart);
       if (!parsed) {
         return rpcError(
           id,
