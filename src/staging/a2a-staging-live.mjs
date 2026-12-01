@@ -8,7 +8,8 @@ const ORIGIN = 'https://' + HOST;
 const RPC = '/api/a2a/v1';
 const CARD = '/.well-known/agent-card.json';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const ARTIFACT = /^\/api\/a2a\/v1\/artifacts\/[0-9a-f-]{36}$/;
+const ARTIFACT_PREFIX = RPC + '/artifacts/';
+const validArtifactPath = path => path.startsWith(ARTIFACT_PREFIX) && UUID.test(path.slice(ARTIFACT_PREFIX.length));
 const MAX_RESPONSE = 262144;
 class ProbeFailure extends Error {}
 const check = (value, code) => { if (!value) throw new ProbeFailure(code); };
@@ -32,13 +33,13 @@ async function bounded(response) {
   return Buffer.concat(chunks);
 }
 export async function verifyStaging(config, fetcher = fetch) {
-  check(config?.host === HOST && /^[A-Za-z0-9_-]{43,128}$/.test(config.bearer ?? '') &&
-    [config.clientId,config.clientSecret].every(v => /^[A-Za-z0-9_.-]{1,256}$/.test(v ?? '')) &&
-    /^\d+\.\d+\.\d+-staging$/.test(config.expectedVersion ?? ''), 'CONFIG_DENIED');
+  check(record(config) && config.host === HOST && typeof config.bearer === 'string' && /^[A-Za-z0-9_-]{43,128}$/.test(config.bearer) &&
+    [config.clientId,config.clientSecret].every(v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,256}$/.test(v)) &&
+    typeof config.expectedVersion === 'string' && /^\d+\.\d+\.\d+-staging$/.test(config.expectedVersion), 'CONFIG_DENIED');
   const run = randomUUID(), checks = [], ids = new Set();
   let requests = 0, sequence = 0;
   async function call(path, method, body, bearer = config.bearer) {
-    check((method === 'GET' && (path === CARD || ARTIFACT.test(path))) || (method === 'POST' && path === RPC), 'PATH_DENIED');
+    check((method === 'GET' && (path === CARD || validArtifactPath(path))) || (method === 'POST' && path === RPC), 'PATH_DENIED');
     check(++requests <= 40, 'REQUEST_LIMIT');
     const headers = { 'CF-Access-Client-Id': config.clientId, 'CF-Access-Client-Secret': config.clientSecret, 'A2A-Version': '1.0' };
     if (bearer) headers.Authorization = 'Bearer ' + bearer;
@@ -85,7 +86,9 @@ export async function verifyStaging(config, fetcher = fetch) {
     else if(format==='raw') equal(part,{raw:Buffer.from(value).toString('base64'),mediaType:'application/octet-stream'},'ARTIFACT_RAW');
     else if(format==='data') equal(part,{data:value,mediaType:'application/json'},'ARTIFACT_DATA');
     else {
-      const path=RPC+'/artifacts/'+t.id;
+      // The staging server routes downloads by task UUID, not artifactId.
+      // Assert the returned URL exactly before attaching credentials.
+      const path=ARTIFACT_PREFIX+t.id;
       equal(part,{url:ORIGIN+path,mediaType:'application/octet-stream'},'ARTIFACT_URL');
       const downloaded=await call(path,'GET');equal(downloaded.status,200,'ARTIFACT_HTTP');equal(downloaded.body,Buffer.from(value),'ARTIFACT_BYTES');
       equal((await call(path,'GET',undefined,null)).status,401,'ARTIFACT_AUTH');
