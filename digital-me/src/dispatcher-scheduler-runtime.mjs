@@ -7,6 +7,23 @@ const fail=()=>{throw Error('SCHEDULER_CANDIDATE_DENIED');};
 const fingerprint=c=>createHash('sha256').update(JSON.stringify(c)).digest('hex');
 const identity=(c,r)=>c?.missionId===r.missionId&&c.base===r.base&&c.recipeId===r.recipeId;
 
+// Classify scheduler health separately from the dispatcher protocol status. A
+// pre-claim denial never authorizes work; it must not mask a later valid repair.
+function tickOutcome(result){
+  let preClaimDenied=0,terminal=null;
+  const outcome=(status,failed)=>({status,failed,preClaimDenied});
+  if(result?.status!=='TICK_COMPLETE'||!Array.isArray(result.results))return outcome('FAILED',true);
+  for(const item of result.results){
+    if(terminal!==null)return outcome('FAILED',true);
+    if(item?.status==='NOT_ELIGIBLE')continue;
+    if(item?.status==='DENIED'&&item.preClaim===true){preClaimDenied++;continue;}
+    if(item?.status==='SIGNED_DRAFT_VERIFIED'&&Number.isSafeInteger(item.pr)&&item.pr>0&&sha(item.head))terminal='PUBLISHED';
+    else if(item?.status==='ALREADY_APPLIED')terminal='ALREADY_APPLIED';
+    else return outcome('FAILED',true);
+  }
+  return terminal!==null?outcome(terminal,false):preClaimDenied?outcome('BLOCKED',true):outcome('IDLE',false);
+}
+
 // Reuse the dispatcher core and existing mission store; no new authority or ledger.
 export async function runSchedulerTick(d){
   if(d?.enabled!==true)return {status:'DISABLED',merged:false,fullyVerified:false};
@@ -38,7 +55,7 @@ export async function runSchedulerTick(d){
     },
     readPublication:async(fence,written)=>{if(!used||!prepared||!identity(fence,prepared.request))fail();return d.readPublication(fence,written);}
   });
-  return {...result,recovered,merged:false,fullyVerified:false};
+  return {...result,recovered,outcome:tickOutcome(result),merged:false,fullyVerified:false};
 }
 
 // Expired work is quarantined, never replayed. CAS prevents overwriting a renewal.
