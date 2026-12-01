@@ -124,18 +124,27 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
         return decode(previous);
       });
     },
-    createTask(input) {
+    createTask(input, {blocking=false}={}) {
       if(input.requesterAgentId!==requesterAgentId || input.capability!=='a2a-message-intake' || typeof input.idempotencyKey!=='string' || !input.idempotencyKey.trim() || input.idempotencyKey.length>256 || typeof input.objective!=='string' || !input.objective.trim()) throw Error('Invalid staging task');
       const fp=fingerprint(input);
       if(bytes(fp).length>MAX_BYTES) throw Error('Staging task too large');
       return storage.transactionSync(()=>{
         if(directReplay(input.idempotencyKey))throw conflict();
         const previous=replay(input.idempotencyKey);
-        if(previous){if(previous.fingerprint!==fp) throw namedError('A2AIdempotencyConflictError','Replay payload differs');return decode(previous);}
+        if(previous){
+          if(previous.fingerprint!==fp)throw conflict();
+          const task=decode(previous);
+          // A blocking replay may resolve an ordinary queued staging task, but
+          // never re-executes or changes a completed, canceled or rejected task.
+          if(!blocking||task.status!=='queued')return task;
+          const rejected={...task,status:'blocked',updatedAt:new Date().toISOString()};
+          rows(storage,'UPDATE tasks SET task_json=? WHERE id=? AND requester=?',JSON.stringify(rejected),task.id,requesterAgentId);
+          return rejected;
+        }
         if(input.parentTaskId){const parent=decode(find(input.parentTaskId));if(!parent || parent.parentTaskId)throw Error('Unknown staging context');}
         checkQuota();
         const rendered=renderArtifact(input.input?.parts);
-        const task={id:crypto.randomUUID(),requesterAgentId,capability:input.capability,objective:input.objective,status:rendered?'completed':'queued',updatedAt:new Date().toISOString(),parentTaskId:input.parentTaskId??null,...(rendered?{result:{stagingArtifact:rendered}}:{})};
+        const task={id:crypto.randomUUID(),requesterAgentId,capability:input.capability,objective:input.objective,status:rendered?'completed':blocking?'blocked':'queued',updatedAt:new Date().toISOString(),parentTaskId:input.parentTaskId??null,...(rendered?{result:{stagingArtifact:rendered}}:{})};
         rows(storage,'INSERT INTO tasks (id,requester,replay_key,fingerprint,task_json) VALUES (?,?,?,?,?)',task.id,requesterAgentId,input.idempotencyKey,fp,JSON.stringify(task));
         return task;
       });
@@ -256,7 +265,15 @@ export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
       if(rejection)return json(rejection);
       const payload=checked.payload;
       const deps=makeTaskDependencies(storage,checked.requester);
+      let handlerDeps=deps;
       if(record(payload)&&payload.jsonrpc==='2.0'&&rpcId(payload)!==null&&payload.method==='SendMessage'&&record(payload.params)&&record(payload.params.message)){
+        const configuration=payload.params.configuration;
+        if(own(payload.params,'configuration')&&(!record(configuration)||
+          (own(configuration,'returnImmediately')&&typeof configuration.returnImmediately!=='boolean'))){
+          return json({jsonrpc:'2.0',id:rpcId(payload),error:{code:-32602,message:'Invalid SendMessage configuration'}});
+        }
+        const blocking=configuration?.returnImmediately!==true;
+        handlerDeps={...deps,createTask:input=>deps.createTask(input,{blocking})};
         const message=payload.params.message;
         const hasDirectMarker=Array.isArray(message.parts)&&message.parts.some(part=>record(part)&&record(part.data)&&part.data.operation===DIRECT_OPERATION);
         const existing=hasDirectMarker&&typeof message.messageId==='string'&&message.messageId.length<=256&&deps.getTaskForIdempotencyKey(message.messageId,checked.requester);
@@ -271,7 +288,7 @@ export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
           if(directPart(message.parts)&&(own(message,'taskId')||own(message,'contextId')))throw Error('Direct replies do not accept task context');
         }catch{return json({jsonrpc:'2.0',id:rpcId(payload),error:{code:-32602,message:'Invalid staging render or direct-message request'}});}
       }
-      const result=await createHandler(deps)(payload);
+      const result=await createHandler(handlerDeps)(payload);
       return json(addRenderedArtifacts(result,payload,deps));
     }catch{return error(500,-32603,'Staging request failed');}
   };
