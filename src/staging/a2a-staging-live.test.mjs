@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 import { buildA2AAgentCard, createA2AJsonRpcHandler, isCompatibleA2AProtocolVersion } from '../lib/a2a-v1.ts';
 import { makeIngress, makeObjectHandler, STAGING_ORIGIN } from './a2a-staging-core.mjs';
 import { verifyStaging } from './a2a-staging-live.mjs';
 
-const config = { host: new URL(STAGING_ORIGIN).hostname, bearer: 'a'.repeat(43), clientId: 'fixture-id', clientSecret: 'fixture-secret', expectedVersion: '0.2.5-staging' };
+// Ephemeral test-only values; never read or reuse live credentials.
+const config = { host: new URL(STAGING_ORIGIN).hostname, bearer: randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', ''), clientId: randomUUID(), clientSecret: randomUUID(), expectedVersion: '0.2.5-staging' };
 function fixture(t, mutate = async response => response) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
@@ -38,10 +40,14 @@ test('independent checks exercise actual isolated RPC handler, SQLite and artifa
   assert.equal(result.requests, f.calls.length);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, 8);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM direct_messages').get().n, 1);
+  const fileTask = f.db.prepare("SELECT id FROM tasks WHERE json_extract(task_json,'$.result.stagingArtifact.localFile') IS NOT NULL").get();
+  assert.ok(fileTask?.id);
+  assert.equal(f.calls.filter(url => url === STAGING_ORIGIN + '/api/a2a/v1/artifacts/' + fileTask.id).length, 2);
+  assert.ok(f.calls.every(url => !url.includes('/artifacts/artifact-')));
   assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE json_extract(task_json,'$.status')='queued'").get().n, 0);
 });
 test('invalid host, credential or version configuration fails before networking', async () => {
-  for (const overrides of [{host:'example.invalid'}, {bearer:'wrong'}, {clientId:''}, {expectedVersion:'wrong'}]) {
+  for (const overrides of [{host:'example.invalid'}, {bearer:'wrong'}, {clientId:''}, {expectedVersion:'wrong'}, {clientId:true}, {clientSecret:['fixture']}, {bearer:[config.bearer]}]) {
     let calls = 0;
     await assert.rejects(verifyStaging({...config,...overrides}, async () => {calls++; throw Error('unexpected');}), /CONFIG_DENIED/);
     assert.equal(calls, 0);
