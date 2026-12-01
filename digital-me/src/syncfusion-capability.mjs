@@ -14,28 +14,22 @@ export function selectRenderer(policy,nativeRenderer,vendorRenderer){
 export function pdfSmoke(policy,license,load){
   if(!admitSyncfusion(policy))return {status:'DISABLED'};
   if(typeof license!=='string'||!license.trim())throw Error('LICENSE_REQUIRED');
-  let doc, report, failure;
+  let doc;
   try{
-    // SECURITY: only a reviewed, isolated host may supply load; vendor code
-    // receives the license and could leak it if compromised. No untrusted loaders.
-    load('@syncfusion/ej2-base').registerLicense(license.trim());
-    const {PdfDocument,PdfFontFamily,PdfFontStyle,PdfBrush}=load('@syncfusion/ej2-pdf');
+    load('@syncfusion/ej2-base').registerLicense(license);
+    const {PdfDocument,PdfFontFamily,PdfStandardFont,PdfSolidBrush,PdfColor}=load('@syncfusion/ej2-pdf');
     doc=new PdfDocument();
-    const graphics=doc.addPage().graphics;
-    const font=doc.embedFont(PdfFontFamily.helvetica,12,PdfFontStyle.regular);
-    graphics.drawString('GLORIFIER SDK smoke',font,{x:20,y:20,width:graphics.clientSize.width-20,height:60},new PdfBrush({r:0,g:0,b:0}));
+    const page=doc.pages.add();
+    const graphics=page.graphics;
+    const font=new PdfStandardFont(PdfFontFamily.helvetica,12);
+    graphics.drawString('GLORIFIER SDK smoke',font,null,new PdfSolidBrush(new PdfColor(0,0,0)),20,20);
     const bytes=doc.save();
-    if(!(bytes instanceof Uint8Array)||bytes.length<10||bytes.length>1048576||Buffer.from(bytes.subarray(0,5)).toString()!=='%PDF-')failure='PDF_OUTPUT_INVALID';
-    else report={status:'PDF_BYTES_GENERATED',byteLength:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),licenseValidity:'NOT_EVALUATED'};
-  }catch{
+    if(!(bytes instanceof Uint8Array)||bytes.length<10||bytes.length>1048576||Buffer.from(bytes.subarray(0,5)).toString()!=='%PDF-')throw Error('PDF_OUTPUT_INVALID');
+    return {status:'PDF_BYTES_GENERATED',byteLength:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),licenseValidity:'NOT_EVALUATED'};
+  }catch(error){
     // Vendor exceptions can contain secrets; never preserve their text or cause.
-    failure='SDK_PROBE_FAILED';
-  }
-  if(doc){
-    try{doc.destroy();}catch{failure??='SDK_CLEANUP_FAILED';}
-  }
-  if(failure)throw Error(failure);
-  return report;
+    throw Error(error?.message==='PDF_OUTPUT_INVALID'?'PDF_OUTPUT_INVALID':'SDK_PROBE_FAILED');
+  }finally{if(doc)try{doc.destroy();}catch{throw Error('SDK_CLEANUP_FAILED');}}
 }
 // An existing isolated MCP host supplies an initialized client. Discovery is
 // separate from permission to invoke tools, and no product license is sent.

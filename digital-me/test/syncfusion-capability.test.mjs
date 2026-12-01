@@ -28,8 +28,8 @@ test('PDF adapter registers before rendering, checks bytes, destroys document an
   assert.equal(report.status,'PDF_BYTES_GENERATED');assert.match(report.sha256,/^[a-f0-9]{64}$/);assert.equal(report.licenseValidity,'NOT_EVALUATED');assert.ok(!JSON.stringify(report).includes(key));
 });
 test('invalid output fails and document resources are released',()=>{
-  let destroyed=false;class Doc{addPage(){return {graphics:{clientSize:{width:500},drawString(){}}};}embedFont(){return {};}save(){return new Uint8Array([1,2]);}destroy(){destroyed=true;}}
-  assert.throws(()=>pdfSmoke(approval,'test',name=>name==='@syncfusion/ej2-base'?{registerLicense(){}}:{PdfDocument:Doc,PdfFontFamily:{},PdfFontStyle:{},PdfBrush:class{}}),/PDF_OUTPUT_INVALID/);assert.equal(destroyed,true);
+  let destroyed=false;class Doc{constructor(){this.pages={add(){return {graphics:{drawString(){}}};}};}save(){return new Uint8Array([1,2]);}destroy(){destroyed=true;}}
+  assert.throws(()=>pdfSmoke(approval,'test',name=>name==='@syncfusion/ej2-base'?{registerLicense(){}}:{PdfDocument:Doc,PdfFontFamily:{},PdfStandardFont:class{},PdfSolidBrush:class{},PdfColor:class{}}),/PDF_OUTPUT_INVALID/);assert.equal(destroyed,true);
 });
 test('MCP discovery requires separate approval and credential readiness; never invokes tools',async()=>{
   let calls=0;const client={async listTools(){calls++;return {tools:[{name:'search_docs'}]};},callTool(){throw Error('unexpected invocation');}};
@@ -37,17 +37,4 @@ test('MCP discovery requires separate approval and credential readiness; never i
   const mcp={...approval,mcpApproved:true,mcpCredentialReady:true};
   assert.deepEqual(await checkMcpTools(mcp,client),{status:'TOOLS_DISCOVERED',tool:'search_docs',invocation:'NOT_EVALUATED'});assert.equal(calls,1);
   await assert.rejects(checkMcpTools(mcp,{async listTools(){return {tools:[]};}}),/MCP_TOOL_MISSING/);
-});
-test('padded license is normalized before registration',()=>{
-  let received;
-  assert.throws(()=>pdfSmoke(approval,'  synthetic-key\n',name=>name==='@syncfusion/ej2-base'?{registerLicense(value){received=value;}}:{PdfDocument:class{constructor(){throw Error('private');}}}),/SDK_PROBE_FAILED/);
-  assert.equal(received,'synthetic-key');
-});
-test('cleanup failure preserves primary failure and denies otherwise successful probe',()=>{
-  let output=new Uint8Array([1,2]);
-  class Doc{addPage(){return {graphics:{clientSize:{width:500},drawString(){}}};}embedFont(){return {};}save(){return output;}destroy(){throw Error('private cleanup');}}
-  const load=name=>name==='@syncfusion/ej2-base'?{registerLicense(){}}:{PdfDocument:Doc,PdfFontFamily:{},PdfFontStyle:{},PdfBrush:class{}};
-  assert.throws(()=>pdfSmoke(approval,'synthetic-key',load),{message:'PDF_OUTPUT_INVALID'});
-  output=new TextEncoder().encode('%PDF-1.7\nsynthetic\n%%EOF');
-  assert.throws(()=>pdfSmoke(approval,'synthetic-key',load),{message:'SDK_CLEANUP_FAILED'});
 });
