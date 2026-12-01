@@ -79,7 +79,8 @@ test.describe('GLORIFIER production end-to-end', () => {
       await assertModuleRendered(page);
     }
 
-    await page.reload({ waitUntil: 'networkidle' });
+    // Background traffic must not block session-persistence verification.
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
     await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible();
 
     const refreshedSession = await page.evaluate(async () => {
