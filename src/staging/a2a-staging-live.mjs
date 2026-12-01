@@ -80,8 +80,13 @@ export async function verifyStaging(config, fetcher = fetch) {
   for (const [format,value] of [['text','Independent text'],['raw','UTF-8 ✓'],['data',{count:42}],['file-url','Independent download']]) {
     const params=send('render-'+format,[{data:{operation:'glorifier.staging.render-artifact',format,value}}]);
     const t=await task(params,'TASK_STATE_COMPLETED');
-    check(t.artifacts?.length===1&&typeof t.artifacts[0].artifactId==='string'&&t.artifacts[0].artifactId.length>0&&t.artifacts[0].parts?.length===1,'ARTIFACT_STRUCTURE');
-    const part=t.artifacts[0].parts[0];
+    const artifacts=t.artifacts;
+    if (!Array.isArray(artifacts) || artifacts.length!==1) throw new ProbeFailure('ARTIFACT_STRUCTURE');
+    const artifact=artifacts[0];
+    if (!artifact || !record(artifact) || typeof artifact.artifactId!=='string' || !artifact.artifactId.length) throw new ProbeFailure('ARTIFACT_STRUCTURE');
+    const parts=artifact.parts;
+    if (!Array.isArray(parts) || parts.length!==1 || !record(parts[0])) throw new ProbeFailure('ARTIFACT_STRUCTURE');
+    const part=parts[0];
     if(format==='text') equal(part,{text:value,mediaType:'text/plain'},'ARTIFACT_TEXT');
     else if(format==='raw') equal(part,{raw:Buffer.from(value).toString('base64'),mediaType:'application/octet-stream'},'ARTIFACT_RAW');
     else if(format==='data') equal(part,{data:value,mediaType:'application/json'},'ARTIFACT_DATA');
@@ -99,8 +104,9 @@ export async function verifyStaging(config, fetcher = fetch) {
   checks.push('artifact-rendering');
   const direct=send('direct',[{data:{operation:'glorifier.staging.respond-message',value:'Independent reply'}}]);
   const reply=await good('SendMessage',direct);
-  check(!reply.task&&reply.message?.role==='ROLE_AGENT'&&UUID.test(reply.message.messageId??''),'DIRECT_MESSAGE');
-  equal(reply.message.parts,[{text:'Independent reply',mediaType:'text/plain'}],'DIRECT_CONTENT');
+  const message=reply.message;
+  if (reply.task || !message || !record(message) || message.role!=='ROLE_AGENT' || typeof message.messageId!=='string' || !UUID.test(message.messageId) || !Array.isArray(message.parts)) throw new ProbeFailure('DIRECT_MESSAGE');
+  equal(message.parts,[{text:'Independent reply',mediaType:'text/plain'}],'DIRECT_CONTENT');
   equal(await good('SendMessage',direct),reply,'DIRECT_REPLAY');
   checks.push('direct-message');
   await error('SendMessage',send('media',[{raw:'dGNr',mediaType:'application/x-unsupported'}]),-32005,'MEDIA_ERROR');
