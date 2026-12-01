@@ -1,6 +1,8 @@
 import { test, expect, type Page, type Response } from '@playwright/test';
+import { classifyFirebaseSignInFailure } from './firebase-auth-diagnostics';
 
 const frontendUrl = process.env.FRONTEND_URL || 'https://glorifier.pages.dev';
+const frontendOrigin = new URL(frontendUrl).origin;
 const MODULE_IDS = ['overview','workspace','business_intelligence','geas_architecture','autonomous_core','ai_ceo','integrations','agent_network','token_branding','discovery','sentinel','connections','mobile','scientists','agent_miner','compliance','control','footprints','broker'];
 const PRIMARY_MODULE_IDS = new Set(['overview','workspace','ai_ceo','integrations','discovery']);
 
@@ -28,7 +30,7 @@ async function signInWithDedicatedAccount(page: Page) {
     if (url.hostname === 'identitytoolkit.googleapis.com' && url.pathname === '/v1/accounts:signInWithPassword') {
       firebaseStatus = response.status();
     }
-    if (url.origin === new URL(frontendUrl).origin && url.pathname === '/api/auth/session') {
+    if (url.origin === frontendOrigin && url.pathname === '/api/auth/session') {
       sessionStatus = response.status();
     }
   };
@@ -37,7 +39,10 @@ async function signInWithDedicatedAccount(page: Page) {
     await page.getByRole('button', { name: 'Sign in to Command Center', exact: true }).click();
     await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible();
   } catch {
-    throw new Error(`AUTH_E2E_FAILED: Firebase sign-in HTTP ${firebaseStatus ?? 'not observed'}; application session HTTP ${sessionStatus ?? 'not observed'}.`);
+    const alerts = await page.locator('form').filter({ has: page.locator('#auth-email') })
+      .getByRole('alert').allTextContents().catch(() => []);
+    const category = classifyFirebaseSignInFailure(firebaseStatus, alerts);
+    throw new Error(`AUTH_E2E_FAILED: Firebase sign-in HTTP ${firebaseStatus ?? 'not observed'}; application session HTTP ${sessionStatus ?? 'not observed'}; diagnostic ${category}.`);
   } finally {
     page.off('response', observe);
   }

@@ -13,6 +13,8 @@ import {
   type TokenVerifier,
 } from './backend-auth';
 import { test } from 'node:test';
+// Run fail-closed production sign-in diagnostics in existing required authentication CI.
+import '../../../tests/firebase-auth-diagnostics.test.ts';
 
 test('backend-auth regression suite', async () => {
 const request = (headers: Record<string, string>): Request => ({
