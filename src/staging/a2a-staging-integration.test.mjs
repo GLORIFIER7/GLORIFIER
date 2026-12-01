@@ -21,8 +21,8 @@ test('actual GLORIFIER A2A handler performs isolated authenticated intake, repla
   try{
     assert.equal((await call('ListTasks',{},'wrong')).status,401);
     const message={messageId:'synthetic-1',role:'ROLE_USER',parts:[{text:'Synthetic conformance task'}]};
-    const sent=await call('SendMessage',{message});assert.equal(sent.status,200);const task=sent.body.result.task;assert.equal(task.status.state,'TASK_STATE_SUBMITTED');assert.equal(task.artifacts.length,0);
-    assert.equal((await call('SendMessage',{message})).body.result.task.id,task.id);
+    const sent=await call('SendMessage',{message,configuration:{returnImmediately:true}});assert.equal(sent.status,200);const task=sent.body.result.task;assert.equal(task.status.state,'TASK_STATE_SUBMITTED');assert.equal(task.artifacts.length,0);
+    assert.equal((await call('SendMessage',{message,configuration:{returnImmediately:true}})).body.result.task.id,task.id);
     assert.equal((await call('SendMessage',{message:{...message,parts:[{text:'different'}]}})).body.error.code,-32602);
     assert.equal((await call('GetTask',{id:task.id})).body.result.id,task.id);
     assert.equal((await call('ListTasks',{pageSize:10})).body.result.totalSize,1);
