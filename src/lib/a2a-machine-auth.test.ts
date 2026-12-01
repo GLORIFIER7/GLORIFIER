@@ -4,6 +4,8 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import {
   A2A_MACHINE_TOKEN_TTL_SECONDS,
+  A2A_MAX_MACHINE_CLIENTS,
+  type A2AMachineClientRecord,
   createA2AMachineAuthRouter,
   createA2AMachineIdentityResolver,
   createMemoryA2AMachineClientStore,
@@ -212,4 +214,37 @@ test('machine authentication is disabled by default, including discovery', async
     assert.equal((await register(base)).status, 503);
     assert.equal((await tokenRequest(base, { grant_type: 'client_credentials' })).status, 503);
   });
+});
+
+test('expired and revoked credentials release active capacity without removing retained records', async () => {
+  const store = createMemoryA2AMachineClientStore();
+  const start = Date.UTC(2026, 10, 20), hour = 3600_000;
+  const finalTime = start + Math.ceil(A2A_MAX_MACHINE_CLIENTS / 100) * hour;
+  const make = (n: number | string, at: number, expires = finalTime + 30 * 24 * hour): A2AMachineClientRecord => ({
+    clientId: `client-${n}`, clientName: 'Test', secretSha256: '0'.repeat(64),
+    createdAt: new Date(at).toISOString(), revokedAt: null, authMethod: 'client_secret_basic',
+    expiresAt: new Date(expires).toISOString(),
+  });
+  for (let n = 0; n < A2A_MAX_MACHINE_CLIENTS; n++) {
+    assert.equal(await store.admit(make(n, start + Math.floor(n / 100) * hour, n === 0 ? finalTime : undefined)), true);
+  }
+  assert.equal(await store.admit(make('replacement', finalTime)), true, 'expired record releases an active slot');
+  assert.ok(await store.get('client-0'), 'recently expired record remains retained');
+  assert.equal(await store.admit(make('over-capacity', finalTime)), false);
+  assert.equal(await store.revoke('client-1', new Date(finalTime).toISOString()), true);
+  assert.equal(await store.admit(make('revoked-replacement', finalTime)), true);
+  assert.ok((await store.get('client-1'))?.revokedAt);
+});
+
+test('revocation does not refund the hourly registration budget', async () => {
+  const store = createMemoryA2AMachineClientStore();
+  const now = new Date(Date.UTC(2026, 10, 27)).toISOString();
+  const expiresAt = new Date(Date.parse(now) + 30 * 86400_000).toISOString();
+  const make = (n: number): A2AMachineClientRecord => ({
+    clientId: `quota-client-${n}`, clientName: 'Test', secretSha256: '0'.repeat(64),
+    createdAt: now, revokedAt: null, authMethod: 'client_secret_post', expiresAt,
+  });
+  for (let n = 0; n < 100; n++) assert.equal(await store.admit(make(n)), true);
+  assert.equal(await store.revoke('quota-client-0', now), true);
+  assert.equal(await store.admit(make(100)), false);
 });

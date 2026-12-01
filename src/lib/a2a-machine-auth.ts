@@ -22,6 +22,8 @@ const A2A_CLIENT_SECRET_TTL_SECONDS = 30 * 24 * 60 * 60;
 const A2A_GLOBAL_REGISTRATION_LIMIT = 100;
 const A2A_REGISTRATION_WINDOW_MS = 60 * 60 * 1000;
 const A2A_RETIRED_CLIENT_RETENTION_MS = 24 * 60 * 60 * 1000;
+// Bound retained rows separately from active client capacity.
+const A2A_MAX_RETAINED_CLIENTS = A2A_MAX_MACHINE_CLIENTS + 24 * A2A_GLOBAL_REGISTRATION_LIMIT;
 
 export interface A2AMachineClientRecord {
   clientId: string;
@@ -50,13 +52,17 @@ export function createMemoryA2AMachineClientStore(): A2AMachineClientStore {
   return {
     async admit(record) {
       if (clients.has(record.clientId)) throw new Error('A2A client already exists.');
-      const cutoff = Date.parse(record.createdAt) - A2A_REGISTRATION_WINDOW_MS;
+      const now = Date.parse(record.createdAt);
+      const cutoff = now - A2A_REGISTRATION_WINDOW_MS;
+      let active = 0, recent = 0;
       for (const [id, client] of clients) {
         const retiredAt = Date.parse(client.revokedAt ?? client.expiresAt ?? client.createdAt);
-        if (retiredAt <= Date.parse(record.createdAt) - A2A_RETIRED_CLIENT_RETENTION_MS) clients.delete(id);
+        if (retiredAt <= now - A2A_RETIRED_CLIENT_RETENTION_MS) { clients.delete(id); continue; }
+        if (isActiveClient(client, now / 1000)) active++;
+        if (Date.parse(client.createdAt) > cutoff) recent++;
       }
-      if (clients.size >= A2A_MAX_MACHINE_CLIENTS ||
-          [...clients.values()].filter((c) => Date.parse(c.createdAt) > cutoff).length >= A2A_GLOBAL_REGISTRATION_LIMIT) return false;
+      if (active >= A2A_MAX_MACHINE_CLIENTS || clients.size >= A2A_MAX_RETAINED_CLIENTS ||
+          recent >= A2A_GLOBAL_REGISTRATION_LIMIT) return false;
       clients.set(record.clientId, { ...record });
       return true;
     },
@@ -99,9 +105,9 @@ export function createPostgresA2AMachineClientStore(getPool: () => Pool): A2AMac
         await connection.query('BEGIN ISOLATION LEVEL READ COMMITTED');
         await connection.query(`LOCK TABLE ${TABLE} IN SHARE ROW EXCLUSIVE MODE`);
         await connection.query(`DELETE FROM ${TABLE} WHERE COALESCE(revoked_at, expires_at, created_at) <= $1::timestamptz - interval '1 day'`, [c.createdAt]);
-        const r = await connection.query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE created_at > $1::timestamptz - interval '1 hour')::int AS recent FROM ${TABLE}`, [c.createdAt]);
-        const { total, recent } = r.rows[0];
-        if (total >= A2A_MAX_MACHINE_CLIENTS || recent >= A2A_GLOBAL_REGISTRATION_LIMIT) {
+        const r = await connection.query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE revoked_at IS NULL AND auth_method IN ('client_secret_basic', 'client_secret_post') AND expires_at > $1::timestamptz)::int AS active, COUNT(*) FILTER (WHERE created_at > $1::timestamptz - interval '1 hour')::int AS recent FROM ${TABLE}`, [c.createdAt]);
+        const { total, active, recent } = r.rows[0];
+        if (active >= A2A_MAX_MACHINE_CLIENTS || total >= A2A_MAX_RETAINED_CLIENTS || recent >= A2A_GLOBAL_REGISTRATION_LIMIT) {
           await connection.query('COMMIT');
           return false;
         }
