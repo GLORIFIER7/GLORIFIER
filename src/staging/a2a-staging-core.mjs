@@ -77,6 +77,9 @@ export function initStore(storage) {
     requester TEXT NOT NULL, replay_key TEXT NOT NULL,
     fingerprint TEXT NOT NULL, message_json TEXT NOT NULL,
     PRIMARY KEY(requester,replay_key))`);
+  rows(storage,`CREATE TABLE IF NOT EXISTS page_cursors (
+    token TEXT PRIMARY KEY, requester TEXT NOT NULL, scope TEXT NOT NULL,
+    ids_json TEXT NOT NULL, position INTEGER NOT NULL, expires_at INTEGER NOT NULL)`);
 }
 
 export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
@@ -163,15 +166,33 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
       const {pageSize,pageToken,contextId,statuses,statusTimestampAfter}=input;
       if(!Number.isInteger(pageSize)||pageSize<1||pageSize>100)throw invalidCursor();
       const scope=JSON.stringify([requesterAgentId,contextId??null,statuses??null,statusTimestampAfter??null]);
-      const tasks=rows(storage,'SELECT task_json FROM tasks WHERE requester=?',requesterAgentId).map(decode).filter(t=>(!contextId || (t.parentTaskId||t.id)===contextId)&&(!statuses||statuses.includes(t.status))&&(!statusTimestampAfter||Date.parse(t.updatedAt)>=Date.parse(statusTimestampAfter)));
-      const timestamp=t=>Date.parse(t.updatedAt);
-      tasks.sort((a,b)=>timestamp(b)-timestamp(a)||(a.id<b.id?-1:a.id>b.id?1:0));
-      let start=0;
-      // Old UUID-only cursors must restart; their order is incompatible with status-time order.
-      // Keep the original timestamp even if the anchor has since changed state.
-      if(pageToken){try{const cursor=JSON.parse(pageToken);if(cursor.v!==2||cursor.scope!==scope||typeof cursor.after!=='string'||!Number.isSafeInteger(cursor.afterTime)||Math.abs(cursor.afterTime)>8640000000000000||Object.keys(cursor).length!==4)throw invalidCursor();if(!find(cursor.after))throw invalidCursor();const i=tasks.findIndex(t=>timestamp(t)<cursor.afterTime||(timestamp(t)===cursor.afterTime&&t.id>cursor.after));start=i<0?tasks.length:i;}catch{throw invalidCursor();}}
-      const page=tasks.slice(start,start+pageSize);
-      return {tasks:page,nextPageToken:start+page.length<tasks.length?JSON.stringify({v:2,scope,after:page.at(-1).id,afterTime:timestamp(page.at(-1))}):'',pageSize,totalSize:tasks.length};
+      return storage.transactionSync(()=>{
+        const now=Date.now();
+        const tasks=rows(storage,'SELECT task_json FROM tasks WHERE requester=?',requesterAgentId).map(decode).filter(t=>(!contextId || (t.parentTaskId||t.id)===contextId)&&(!statuses||statuses.includes(t.status))&&(!statusTimestampAfter||Date.parse(t.updatedAt)>=Date.parse(statusTimestampAfter)));
+        const byId=new Map(tasks.map(t=>[t.id,t]));
+        let ids,position=0,expiresAt=now+600000;
+        if(pageToken){
+          if(typeof pageToken!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(pageToken))throw invalidCursor();
+          const saved=rows(storage,'SELECT scope,ids_json,position,expires_at FROM page_cursors WHERE token=? AND requester=?',pageToken,requesterAgentId)[0];
+          if(!saved||saved.scope!==scope||saved.expires_at<=now)throw invalidCursor();
+          ids=JSON.parse(saved.ids_json);position=saved.position;expiresAt=saved.expires_at;
+        }else{
+          tasks.sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt)||(a.id<b.id?-1:a.id>b.id?1:0));
+          ids=tasks.map(t=>t.id);
+        }
+        // Freeze membership/order, but read current authorized data and reapply filters.
+        const remaining=ids.slice(position).filter(id=>byId.has(id));
+        const selected=remaining.slice(0,pageSize);
+        let nextPageToken='';
+        if(remaining.length>selected.length){
+          nextPageToken=crypto.randomUUID();
+          rows(storage,'DELETE FROM page_cursors WHERE requester=? AND expires_at<=?',requesterAgentId,now);
+          rows(storage,'INSERT INTO page_cursors (token,requester,scope,ids_json,position,expires_at) VALUES (?,?,?,?,?,?)',nextPageToken,requesterAgentId,scope,JSON.stringify(ids),ids.indexOf(selected.at(-1),position)+1,expiresAt);
+          // Retain at most 64 issued tokens per requester, with no extension of snapshot lifetime.
+          rows(storage,'DELETE FROM page_cursors WHERE rowid IN (SELECT rowid FROM page_cursors WHERE requester=? ORDER BY rowid DESC LIMIT -1 OFFSET 64)',requesterAgentId);
+        }
+        return {tasks:selected.map(id=>byId.get(id)),nextPageToken,pageSize,totalSize:ids.filter(id=>byId.has(id)).length};
+      });
     },
   };
 }
