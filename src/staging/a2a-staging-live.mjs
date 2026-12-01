@@ -1,0 +1,132 @@
+import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+
+// Independent, bounded capability regression. Never changes upstream TCK assertions.
+const HOST = 'glorifier-a2a-staging.glorifier.workers.dev';
+const ORIGIN = 'https://' + HOST;
+const RPC = '/api/a2a/v1';
+const CARD = '/.well-known/agent-card.json';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ARTIFACT_PREFIX = RPC + '/artifacts/';
+const validArtifactPath = path => path.startsWith(ARTIFACT_PREFIX) && UUID.test(path.slice(ARTIFACT_PREFIX.length));
+const MAX_RESPONSE = 262144;
+class ProbeFailure extends Error {}
+const check = (value, code) => { if (!value) throw new ProbeFailure(code); };
+const equal = (a, b, code) => check(isDeepStrictEqual(a, b), code);
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+async function bounded(response) {
+  const declared = response.headers.get('content-length');
+  check(declared === null || (/^\d+$/.test(declared) && Number(declared) <= MAX_RESPONSE), 'RESPONSE_LIMIT');
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader(), chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const {done,value} = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_RESPONSE) { await reader.cancel(); throw new ProbeFailure('RESPONSE_LIMIT'); }
+      chunks.push(Buffer.from(value));
+    }
+  } finally { reader.releaseLock(); }
+  return Buffer.concat(chunks);
+}
+export async function verifyStaging(config, fetcher = fetch) {
+  check(record(config) && config.host === HOST && typeof config.bearer === 'string' && /^[A-Za-z0-9_-]{43,128}$/.test(config.bearer) &&
+    [config.clientId,config.clientSecret].every(v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,256}$/.test(v)) &&
+    typeof config.expectedVersion === 'string' && /^\d+\.\d+\.\d+-staging$/.test(config.expectedVersion), 'CONFIG_DENIED');
+  const run = randomUUID(), checks = [], ids = new Set();
+  let requests = 0, sequence = 0;
+  async function call(path, method, body, bearer = config.bearer) {
+    check((method === 'GET' && (path === CARD || validArtifactPath(path))) || (method === 'POST' && path === RPC), 'PATH_DENIED');
+    check(++requests <= 40, 'REQUEST_LIMIT');
+    const headers = { 'CF-Access-Client-Id': config.clientId, 'CF-Access-Client-Secret': config.clientSecret, 'A2A-Version': '1.0' };
+    if (bearer) headers.Authorization = 'Bearer ' + bearer;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const response = await fetcher(ORIGIN + path, {method,headers,redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),...(body === undefined ? {} : {body:JSON.stringify(body)})});
+    check(response.status < 300 || response.status >= 400, 'REDIRECT_DENIED');
+    return {status:response.status,body:await bounded(response)};
+  }
+  function json(bytes) { try { return JSON.parse(bytes.toString('utf8')); } catch { throw new ProbeFailure('INVALID_JSON'); } }
+  async function rpc(method, params, bearer = config.bearer, expectedStatus = 200) {
+    const id = ++sequence;
+    const response = await call(RPC,'POST',{jsonrpc:'2.0',id,method,params},bearer);
+    equal(response.status,expectedStatus,'HTTP_STATUS');
+    if (expectedStatus !== 200) return;
+    const result = json(response.body);
+    check(record(result) && result.jsonrpc === '2.0' && result.id === id && (Object.hasOwn(result,'result') !== Object.hasOwn(result,'error')), 'RPC_ENVELOPE');
+    return result;
+  }
+  const good = async (method,params) => { const r=await rpc(method,params); check(record(r.result)&&!r.error,'RPC_RESULT'); return r.result; };
+  const error = async (method,params,code,label) => {const r=await rpc(method,params);equal(r.error?.code,code,label);};
+  const send = (key,parts,configuration,contextId) => ({message:{role:'ROLE_USER',messageId:run+'-'+key,parts,...(contextId?{contextId}:{})},...(configuration===undefined?{}:{configuration})});
+  const task = async (params,state,contextId) => {
+    const result=await good('SendMessage',params), t=result.task;
+    check(record(t)&&!result.message&&UUID.test(t.id??'')&&UUID.test(t.contextId??'')&&!ids.has(t.id),'TASK_ID');
+    equal(t.contextId,contextId??t.id,'CONTEXT_ID');equal(t.status?.state,state,'TASK_STATE');
+    ids.add(t.id);return t;
+  };
+  const cardResponse=await call(CARD,'GET',undefined,null);
+  equal(cardResponse.status,200,'CARD_HTTP');
+  const card=json(cardResponse.body);
+  check(card.version===config.expectedVersion&&card.supportedInterfaces?.some(i=>i.url===ORIGIN+RPC&&i.protocolBinding==='JSONRPC'&&i.protocolVersion==='1.0'),'CARD_VERSION');
+  checks.push('agent-card');
+  await rpc('ListTasks',{},null,401);
+  await rpc('ListTasks',{},'invalid',401);
+  const inventory=await good('ListTasks',{pageSize:1});
+  check(Number.isSafeInteger(inventory.totalSize)&&inventory.totalSize>=0&&inventory.totalSize<=500,'TASK_CAPACITY');
+  checks.push('authentication');
+  for (const [format,value] of [['text','Independent text'],['raw','UTF-8 ✓'],['data',{count:42}],['file-url','Independent download']]) {
+    const params=send('render-'+format,[{data:{operation:'glorifier.staging.render-artifact',format,value}}]);
+    const t=await task(params,'TASK_STATE_COMPLETED');
+    check(t.artifacts?.length===1&&typeof t.artifacts[0].artifactId==='string'&&t.artifacts[0].artifactId.length>0&&t.artifacts[0].parts?.length===1,'ARTIFACT_STRUCTURE');
+    const part=t.artifacts[0].parts[0];
+    if(format==='text') equal(part,{text:value,mediaType:'text/plain'},'ARTIFACT_TEXT');
+    else if(format==='raw') equal(part,{raw:Buffer.from(value).toString('base64'),mediaType:'application/octet-stream'},'ARTIFACT_RAW');
+    else if(format==='data') equal(part,{data:value,mediaType:'application/json'},'ARTIFACT_DATA');
+    else {
+      // The staging server routes downloads by task UUID, not artifactId.
+      // Assert the returned URL exactly before attaching credentials.
+      const path=ARTIFACT_PREFIX+t.id;
+      equal(part,{url:ORIGIN+path,mediaType:'application/octet-stream'},'ARTIFACT_URL');
+      const downloaded=await call(path,'GET');equal(downloaded.status,200,'ARTIFACT_HTTP');equal(downloaded.body,Buffer.from(value),'ARTIFACT_BYTES');
+      equal((await call(path,'GET',undefined,null)).status,401,'ARTIFACT_AUTH');
+    }
+    equal(await good('GetTask',{id:t.id}),t,'ARTIFACT_DURABILITY');
+    equal((await good('SendMessage',params)).task,t,'ARTIFACT_REPLAY');
+  }
+  checks.push('artifact-rendering');
+  const direct=send('direct',[{data:{operation:'glorifier.staging.respond-message',value:'Independent reply'}}]);
+  const reply=await good('SendMessage',direct);
+  check(!reply.task&&reply.message?.role==='ROLE_AGENT'&&UUID.test(reply.message.messageId??''),'DIRECT_MESSAGE');
+  equal(reply.message.parts,[{text:'Independent reply',mediaType:'text/plain'}],'DIRECT_CONTENT');
+  equal(await good('SendMessage',direct),reply,'DIRECT_REPLAY');
+  checks.push('direct-message');
+  await error('SendMessage',send('media',[{raw:'dGNr',mediaType:'application/x-unsupported'}]),-32005,'MEDIA_ERROR');
+  checks.push('unsupported-media');
+  for (const [key,configuration] of [['default',undefined],['blocking',{returnImmediately:false}]]) {
+    const t=await task(send(key,[{text:'No general execution authorized'}],configuration),'TASK_STATE_REJECTED');
+    equal(t.artifacts,[],'BLOCKING_ARTIFACT');equal(await good('GetTask',{id:t.id}),t,'BLOCKING_DURABILITY');
+  }
+  checks.push('blocking-mode');
+  const params=send('root',[{text:'Start isolated context'}],{returnImmediately:true});
+  const root=await task(params,'TASK_STATE_SUBMITTED');
+  equal((await good('SendMessage',params)).task,root,'TASK_REPLAY');
+  await error('SendMessage',send('root',[{text:'Changed request'}],{returnImmediately:true}),-32602,'REPLAY_CONFLICT');
+  checks.push('idempotency');
+  const child=await task(send('child',[{text:'Continue context'}],{returnImmediately:true},root.contextId),'TASK_STATE_SUBMITTED',root.contextId);
+  const list=await good('ListTasks',{contextId:root.contextId,pageSize:10});
+  equal(list.totalSize,2,'CONTEXT_LIST');equal(list.tasks.map(t=>t.id).sort(),[root.id,child.id].sort(),'CONTEXT_SCOPE');
+  await error('SendMessage',send('unknown',[{text:'Unknown context'}],{returnImmediately:true},randomUUID()),-32001,'CONTEXT_REJECTION');
+  checks.push('context-and-task-ids');
+  for (const t of [child,root]) { const canceled=await good('CancelTask',{id:t.id});equal(canceled.status?.state,'TASK_STATE_CANCELED','CANCEL_STATE');equal(await good('GetTask',{id:t.id}),canceled,'CANCEL_DURABILITY'); }
+  checks.push('nonblocking-cancellation');
+  return {status:'PASS',kind:'INDEPENDENT_STAGING_REGRESSION',officialTck:'NOT_EVALUATED',crossPrincipalIsolation:'NOT_EVALUATED',agentVersion:card.version,checks,requests,newReceipts:ids.size+1};
+}
+async function main() {
+  const e=process.env;
+  check(e.GITHUB_REPOSITORY==='GLORIFIER7/GLORIFIER'&&e.GITHUB_REF==='refs/heads/main'&&e.GITHUB_EVENT_NAME==='workflow_dispatch'&&e.GITHUB_ACTOR_ID==='32674233'&&e.GITHUB_TRIGGERING_ACTOR==='GLORIFIER7'&&e.GITHUB_RUN_ATTEMPT==='1'&&e.GLORIFIER_A2A_LIVE_VERIFY==='true','OWNER_DISPATCH_REQUIRED');
+  console.log(JSON.stringify(await verifyStaging({host:e.GLORIFIER_A2A_TCK_STAGING_HOST,bearer:e.A2A_TCK_TOKEN,clientId:e.CF_ACCESS_CLIENT_ID,clientSecret:e.CF_ACCESS_CLIENT_SECRET,expectedVersion:e.EXPECTED_AGENT_VERSION})));
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{console.error(error instanceof ProbeFailure?error.message:'STAGING_PROBE_FAILED');process.exitCode=1;});
