@@ -123,7 +123,11 @@ export async function verifyStaging(config, fetcher = fetch) {
   checks.push('idempotency');
   const child=await task(send('child',[{text:'Continue context'}],{returnImmediately:true},root.contextId),'TASK_STATE_SUBMITTED',root.contextId);
   const list=await good('ListTasks',{contextId:root.contextId,pageSize:10});
-  equal(list.totalSize,2,'CONTEXT_LIST');equal(list.tasks.map(t=>t.id).sort(),[root.id,child.id].sort(),'CONTEXT_SCOPE');
+  equal(list.totalSize,2,'CONTEXT_LIST');
+  if (!Array.isArray(list.tasks) || list.tasks.length!==2 ||
+      !list.tasks.every(t=>record(t)&&typeof t.id==='string')) throw new ProbeFailure('CONTEXT_SCOPE');
+  const contextIds=new Set(list.tasks.map(t=>t.id));
+  if (contextIds.size!==2 || !contextIds.has(root.id) || !contextIds.has(child.id)) throw new ProbeFailure('CONTEXT_SCOPE');
   await error('SendMessage',send('unknown',[{text:'Unknown context'}],{returnImmediately:true},randomUUID()),-32001,'CONTEXT_REJECTION');
   checks.push('context-and-task-ids');
   for (const t of [child,root]) { const canceled=await good('CancelTask',{id:t.id});equal(canceled.status?.state,'TASK_STATE_CANCELED','CANCEL_STATE');equal(await good('GetTask',{id:t.id}),canceled,'CANCEL_DURABILITY'); }
