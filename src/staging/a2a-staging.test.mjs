@@ -36,7 +36,7 @@ test('canonical replay uses an explicit code-unit comparator and preserves disti
 test('one requester filling its quota does not block another',()=>{const {storage}=fixture();const a=makeTaskDependencies(storage,'staging-a',1),b=makeTaskDependencies(storage,'staging-b',1);a.createTask(input('one'));assert.throws(()=>a.createTask(input('two')));const t=b.createTask(input('one','other','staging-b'));assert.equal(b.getTask(t.id).id,t.id);assert.throws(()=>b.createTask(input('two','other','staging-b')));});
 test('distinct staging credentials remain isolated even in a shared object; duplicate credentials fail closed',async()=>{const {storage}=fixture();const other='b'.repeat(43);const e={...env,STAGING_VERIFIER_BEARER_TOKEN:other};const h=makeObjectHandler(storage,e,version,deps=>async payload=>{const task=deps.createTask(input('shared','synthetic',deps.requesterAgentId));return {id:payload.id,result:{task,visible:deps.listTasks({pageSize:10}).totalSize,foreign:deps.getTask(payload.params.id)}};});const f=makeIngress(card,version);const binding={idFromName:n=>n,get:()=>({fetch:h})};const bound={...e,A2A_STAGING_TASKS:binding};const first=await (await f(rpc(),bound)).json();const second=await (await f(rpc({headers:{Authorization:'Bearer '+other},body:JSON.stringify({id:2,params:{id:first.result.task.id}})}),bound)).json();assert.notEqual(first.result.task.requesterAgentId,second.result.task.requesterAgentId);assert.equal(second.result.visible,1);assert.equal(second.result.foreign,null);assert.equal((await f(rpc(),{...bound,STAGING_VERIFIER_BEARER_TOKEN:secret})).status,503);assert.equal((await f(rpc(),{...bound,STAGING_VERIFIER_BEARER_TOKEN:'bad'})).status,503);});
 
-test('filtered pagination advances after a canceled cursor anchor and still rejects cross-requester anchors',()=>{const {a,b}=fixture();for(let i=0;i<3;i++)a.createTask(input('cursor-'+i));const expected=a.listTasks({pageSize:10,statuses:['queued']}).tasks.slice(1).map(t=>t.id);const first=a.listTasks({pageSize:1,statuses:['queued']});const anchor=first.tasks[0].id;a.cancelTask(anchor,'staging-a');const next=a.listTasks({pageSize:10,statuses:['queued'],pageToken:first.nextPageToken});assert.deepEqual(next.tasks.map(t=>t.id),expected);assert.equal(next.nextPageToken,'');const other=b.createTask(input('foreign','synthetic task','staging-b'));const forged=JSON.parse(first.nextPageToken);forged.after=other.id;assert.throws(()=>a.listTasks({pageSize:10,statuses:['queued'],pageToken:JSON.stringify(forged)}),{name:'A2AInvalidPageTokenError'});});
+test('filtered pagination advances after a canceled cursor anchor and still rejects cross-requester anchors',()=>{const {a,b}=fixture();for(let i=0;i<3;i++)a.createTask(input('cursor-'+i));const expected=a.listTasks({pageSize:10,statuses:['queued']}).tasks.slice(1).map(t=>t.id);const first=a.listTasks({pageSize:1,statuses:['queued']});const anchor=first.tasks[0].id;a.cancelTask(anchor,'staging-a');const next=a.listTasks({pageSize:10,statuses:['queued'],pageToken:first.nextPageToken});assert.deepEqual(next.tasks.map(t=>t.id),expected);assert.equal(next.nextPageToken,'');b.createTask(input('foreign','synthetic task','staging-b'));b.createTask(input('foreign-2','synthetic task','staging-b'));const foreignToken=b.listTasks({pageSize:1,statuses:['queued']}).nextPageToken;assert.ok(foreignToken);assert.throws(()=>a.listTasks({pageSize:10,statuses:['queued'],pageToken:foreignToken}),{name:'A2AInvalidPageTokenError'});});
 test('timestamp filter includes the exact returned status timestamp',()=>{const {a}=fixture();const task=a.createTask(input());const list=a.listTasks({pageSize:10,statusTimestampAfter:task.updatedAt});assert.deepEqual(list.tasks.map(t=>t.id),[task.id]);});
 
 // Include the protocol regressions in the existing staging CI entrypoint.
@@ -281,6 +281,38 @@ test('status-time ordering is global across pages, deterministic for ties, and r
   assert.deepEqual(q.tasks.map(x=>x.id),[owned[2].id]);
   const r=a.listTasks({pageSize:1,pageToken:q.nextPageToken});
   assert.deepEqual(r.tasks.map(x=>x.id),[owned[0].id]);assert.equal(r.nextPageToken,'');
-  const cursor=JSON.parse(p.nextPageToken);
-  for(const invalid of [{scope:cursor.scope,after:cursor.after},{...cursor,afterTime:'invalid'},{...cursor,after:foreign.id},{...cursor,extra:true}])assert.throws(()=>a.listTasks({pageSize:1,pageToken:JSON.stringify(invalid)}),{name:'A2AInvalidPageTokenError'});
+  for(const invalid of [JSON.stringify({scope:'legacy',after:owned[1].id}),JSON.stringify({v:2,after:owned[1].id,afterTime:0}),p.nextPageToken+'0',foreign.id])assert.throws(()=>a.listTasks({pageSize:1,pageToken:invalid}),{name:'A2AInvalidPageTokenError'});
+  assert.throws(()=>b.listTasks({pageSize:1,pageToken:p.nextPageToken}),{name:'A2AInvalidPageTokenError'});
+});
+
+test('snapshot preserves unseen tasks across status updates and excludes newly created tasks',t=>{
+  const {a,db}=fixture();t.after(()=>db.close());
+  const owned=[a.createTask(input('snapshot-a')),a.createTask(input('snapshot-b')),a.createTask(input('snapshot-c'))];
+  owned.forEach((task,i)=>db.prepare('UPDATE tasks SET task_json=? WHERE id=?').run(JSON.stringify({...task,updatedAt:new Date(Date.UTC(2026,0,3-i)).toISOString()}),task.id));
+  const p=a.listTasks({pageSize:1});assert.equal(p.tasks[0].id,owned[0].id);
+  a.cancelTask(owned[1].id,'staging-a');a.createTask(input('snapshot-new'));
+  const q=a.listTasks({pageSize:2,pageToken:p.nextPageToken});
+  assert.deepEqual(q.tasks.map(x=>x.id),owned.slice(1).map(x=>x.id));
+  assert.equal(q.tasks[0].status,'canceled');assert.equal(q.totalSize,3);assert.equal(q.nextPageToken,'');
+});
+test('cursor lookup storage failure propagates without becoming an invalid token',t=>{
+  const {a,db,storage}=fixture();t.after(()=>db.close());
+  a.createTask(input('db-a'));a.createTask(input('db-b'));
+  const p=a.listTasks({pageSize:1});
+  const broken={...storage,sql:{exec(q,...args){if(q.includes('FROM page_cursors WHERE token='))throw Error('DB unavailable');return storage.sql.exec(q,...args);}}};
+  assert.throws(()=>makeTaskDependencies(broken,'staging-a').listTasks({pageSize:1,pageToken:p.nextPageToken}),{message:'DB unavailable'});
+});
+test('snapshot cursor retention is bounded per requester and expiration is enforced',t=>{
+  const {a,b,db,storage}=fixture();t.after(()=>db.close());
+  a.createTask(input('bound-a'));a.createTask(input('bound-b'));
+  b.createTask(input('bound-a','other','staging-b'));b.createTask(input('bound-b','other','staging-b'));
+  const foreign=b.listTasks({pageSize:1}).nextPageToken;
+  const oldest=a.listTasks({pageSize:1}).nextPageToken;
+  for(let i=0;i<65;i++)a.listTasks({pageSize:1});
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM page_cursors WHERE requester=?').get('staging-a').n,64);
+  assert.throws(()=>a.listTasks({pageSize:1,pageToken:oldest}),{name:'A2AInvalidPageTokenError'});
+  assert.equal(makeTaskDependencies(storage,'staging-b').listTasks({pageSize:1,pageToken:foreign}).tasks.length,1);
+  const token=a.listTasks({pageSize:1}).nextPageToken;
+  db.prepare('UPDATE page_cursors SET expires_at=0 WHERE token=?').run(token);
+  assert.throws(()=>a.listTasks({pageSize:1,pageToken:token}),{name:'A2AInvalidPageTokenError'});
 });
