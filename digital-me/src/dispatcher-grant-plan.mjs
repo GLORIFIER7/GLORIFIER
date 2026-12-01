@@ -31,6 +31,8 @@ export async function planDispatcherGrant({base, recipeInventory, eligibleMissio
   const needed = recipeInventory.filter(row => row.state === 'repair-required');
   if (!needed.length) return report('NO_REPAIR_REQUIRED');
   if (needed.length !== 1) return report('RECIPE_SELECTION_REQUIRED');
+  // The owner issuance template (ISSUE-471-dispatcher-grant-owner.sql) grants only this recipe.
+  if (needed[0].recipeId !== issuableRecipeId) return report('OWNER_GRANT_UNAVAILABLE');
   let rows;
   try { rows = await readBlocked(); } catch { return report('MISSION_INVENTORY_UNCERTAIN'); }
   if (!Array.isArray(rows) || rows.length > 100 || rows.some(row => !id(row?.id)) || new Set(rows.map(row => row.id)).size !== rows.length) return report('MISSION_INVENTORY_UNCERTAIN');

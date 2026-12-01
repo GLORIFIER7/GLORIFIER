@@ -26,6 +26,11 @@ test('request is tied to one current source mission and one reviewed recipe, not
   const valid=row(125);const r=await planDispatcherGrant(fixture({readBlocked:async()=>[row(124,'b'.repeat(40)),valid,row(126)]}));
   assert.deepEqual(r,{status:'OWNER_GRANT_REQUIRED',missionId:valid.id,base,recipeId,maximumCostMicrousd:0,executionAuthorized:false,publicationAuthorized:false});
 });
+test('admission-only repair is not recommended because the owner template cannot issue that recipe',async()=>{
+  const readBlocked=async()=>{throw Error('unexpected ledger read');};
+  const admissionOnly=[{recipeId:'admission-sqlstate-classification',state:'repair-required'},{recipeId,state:'already-applied'}];
+  assert.equal((await planDispatcherGrant(fixture({recipeInventory:admissionOnly,readBlocked}))).status,'OWNER_GRANT_UNAVAILABLE');
+});
 test('malformed, stale, wrong-owner, already authorized and leased rows are never recommended',async()=>{
   const invalid=[row(123,'b'.repeat(40)),{...row(124),requester:'other'},{...row(125),objective:'invalid'},{...row(126),objective:JSON.stringify({...JSON.parse(row(126).objective),executionAuthorized:true})},{...row(127),leaseOwner:'worker'},{...row(128),version:2},{...row(129),idempotencyKey:'wrong'},{...row(130),title:'other'},{...row(131),dispatcher:{phase:'awaiting-review',attempts:1}}];
   assert.deepEqual(await planDispatcherGrant(fixture({readBlocked:async()=>invalid})),{status:'NO_CURRENT_MISSION',executionAuthorized:false,publicationAuthorized:false});
