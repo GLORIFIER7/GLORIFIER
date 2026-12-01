@@ -9,7 +9,8 @@ import {createPublicationFence} from './dispatcher-publication-fence.mjs';
 import {createReceiptPublisher} from './dispatcher-receipt-publisher.mjs';
 import {withDispatcherApp} from './dispatcher-app-transport.mjs';
 import {dispatchTick} from './mission-dispatcher.mjs';
-import {prepareDispatcherCandidate,verifyDispatcherCandidate} from './dispatcher-repair-recipes.mjs';
+import {prepareDispatcherCandidate,verifyDispatcherCandidate,inspectDispatcherRecipes} from './dispatcher-repair-recipes.mjs';
+import {reviewedDispatcherRecipeIds} from './dispatcher-recipe-catalog.mjs';
 import {createGithubEvidence,githubReadApi} from './dispatcher-github-evidence.mjs';
 import {reconcileMergedMissions} from './dispatcher-merge-reconciliation.mjs';
 import {createAttestedReadApi} from './dispatcher-ruleset-attestation.mjs';
@@ -67,8 +68,8 @@ async function main(env){
     WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
       AND payload->>'title'='GitHub fix #471' AND lease_owner IS NULL AND lease_expires_at IS NULL
       AND (payload->'dispatcher' IS NULL OR (payload->'dispatcher'->>'phase'='retryable' AND payload->'dispatcher'->>'attempts'='1'))
-      AND public.read_digital_me_dispatcher_grant(id,$2)->>'recipeId'='dispatcher-receipt-limit'
-    ORDER BY created_at,id LIMIT 101`,[owner,base]);
+      AND (public.read_digital_me_dispatcher_grant(id,$2)->>'recipeId') = ANY($3::text[])
+    ORDER BY created_at,id LIMIT 101`,[owner,base,reviewedDispatcherRecipeIds]);
   requireThat(eligible.length<=100);
   const store={get:id=>ledger.get(id),save:(...args)=>ledger.save(...args),listCodingDispatchPage:async(requester,limit,cursor)=>{
     requireThat(requester===owner&&limit===100);
@@ -76,14 +77,14 @@ async function main(env){
     const index=eligible.findIndex(row=>row.payload.id===cursor.id&&row.payload.createdAt===cursor.createdAt);requireThat(index>=0);return eligible.slice(index+1).map(row=>row.payload);
   }};
   let manifest;
-  const evidence=createGithubEvidence({api,resolveManifest:async fence=>{requireThat(manifest?.missionId===fence.missionId&&manifest.base===fence.base&&manifest.digest===fence.digest);return manifest;}});
+  const evidence=createGithubEvidence({api,resolveManifest:async fence=>{requireThat(manifest?.missionId===fence.missionId&&manifest.base===fence.base&&manifest.recipeId===fence.recipeId&&manifest.digest===fence.digest);return manifest;}});
   // Historical merge reconciliation is independent of current execution grants.
   const {rows:awaiting}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
     WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
       AND payload->>'title'='GitHub fix #471' AND lease_owner IS NULL AND lease_expires_at IS NULL
       AND payload->'dispatcher'->>'phase'='awaiting-review'
-      AND payload->'dispatcher'->>'recipeId'='dispatcher-receipt-limit'
-    ORDER BY created_at,id LIMIT 101`,[owner]);
+      AND (payload->'dispatcher'->>'recipeId') = ANY($2::text[])
+    ORDER BY created_at,id LIMIT 101`,[owner,reviewedDispatcherRecipeIds]);
   requireThat(awaiting.length<=100);
   const reconciliation=await reconcileMergedMissions({rows:awaiting.map(r=>r.payload),store,now:Date.now(),sourceSha:base,workerId,readMerge:evidence.readMergedReceipt});
   const assertFence=createPublicationFence({store,getAuthorization,readMain:evidence.readMain});
@@ -93,7 +94,8 @@ async function main(env){
     publish:async(candidate,fence)=>{manifest=candidate;await assertFence(fence);return withDispatcherApp(pem,api=>createReceiptPublisher({api,assertFence})(candidate,fence));},
     readPublication:async(fence,written)=>{const deadline=Math.min(Date.now()+90000,Date.parse(fence.leaseExpiresAt)-20000);while(Date.now()<deadline){await assertFence(fence);try{return await evidence.readPublication(fence,written);}catch{const left=deadline-Date.now();if(left<=0)break;await pause(Math.min(5000,left));}}throw Error('DISPATCHER_PUBLICATION_RECONCILIATION_REQUIRED');}
   });
-  console.log(JSON.stringify({sourceSha:base,eligibleMissions:eligible.length,reconciliation,...result}));
+  const recipeInventory=inspectDispatcherRecipes(root,base);
+  console.log(JSON.stringify({sourceSha:base,recipeInventory,eligibleMissions:eligible.length,reconciliation,...result}));
   if(result.outcome?.failed!==false)process.exitCode=1;
 }
 try{await main(process.env);}catch{console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false}));process.exitCode=1;}
