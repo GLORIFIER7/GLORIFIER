@@ -163,14 +163,16 @@ export function createGithubEvidence({api,resolveManifest}={}){
    for(const path of recipe.recipePaths){
     requireThat(pathOk(path));
     const f=await api(ROOT+'/contents/'+path+'?ref='+base);
-    requireThat(f?.type==='file'&&f.path===path&&f.encoding==='base64'&&sha(f.sha)&&typeof f.content==='string'&&f.content.length<=700000);
+    if(!f)throw denied();
+    requireThat(f.type==='file'&&f.path===path&&f.encoding==='base64'&&sha(f.sha)&&typeof f.content==='string'&&f.content.length<=700000);
     const canonical=f.content.replace(/\n/g,''),bytes=Buffer.from(canonical,'base64');
     requireThat(bytes.length<=500000&&bytes.toString('base64')===canonical&&gitBlobId(bytes)===f.sha);
     source.push(bytes);beforeBlobs.push(f.sha);
    }
    let manifest;
    try{manifest=recipe.deriveRepair(source);}catch{throw denied();}
-   requireThat(manifest?.digest===hash&&Array.isArray(manifest.changes)&&manifest.changes.length===recipe.recipePaths.length&&manifest.changes.every((f,i)=>f.path===recipe.recipePaths[i]&&f.before===beforeBlobs[i]&&sha(f.after)&&f.after!==f.before));
+   if(!manifest)throw denied();
+   requireThat(manifest.digest===hash&&Array.isArray(manifest.changes)&&manifest.changes.length===recipe.recipePaths.length&&manifest.changes.every((f,i)=>f.path===recipe.recipePaths[i]&&f.before===beforeBlobs[i]&&sha(f.after)&&f.after!==f.before));
    expected=manifest.changes.map(f=>[f.path,f.after]);
   }
   requireThat((await readMain()).sha===sourceSha);
