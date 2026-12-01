@@ -1,0 +1,41 @@
+import {createHash} from 'node:crypto';
+
+// Private verification helpers only. The caller must supply independently
+// verified approvals; these booleans are NOT GEAS grants or authentication.
+export function admitSyncfusion(policy){
+  return policy?.enabled===true&&policy.privateSandbox===true&&policy.licenseApproved===true&&policy.dependenciesReviewed===true&&policy.maximumCostMicrousd===0;
+}
+export function selectRenderer(policy,nativeRenderer,vendorRenderer){
+  if(typeof nativeRenderer!=='function')throw Error('NATIVE_RENDERER_REQUIRED');
+  return admitSyncfusion(policy)&&typeof vendorRenderer==='function'?vendorRenderer:nativeRenderer;
+}
+// load is supplied by an isolated, trusted host with reviewed local dependencies.
+// No network, installation, file writes, customer data, or frontend bundling here.
+export function pdfSmoke(policy,license,load){
+  if(!admitSyncfusion(policy))return {status:'DISABLED'};
+  if(typeof license!=='string'||!license.trim())throw Error('LICENSE_REQUIRED');
+  let doc;
+  try{
+    load('@syncfusion/ej2-base').registerLicense(license);
+    const {PdfDocument,PdfFontFamily,PdfFontStyle,PdfBrush}=load('@syncfusion/ej2-pdf');
+    doc=new PdfDocument();
+    const graphics=doc.addPage().graphics;
+    const font=doc.embedFont(PdfFontFamily.helvetica,12,PdfFontStyle.regular);
+    graphics.drawString('GLORIFIER SDK smoke',font,{x:20,y:20,width:graphics.clientSize.width-20,height:60},new PdfBrush({r:0,g:0,b:0}));
+    const bytes=doc.save();
+    if(!(bytes instanceof Uint8Array)||bytes.length<10||bytes.length>1048576||Buffer.from(bytes.subarray(0,5)).toString()!=='%PDF-')throw Error('PDF_OUTPUT_INVALID');
+    return {status:'PDF_BYTES_GENERATED',byteLength:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),licenseValidity:'NOT_EVALUATED'};
+  }catch(error){
+    // Vendor exceptions can contain secrets; never preserve their text or cause.
+    throw Error(error?.message==='PDF_OUTPUT_INVALID'?'PDF_OUTPUT_INVALID':'SDK_PROBE_FAILED');
+  }finally{if(doc)try{doc.destroy();}catch{throw Error('SDK_CLEANUP_FAILED');}}
+}
+// An existing isolated MCP host supplies an initialized client. Discovery is
+// separate from permission to invoke tools, and no product license is sent.
+export async function checkMcpTools(policy,client){
+  if(!admitSyncfusion(policy)||policy.mcpApproved!==true||policy.mcpCredentialReady!==true)return {status:'DISABLED'};
+  let result;
+  try{result=await client.listTools();}catch{throw Error('MCP_DISCOVERY_FAILED');}
+  if(!Array.isArray(result?.tools)||!result.tools.some(t=>t?.name==='search_docs'))throw Error('MCP_TOOL_MISSING');
+  return {status:'TOOLS_DISCOVERED',tool:'search_docs',invocation:'NOT_EVALUATED'};
+}
