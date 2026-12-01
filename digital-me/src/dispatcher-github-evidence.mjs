@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 import {getDispatcherRepairRecipe} from './dispatcher-repair-recipes.mjs';
 const REPO='GLORIFIER7/GLORIFIER', ROOT='/repos/'+REPO, BOT='glorifier-digital-me[bot]';
 const BOT_ID=359913464, REPOSITORY_ID=1377237797, WEB_FLOW_ID=19864447;
@@ -8,6 +9,16 @@ const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const denied=code=>Object.assign(Error('DISPATCHER_GITHUB_EVIDENCE_DENIED'),code?{code}:{});
 const requireThat=(x,code)=>{if(!x)throw denied(code);};
+// Git blob IDs are repository identifiers; recipe content and manifests retain SHA-256.
+// Match Git's object format without storing objects or passing untrusted arguments.
+const GIT_EXECUTABLE=process.platform==='win32'?'C:\\Program Files\\Git\\cmd\\git.exe':'/usr/bin/git';
+function gitBlobId(bytes){
+ try {
+  return execFileSync(GIT_EXECUTABLE,['hash-object','--stdin'],{
+   input:bytes,env:{GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null'},timeout:10000,
+  }).toString('utf8').trim();
+ } catch {throw denied();}
+}
 function signed(commit, head) {
  const verification=commit?.commit?.verification;
  return Boolean(commit&&verification&&commit.sha===head&&verification.verified===true&&verification.reason==='valid');
@@ -154,7 +165,7 @@ export function createGithubEvidence({api,resolveManifest}={}){
     const f=await api(ROOT+'/contents/'+path+'?ref='+base);
     requireThat(f?.type==='file'&&f.path===path&&f.encoding==='base64'&&sha(f.sha)&&typeof f.content==='string'&&f.content.length<=700000);
     const canonical=f.content.replace(/\n/g,''),bytes=Buffer.from(canonical,'base64');
-    requireThat(bytes.length<=500000&&bytes.toString('base64')===canonical&&createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`),bytes])).digest('hex')===f.sha);
+    requireThat(bytes.length<=500000&&bytes.toString('base64')===canonical&&gitBlobId(bytes)===f.sha);
     source.push(bytes);beforeBlobs.push(f.sha);
    }
    let manifest;
