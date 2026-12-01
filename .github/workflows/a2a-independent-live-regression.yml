@@ -7,6 +7,11 @@ on:
         required: true
         default: '0.2.5-staging'
         type: string
+      verify_cross_principal:
+        description: Verify two distinct staging principals
+        required: true
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -33,8 +38,10 @@ jobs:
         env:
           EXPECTED_AGENT_VERSION: ${{ inputs.expected_agent_version }}
           GLORIFIER_A2A_LIVE_VERIFY: 'true'
+          GLORIFIER_A2A_ISOLATION_VERIFY: ${{ inputs.verify_cross_principal }}
           GLORIFIER_A2A_TCK_STAGING_HOST: ${{ vars.GLORIFIER_A2A_TCK_STAGING_HOST }}
           A2A_TCK_TOKEN: ${{ secrets.GLORIFIER_A2A_TCK_STAGING_BEARER_TOKEN }}
+          A2A_VERIFIER_TOKEN: ${{ secrets.GLORIFIER_A2A_TCK_STAGING_VERIFIER_BEARER_TOKEN }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.GLORIFIER_A2A_TCK_CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.GLORIFIER_A2A_TCK_CF_ACCESS_CLIENT_SECRET }}
         run: node src/staging/a2a-staging-live.mjs
