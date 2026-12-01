@@ -5,6 +5,8 @@ const MAX_ARTIFACT_BYTES = 16384;
 export const STAGING_ORIGIN = 'https://glorifier-a2a-staging.glorifier.workers.dev';
 const RPC = '/api/a2a/v1';
 const CARD = '/.well-known/agent-card.json';
+const ARTIFACT_PATH = RPC+'/artifacts/';
+const artifactIdFromPath = path => path.startsWith(ARTIFACT_PATH)&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(path.slice(ARTIFACT_PATH.length))?path.slice(ARTIFACT_PATH.length):null;
 const MAX_BYTES = 65536;
 // Two fixed staging principals; the optional verifier never shares the TCK credential.
 const REQUESTER = 'a2a-staging-tck';
@@ -29,7 +31,7 @@ function renderArtifact(parts) {
   if(!marked.length)return null;
   const part=marked[0],input=part.data;
   if(parts.length!==1||Object.keys(input).length!==3||!own(input,'value')||!own(input,'format')||
-     !['text','data','raw'].includes(input.format)||['text','raw','url','data'].filter(k=>own(part,k)).length!==1)throw Error('Invalid staging artifact request');
+     !['text','data','raw','file-url'].includes(input.format)||['text','raw','url','data'].filter(k=>own(part,k)).length!==1)throw Error('Invalid staging artifact request');
   const {format,value}=input;
   if(format==='data'){
     const encoded=JSON.stringify(stable(value));
@@ -38,6 +40,7 @@ function renderArtifact(parts) {
   }
   if(typeof value!=='string'||bytes(value).length>MAX_ARTIFACT_BYTES)throw Error('Invalid staging artifact value');
   if(format==='text')return {text:value,mediaType:'text/plain'};
+  if(format==='file-url')return {localFile:value};
   return {raw:btoa(String.fromCharCode(...bytes(value))),mediaType:'application/octet-stream'};
 }
 // Only an explicit single data part can request a direct reply.
@@ -56,7 +59,8 @@ function addRenderedArtifacts(response,payload,deps){
     if(!record(task)||typeof task.id!=='string'||!Array.isArray(task.artifacts)||task.artifacts.length!==1)return task;
     const stored=deps.getTask(task.id),part=stored?.result?.stagingArtifact;
     if(stored?.status!=='completed'||!record(part))return task;
-    return {...task,artifacts:[{...task.artifacts[0],name:'Staging rendered artifact',parts:[part]}]};
+    const output=typeof part.localFile==='string'?{url:STAGING_ORIGIN+ARTIFACT_PATH+task.id,mediaType:'application/octet-stream'}:part;
+    return {...task,artifacts:[{...task.artifacts[0],name:'Staging rendered artifact',parts:[output]}]};
   };
   if(payload.method==='SendMessage'&&record(response.result.task))return {...response,result:{...response.result,task:attach(response.result.task)}};
   if(payload.method==='GetTask')return {...response,result:attach(response.result)};
@@ -173,11 +177,13 @@ async function readBounded(request){
 async function validate(request,env,compatibleVersion){
   const primary=env.STAGING_BEARER_TOKEN, secondary=env.STAGING_VERIFIER_BEARER_TOKEN;
   if(env.STAGING_ORIGIN!==STAGING_ORIGIN || !validSecret(primary) || (secondary!==undefined && (!validSecret(secondary)||await equalSecret(primary,secondary))))return {response:error(503,-32603,'Staging configuration unavailable')};
-  const u=new URL(request.url);if(u.origin!==STAGING_ORIGIN||u.search||u.hash||u.pathname!==RPC)return {response:error(404,-32600,'Not found')};
-  if(request.method!=='POST')return {response:error(405,-32600,'POST required',{Allow:'POST'})};
+  const u=new URL(request.url),artifactId=artifactIdFromPath(u.pathname);
+  if(u.origin!==STAGING_ORIGIN||u.search||u.hash||(u.pathname!==RPC&&!artifactId))return {response:error(404,-32600,'Not found')};
+  if(artifactId?!['GET','HEAD'].includes(request.method):request.method!=='POST')return {response:error(405,-32600,artifactId?'GET or HEAD required':'POST required',{Allow:artifactId?'GET, HEAD':'POST'})};
   const authorization=request.headers.get('authorization')||'';const token=/^Bearer ([A-Za-z0-9_-]{43,128})$/i.exec(authorization)?.[1];
   const requester=token && await equalSecret(token,primary) ? REQUESTER : token && secondary!==undefined && await equalSecret(token,secondary) ? VERIFIER : null;
   if(!requester)return {response:error(401,-32600,'Authentication required',{'WWW-Authenticate':'Bearer'})};
+  if(artifactId)return {artifactId,requester};
   const media=(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
   const supportedMedia=['application/json','application/a2a+json'].includes(media);
   let body;try{body=await readBounded(request);}catch{return {response:error(400,-32700,'Invalid body')};}if(body===null)return {response:error(413,-32600,'Request too large')};
@@ -232,13 +238,20 @@ export function makeIngress(buildCard,compatibleVersion){return async(request,en
   const checked=await validate(request,env,compatibleVersion);if(checked.response)return checked.response;
   if(!env.A2A_STAGING_TASKS)return error(503,-32603,'Staging storage unavailable');
   const stub=env.A2A_STAGING_TASKS.get(env.A2A_STAGING_TASKS.idFromName('isolated-'+checked.requester+'-v1'));
-  const forwarded=new Request(STAGING_ORIGIN+RPC,{method:'POST',headers:{Authorization:request.headers.get('authorization'),'Content-Type':request.headers.get('content-type'),'A2A-Version':request.headers.get('A2A-Version')||''},body:checked.body});
+  const forwarded=checked.artifactId?new Request(STAGING_ORIGIN+ARTIFACT_PATH+checked.artifactId,{method:request.method,headers:{Authorization:request.headers.get('authorization')}}):new Request(STAGING_ORIGIN+RPC,{method:'POST',headers:{Authorization:request.headers.get('authorization'),'Content-Type':request.headers.get('content-type'),'A2A-Version':request.headers.get('A2A-Version')||''},body:checked.body});
   try{return await stub.fetch(forwarded);}catch{return error(503,-32603,'Staging storage unavailable');}
 };}
 export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
   initStore(storage);
   return async request=>{const checked=await validate(request,env,compatibleVersion);if(checked.response)return checked.response;
     try{
+      if(checked.artifactId){
+        const task=makeTaskDependencies(storage,checked.requester).getTask(checked.artifactId);
+        const value=task?.result?.stagingArtifact?.localFile;
+        if(task?.status!=='completed'||typeof value!=='string'||bytes(value).length>MAX_ARTIFACT_BYTES)return error(404,-32600,'Not found');
+        const content=bytes(value);
+        return new Response(request.method==='HEAD'?null:content,{headers:{...headers,'Content-Type':'application/octet-stream','Content-Disposition':'attachment','Content-Length':String(content.length)}});
+      }
       const rejection=unsupportedProtocolOperation(checked.payload);
       if(rejection)return json(rejection);
       const payload=checked.payload;

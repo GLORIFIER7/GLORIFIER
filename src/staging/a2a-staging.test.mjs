@@ -231,3 +231,36 @@ test('historical direct-marker tasks replay exactly across staging upgrade witho
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM direct_messages WHERE requester=?').get('a2a-staging-tck').n,1);
   }finally{db?.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+
+test('file URL artifacts are real bounded requester-authenticated downloads across ingress and object',async()=>{
+  const {db,storage}=fixture();try{
+    const verifier='b'.repeat(43),e={...env,STAGING_VERIFIER_BEARER_TOKEN:verifier};
+    const object=makeObjectHandler(storage,e,isCompatibleA2AProtocolVersion,createA2AJsonRpcHandler);
+    const ingress=makeIngress(card,isCompatibleA2AProtocolVersion);
+    const bound={...e,A2A_STAGING_TASKS:{idFromName:n=>n,get:()=>({fetch:object})}};
+    const call=async(method,params)=>(await ingress(rpc({body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),bound)).json();
+    const value='Actual file bytes: ສະບາຍດີ',request=artifactMessage('url-file','file-url',value);
+    const task=(await call('SendMessage',request)).result?.task;
+    if(!task)throw Error('Missing file artifact task');
+    assert.equal(task.status.state,'TASK_STATE_COMPLETED');
+    const part=task.artifacts[0].parts[0];
+    assert.deepEqual(part,{url:origin+'/api/a2a/v1/artifacts/'+task.id,mediaType:'application/octet-stream'});
+    assert.deepEqual((await call('SendMessage',request)).result.task,task);
+    assert.deepEqual((await call('GetTask',{id:task.id})).result.artifacts,task.artifacts);
+    assert.deepEqual((await call('ListTasks',{includeArtifacts:true})).result.tasks[0].artifacts,task.artifacts);
+    const get=(url=part.url,token=secret,method='GET')=>ingress(new Request(url,{method,headers:{Authorization:'Bearer '+token}}),bound);
+    const download=await get();assert.equal(download.status,200);assert.equal(download.headers.get('content-type'),'application/octet-stream');
+    assert.equal(download.headers.get('cache-control'),'no-store');assert.equal(download.headers.get('content-disposition'),'attachment');
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()),Buffer.from(value));
+    const head=await get(part.url,secret,'HEAD');assert.equal(head.status,200);assert.equal(head.headers.get('content-length'),String(Buffer.byteLength(value)));assert.equal(await head.text(),'');
+    assert.equal((await get(part.url,verifier)).status,404);assert.equal((await get(part.url,'wrong')).status,401);
+    assert.equal((await object(new Request(part.url,{headers:{Authorization:'Bearer '+verifier}}))).status,404);
+    assert.equal((await get(part.url+'?x=1')).status,404);assert.equal((await get(part.url,secret,'POST')).status,405);
+    const ordinary=(await call('SendMessage',{message:{role:'ROLE_USER',messageId:'ordinary-url',parts:[{text:'queued'}]}})).result.task;
+    if(!ordinary)throw Error('Missing ordinary task');
+    assert.equal((await get(origin+'/api/a2a/v1/artifacts/'+ordinary.id)).status,404);
+    assert.equal((await call('SendMessage',artifactMessage('url-too-large','file-url','x'.repeat(16385)))).error.code,-32602);
+    assert.equal((await call('SendMessage',artifactMessage('url-file','file-url','changed'))).error.code,-32602);
+  }finally{db.close();}
+});
