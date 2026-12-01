@@ -41,6 +41,7 @@ test('timestamp filter includes the exact returned status timestamp',()=>{const 
 
 // Include the protocol regressions in the existing staging CI entrypoint.
 import "./a2a-staging-protocol.test.mjs";
+import "./a2a-staging-lifecycle.test.mjs";
 
 // Use the real shared JSON-RPC handler with the isolated SQLite staging store.
 import {createA2AJsonRpcHandler,isCompatibleA2AProtocolVersion} from '../lib/a2a-v1.ts';
@@ -80,7 +81,7 @@ test('explicit local rendering completes with genuine text, structured data and 
 });
 test('ordinary intake stays queued, malformed render commands do not create tasks, auth still precedes rendering',async()=>{
   const f=artifactFixture();try{
-    const queued=(await f.call('SendMessage',{message:{role:'ROLE_USER',messageId:'ordinary',parts:[{text:'Please review this task'}]}})).body.result.task;
+    const queued=(await f.call('SendMessage',{configuration:{returnImmediately:true},message:{role:'ROLE_USER',messageId:'ordinary',parts:[{text:'Please review this task'}]}})).body.result.task;
     assert.equal(queued.status.state,'TASK_STATE_SUBMITTED');assert.deepEqual(queued.artifacts,[]);
     for(const params of [artifactMessage('bad-type','raw',{no:'string'}),artifactMessage('bad-format','url','https://example.invalid/file'),artifactMessage('too-long','text','x'.repeat(17000))]){
       assert.equal((await f.call('SendMessage',params)).body.error.code,-32602);
