@@ -36,11 +36,14 @@ export async function verifyStaging(config, fetcher = fetch) {
   check(record(config) && config.host === HOST && typeof config.bearer === 'string' && /^[A-Za-z0-9_-]{43,128}$/.test(config.bearer) &&
     [config.clientId,config.clientSecret].every(v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,256}$/.test(v)) &&
     typeof config.expectedVersion === 'string' && /^\d+\.\d+\.\d+-staging$/.test(config.expectedVersion), 'CONFIG_DENIED');
+  const verifier=config.verifierBearer;
+  check(verifier===undefined || (typeof verifier==='string' && /^[A-Za-z0-9_-]{43,128}$/.test(verifier) && verifier!==config.bearer), 'VERIFIER_CONFIG_DENIED');
   const run = randomUUID(), checks = [], ids = new Set();
+  let primaryFileId;
   let requests = 0, sequence = 0;
   async function call(path, method, body, bearer = config.bearer) {
     check((method === 'GET' && (path === CARD || validArtifactPath(path))) || (method === 'POST' && path === RPC), 'PATH_DENIED');
-    check(++requests <= 40, 'REQUEST_LIMIT');
+    check(++requests <= (verifier===undefined?40:64), 'REQUEST_LIMIT');
     const headers = { 'CF-Access-Client-Id': config.clientId, 'CF-Access-Client-Secret': config.clientSecret, 'A2A-Version': '1.0' };
     if (bearer) headers.Authorization = 'Bearer ' + bearer;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -58,8 +61,8 @@ export async function verifyStaging(config, fetcher = fetch) {
     check(record(result) && result.jsonrpc === '2.0' && result.id === id && (Object.hasOwn(result,'result') !== Object.hasOwn(result,'error')), 'RPC_ENVELOPE');
     return result;
   }
-  const good = async (method,params) => { const r=await rpc(method,params); check(record(r.result)&&!r.error,'RPC_RESULT'); return r.result; };
-  const error = async (method,params,code,label) => {const r=await rpc(method,params);equal(r.error?.code,code,label);};
+  const good = async (method,params,bearer=config.bearer) => { const r=await rpc(method,params,bearer); check(record(r.result)&&!r.error,'RPC_RESULT'); return r.result; };
+  const error = async (method,params,code,label,bearer=config.bearer) => {const r=await rpc(method,params,bearer);equal(r.error?.code,code,label);};
   const send = (key,parts,configuration,contextId) => ({message:{role:'ROLE_USER',messageId:run+'-'+key,parts,...(contextId?{contextId}:{})},...(configuration===undefined?{}:{configuration})});
   const task = async (params,state,contextId) => {
     const result=await good('SendMessage',params), t=result.task;
@@ -76,6 +79,10 @@ export async function verifyStaging(config, fetcher = fetch) {
   await rpc('ListTasks',{},'invalid',401);
   const inventory=await good('ListTasks',{pageSize:1});
   check(Number.isSafeInteger(inventory.totalSize)&&inventory.totalSize>=0&&inventory.totalSize<=500,'TASK_CAPACITY');
+  if (verifier!==undefined) {
+    const otherInventory=await good('ListTasks',{pageSize:1},verifier);
+    check(Number.isSafeInteger(otherInventory.totalSize)&&otherInventory.totalSize>=0&&otherInventory.totalSize<=500,'VERIFIER_CAPACITY');
+  }
   checks.push('authentication');
   for (const [format,value] of [['text','Independent text'],['raw','UTF-8 ✓'],['data',{count:42}],['file-url','Independent download']]) {
     const params=send('render-'+format,[{data:{operation:'glorifier.staging.render-artifact',format,value}}]);
@@ -93,6 +100,7 @@ export async function verifyStaging(config, fetcher = fetch) {
     else {
       // The staging server routes downloads by task UUID, not artifactId.
       // Assert the returned URL exactly before attaching credentials.
+      primaryFileId=t.id;
       const path=ARTIFACT_PREFIX+t.id;
       equal(part,{url:ORIGIN+path,mediaType:'application/octet-stream'},'ARTIFACT_URL');
       const downloaded=await call(path,'GET');equal(downloaded.status,200,'ARTIFACT_HTTP');equal(downloaded.body,Buffer.from(value),'ARTIFACT_BYTES');
@@ -130,13 +138,60 @@ export async function verifyStaging(config, fetcher = fetch) {
   if (contextIds.size!==2 || !contextIds.has(root.id) || !contextIds.has(child.id)) throw new ProbeFailure('CONTEXT_SCOPE');
   await error('SendMessage',send('unknown',[{text:'Unknown context'}],{returnImmediately:true},randomUUID()),-32001,'CONTEXT_REJECTION');
   checks.push('context-and-task-ids');
+  if (verifier!==undefined) {
+    // Same message IDs intentionally reused across distinct authenticated principals.
+    // No access to pre-existing tasks; only the synthetic tasks created by this run.
+    const otherRootResult=await good('SendMessage',params,verifier);
+    const otherRoot=otherRootResult.task;
+    if (!record(otherRoot)||otherRootResult.message||typeof otherRoot.id!=='string'||!UUID.test(otherRoot.id)||ids.has(otherRoot.id)) throw new ProbeFailure('FOREIGN_TASK_ID');
+    equal(otherRoot.contextId,otherRoot.id,'FOREIGN_CONTEXT_ID');
+    equal(otherRoot.status?.state,'TASK_STATE_SUBMITTED','VERIFIER_TASK_STATE');
+    equal(await good('GetTask',{id:otherRoot.id},verifier),otherRoot,'VERIFIER_TASK_READ');
+    equal((await good('SendMessage',params,verifier)).task,otherRoot,'VERIFIER_REPLAY');
+    for (const [foreign,bearer] of [[root,verifier],[otherRoot,config.bearer]]) {
+      await error('GetTask',{id:foreign.id},-32001,'FOREIGN_READ',bearer);
+      await error('CancelTask',{id:foreign.id},-32001,'FOREIGN_CANCEL',bearer);
+      const hidden=await good('ListTasks',{contextId:foreign.contextId,pageSize:10},bearer);
+      equal(hidden.totalSize,0,'FOREIGN_LIST');equal(hidden.tasks,[],'FOREIGN_LIST');
+      await error('SendMessage',send('foreign-context-'+foreign.id,[{text:'Forbidden context'}],{returnImmediately:true},foreign.contextId),-32001,'FOREIGN_CONTEXT',bearer);
+      const follow=send('foreign-task-'+foreign.id,[{text:'Forbidden task'}],{returnImmediately:true});
+      follow.message.taskId=foreign.id;
+      await error('SendMessage',follow,-32001,'FOREIGN_TASK',bearer);
+    }
+    const fileParams=send('render-file-url',[{data:{operation:'glorifier.staging.render-artifact',format:'file-url',value:'Independent download'}}]);
+    const otherFileResult=await good('SendMessage',fileParams,verifier);
+    const otherFile=otherFileResult.task;
+    if (!record(otherFile)||otherFileResult.message||typeof otherFile.id!=='string'||!UUID.test(otherFile.id)||ids.has(otherFile.id)||otherFile.id===otherRoot.id) throw new ProbeFailure('VERIFIER_FILE_ID');
+    equal(otherFile.status?.state,'TASK_STATE_COMPLETED','VERIFIER_FILE_STATE');
+    equal(otherFile.contextId,otherFile.id,'VERIFIER_FILE_CONTEXT');
+    const otherPath=ARTIFACT_PREFIX+otherFile.id;
+    equal(otherFile.artifacts?.[0]?.parts,[{url:ORIGIN+otherPath,mediaType:'application/octet-stream'}],'VERIFIER_FILE_URL');
+    const download=await call(otherPath,'GET',undefined,verifier);
+    equal(download.status,200,'VERIFIER_FILE_HTTP');equal(download.body,Buffer.from('Independent download'),'VERIFIER_FILE_BYTES');
+    equal((await call(ARTIFACT_PREFIX+primaryFileId,'GET',undefined,verifier)).status,404,'FOREIGN_ARTIFACT');
+    equal((await call(otherPath,'GET')).status,404,'FOREIGN_ARTIFACT');
+    const otherReply=await good('SendMessage',direct,verifier);
+    const otherMessage=otherReply.message;
+    if (otherReply.task||!record(otherMessage)||otherMessage.role!=='ROLE_AGENT'||typeof otherMessage.messageId!=='string'||!UUID.test(otherMessage.messageId)||otherMessage.messageId===message.messageId) throw new ProbeFailure('VERIFIER_DIRECT_MESSAGE');
+    equal(otherMessage.parts,message.parts,'VERIFIER_DIRECT_CONTENT');
+    equal(await good('SendMessage',direct,verifier),otherReply,'VERIFIER_DIRECT_REPLAY');
+    // A denied cancellation must not change the owner's task.
+    equal(await good('GetTask',{id:root.id}),root,'PRIMARY_TASK_UNCHANGED');
+    equal(await good('GetTask',{id:otherRoot.id},verifier),otherRoot,'VERIFIER_TASK_UNCHANGED');
+    const canceled=await good('CancelTask',{id:otherRoot.id},verifier);
+    equal(canceled.status?.state,'TASK_STATE_CANCELED','VERIFIER_CANCEL');
+    equal(await good('GetTask',{id:otherRoot.id},verifier),canceled,'VERIFIER_CANCEL_DURABILITY');
+    checks.push('cross-principal-isolation');
+  }
   for (const t of [child,root]) { const canceled=await good('CancelTask',{id:t.id});equal(canceled.status?.state,'TASK_STATE_CANCELED','CANCEL_STATE');equal(await good('GetTask',{id:t.id}),canceled,'CANCEL_DURABILITY'); }
   checks.push('nonblocking-cancellation');
-  return {status:'PASS',kind:'INDEPENDENT_STAGING_REGRESSION',officialTck:'NOT_EVALUATED',crossPrincipalIsolation:'NOT_EVALUATED',agentVersion:card.version,checks,requests,newReceipts:ids.size+1};
+  return {status:'PASS',kind:'INDEPENDENT_STAGING_REGRESSION',officialTck:'NOT_EVALUATED',crossPrincipalIsolation:verifier===undefined?'NOT_EVALUATED':'PASS',agentVersion:card.version,checks,requests,newReceipts:ids.size+1+(verifier===undefined?0:3)};
 }
 async function main() {
   const e=process.env;
   check(e.GITHUB_REPOSITORY==='GLORIFIER7/GLORIFIER'&&e.GITHUB_REF==='refs/heads/main'&&e.GITHUB_EVENT_NAME==='workflow_dispatch'&&e.GITHUB_ACTOR_ID==='32674233'&&e.GITHUB_TRIGGERING_ACTOR==='GLORIFIER7'&&e.GITHUB_RUN_ATTEMPT==='1'&&e.GLORIFIER_A2A_LIVE_VERIFY==='true','OWNER_DISPATCH_REQUIRED');
-  console.log(JSON.stringify(await verifyStaging({host:e.GLORIFIER_A2A_TCK_STAGING_HOST,bearer:e.A2A_TCK_TOKEN,clientId:e.CF_ACCESS_CLIENT_ID,clientSecret:e.CF_ACCESS_CLIENT_SECRET,expectedVersion:e.EXPECTED_AGENT_VERSION})));
+  const isolation=e.GLORIFIER_A2A_ISOLATION_VERIFY==='true';
+  check(!isolation||Boolean(e.A2A_VERIFIER_TOKEN),'VERIFIER_CONFIG_DENIED');
+  console.log(JSON.stringify(await verifyStaging({host:e.GLORIFIER_A2A_TCK_STAGING_HOST,bearer:e.A2A_TCK_TOKEN,clientId:e.CF_ACCESS_CLIENT_ID,clientSecret:e.CF_ACCESS_CLIENT_SECRET,expectedVersion:e.EXPECTED_AGENT_VERSION,...(isolation?{verifierBearer:e.A2A_VERIFIER_TOKEN}:{})})));
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{console.error(error instanceof ProbeFailure?error.message:'STAGING_PROBE_FAILED');process.exitCode=1;});
