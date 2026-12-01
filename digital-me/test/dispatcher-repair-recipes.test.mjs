@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { recipeId } from '../src/coding-repair-recipe.mjs';
-import { prepareDispatcherCandidate, verifyDispatcherCandidate } from '../src/dispatcher-repair-recipes.mjs';
+import { prepareDispatcherCandidate, verifyDispatcherCandidate, getDispatcherRepairRecipe, inspectDispatcherRecipes } from '../src/dispatcher-repair-recipes.mjs';
+import {reviewedDispatcherRecipeIds} from '../src/dispatcher-recipe-catalog.mjs';
 
 const checkout = fileURLToPath(new URL('../../', import.meta.url));
 const base = '0'.repeat(40);
@@ -19,4 +20,14 @@ test('claimed test proof cannot authorize a candidate without an independently c
     ...request, status: 'candidate-created', digest: '0'.repeat(64), changes: [],
     baselinePassed: true, redReproduced: true, greenPassed: true,
   }), false);
+});
+
+test('catalog resolves only reviewed recipe implementations and cannot be modified by callers',()=>{
+  assert.equal(reviewedDispatcherRecipeIds.length,2);
+  for(const id of reviewedDispatcherRecipeIds){const recipe=getDispatcherRepairRecipe(id);assert.equal(recipe.recipeId,id);assert.ok(Object.isFrozen(recipe));assert.ok(recipe.recipePaths.length>0);assert.equal(typeof recipe.deriveRepair,'function');}
+  assert.equal(getDispatcherRepairRecipe('unreviewed'),null);
+  assert.throws(()=>reviewedDispatcherRecipeIds.push('unreviewed'),TypeError);
+});
+test('inventory does not interpret an invalid source revision as a repair candidate',()=>{
+  assert.deepEqual(inspectDispatcherRecipes(checkout,base),reviewedDispatcherRecipeIds.map(recipeId=>({recipeId,state:'unavailable'})));
 });

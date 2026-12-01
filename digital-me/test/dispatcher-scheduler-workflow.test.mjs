@@ -54,7 +54,12 @@ test('historic merge inventory is scoped and runs without a current grant before
   assert.ok(entry.indexOf('const reconciliation=await reconcileMergedMissions')<entry.indexOf('const result=await runSchedulerTick'));
   assert.ok(entry.includes('readMerge:evidence.readMergedReceipt')&&entry.includes('eligibleMissions:eligible.length,reconciliation,...result'));
 });
-test('historical reconciliation inventory selects only the reviewed recipe',()=>{
+test('execution and historical reconciliation select only the source-reviewed recipe catalog',()=>{
   const selection=entry.slice(entry.indexOf('const {rows:awaiting}='),entry.indexOf('const reconciliation='));
-  assert.ok(selection.includes("payload->'dispatcher'->>'recipeId'='dispatcher-receipt-limit'"));
+  assert.ok(selection.includes("(payload->'dispatcher'->>'recipeId') = ANY($2::text[])"));
+  assert.ok(selection.includes('[owner,reviewedDispatcherRecipeIds]'));
+  const admission=entry.slice(entry.indexOf('const {rows:eligible}='),entry.indexOf('const store='));
+  assert.ok(admission.includes("(public.read_digital_me_dispatcher_grant(id,$2)->>'recipeId') = ANY($3::text[])"));
+  assert.ok(admission.includes('[owner,base,reviewedDispatcherRecipeIds]'));
+  assert.ok(entry.includes('inspectDispatcherRecipes(root,base)'));
 });

@@ -2,13 +2,33 @@ import * as admissionSqlstate from './coding-repair-recipe.mjs';
 
 import * as dispatcherReceipt from './dispatcher-receipt-recipe.mjs';
 
+import {reviewedDispatcherRecipeIds,isReviewedDispatcherRecipe} from './dispatcher-recipe-catalog.mjs';
+
 const recipes = new Map([
-  [admissionSqlstate.recipeId, admissionSqlstate],
-  [dispatcherReceipt.recipeId, dispatcherReceipt],
+  [admissionSqlstate.recipeId, Object.freeze({...admissionSqlstate,title:'fix(digital-me): classify admission SQLSTATE failures'})],
+  [dispatcherReceipt.recipeId, Object.freeze({...dispatcherReceipt,title:'fix(digital-me): bound dispatcher provenance receipts'})],
 ]);
+if(recipes.size!==reviewedDispatcherRecipeIds.length||!reviewedDispatcherRecipeIds.every(id=>recipes.has(id)))throw Error('RECIPE_CATALOG_MISMATCH');
+
+export const getDispatcherRepairRecipe=id=>isReviewedDispatcherRecipe(id)?recipes.get(id):null;
+
+// Exact checked-out source, no candidate execution, grant issuance or writes.
+// A changed/unrecognized file is not treated as proof of a defect.
+export function inspectDispatcherRecipes(checkout,base){
+  return reviewedDispatcherRecipeIds.map(recipeId=>{
+    const recipe=getDispatcherRepairRecipe(recipeId);
+    try{
+      const state=recipe.repairStatus(recipe.readRepairFiles(checkout,base));
+      if(!['already-applied','repair-required'].includes(state))throw Error('RECIPE_STATE_INVALID');
+      return {recipeId,state};
+    }catch(error){
+      return {recipeId,state:error?.message==='REPAIR_RULE_DENIED'?'unrecognized-source':'unavailable'};
+    }
+  });
+}
 
 export async function prepareDispatcherCandidate(checkout, { missionId, base, recipeId }) {
-  const recipe = recipes.get(recipeId);
+  const recipe = getDispatcherRepairRecipe(recipeId);
   if (!recipe) throw Error('REPAIR_RECIPE_NOT_REVIEWED');
   if (typeof missionId !== 'string' || !/^mission-coding-[a-f0-9]{64}$/.test(missionId)) {
     throw Error('REPAIR_MISSION_INVALID');
