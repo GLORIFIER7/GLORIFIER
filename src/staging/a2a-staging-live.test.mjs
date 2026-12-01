@@ -78,3 +78,30 @@ test('redirect responses fail closed without following Location', async () => {
   await assert.rejects(verifyStaging(config, async () => {calls++; return new Response(null,{status:302,headers:{Location:'https://example.invalid'}});}), /REDIRECT_DENIED/);
   assert.equal(calls, 1);
 });
+
+test('malformed artifact arrays and entries fail with a sanitized structure error', async t => {
+  for (const artifacts of [null, [null], {0:{artifactId:'id',parts:[{text:'Independent text',mediaType:'text/plain'}]},length:1}, [{artifactId:'id',parts:[null]}]]) {
+    const f = fixture(t, async (response, request) => {
+      if (request.method !== 'POST' || response.status !== 200) return response;
+      const body = await response.clone().json();
+      if (body.result?.task?.artifacts?.length) {
+        body.result.task.artifacts = artifacts;
+        return Response.json(body);
+      }
+      return response;
+    });
+    await assert.rejects(verifyStaging(config, f.fetcher), {message:'ARTIFACT_STRUCTURE'});
+  }
+});
+test('malformed direct message fails with a sanitized message error', async t => {
+  const f = fixture(t, async (response, request) => {
+    if (request.method !== 'POST' || response.status !== 200) return response;
+    const body = await response.clone().json();
+    if (body.result?.message) {
+      body.result.message.parts = null;
+      return Response.json(body);
+    }
+    return response;
+  });
+  await assert.rejects(verifyStaging(config, f.fetcher), {message:'DIRECT_MESSAGE'});
+});
