@@ -1,5 +1,5 @@
 import type { A2ATask } from './a2a-runtime';
-import { classifyA2APartMedia } from './a2a-message-media';
+import { classifyA2APartMedia } from './a2a-message-media.ts';
 
 export const A2A_PROTOCOL_VERSION = '1.0' as const;
 
