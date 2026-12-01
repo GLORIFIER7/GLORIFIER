@@ -8,14 +8,14 @@ import { verifyStaging } from './a2a-staging-live.mjs';
 
 // Ephemeral test-only values; never read or reuse live credentials.
 const config = { host: new URL(STAGING_ORIGIN).hostname, bearer: randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', ''), clientId: randomUUID(), clientSecret: randomUUID(), expectedVersion: '0.2.5-staging' };
-function fixture(t, mutate = async response => response) {
+function fixture(t, mutate = async response => response, verifierBearer) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   const storage = { sql: { exec(q, ...args) { return { toArray: () => db.prepare(q).all(...args) }; } }, transactionSync(fn) {
     db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); db.exec('COMMIT'); return result; } catch (error) { db.exec('ROLLBACK'); throw error; }
   } };
-  const env = { STAGING_ORIGIN, STAGING_BEARER_TOKEN: config.bearer };
+  const env = { STAGING_ORIGIN, STAGING_BEARER_TOKEN: config.bearer, ...(verifierBearer === undefined ? {} : {STAGING_VERIFIER_BEARER_TOKEN: verifierBearer}) };
   const object = makeObjectHandler(storage, env, isCompatibleA2AProtocolVersion, createA2AJsonRpcHandler);
   const ingress = makeIngress(origin => buildA2AAgentCard(origin, config.expectedVersion), isCompatibleA2AProtocolVersion);
   const calls = [];
@@ -130,4 +130,38 @@ test('context inventory accepts either order and rejects duplicate or malformed 
     });
     await assert.rejects(verifyStaging(config, f.fetcher), {message:'CONTEXT_SCOPE'});
   }
+});
+
+const independentBearer = () => randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
+test('two authenticated principals prove bilateral isolation using the real staging handler', async t => {
+  const verifierBearer = independentBearer();
+  const f = fixture(t, undefined, verifierBearer);
+  const result = await verifyStaging({...config,verifierBearer}, f.fetcher);
+  assert.equal(result.crossPrincipalIsolation, 'PASS');
+  assert.equal(result.officialTck, 'NOT_EVALUATED');
+  assert.equal(result.checks.includes('cross-principal-isolation'), true);
+  assert.equal(result.newReceipts, 12);
+  assert.equal(result.requests, f.calls.length);
+  assert.ok(result.requests <= 64);
+  assert.equal(f.db.prepare('SELECT COUNT(DISTINCT requester) AS n FROM tasks').get().n, 2);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, 10);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM direct_messages').get().n, 2);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE json_extract(task_json,'$.status')='queued'").get().n, 0);
+});
+test('duplicate or invalid verifier credential fails before any request', async () => {
+  for (const verifierBearer of [config.bearer, '', null, [independentBearer()]]) {
+    let calls = 0;
+    await assert.rejects(verifyStaging({...config,verifierBearer},async()=>{calls++;throw Error('unexpected request');}),{message:'VERIFIER_CONFIG_DENIED'});
+    assert.equal(calls,0);
+  }
+});
+test('an unauthorized cross-principal artifact disclosure fails the independent probe', async t => {
+  const verifierBearer = independentBearer();
+  const f = fixture(t,async(response,request)=>{
+    if (request.method==='GET' && request.url.includes('/artifacts/') && request.headers.get('authorization')==='Bearer '+verifierBearer && response.status===404) {
+      return new Response('unexpected disclosure',{status:200});
+    }
+    return response;
+  },verifierBearer);
+  await assert.rejects(verifyStaging({...config,verifierBearer},f.fetcher),{message:'FOREIGN_ARTIFACT'});
 });
