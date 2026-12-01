@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { deriveRepair, recipeId, recipePaths } from './dispatcher-receipt-recipe.mjs';
+import { getDispatcherRepairRecipe } from './dispatcher-repair-recipes.mjs';
 
 const repo='GLORIFIER7/GLORIFIER', root='/repos/'+repo, bot='glorifier-digital-me[bot]';
 const sha=value=>typeof value==='string'&&/^[a-f0-9]{40}$/.test(value);
@@ -23,6 +23,9 @@ export function createReceiptPublisher({api,assertFence}={}){
   return async function publish(candidate,fence){
     try {
       const {missionId,base,digest:expected}=fence??{};
+      const recipe=getDispatcherRepairRecipe(fence?.recipeId);
+      requireThat(recipe);
+      const {recipeId,recipePaths,deriveRepair,title}=recipe;
       requireThat(typeof missionId==='string'&&/^mission-coding-[a-f0-9]{64}$/.test(missionId)&&sha(base)&&
         typeof expected==='string'&&/^[a-f0-9]{64}$/.test(expected)&&fence.recipeId===recipeId&&
         candidate?.missionId===missionId&&candidate.base===base&&candidate.recipeId===recipeId&&candidate.digest===expected&&
@@ -48,7 +51,7 @@ export function createReceiptPublisher({api,assertFence}={}){
       const created=await api(root+'/git/refs','POST',{ref,sha:base});
       requireThat(created?.ref===ref&&created.object?.sha===base);
       await guard();
-      const response=await api('/graphql','POST',{query:'mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}',variables:{input:{branch:{repositoryNameWithOwner:repo,branchName:branch},expectedHeadOid:base,message:{headline:'fix(digital-me): bound dispatcher provenance receipts'},fileChanges:{additions:manifest.changes.map(({path,contents})=>({path,contents}))}}}});
+      const response=await api('/graphql','POST',{query:'mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}',variables:{input:{branch:{repositoryNameWithOwner:repo,branchName:branch},expectedHeadOid:base,message:{headline:title},fileChanges:{additions:manifest.changes.map(({path,contents})=>({path,contents}))}}}});
       const head=response?.data?.createCommitOnBranch?.commit?.oid;
       requireThat(sha(head)&&head!==base&&!response.errors?.length);
       const commit=await api(root+'/commits/'+head);
@@ -60,7 +63,7 @@ export function createReceiptPublisher({api,assertFence}={}){
         requireThat(observed.equals(Buffer.from(file.contents,'base64')));
       }
       await guard();
-      const pr=await api(root+'/pulls','POST',{title:'fix(digital-me): bound dispatcher provenance receipts',head:branch,base:'main',draft:true,body:`Mission: ${missionId}\nBase: ${base}\nCandidate digest: ${expected}\nIndependent review and protected CI required. No automatic merge. #471 remains open.`});
+      const pr=await api(root+'/pulls','POST',{title,head:branch,base:'main',draft:true,body:`Mission: ${missionId}\nBase: ${base}\nCandidate digest: ${expected}\nIndependent review and protected CI required. No automatic merge. #471 remains open.`});
       const valid=p=>Number.isSafeInteger(p?.number)&&p.number>0&&p.state==='open'&&p.draft===true&&p.user?.login===bot&&
         p.base?.ref==='main'&&p.base?.sha===base&&p.base?.repo?.full_name===repo&&p.head?.ref===branch&&p.head?.sha===head&&p.head?.repo?.full_name===repo;
       requireThat(valid(pr)&&valid(await api(root+'/pulls/'+pr.number)));
