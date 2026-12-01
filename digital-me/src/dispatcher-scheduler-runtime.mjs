@@ -32,13 +32,15 @@ export async function runSchedulerTick(d){
   if(!sha(d.sourceSha)||m?.sha!==d.sourceSha||m.verified!==true||m.reason!=='valid')throw Error('SCHEDULER_SOURCE_DENIED');
   const recovered=await d.recoverExpired();
   if(!Number.isSafeInteger(recovered)||recovered<0)throw Error('SCHEDULER_RECOVERY_INCOMPLETE');
-  let prepared, verified, used=false;
+  // One claim per tick. Keep the publication scope separate from consumed proof.
+  let prepared, verified, publication;
   const requestOk=r=>mission(r?.missionId)&&r.base===d.sourceSha&&isReviewedDispatcherRecipe(r.recipeId);
   const candidateOk=(c,r)=>identity(c,r)&&c.status==='candidate-created'&&hash(c.digest)&&Array.isArray(c.changes)&&c.baselinePassed===true&&c.redReproduced===true&&c.greenPassed===true;
   const result=await d.dispatchTick({enabled:true,workerId:d.workerId,store:d.store,now:d.now,readMain:d.readMain,
     getAuthorization:async r=>{const g=await d.getAuthorization(r);return isReviewedDispatcherRecipe(g?.recipeId)?g:null;},
     prepare:async r=>{
-      if(used)fail();prepared=undefined;verified=undefined;
+      if(publication)fail();
+      prepared=undefined;verified=undefined;
       if(!requestOk(r))fail();
       const c=await d.withCheckout(checkout=>d.prepare(checkout,r));
       if(c?.status==='already-applied')return c;
@@ -46,16 +48,18 @@ export async function runSchedulerTick(d){
     },
     verifyCandidate:async c=>{
       verified=undefined;
-      if(!prepared||fingerprint(c)!==prepared.fingerprint)return false;
+      if(publication||!prepared||fingerprint(c)!==prepared.fingerprint)return false;
       const ok=await d.withCheckout(checkout=>d.verify(checkout,prepared.request,c));
       if(ok===true)verified=prepared.fingerprint;
       return ok===true;
     },
     publish:async(c,fence)=>{
-      if(used||!verified||verified!==fingerprint(c)||!identity(c,fence)||fence.digest!==c.digest)fail();
-      used=true;return d.publish(c,fence);
+      if(publication||!verified||verified!==fingerprint(c)||!identity(c,fence)||fence.digest!==c.digest)fail();
+      publication=Object.freeze({request:prepared.request,digest:prepared.digest});
+      prepared=undefined;verified=undefined;
+      return d.publish(c,fence);
     },
-    readPublication:async(fence,written)=>{if(!used||!prepared||!identity(fence,prepared.request)||fence.digest!==prepared.digest)fail();return d.readPublication(fence,written);}
+    readPublication:async(fence,written)=>{if(!publication||!identity(fence,publication.request)||fence.digest!==publication.digest)fail();return d.readPublication(fence,written);}
   });
   return {...result,recovered,outcome:tickOutcome(result),merged:false,fullyVerified:false};
 }
@@ -67,7 +71,7 @@ export async function quarantineExpired({rows,store,now}){
     const p=row?.dispatcher;
     if(!mission(row?.id)||row.requester!==owner||row.title!=='GitHub fix #471'||row.status!=='executing'||
        !Number.isSafeInteger(row.version)||!row.leaseOwner||!Number.isFinite(Date.parse(row.leaseExpiresAt))||Date.parse(row.leaseExpiresAt)>now||
-       !['preparing','publishing'].includes(p?.phase)||!sha(p.base)||![1,2].includes(p.attempts))throw Error('SCHEDULER_RECOVERY_INCOMPLETE');
+       !['preparing','publishing'].includes(p?.phase)||!isReviewedDispatcherRecipe(p.recipeId)||!sha(p.base)||![1,2].includes(p.attempts))throw Error('SCHEDULER_RECOVERY_INCOMPLETE');
     const at=new Date(now).toISOString();
     const event={schemaVersion:1,missionId:row.id,repository:repo,base:p.base,recipeId:p.recipeId,grantId:p.grantId,workerId:row.leaseOwner,attempt:p.attempts,maximumCostMicrousd:0,phase:'quarantined',outcome:'RECONCILIATION_REQUIRED',at,...(hash(p.digest)?{candidateDigest:p.digest}:{})};
     const next={...row,status:'reconciliation-required',verificationState:'reconciliation-required',updatedAt:at,dispatcher:{...p,phase:'quarantined',provenance:[...(Array.isArray(p.provenance)?p.provenance.slice(-4):[]),event]}};
