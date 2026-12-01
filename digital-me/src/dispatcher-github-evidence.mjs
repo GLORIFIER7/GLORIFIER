@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {getDispatcherRepairRecipe} from './dispatcher-repair-recipes.mjs';
 const REPO='GLORIFIER7/GLORIFIER', ROOT='/repos/'+REPO, BOT='glorifier-digital-me[bot]';
 const BOT_ID=359913464, REPOSITORY_ID=1377237797, WEB_FLOW_ID=19864447;
 const BOT_EMAIL=BOT_ID+'+'+BOT+'@users.noreply.github.com';
@@ -136,12 +137,31 @@ export function createGithubEvidence({api,resolveManifest}={}){
   requireThat(match(finalPull)&&finalPull.user.id===BOT_ID&&finalPull.merge_commit_sha===tested&&(await readMain()).sha===base);
   return {missionId,base,digest:hash,head,pr,author:BOT,verified:true,reason:'valid',draft:true,ciJobsCreated:true,ciRunId:run.id};
  }
- // Historical receipt-limit recipe only. The digest and exact output blobs are
- // independently fixed by the reviewed recipe and the durable publication.
- async function readMergedReceipt({missionId,base,head,pr,digest:hash,sourceSha}={}){
-  const approvedDigest='6063d9806958746c1f97a97575f4423a35ad2265dfb6b74e52e3d202bce7e330';
-  const expected=[['digital-me/src/mission-dispatcher.mjs','95cc9c89bf26641ac278a64dd53e3717268a0175'],['digital-me/test/dispatcher-provenance.test.mjs','17e8f4fcdcbb6ff70e7e7bb4532853ebc83f6adb']];
-  requireThat(/^mission-coding-[a-f0-9]{64}$/.test(missionId??'')&&sha(base)&&sha(head)&&base!==head&&sha(sourceSha)&&positive(pr)&&hash===approvedDigest);
+ // Historic receipt-limit proof is retained exactly. Other reviewed recipes
+ // independently re-derive the immutable manifest from the original base.
+ async function readMergedReceipt({missionId,base,head,pr,digest:hash,sourceSha,recipeId='dispatcher-receipt-limit'}={}){
+  const recipe=getDispatcherRepairRecipe(recipeId);
+  requireThat(recipe&&/^mission-coding-[a-f0-9]{64}$/.test(missionId??'')&&sha(base)&&sha(head)&&base!==head&&sha(sourceSha)&&positive(pr)&&/^[a-f0-9]{64}$/.test(hash??''));
+  let expected;
+  if(recipeId==='dispatcher-receipt-limit'){
+   requireThat(hash==='6063d9806958746c1f97a97575f4423a35ad2265dfb6b74e52e3d202bce7e330');
+   expected=[['digital-me/src/mission-dispatcher.mjs','95cc9c89bf26641ac278a64dd53e3717268a0175'],['digital-me/test/dispatcher-provenance.test.mjs','17e8f4fcdcbb6ff70e7e7bb4532853ebc83f6adb']];
+  }else{
+   const source=[];
+   const beforeBlobs=[];
+   for(const path of recipe.recipePaths){
+    requireThat(pathOk(path));
+    const f=await api(ROOT+'/contents/'+path+'?ref='+base);
+    requireThat(f?.type==='file'&&f.path===path&&f.encoding==='base64'&&sha(f.sha)&&typeof f.content==='string'&&f.content.length<=700000);
+    const canonical=f.content.replace(/\n/g,''),bytes=Buffer.from(canonical,'base64');
+    requireThat(bytes.length<=500000&&bytes.toString('base64')===canonical&&createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`),bytes])).digest('hex')===f.sha);
+    source.push(bytes);beforeBlobs.push(f.sha);
+   }
+   let manifest;
+   try{manifest=recipe.deriveRepair(source);}catch{throw denied();}
+   requireThat(manifest?.digest===hash&&Array.isArray(manifest.changes)&&manifest.changes.length===recipe.recipePaths.length&&manifest.changes.every((f,i)=>f.path===recipe.recipePaths[i]&&f.before===beforeBlobs[i]&&sha(f.after)&&f.after!==f.before));
+   expected=manifest.changes.map(f=>[f.path,f.after]);
+  }
   requireThat((await readMain()).sha===sourceSha);
   const branch='digital-me/repair-'+digest(base+missionId+hash);
   const match=p=>p?.number===pr&&p.user?.login===BOT&&p.user.id===BOT_ID&&p.base?.ref==='main'&&p.base.sha===base&&p.base.repo?.id===REPOSITORY_ID&&p.head?.sha===head&&p.head.ref===branch&&p.head.repo?.id===REPOSITORY_ID;
@@ -164,7 +184,7 @@ export function createGithubEvidence({api,resolveManifest}={}){
   const checkIds=CHECKS.map(name=>{const matching=checks.check_runs.filter(c=>c?.name===name&&c.app?.id===15368&&c.head_sha===head);requireThat(matching.length===1);const c=matching[0];requireThat(positive(c.id)&&c.status==='completed'&&c.conclusion==='success'&&Number.isFinite(Date.parse(c.completed_at))&&Date.parse(c.completed_at)<=stamp);return c.id;});
   requireThat(new Set(checkIds).size===CHECKS.length);
   const final=await api(ROOT+'/pulls/'+pr);requireThat(match(final)&&final.merged===true&&final.state==='closed'&&final.draft===false&&final.merge_commit_sha===mergeSha&&final.merged_at===mergedAt&&(await readMain()).sha===sourceSha);
-  return {status:'MERGED',pr,base,head,mergeSha,mainSha:sourceSha,digest:hash,mergedAt,reviewerId:32674233,checkIds};
+  return {status:'MERGED',recipeId,pr,base,head,mergeSha,mainSha:sourceSha,digest:hash,mergedAt,reviewerId:32674233,checkIds};
  }
  return Object.freeze({readMain,readPublication,readMergedReceipt});
 }
