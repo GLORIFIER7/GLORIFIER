@@ -1,0 +1,40 @@
+name: A2A — independent staging live regression
+on:
+  workflow_dispatch:
+    inputs:
+      expected_agent_version:
+        description: Exact deployed staging Agent Card version
+        required: true
+        default: '0.2.5-staging'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: a2a-tck-staging-conformance
+  cancel-in-progress: false
+jobs:
+  independent-regression:
+    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: a2a-tck-staging
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify runner without live credentials
+        run: node --test src/staging/a2a-staging-live.test.mjs
+      - name: Independent authenticated staging regression
+        env:
+          EXPECTED_AGENT_VERSION: ${{ inputs.expected_agent_version }}
+          GLORIFIER_A2A_LIVE_VERIFY: 'true'
+          GLORIFIER_A2A_TCK_STAGING_HOST: ${{ vars.GLORIFIER_A2A_TCK_STAGING_HOST }}
+          A2A_TCK_TOKEN: ${{ secrets.GLORIFIER_A2A_TCK_STAGING_BEARER_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.GLORIFIER_A2A_TCK_CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.GLORIFIER_A2A_TCK_CF_ACCESS_CLIENT_SECRET }}
+        run: node src/staging/a2a-staging-live.mjs
