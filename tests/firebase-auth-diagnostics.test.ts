@@ -44,7 +44,11 @@ test('validates frontend origin before registering the response observer', () =>
 
 test('reload uses bounded DOM readiness and retains session persistence and logout verification', () => {
   const spec = readFileSync(new URL('./e2e/production.spec.ts', import.meta.url), 'utf8');
-  const reload = spec.slice(spec.indexOf('await page.reload('), spec.indexOf("test('mobile navigation remains usable'"));
+  const reloadStart = spec.indexOf('await page.reload(');
+  const reloadEnd = spec.indexOf("test('mobile navigation remains usable'");
+  assert.ok(reloadStart >= 0, 'reload anchor not found in spec');
+  assert.ok(reloadEnd > reloadStart, 'mobile navigation anchor not found after reload in spec');
+  const reload = spec.slice(reloadStart, reloadEnd);
   assert.match(reload, /page\.reload\(\{ waitUntil: 'domcontentloaded', timeout: 30_000 \}\)/);
   assert.doesNotMatch(reload, /networkidle/);
   assert.match(reload, /expect\(page\.getByRole\('button', \{ name: \/sign out\/i \}\)\)\.toBeVisible\(\)/);
