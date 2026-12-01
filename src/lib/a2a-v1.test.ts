@@ -10,6 +10,7 @@ import {
   type A2ACreateTaskInput,
 } from './a2a-v1';
 import { test } from 'node:test';
+import './a2a-message-media.test.ts';
 
 const baseTask = (overrides: Partial<A2ATaskLike> = {}): A2ATaskLike => ({
   id: 'a2a-task-1',
@@ -660,7 +661,7 @@ void test('A2A JSON-RPC enforces the inclusive text limit and rejects unsupporte
       },
     },
   });
-  assert.equal((unsupportedFilePart.error as { code: number }).code, -32602,
+  assert.equal((unsupportedFilePart.error as { code: number }).code, -32005,
     'unadvertised file parts must be rejected rather than silently discarded');
 });
 
@@ -741,4 +742,34 @@ void test('A2A JSON-RPC waits for durable creation and reports persistence failu
   assert.equal(persistenceFailure.result, undefined,
     'failed durable writes must not return a successful task acknowledgement');
   console.log('A2A 1.0 JSON-RPC contract tests passed.');
+});
+
+void test('A2A distinguishes unsupported media from malformed messages without creating tasks', async () => {
+  const { handler, created } = createTestHandler();
+  const send = (parts: unknown[]) => handler({
+    jsonrpc: '2.0', id: 81, method: 'SendMessage',
+    params: { message: { role: 'ROLE_USER', messageId: 'media-regression', parts } },
+  });
+  for (const part of [
+    {raw:'YWJj',mediaType:'application/octet-stream'},
+    {url:'https://example.invalid/file',mediaType:'image/png'},
+    {text:'hello',mediaType:'image/png'},
+    {data:{ok:true},mediaType:'text/plain'},
+  ]) {
+    const response = await send([part]);
+    assert.equal(response.id, 81);
+    assert.equal(response.error?.code, -32005);
+    assert.equal(response.result, undefined);
+  }
+  for (const parts of [
+    [{text:'x',raw:'YWJj'}],
+    [{raw:3}],
+    [{text:'x',mediaType:7}],
+    [{raw:'YWJj'},{text:3}],
+  ]) {
+    assert.equal((await send(parts)).error?.code, -32602);
+  }
+  assert.equal(created.length, 0);
+  assert.equal((await send([{text:'hello',mediaType:'Text/Plain; charset=utf-8'}])).error, undefined);
+  assert.equal(created.length, 1);
 });

@@ -1,4 +1,5 @@
 import type { A2ATask } from './a2a-runtime';
+import { classifyA2APartMedia } from './a2a-message-media.ts';
 
 export const A2A_PROTOCOL_VERSION = '1.0' as const;
 
@@ -306,7 +307,7 @@ function messageText(message: JsonRecord, describeSingleDataPart?: A2AJsonRpcDep
   messageId: string;
   taskId?: string;
   contextId?: string;
-} | null {
+} | { unsupportedMedia: true } | null {
   if (message.role !== 'ROLE_USER' || typeof message.messageId !== 'string' ||
       !message.messageId.trim() || message.messageId.length > 256) return null;
   if (hasOwn(message, 'taskId') && (typeof message.taskId !== 'string' || !message.taskId.trim())) return null;
@@ -315,26 +316,28 @@ function messageText(message: JsonRecord, describeSingleDataPart?: A2AJsonRpcDep
 
   const normalizedParts: Array<{ text?: string; data?: unknown; mediaType?: string; metadata?: JsonRecord }> = [];
   const textParts: string[] = [];
+  let unsupportedMedia = false;
   for (const part of message.parts) {
     if (!isRecord(part)) return null;
-    // A2A Part is a oneof: exactly one of text, raw, url, or data must be set.
-    // This adapter deliberately supports text and structured JSON only.
-    const contentFields = ['text', 'raw', 'url', 'data'].filter((field) => hasOwn(part, field));
-    if (contentFields.length !== 1) return null;
-    if (hasOwn(part, 'metadata') && !isRecord(part.metadata)) return null;
-    if (hasOwn(part, 'mediaType') && typeof part.mediaType !== 'string') return null;
+    // Validate every part before reporting unsupported media; malformed mixed
+    // messages must not be mistaken for well-formed unsupported content.
+    const classification = classifyA2APartMedia(part);
+    if (classification === 'malformed' || (hasOwn(part, 'data') && !isJsonValue(part.data))) return null;
+    if (classification === 'unsupported') {
+      unsupportedMedia = true;
+      continue;
+    }
     const optionalPartFields = {
       ...(typeof part.mediaType === 'string' ? { mediaType: part.mediaType } : {}),
       ...(isRecord(part.metadata) ? { metadata: part.metadata } : {}),
     };
-    if (contentFields[0] === 'text') {
+    if (hasOwn(part, 'text')) {
       if (typeof part.text !== 'string') return null;
       normalizedParts.push({ text: part.text, ...optionalPartFields });
       textParts.push(part.text);
       continue;
     }
-    if (contentFields[0] === 'data') {
-      if (!isJsonValue(part.data)) return null;
+    if (hasOwn(part, 'data')) {
       let serialized: string | undefined;
       try {
         serialized = (message.parts.length === 1 ? describeSingleDataPart?.(part.data) : undefined) ?? JSON.stringify(part.data);
@@ -351,7 +354,9 @@ function messageText(message: JsonRecord, describeSingleDataPart?: A2AJsonRpcDep
   }
 
   const text = textParts.join('\n');
-  if (!text.trim() || text.length > A2A_MAX_MESSAGE_TEXT_CHARS) return null;
+  if (text.length > A2A_MAX_MESSAGE_TEXT_CHARS) return null;
+  if (unsupportedMedia) return { unsupportedMedia: true };
+  if (!text.trim()) return null;
   return {
     text,
     normalizedParts,
@@ -388,6 +393,9 @@ export function createA2AJsonRpcHandler(dependencies: A2AJsonRpcDependencies) {
       }
       if (!dependencies.requesterAgentId.trim()) {
         return rpcError(id, -32603, 'Authenticated requester identity is unavailable.');
+      }
+      if ('unsupportedMedia' in parsed) {
+        return rpcError(id, -32005, 'Message media type is not supported.');
       }
 
       try {
