@@ -105,3 +105,29 @@ test('malformed direct message fails with a sanitized message error', async t =>
   });
   await assert.rejects(verifyStaging(config, f.fetcher), {message:'DIRECT_MESSAGE'});
 });
+
+test('context inventory accepts either order and rejects duplicate or malformed task entries', async t => {
+  const reversed = fixture(t, async (response, request) => {
+    if (request.method !== 'POST' || response.status !== 200) return response;
+    const body = await response.clone().json();
+    if (body.result?.tasks?.length === 2) {
+      body.result.tasks.reverse();
+      return Response.json(body);
+    }
+    return response;
+  });
+  assert.equal((await verifyStaging(config, reversed.fetcher)).status, 'PASS');
+  for (const malformed of [null, [null, null], 'invalid', 'duplicate']) {
+    const f = fixture(t, async (response, request) => {
+      if (request.method !== 'POST' || response.status !== 200) return response;
+      const body = await response.clone().json();
+      if (body.result?.tasks?.length === 2) {
+        body.result.tasks = malformed === 'duplicate'
+          ? [body.result.tasks[0], body.result.tasks[0]] : malformed;
+        return Response.json(body);
+      }
+      return response;
+    });
+    await assert.rejects(verifyStaging(config, f.fetcher), {message:'CONTEXT_SCOPE'});
+  }
+});
