@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
-const repo='GLORIFIER7/GLORIFIER', owner='github:32674233', recipe='dispatcher-receipt-limit';
+import {isReviewedDispatcherRecipe} from './dispatcher-recipe-catalog.mjs';
+const repo='GLORIFIER7/GLORIFIER', owner='github:32674233';
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const mission=v=>typeof v==='string'&&/^mission-coding-[a-f0-9]{64}$/.test(v);
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -32,15 +33,16 @@ export async function runSchedulerTick(d){
   const recovered=await d.recoverExpired();
   if(!Number.isSafeInteger(recovered)||recovered<0)throw Error('SCHEDULER_RECOVERY_INCOMPLETE');
   let prepared, verified, used=false;
-  const requestOk=r=>mission(r?.missionId)&&r.base===d.sourceSha&&r.recipeId===recipe;
+  const requestOk=r=>mission(r?.missionId)&&r.base===d.sourceSha&&isReviewedDispatcherRecipe(r.recipeId);
   const candidateOk=(c,r)=>identity(c,r)&&c.status==='candidate-created'&&hash(c.digest)&&Array.isArray(c.changes)&&c.baselinePassed===true&&c.redReproduced===true&&c.greenPassed===true;
   const result=await d.dispatchTick({enabled:true,workerId:d.workerId,store:d.store,now:d.now,readMain:d.readMain,
-    getAuthorization:async r=>{const g=await d.getAuthorization(r);return g?.recipeId===recipe?g:null;},
+    getAuthorization:async r=>{const g=await d.getAuthorization(r);return isReviewedDispatcherRecipe(g?.recipeId)?g:null;},
     prepare:async r=>{
-      if(!requestOk(r))fail();prepared=undefined;verified=undefined;used=false;
+      if(used)fail();prepared=undefined;verified=undefined;
+      if(!requestOk(r))fail();
       const c=await d.withCheckout(checkout=>d.prepare(checkout,r));
       if(c?.status==='already-applied')return c;
-      if(!candidateOk(c,r))fail();prepared={request:Object.freeze({...r}),fingerprint:fingerprint(c)};return c;
+      if(!candidateOk(c,r))fail();prepared={request:Object.freeze({...r}),fingerprint:fingerprint(c),digest:c.digest};return c;
     },
     verifyCandidate:async c=>{
       verified=undefined;
@@ -53,7 +55,7 @@ export async function runSchedulerTick(d){
       if(used||!verified||verified!==fingerprint(c)||!identity(c,fence)||fence.digest!==c.digest)fail();
       used=true;return d.publish(c,fence);
     },
-    readPublication:async(fence,written)=>{if(!used||!prepared||!identity(fence,prepared.request))fail();return d.readPublication(fence,written);}
+    readPublication:async(fence,written)=>{if(!used||!prepared||!identity(fence,prepared.request)||fence.digest!==prepared.digest)fail();return d.readPublication(fence,written);}
   });
   return {...result,recovered,outcome:tickOutcome(result),merged:false,fullyVerified:false};
 }
