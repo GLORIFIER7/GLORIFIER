@@ -1,0 +1,107 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { buildA2AAgentCard, createA2AJsonRpcHandler, isCompatibleA2AProtocolVersion } from '../lib/a2a-v1.ts';
+import { makeIngress, makeObjectHandler, STAGING_ORIGIN } from './a2a-staging-core.mjs';
+import { verifyStaging } from './a2a-staging-live.mjs';
+
+// Ephemeral test-only values; never read or reuse live credentials.
+const config = { host: new URL(STAGING_ORIGIN).hostname, bearer: randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', ''), clientId: randomUUID(), clientSecret: randomUUID(), expectedVersion: '0.2.5-staging' };
+function fixture(t, mutate = async response => response) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const storage = { sql: { exec(q, ...args) { return { toArray: () => db.prepare(q).all(...args) }; } }, transactionSync(fn) {
+    db.exec('BEGIN IMMEDIATE');
+    try { const result = fn(); db.exec('COMMIT'); return result; } catch (error) { db.exec('ROLLBACK'); throw error; }
+  } };
+  const env = { STAGING_ORIGIN, STAGING_BEARER_TOKEN: config.bearer };
+  const object = makeObjectHandler(storage, env, isCompatibleA2AProtocolVersion, createA2AJsonRpcHandler);
+  const ingress = makeIngress(origin => buildA2AAgentCard(origin, config.expectedVersion), isCompatibleA2AProtocolVersion);
+  const calls = [];
+  const fetcher = async (url, options) => {
+    const request = new Request(url, options);
+    calls.push(request.url);
+    assert.equal(new URL(request.url).origin, STAGING_ORIGIN);
+    assert.equal(request.headers.get('CF-Access-Client-Id'), config.clientId);
+    assert.equal(request.headers.get('CF-Access-Client-Secret'), config.clientSecret);
+    assert.equal(options.redirect, 'manual');
+    const response = await ingress(request, { ...env, A2A_STAGING_TASKS: { idFromName: name => name, get: () => ({ fetch: object }) } });
+    return mutate(response, request);
+  };
+  return { fetcher, calls, db };
+}
+test('independent checks exercise actual isolated RPC handler, SQLite and artifact download', async t => {
+  const f = fixture(t);
+  const result = await verifyStaging(config, f.fetcher);
+  assert.equal(result.status, 'PASS');
+  assert.equal(result.officialTck, 'NOT_EVALUATED');
+  assert.equal(result.checks.length, 9);
+  assert.equal(result.requests, f.calls.length);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, 8);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM direct_messages').get().n, 1);
+  const fileTask = f.db.prepare("SELECT id FROM tasks WHERE json_extract(task_json,'$.result.stagingArtifact.localFile') IS NOT NULL").get();
+  assert.ok(fileTask?.id);
+  assert.equal(f.calls.filter(url => url === STAGING_ORIGIN + '/api/a2a/v1/artifacts/' + fileTask.id).length, 2);
+  assert.ok(f.calls.every(url => !url.includes('/artifacts/artifact-')));
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE json_extract(task_json,'$.status')='queued'").get().n, 0);
+});
+test('invalid host, credential or version configuration fails before networking', async () => {
+  for (const overrides of [{host:'example.invalid'}, {bearer:'wrong'}, {clientId:''}, {expectedVersion:'wrong'}, {clientId:true}, {clientSecret:['fixture']}, {bearer:[config.bearer]}]) {
+    let calls = 0;
+    await assert.rejects(verifyStaging({...config,...overrides}, async () => {calls++; throw Error('unexpected');}), /CONFIG_DENIED/);
+    assert.equal(calls, 0);
+  }
+});
+test('incorrect RPC error is a failed check, not a successful conformance result', async t => {
+  const f = fixture(t, async (response, request) => {
+    if (request.method !== 'POST' || response.status !== 200) return response;
+    const body = await response.clone().json();
+    if (body.error?.code === -32005) return Response.json({...body, error:{code:-32603,message:'wrong error'}});
+    return response;
+  });
+  await assert.rejects(verifyStaging(config, f.fetcher), /MEDIA_ERROR/);
+});
+test('artifact URL outside the staging scope is never fetched', async t => {
+  const f = fixture(t, async (response, request) => {
+    if (request.method !== 'POST' || response.status !== 200) return response;
+    const body = await response.clone().json();
+    const part = body.result?.task?.artifacts?.[0]?.parts?.[0];
+    if (part?.url) {part.url='https://example.invalid/steal';return Response.json(body);}
+    return response;
+  });
+  await assert.rejects(verifyStaging(config, f.fetcher), /ARTIFACT_URL/);
+  assert.ok(f.calls.every(url => new URL(url).origin === STAGING_ORIGIN));
+});
+test('redirect responses fail closed without following Location', async () => {
+  let calls = 0;
+  await assert.rejects(verifyStaging(config, async () => {calls++; return new Response(null,{status:302,headers:{Location:'https://example.invalid'}});}), /REDIRECT_DENIED/);
+  assert.equal(calls, 1);
+});
+
+test('malformed artifact arrays and entries fail with a sanitized structure error', async t => {
+  for (const artifacts of [null, [null], {0:{artifactId:'id',parts:[{text:'Independent text',mediaType:'text/plain'}]},length:1}, [{artifactId:'id',parts:[null]}]]) {
+    const f = fixture(t, async (response, request) => {
+      if (request.method !== 'POST' || response.status !== 200) return response;
+      const body = await response.clone().json();
+      if (body.result?.task?.artifacts?.length) {
+        body.result.task.artifacts = artifacts;
+        return Response.json(body);
+      }
+      return response;
+    });
+    await assert.rejects(verifyStaging(config, f.fetcher), {message:'ARTIFACT_STRUCTURE'});
+  }
+});
+test('malformed direct message fails with a sanitized message error', async t => {
+  const f = fixture(t, async (response, request) => {
+    if (request.method !== 'POST' || response.status !== 200) return response;
+    const body = await response.clone().json();
+    if (body.result?.message) {
+      body.result.message.parts = null;
+      return Response.json(body);
+    }
+    return response;
+  });
+  await assert.rejects(verifyStaging(config, f.fetcher), {message:'DIRECT_MESSAGE'});
+});
