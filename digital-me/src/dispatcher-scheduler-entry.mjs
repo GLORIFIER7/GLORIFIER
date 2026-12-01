@@ -94,6 +94,6 @@ async function main(env){
     readPublication:async(fence,written)=>{const deadline=Math.min(Date.now()+90000,Date.parse(fence.leaseExpiresAt)-20000);while(Date.now()<deadline){await assertFence(fence);try{return await evidence.readPublication(fence,written);}catch{const left=deadline-Date.now();if(left<=0)break;await pause(Math.min(5000,left));}}throw Error('DISPATCHER_PUBLICATION_RECONCILIATION_REQUIRED');}
   });
   console.log(JSON.stringify({sourceSha:base,eligibleMissions:eligible.length,reconciliation,...result}));
-  if(result.status!=='TICK_COMPLETE'||result.results?.some(r=>r.status==='RECONCILIATION_REQUIRED'||r.status==='CANDIDATE_REJECTED'||r.status==='DENIED'))process.exitCode=1;
+  if(result.outcome?.failed!==false)process.exitCode=1;
 }
 try{await main(process.env);}catch{console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false}));process.exitCode=1;}
