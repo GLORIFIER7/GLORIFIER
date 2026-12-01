@@ -8,10 +8,13 @@ const knownMessages = new Map<string, string>([
   ['Too many attempts. Please wait and try again.', 'RATE_LIMITED'],
 ]);
 
-export function classifyFirebaseSignInFailure(status: number | undefined, alerts: readonly string[]): string {
-  if (status === undefined || !Number.isInteger(status) || status < 400 || status > 599) {
+const isObservedRejection = (status: number | undefined): boolean =>
+  typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599;
+
+export const classifyFirebaseSignInFailure = (status: number | undefined, alerts: readonly string[]): string => {
+  if (!isObservedRejection(status)) {
     return 'FIREBASE_REJECTION_NOT_OBSERVED';
   }
   if (alerts.length !== 1) return 'UNKNOWN_FIREBASE_REJECTION';
   return knownMessages.get(alerts[0]) ?? 'UNKNOWN_FIREBASE_REJECTION';
-}
+};
