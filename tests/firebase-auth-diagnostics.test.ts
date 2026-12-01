@@ -41,3 +41,14 @@ test('validates frontend origin before registering the response observer', () =>
   assert.doesNotMatch(callback, /new URL\(frontendUrl\)/);
   assert.match(callback, /url\.origin === frontendOrigin/);
 });
+
+test('reload uses bounded DOM readiness and retains session persistence and logout verification', () => {
+  const spec = readFileSync(new URL('./e2e/production.spec.ts', import.meta.url), 'utf8');
+  const reload = spec.slice(spec.indexOf('await page.reload('), spec.indexOf("test('mobile navigation remains usable'"));
+  assert.match(reload, /page\.reload\(\{ waitUntil: 'domcontentloaded', timeout: 30_000 \}\)/);
+  assert.doesNotMatch(reload, /networkidle/);
+  assert.match(reload, /expect\(page\.getByRole\('button', \{ name: \/sign out\/i \}\)\)\.toBeVisible\(\)/);
+  assert.match(reload, /expect\(refreshedSession\.status\)\.toBe\(200\)/);
+  assert.match(reload, /expect\(refreshedSession\.body\.authenticated\)\.toBe\(true\)/);
+  assert.match(reload, /expect\(\[401, 403\]\)\.toContain\(postLogout\.status\)/);
+});
