@@ -11,6 +11,7 @@ import {withDispatcherApp} from './dispatcher-app-transport.mjs';
 import {dispatchTick} from './mission-dispatcher.mjs';
 import {prepareDispatcherCandidate,verifyDispatcherCandidate,inspectDispatcherRecipes} from './dispatcher-repair-recipes.mjs';
 import {reviewedDispatcherRecipeIds} from './dispatcher-recipe-catalog.mjs';
+import {planDispatcherGrant} from './dispatcher-grant-plan.mjs';
 import {createGithubEvidence,githubReadApi} from './dispatcher-github-evidence.mjs';
 import {reconcileMergedMissions} from './dispatcher-merge-reconciliation.mjs';
 import {createAttestedReadApi} from './dispatcher-ruleset-attestation.mjs';
@@ -95,7 +96,21 @@ async function main(env){
     readPublication:async(fence,written)=>{const deadline=Math.min(Date.now()+90000,Date.parse(fence.leaseExpiresAt)-20000);while(Date.now()<deadline){await assertFence(fence);try{return await evidence.readPublication(fence,written);}catch{const left=deadline-Date.now();if(left<=0)break;await pause(Math.min(5000,left));}}throw Error('DISPATCHER_PUBLICATION_RECONCILIATION_REQUIRED');}
   });
   const recipeInventory=inspectDispatcherRecipes(root,base);
-  console.log(JSON.stringify({sourceSha:base,recipeInventory,eligibleMissions:eligible.length,reconciliation,...result}));
+  // Planning is advisory. Only the existing independently issued grant can authorize a claim.
+  // Skip the extra inventory query when a reviewed repair is not needed or an eligible grant exists.
+  const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,readBlocked:async()=>{
+    const {rows}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
+      WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}
+  if(result.outcome?.failed!==false)process.exitCode=1;
+}
+try{await main(process.env);}catch{console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false}));process.exitCode=1;}
+ AND status='blocked'
+        AND payload->>'title'='GitHub fix #471' AND lease_owner IS NULL AND lease_expires_at IS NULL
+        AND payload->'dispatcher' IS NULL AND public.read_digital_me_dispatcher_grant(id,$2) IS NULL
+      ORDER BY created_at,id LIMIT 101`,[owner,base]);
+    return rows.map(row=>row.payload);
+  }});
+  console.log(JSON.stringify({sourceSha:base,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result}));
   if(result.outcome?.failed!==false)process.exitCode=1;
 }
 try{await main(process.env);}catch{console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false}));process.exitCode=1;}
