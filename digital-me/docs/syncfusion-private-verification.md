@@ -1,0 +1,19 @@
+# Optional Syncfusion private verification — initial proposal
+
+Status: helper code and isolated contract tests only. This does not install Syncfusion, activate a license, enable a production UI, integrate a native dispatcher recipe, or establish MCP conformance. The public Apache-2.0 package includes src and dist; do not put proprietary SDK code, licensed browser bundles, keys or generated registration files in public artifacts. Existing GLORIFIER runtime and frontend are unchanged.
+
+## Prerequisites and evidence
+
+1. Register the open-source project with Syncfusion as required by its [Community License FAQ](https://www.syncfusion.com/products/communitylicense). Obtain confirmation of permitted distribution, edition/version coverage and continued eligibility. License registration in the account dashboard is not evidence of open-source registration.
+2. In an isolated private harness, review exact package versions and integrity-locked dependency trees for @syncfusion/ej2-base, @syncfusion/ej2-pdf and the selected UI package. Install without credentials; review executable packages before secrets are exposed. No unpinned npx downloads, paid services or new cloud resources.
+3. A separately reviewed owner-only workflow (not installed by this proposal) can map SYNCFUSION_LICENSE_KEY to SYNCFUSION_LICENSE for the locally installed vendor activation command, as documented at https://ej2.syncfusion.com/react/documentation/licensing/license-key-registration. Do not print either variable or upload licensed node_modules, caches or browser builds. A successful CLI import is not proof of entitlement. Test the actual version and license validation in private, including UI warnings and SDK watermark detection.
+4. Use the private harness with the optional renderer selector, and keep the native renderer as default. Test a real component in a browser. The selector is not yet wired into the existing React application.
+5. Exercise pdfSmoke with a trusted local loader and the appropriate Document SDK key. See https://help.syncfusion.com/document-processing/pdf/pdf-library/javascript/create-pdf-document-node-js. The helper returns only a byte count and digest; independently validate the actual PDF and watermark status in the private harness. A PDF header is only a smoke check, not a full PDF validator.
+6. The Syncfusion documentation MCP requires a distinct account API key, not the product license key. See https://support.syncfusion.com/kb/article/22259/how-to-create-api-key-for-your-syncfusion-account and https://ej2.syncfusion.com/react/documentation/mcp. Put any approved API key in a separate protected secret SYNCFUSION_MCP_API_KEY. Map to Syncfusion_API_Key only in a reviewed isolated stdio client with a pinned @syncfusion/react-mcp version, egress controls, timeout, and no inherited unrelated secrets. First perform initialize and tools/list; then separately authorize one synthetic search_docs call. Never send proprietary data or execute returned code. Discovery is not invocation or MCP conformance.
+7. Use the existing reviewed Digital Me publisher to sign this inert proposal. Later add a separately reviewed recipe and scope-specific GEAS grant before autonomous invocation; policy booleans passed to the helpers are not authentication, budget proof or execution authority. No self-issued grant or arbitrary code execution.
+
+## Reproduction
+
+Run node --test digital-me/test/syncfusion-capability.test.mjs. Tests use synthetic SDK/client doubles only. Initial local run with the implementation absent failed at import; six tests passed after implementation, with test import adjusted for final repository directory layout. Full CI and actual vendor runtime evidence remain pending.
+
+No workflow, package manifest, lockfile, or production configuration is changed by this proposal. Keep Issue #471 open. Zero budget remains mandatory.
