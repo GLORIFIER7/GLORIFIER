@@ -128,7 +128,8 @@ function assertProtectedDependencyFloors(packages, minimum) {
       assert.ok(firstDifference === -1 || version[firstDifference] > floor[firstDifference],
         path + " must not regress below " + floor.join("."));
       assert.match(entry.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/, path);
-      assert.equal(entry.resolved, "https://registry.npmjs.org/" + name + "/-/" + name + "-" + entry.version + ".tgz", path);
+      const tarballName = name.split("/").at(-1);
+      assert.equal(entry.resolved, "https://registry.npmjs.org/" + name + "/-/" + tarballName + "-" + entry.version + ".tgz", path);
     }
   }
 }
@@ -162,4 +163,15 @@ test("dependency security floors reject vulnerable nested copies and invalid reg
   assert.throws(() => assertProtectedDependencyFloors({ [root]: good, [nested]: { ...good, integrity: "invalid" } }, floor));
   assert.throws(() => assertProtectedDependencyFloors({ [root]: good, [nested]: { ...good, resolved: "https://example.invalid/pkg.tgz" } }, floor));
   assert.throws(() => assertProtectedDependencyFloors({}, floor), /Missing locked dependency/);
+});
+
+test("dependency security floors support scoped registry tarball names", () => {
+  const name = "@scope/pkg";
+  const path = "node_modules/parent/node_modules/" + name;
+  const floor = { [name]: [1, 2, 3] };
+  const entry = { version: "1.2.3", integrity: "sha512-" + "A".repeat(86) + "==",
+    resolved: "https://registry.npmjs.org/@scope/pkg/-/pkg-1.2.3.tgz" };
+  assert.doesNotThrow(() => assertProtectedDependencyFloors({ [path]: entry }, floor));
+  assert.throws(() => assertProtectedDependencyFloors({ [path]: { ...entry,
+    resolved: "https://registry.npmjs.org/@scope/pkg/-/@scope/pkg-1.2.3.tgz" } }, floor));
 });
