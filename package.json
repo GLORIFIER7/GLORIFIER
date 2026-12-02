@@ -222,6 +222,9 @@
       ".": "$rimraf",
       "glob": "14.0.6"
     },
-    "picomatch": "file:vendor/picomatch"
+    "picomatch": "file:vendor/picomatch",
+    "@capacitor/cli": {
+      "tar": "8.0.5"
+    }
   }
 }
