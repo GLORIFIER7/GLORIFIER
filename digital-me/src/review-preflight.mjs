@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { collectReviewEvidence } from './review-collector.mjs';
 import { evaluateReviewEligibility } from './review-eligibility.mjs';
-import { collectSecurityFindings, createFindingReadApi } from '../../scripts/security-finding-sync.mjs';
+import { collectSecurityFindings, createFindingReadApi } from './security-finding-sync.mjs';
 const api='https://api.github.com';
 export async function runReviewPreflight(env=process.env,{fetcher=fetch,sign,collect=collectReviewEvidence,collectFindings=collectSecurityFindings}={}) {
   if(env.GITHUB_REPOSITORY!=='GLORIFIER7/GLORIFIER'||env.GITHUB_REF!=='refs/heads/main'||env.GITHUB_EVENT_NAME!=='workflow_dispatch'||env.GITHUB_ACTOR!=='GLORIFIER7'||env.GITHUB_TRIGGERING_ACTOR!=='GLORIFIER7') throw Error('Trusted main and owner dispatch required');
