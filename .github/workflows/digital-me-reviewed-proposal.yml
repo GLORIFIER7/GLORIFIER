@@ -90,7 +90,9 @@ jobs:
            const paths=(e.PATHS??'').split(',').map(x=>x.trim()).sort();
            // One-time exception: immutable, independently reviewed PR 1166 only.
            const a2a1166=pr===1166&&base==='f29bdc736a29e0f267ec13789527fa27b07c93c0'&&head==='107e724f9b9f026c061fefdd203e0e09292ce589'&&review==='e8de222aa9d5b60fc2b3be2a3d0d96de7397fcecd86527f811f1cf7b7ee9626a'&&eq(paths,['scripts/glorifier_a2a_access.py','scripts/test_glorifier_a2a_access.py','src/staging/a2a-staging-core.mjs','src/staging/a2a-staging-worker.mjs','src/staging/a2a-staging.test.mjs']);
-           ok(paths.length<=20&&(paths.every(safe)||a2a1166)&&new Set(paths).size===paths.length,'PATH_NOT_ALLOWED');
+           // Owner-reviewed, immutable scope for dependency regression test PR 1209 only.
+           const security1209=pr===1209&&base==='268f78f63d9cddc8363534790f0b9c91c1315dda'&&head==='e9008f2ca5ae23c9e29d6e242fd22fae624e5e35'&&review==='191a2fda91435bdd24e252e5b6a910dfd324d979660dbe7847159caf01313070'&&eq(paths,['scripts/package-manifest-integrity.test.mjs']);
+           ok(paths.length<=20&&(paths.every(safe)||a2a1166||security1209)&&new Set(paths).size===paths.length,'PATH_NOT_ALLOWED');
            return {main,base,head,review,pr,paths,branch:'digital-me/proposal-'+digest({base,head,review})};
           }
           async function mainCheck(c,api){ok(verified(await api(R+'/commits/main'),c.main),'MAIN_STALE_OR_UNSIGNED');}
@@ -205,6 +207,13 @@ jobs:
            assert.deepEqual(config(exact).paths,paths);
            for(const patch of [{PROPOSAL_PR:'1167'},{PROPOSAL_BASE:'a'.repeat(40)},{PROPOSAL_HEAD:'c'.repeat(40)},{REVIEW_DIGEST:'0'.repeat(64)},{PATHS:paths.slice(1).join(',')},{PATHS:paths.concat('src/extra.ts').join(',')},{PATHS:paths.concat('scripts/deploy.py').join(',')},{PATHS:paths.concat('.github/workflows/ci.yml').join(',')},{PATHS:paths.concat(paths[0]).join(',')},{GITHUB_ACTOR_ID:'1'},{CONFIRM:'false'}])assert.throws(()=>config({...exact,...patch}));
            for(const p of ['scripts/glorifier_a2a_access.py','scripts/test_glorifier_a2a_access.py','scripts/deploy.py'])assert.throws(()=>config({...env,PATHS:p}));
+          });
+          test('PR 1209 permits only the exact reviewed dependency regression test',()=>{
+           const path='scripts/package-manifest-integrity.test.mjs';
+           const exact={...env,PROPOSAL_PR:'1209',PROPOSAL_BASE:'268f78f63d9cddc8363534790f0b9c91c1315dda',PROPOSAL_HEAD:'e9008f2ca5ae23c9e29d6e242fd22fae624e5e35',REVIEW_DIGEST:'191a2fda91435bdd24e252e5b6a910dfd324d979660dbe7847159caf01313070',PATHS:path};
+           assert.deepEqual(config(exact).paths,[path]);
+           for(const patch of [{PROPOSAL_PR:'1210'},{PROPOSAL_BASE:'a'.repeat(40)},{PROPOSAL_HEAD:'c'.repeat(40)},{REVIEW_DIGEST:'0'.repeat(64)},{PATHS:path+',package-lock.json'},{PATHS:path+',.github/workflows/ci.yml'},{PATHS:path+','+path},{GITHUB_ACTOR_ID:'1'},{CONFIRM:'false'}])assert.throws(()=>config({...exact,...patch}));
+           assert.throws(()=>config({...env,PATHS:path}));
           });
           PUBLISHER_TEST
           node --test publisher.test.mjs
