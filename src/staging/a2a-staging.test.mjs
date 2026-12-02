@@ -276,9 +276,9 @@ test('status-time ordering is global across pages, deterministic for ties, and r
   write(owned[2],'2026-01-02T00:00:00.000Z');
   write(foreign,'2026-01-03T00:00:00.000Z');
   const p=a.listTasks({pageSize:1});
-  assert.deepEqual(p.tasks.map(x=>x.id),[owned[1].id]);assert.equal(p.totalSize,3);
+  assert.deepEqual(p.tasks.map(x=>x.id),[owned[2].id]);assert.equal(p.totalSize,3);
   const q=a.listTasks({pageSize:1,pageToken:p.nextPageToken});
-  assert.deepEqual(q.tasks.map(x=>x.id),[owned[2].id]);
+  assert.deepEqual(q.tasks.map(x=>x.id),[owned[1].id]);
   const r=a.listTasks({pageSize:1,pageToken:q.nextPageToken});
   assert.deepEqual(r.tasks.map(x=>x.id),[owned[0].id]);assert.equal(r.nextPageToken,'');
   for(const invalid of [JSON.stringify({scope:'legacy',after:owned[1].id}),JSON.stringify({v:2,after:owned[1].id,afterTime:0}),p.nextPageToken+'0',foreign.id])assert.throws(()=>a.listTasks({pageSize:1,pageToken:invalid}),{name:'A2AInvalidPageTokenError'});

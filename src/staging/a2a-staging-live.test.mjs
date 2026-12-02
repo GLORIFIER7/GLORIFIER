@@ -157,11 +157,107 @@ test('duplicate or invalid verifier credential fails before any request', async 
 });
 test('an unauthorized cross-principal artifact disclosure fails the independent probe', async t => {
   const verifierBearer = independentBearer();
+  let primaryArtifactUrl, injected=0;
   const f = fixture(t,async(response,request)=>{
-    if (request.method==='GET' && request.url.includes('/artifacts/') && request.headers.get('authorization')==='Bearer '+verifierBearer && response.status===404) {
+    if(request.method!=='GET'||!request.url.includes('/artifacts/'))return response;
+    const auth=request.headers.get('authorization');
+    if(auth==='Bearer '+config.bearer&&primaryArtifactUrl===undefined)primaryArtifactUrl=request.url;
+    if(auth==='Bearer '+verifierBearer&&request.url===primaryArtifactUrl){
+      injected++;
       return new Response('unexpected disclosure',{status:200});
     }
     return response;
   },verifierBearer);
   await assert.rejects(verifyStaging({...config,verifierBearer},f.fetcher),{message:'FOREIGN_ARTIFACT'});
+  assert.equal(injected,1,'the intended foreign artifact request must be mutated');
+});
+
+
+test('authentication checks reject incorrect 401 JSON-RPC envelopes',async t=>{
+  for(const [method,label] of [['POST','AUTH_ERROR'],['GET','ARTIFACT_AUTH']]){
+    for(const error of [{jsonrpc:'2.0',id:1,error:{code:-32600,message:'Authentication required'}},{jsonrpc:'2.0',id:null,error:{code:-32603,message:'wrong error'}},{jsonrpc:'2.0',id:null,result:{}}]){
+      const f=fixture(t,async(response,request)=>request.method===method&&response.status===401?Response.json(error,{status:401}):response);
+      await assert.rejects(verifyStaging(config,f.fetcher),{message:label});
+    }
+  }
+});
+test('artifact bytes with a wrong HTTP media type fail for each principal',async t=>{
+  const verifierBearer=independentBearer();
+  for(const [bearer,label] of [[config.bearer,'ARTIFACT_CONTENT_TYPE'],[verifierBearer,'VERIFIER_FILE_CONTENT_TYPE']]){
+    const f=fixture(t,async(response,request)=>{
+      if(request.method==='GET'&&request.url.includes('/artifacts/')&&response.status===200&&request.headers.get('authorization')==='Bearer '+bearer){
+        return new Response(response.body,{status:200,headers:{'Content-Type':'text/plain'}});
+      }
+      return response;
+    },verifierBearer);
+    await assert.rejects(verifyStaging({...config,verifierBearer},f.fetcher),{message:label});
+  }
+});
+
+
+test('authentication denials reject wrong and missing media types for both endpoints',async t=>{
+  for(const [method,label] of [['POST','AUTH_ERROR'],['GET','ARTIFACT_AUTH']]){
+    for(const type of ['text/plain',null]){
+      let injected=0;
+      const f=fixture(t,async(response,request)=>{
+        if(request.method!==method||response.status!==401)return response;
+        const headers=new Headers(response.headers);
+        if(type===null)headers.delete('content-type');else headers.set('content-type',type);
+        injected++;
+        return new Response(await response.arrayBuffer(),{status:401,headers});
+      });
+      await assert.rejects(verifyStaging(config,f.fetcher),{message:label});
+      assert.equal(injected,1,'the intended denial must be mutated');
+    }
+  }
+});
+
+
+test('ordinary JSON-RPC and discovery responses reject mislabeled media types', async t => {
+  for (const [method,label] of [['GET','CARD_CONTENT_TYPE'],['POST','RPC_CONTENT_TYPE']]) {
+    for (const type of ['text/plain',null]) {
+      let injected=0;
+      const f=fixture(t,async(response,request)=>{
+        if(request.method!==method||response.status!==200||injected)return response;
+        const headers=new Headers(response.headers);
+        if(type===null)headers.delete('content-type');else headers.set('content-type',type);
+        injected++;
+        return new Response(await response.arrayBuffer(),{status:200,headers});
+      });
+      await assert.rejects(verifyStaging(config,f.fetcher),{message:label});
+      assert.equal(injected,1);
+    }
+  }
+});
+test('expected error code alone does not establish a valid JSON-RPC error object',async t=>{
+  for(const message of [undefined,'','   ',42]){
+    let injected=0;
+    const f=fixture(t,async(response,request)=>{
+      if(request.method!=='POST'||response.status!==200)return response;
+      const body=await response.clone().json();
+      if(body.error?.code!==-32005)return response;
+      body.error.message=message;injected++;
+      return Response.json(body);
+    });
+    await assert.rejects(verifyStaging(config,f.fetcher),{message:'RPC_ERROR_STRUCTURE'});
+    assert.equal(injected,1);
+  }
+});
+test('two consecutive independent runs use fresh identifiers on persistent staging storage',async t=>{
+  const f=fixture(t);
+  const first=await verifyStaging(config,f.fetcher);
+  const replies=()=>f.db.prepare("SELECT json_extract(message_json,'$.messageId') AS id FROM direct_messages").all().map(row=>row.id);
+  const firstIds=replies();
+  assert.equal(firstIds.length,1);
+  assert.match(firstIds[0],/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  const second=await verifyStaging(config,f.fetcher);
+  const allIds=replies();
+  assert.equal(allIds.length,2);
+  assert.ok(allIds.includes(firstIds[0]));
+  assert.equal(new Set(allIds).size,2,'different direct replies must have different message IDs');
+  assert.equal(first.status,'PASS');assert.equal(second.status,'PASS');
+  assert.equal(first.officialTck,'NOT_EVALUATED');assert.equal(second.officialTck,'NOT_EVALUATED');
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n,16);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM direct_messages').get().n,2);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE json_extract(task_json,'$.status')='queued'").get().n,0);
 });
