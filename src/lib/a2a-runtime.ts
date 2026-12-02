@@ -265,7 +265,7 @@ export async function createA2ATaskForProtocol(input: CreateA2ATaskInput): Promi
   await initializeA2ARuntime();
   if (input.idempotencyKey !== undefined) {
     return createA2ATaskWithIdempotency(input, async (sql, values = []) => {
-      const result = await getPostgresPool().query(sql, values as any[]);
+      const result = await getPostgresPool().query(sql, values);
       return { rows: result.rows as Array<Record<string, unknown>> };
     });
   }
@@ -598,41 +598,29 @@ function encodeA2ATaskPageCursor(task: A2ATask, request: A2ATaskPageRequest): st
  * Cursors are bound to the requester and filters; durable queries apply those
  * filters before pagination and order by updated_at/id descending.
  */
-export async function listA2ATaskPageForProtocol(request: A2ATaskPageRequest): Promise<A2ATaskPage> {
-  const requester = typeof request.requesterAgentId === 'string' ? request.requesterAgentId.trim() : '';
-  if (!requester) throw new Error('Authenticated requester identity is required.');
-  const pageSize = Math.max(1, Math.min(100, Math.floor(request.pageSize || 50)));
-  const normalizedRequest = {
-    ...request,
-    requesterAgentId: requester,
+const listMemoryTaskPage = (request: A2ATaskPageRequest, normalizedRequest: A2ATaskPageRequest, requester: string, pageSize: number, cursor: A2ATaskPageCursor | null, statusAfter: string | null): A2ATaskPage => {
+  const matching = [...memoryTasks.values()]
+    .filter((task) => task.requesterAgentId === requester)
+    .filter((task) => !request.contextId || (task.parentTaskId || task.id) === request.contextId)
+    .filter((task) => !normalizedRequest.statuses || normalizedRequest.statuses.includes(task.status))
+    .filter((task) => !statusAfter || Date.parse(task.updatedAt) >= Date.parse(statusAfter))
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id));
+  const totalSize = matching.length;
+  const afterCursor = cursor
+    ? matching.filter((task) => task.updatedAt < cursor.updatedAt ||
+        (task.updatedAt === cursor.updatedAt && task.id < cursor.id))
+    : matching;
+  const tasks = afterCursor.slice(0, pageSize);
+  const hasMore = afterCursor.length > pageSize;
+  return {
+    tasks,
+    nextPageToken: hasMore && tasks.length ? encodeA2ATaskPageCursor(tasks[tasks.length - 1], normalizedRequest) : '',
     pageSize,
-    statuses: request.statuses ? [...new Set(request.statuses)].sort((left, right) => left.localeCompare(right)) : undefined,
+    totalSize,
   };
-  const cursor = request.pageToken ? decodeA2ATaskPageCursor(request.pageToken, normalizedRequest) : null;
-  const statusAfter = request.statusTimestampAfter ? new Date(request.statusTimestampAfter).toISOString() : null;
+};
 
-  if (!process.env.DATABASE_URL) {
-    const matching = [...memoryTasks.values()]
-      .filter((task) => task.requesterAgentId === requester)
-      .filter((task) => !request.contextId || (task.parentTaskId || task.id) === request.contextId)
-      .filter((task) => !normalizedRequest.statuses || normalizedRequest.statuses.includes(task.status))
-      .filter((task) => !statusAfter || Date.parse(task.updatedAt) >= Date.parse(statusAfter))
-      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id));
-    const totalSize = matching.length;
-    const afterCursor = cursor
-      ? matching.filter((task) => task.updatedAt < cursor.updatedAt ||
-          (task.updatedAt === cursor.updatedAt && task.id < cursor.id))
-      : matching;
-    const tasks = afterCursor.slice(0, pageSize);
-    const hasMore = afterCursor.length > pageSize;
-    return {
-      tasks,
-      nextPageToken: hasMore && tasks.length ? encodeA2ATaskPageCursor(tasks[tasks.length - 1], normalizedRequest) : '',
-      pageSize,
-      totalSize,
-    };
-  }
-
+const listPostgresTaskPage = async (request: A2ATaskPageRequest, normalizedRequest: A2ATaskPageRequest, requester: string, pageSize: number, cursor: A2ATaskPageCursor | null, statusAfter: string | null): Promise<A2ATaskPage> => {
   await initializeA2ARuntime();
   const filters = ['requester_agent_id = $1'];
   const filterParams: unknown[] = [requester];
@@ -679,7 +667,26 @@ export async function listA2ATaskPageForProtocol(request: A2ATaskPageRequest): P
     pageSize,
     totalSize,
   };
-}
+};
+
+export const listA2ATaskPageForProtocol = async (request: A2ATaskPageRequest): Promise<A2ATaskPage> => {
+  const requester = typeof request.requesterAgentId === 'string' ? request.requesterAgentId.trim() : '';
+  if (!requester) throw new Error('Authenticated requester identity is required.');
+  const pageSize = Math.max(1, Math.min(100, Math.floor(request.pageSize || 50)));
+  const normalizedRequest = {
+    ...request,
+    requesterAgentId: requester,
+    pageSize,
+    statuses: request.statuses ? [...new Set(request.statuses)].sort((left, right) => left.localeCompare(right)) : undefined,
+  };
+  const cursor = request.pageToken ? decodeA2ATaskPageCursor(request.pageToken, normalizedRequest) : null;
+  const statusAfter = request.statusTimestampAfter ? new Date(request.statusTimestampAfter).toISOString() : null;
+
+  if (!process.env.DATABASE_URL) {
+    return listMemoryTaskPage(request, normalizedRequest, requester, pageSize, cursor, statusAfter);
+  }
+  return listPostgresTaskPage(request, normalizedRequest, requester, pageSize, cursor, statusAfter);
+};
 
 export async function getA2ATaskForProtocol(id: string): Promise<A2ATask | null> {
   if (!process.env.DATABASE_URL) return memoryTasks.get(id) || null;
@@ -701,16 +708,18 @@ export async function getA2ATaskForProtocol(id: string): Promise<A2ATask | null>
  * Retrieve a task with the requester predicate applied in SQL, preventing
  * cross-requester task existence checks from being performed by the protocol adapter.
  */
-export async function getA2ATaskForRequesterProtocol(
+const getOwnedMemoryTask = (id: string, requester: string): A2ATask | null => {
+  const task = memoryTasks.get(id);
+  return task?.requesterAgentId === requester ? task : null;
+};
+
+export const getA2ATaskForRequesterProtocol = async (
   id: string,
   requesterAgentId: string,
-): Promise<A2ATask | null> {
+): Promise<A2ATask | null> => {
   const requester = typeof requesterAgentId === 'string' ? requesterAgentId.trim() : '';
   if (!id || !requester) return null;
-  if (!process.env.DATABASE_URL) {
-    const task = memoryTasks.get(id);
-    return task?.requesterAgentId === requester ? task : null;
-  }
+  if (!process.env.DATABASE_URL) return getOwnedMemoryTask(id, requester);
   await initializeA2ARuntime();
   const result = await getPostgresPool().query(
     `SELECT id,parent_task_id,requester_agent_id,target_agent_id,capability,objective,input,status,
@@ -723,29 +732,30 @@ export async function getA2ATaskForRequesterProtocol(
   const task = mapPersistedA2ATask(row);
   memoryTasks.set(task.id, task);
   return task;
-}
+};
 
 /**
  * Atomically cancel only queued work owned by the authenticated requester.
  * A running task is deliberately left untouched because the current executor
  * has no provider cancellation signal; reporting it as canceled would be false.
  */
-export async function cancelA2ATaskForRequesterProtocol(
+const cancelOwnedMemoryTask = (id: string, requester: string): A2ATask | null => {
+  const task = getOwnedMemoryTask(id, requester);
+  if (!task || task.status !== 'queued') return task;
+  task.status = 'canceled';
+  task.updatedAt = new Date().toISOString();
+  persistTask(task);
+  return task;
+};
+
+export const cancelA2ATaskForRequesterProtocol = async (
   id: string,
   requesterAgentId: string,
-): Promise<A2ATask | null> {
+): Promise<A2ATask | null> => {
   const requester = typeof requesterAgentId === 'string' ? requesterAgentId.trim() : '';
   if (!id || !requester) return null;
 
-  if (!process.env.DATABASE_URL) {
-    const task = memoryTasks.get(id);
-    if (!task || task.requesterAgentId !== requester) return null;
-    if (task.status === 'canceled' || task.status !== 'queued') return task;
-    task.status = 'canceled';
-    task.updatedAt = new Date().toISOString();
-    persistTask(task);
-    return task;
-  }
+  if (!process.env.DATABASE_URL) return cancelOwnedMemoryTask(id, requester);
 
   await initializeA2ARuntime();
   const result = await getPostgresPool().query(
@@ -766,9 +776,9 @@ export async function cancelA2ATaskForRequesterProtocol(
   // Preserve privacy: this lookup is requester-scoped. Returning an active or
   // terminal task lets the protocol adapter report TaskNotCancelableError.
   return getA2ATaskForRequesterProtocol(id, requester);
-}
+};
 
-export function createSignedHandoff(task: A2ATask, toAgentId: string, payload: unknown, ttlSeconds = 300) {
+export const createSignedHandoff = (task: A2ATask, toAgentId: string, payload: unknown, ttlSeconds = 300) => {
   if (!signingSecret()) throw new Error('A2A signing is not configured');
   const issuedAt = new Date();
   const unsigned: Omit<A2AHandoff, 'signature'> = {
@@ -789,27 +799,27 @@ export function createSignedHandoff(task: A2ATask, toAgentId: string, payload: u
   const handoff = { ...unsigned, signature: sign(unsigned) };
   persistHandoff(handoff);
   return handoff;
-}
+};
 
-export function verifySignedHandoff(handoff: A2AHandoff) {
+export const verifySignedHandoff = (handoff: A2AHandoff) => {
   try {
     if (!signingSecret()) return { valid: false, reason: 'signing_not_configured' as const };
     if (new Date(handoff.expiresAt).getTime() <= Date.now()) return { valid: false, reason: 'expired' as const };
     const { signature, ...unsigned } = handoff;
     const expected = sign(unsigned);
-    const a = Buffer.from(signature);
-    const b = Buffer.from(expected);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { valid: false, reason: 'invalid_signature' as const };
+    const suppliedSignature = Buffer.from(signature);
+    const expectedSignature = Buffer.from(expected);
+    if (suppliedSignature.length !== expectedSignature.length || !crypto.timingSafeEqual(suppliedSignature, expectedSignature)) return { valid: false, reason: 'invalid_signature' as const };
     return { valid: true, reason: 'verified' as const };
   } catch {
     return { valid: false, reason: 'verification_error' as const };
   }
-}
+};
 
-export async function executeA2ATask(
+export const executeA2ATask = async (
   task: A2ATask,
   executor: (prompt: string, options?: Record<string, unknown>) => Promise<{ text: string; model: string } | null>,
-) {
+) => {
   if (task.status !== 'queued') return task;
 
   if (process.env.DATABASE_URL) {
@@ -915,11 +925,20 @@ export async function executeA2ATask(
     return task;
   }
   return task;
-}
+};
 
-export async function runA2AE2ETest(
+const readExecutionResult = (result: unknown): { agentId?: string; handoffId?: string } => {
+  if (!result || typeof result !== 'object') return {};
+  const fields = result as Record<string, unknown>;
+  return {
+    ...(typeof fields.agentId === 'string' ? { agentId: fields.agentId } : {}),
+    ...(typeof fields.handoffId === 'string' ? { handoffId: fields.handoffId } : {}),
+  };
+};
+
+export const runA2AE2ETest = async (
   executor: (prompt: string, options?: Record<string, unknown>) => Promise<{ text: string; model: string } | null>,
-) {
+) => {
   const startedAt = new Date().toISOString();
   const root = createA2ATask({
     requesterAgentId: 'ai-ceo',
@@ -934,8 +953,9 @@ export async function runA2AE2ETest(
       evidenceRule: 'No successful external inference means no successful E2E verification.' };
   }
 
+  const firstResult = readExecutionResult(first.result);
   const second = createA2ATask({
-    requesterAgentId: String(first.result && typeof first.result === 'object' ? (first.result as any).agentId || 'research-agent' : 'research-agent'),
+    requesterAgentId: firstResult.agentId || 'research-agent',
     capability: 'synthesis',
     objective: 'Synthesize the preceding agent artifact and preserve its evidence boundary.',
     input: { previousTaskId: first.id, previousArtifact: first.result },
@@ -952,10 +972,10 @@ export async function runA2AE2ETest(
     verification: {
       identity: Boolean(first.requesterAgentId && second.requesterAgentId),
       capabilityDiscovery: Boolean(routeAgentCapability('research').specialists.length),
-      signedHandoff: Boolean(first.result && (first.result as any).handoffId),
+      signedHandoff: Boolean(firstResult.handoffId),
       taskLifecycle: ['queued','running',first.status,secondResult.status],
       externalInferenceEvidence: secondResult.status === 'completed',
       economicTruth: 'No revenue is inferred or created by this test.'
     }
   };
-}
+};
