@@ -63,8 +63,10 @@ export async function verifyStaging(config, fetcher = fetch) {
     const response = await call(RPC,'POST',{jsonrpc:'2.0',id,method,params},bearer);
     equal(response.status,expectedStatus,'HTTP_STATUS');
     if (expectedStatus === 401) {authDenied(response,'AUTH_ERROR');return;}
+    equal(response.contentType,'application/json','RPC_CONTENT_TYPE');
     const result = json(response.body);
     check(record(result) && result.jsonrpc === '2.0' && result.id === id && (Object.hasOwn(result,'result') !== Object.hasOwn(result,'error')), 'RPC_ENVELOPE');
+    if (Object.hasOwn(result,'error')) check(record(result.error)&&Number.isSafeInteger(result.error.code)&&typeof result.error.message==='string'&&result.error.message.trim().length>0,'RPC_ERROR_STRUCTURE');
     return result;
   }
   const good = async (method,params,bearer=config.bearer) => { const r=await rpc(method,params,bearer); check(record(r.result)&&!r.error,'RPC_RESULT'); return r.result; };
@@ -78,6 +80,7 @@ export async function verifyStaging(config, fetcher = fetch) {
   };
   const cardResponse=await call(CARD,'GET',undefined,null);
   equal(cardResponse.status,200,'CARD_HTTP');
+  equal(cardResponse.contentType,'application/json','CARD_CONTENT_TYPE');
   const card=json(cardResponse.body);
   check(card.version===config.expectedVersion&&card.supportedInterfaces?.some(i=>i.url===ORIGIN+RPC&&i.protocolBinding==='JSONRPC'&&i.protocolVersion==='1.0'),'CARD_VERSION');
   checks.push('agent-card');
