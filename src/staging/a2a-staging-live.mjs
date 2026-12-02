@@ -54,6 +54,7 @@ export async function verifyStaging(config, fetcher = fetch) {
   function json(bytes) { try { return JSON.parse(bytes.toString('utf8')); } catch { throw new ProbeFailure('INVALID_JSON'); } }
   function authDenied(response,label) {
     equal(response.status,401,label);
+    equal(response.contentType,'application/json',label);
     const result=json(response.body);
     check(record(result)&&result.jsonrpc==='2.0'&&result.id===null&&!Object.hasOwn(result,'result')&&record(result.error)&&result.error.code===-32600&&typeof result.error.message==='string'&&result.error.message.length>0,label);
   }
