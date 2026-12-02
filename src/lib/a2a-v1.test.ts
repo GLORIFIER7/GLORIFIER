@@ -815,7 +815,7 @@ await test('A2A ListTasks passes a fresh status array to persistence for each re
     },
   });
   const request = { jsonrpc: '2.0', id: 'status-isolation', method: 'ListTasks', params: { status: 'TASK_STATE_WORKING' } };
-  assert.equal((await handler(request)).error, undefined);
-  assert.equal((await handler(request)).error, undefined);
+  assert.equal(typeof (await handler(request)).error, 'undefined');
+  assert.equal(typeof (await handler(request)).error, 'undefined');
   assert.deepEqual(observed, [['running', 'degraded'], ['running', 'degraded']]);
 });
