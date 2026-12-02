@@ -790,3 +790,32 @@ await test('A2A SendMessage rejects malformed configuration before creating a ta
     assert.equal(created.length, 0, 'invalid input must not create a task');
   }
 });
+
+await test('A2A dispatch rejects inherited method names without admitting tasks', async () => {
+  const { handler, created } = createTestHandler();
+  for (const method of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+    const response = await handler({ jsonrpc: '2.0', id: method, method, params: {} });
+    assert.equal(response.error?.code, -32601, method);
+    assert.equal(response.id, method);
+  }
+  assert.equal(created.length, 0);
+});
+
+await test('A2A ListTasks passes a fresh status array to persistence for each request', async () => {
+  const observed: unknown[][] = [];
+  const handler = createA2AJsonRpcHandler({
+    requesterAgentId: 'verified-user-filter-isolation',
+    createTask: () => { throw new Error('unexpected task admission'); },
+    getTask: () => null,
+    listTasks: (input) => {
+      assert.ok(input.statuses);
+      observed.push([...input.statuses]);
+      input.statuses.length = 0;
+      return { tasks: [], nextPageToken: '', pageSize: input.pageSize, totalSize: 0 };
+    },
+  });
+  const request = { jsonrpc: '2.0', id: 'status-isolation', method: 'ListTasks', params: { status: 'TASK_STATE_WORKING' } };
+  assert.equal((await handler(request)).error, undefined);
+  assert.equal((await handler(request)).error, undefined);
+  assert.deepEqual(observed, [['running', 'degraded'], ['running', 'degraded']]);
+});
