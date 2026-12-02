@@ -246,7 +246,15 @@ test('expected error code alone does not establish a valid JSON-RPC error object
 test('two consecutive independent runs use fresh identifiers on persistent staging storage',async t=>{
   const f=fixture(t);
   const first=await verifyStaging(config,f.fetcher);
+  const replies=()=>f.db.prepare("SELECT json_extract(message_json,'$.messageId') AS id FROM direct_messages").all().map(row=>row.id);
+  const firstIds=replies();
+  assert.equal(firstIds.length,1);
+  assert.match(firstIds[0],/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   const second=await verifyStaging(config,f.fetcher);
+  const allIds=replies();
+  assert.equal(allIds.length,2);
+  assert.ok(allIds.includes(firstIds[0]));
+  assert.equal(new Set(allIds).size,2,'different direct replies must have different message IDs');
   assert.equal(first.status,'PASS');assert.equal(second.status,'PASS');
   assert.equal(first.officialTck,'NOT_EVALUATED');assert.equal(second.officialTck,'NOT_EVALUATED');
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n,16);
