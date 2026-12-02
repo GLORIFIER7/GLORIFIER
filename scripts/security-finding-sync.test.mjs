@@ -67,3 +67,23 @@ await test('rejects wrong repositories and duplicate PR references before networ
   await assert.rejects(collectSecurityFindings({ repository: 'other/repo', pulls: [], get: denied }), /scope/);
   await assert.rejects(collectSecurityFindings({ repository: repo, pulls: [{ number: 1224, headRefOid: head }, { number: 1224, headRefOid: head }], get: denied }), /scope/);
 });
+
+await test('classifies an initially stale head without reading finding channels', async () => {
+  const report = await collectSecurityFindings({ repository: repo, pulls: [{ number: 1224, headRefOid: head }], get: path => {
+    assert.equal(path, root + '/pulls/1224');
+    return Promise.resolve({ data: { ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } }, next: false });
+  } });
+  assert.equal(report.pulls[0].state, 'stale');
+  assert.equal(report.complete, false);
+  assert.deepEqual(report.pulls[0].records, []);
+});
+
+await test('distinguishes bounded pagination from unavailable transport', async () => {
+  const report = await collectSecurityFindings({ repository: repo, pulls: [{ number: 1224, headRefOid: head }], get: path => {
+    if (path.includes('/reviews?')) return Promise.resolve({ data: [], next: true });
+    return get(path);
+  } });
+  assert.equal(report.complete, false);
+  assert.equal(report.pulls[0].channels.reviews, 'incomplete');
+  assert.ok(!report.pulls[0].records.some(row => row.kind === 'review'));
+});
