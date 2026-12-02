@@ -11,11 +11,14 @@ variables:
   # Azure Resource Manager connection created during pipeline creation
   azureSubscription: '01fb833c-69c9-4266-a969-80e8d4f5d87b'
 
-  # Web app name
+  # Web app name (must be set in protected pipeline/library configuration)
   webAppName: ''
 
-  # Environment name
+  # Environment name (must be set in protected pipeline/library configuration)
   environmentName: ''
+
+  # Explicit release authorization; production deploy runs only when set to 'true' at queue time
+  releaseAuthorized: 'false'
 
   # Agent VM image name
   vmImageName: 'ubuntu-latest'
@@ -73,6 +76,6 @@ stages:
               azureSubscription: $(azureSubscription)
               appType: webAppLinux
               appName: $(webAppName)
-              runtimeStack: 'NODE|20LTS'
+              runtimeStack: 'NODE|24-lts'
               package: $(Pipeline.Workspace)/drop/$(Build.BuildId).zip
-              startUpCommand: 'npm run start'
+              startUpCommand: 'npm run start'npm run start'
