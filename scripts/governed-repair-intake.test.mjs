@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import './security-finding-sync.test.mjs';
 import { buildRepairIntake, renderRepairIntakeMarkdown } from './governed-repair-intake.mjs';
 
 const observedAt = '2026-11-21T06:00:00.000Z';
