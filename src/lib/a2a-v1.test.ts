@@ -773,3 +773,20 @@ void test('A2A distinguishes unsupported media from malformed messages without c
   assert.equal((await send([{text:'hello',mediaType:'Text/Plain; charset=utf-8'}])).error, undefined);
   assert.equal(created.length, 1);
 });
+
+void test('A2A SendMessage rejects malformed configuration before creating a task', async () => {
+  const { handler, created } = createTestHandler();
+  for (const configuration of [null, [], 'invalid', 1, false, { returnImmediately: null }, { returnImmediately: 'true' }, { returnImmediately: 1 }, { returnImmediately: [] }]) {
+    const response = await handler({
+      jsonrpc: '2.0',
+      id: 'invalid-config',
+      method: 'SendMessage',
+      params: {
+        message: { messageId: 'invalid-config-message', role: 'ROLE_USER', parts: [{ text: 'Review this proposal' }] },
+        configuration,
+      },
+    });
+    assert.equal(response.error?.code, -32602, JSON.stringify(configuration));
+    assert.equal(created.length, 0, 'invalid input must not create a task');
+  }
+});
