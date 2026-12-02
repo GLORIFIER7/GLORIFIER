@@ -11,8 +11,6 @@ permissions:
   contents: read
   pull-requests: read
   checks: read
-  statuses: read
-  issues: read
 
 concurrency:
   group: glorifier-governed-repair-intake
@@ -35,7 +33,7 @@ jobs:
           node-version: 24
 
       - name: Verify the fail-closed repair intake contract
-        run: node --test scripts/governed-repair-intake.test.mjs scripts/deepsource-finding-sync.test.js
+        run: node --test scripts/governed-repair-intake.test.mjs
 
       - name: Collect bounded GitHub read-only evidence
         shell: bash
@@ -48,27 +46,13 @@ jobs:
             echo '::error::Repair intake is restricted to GLORIFIER7/GLORIFIER.'
             exit 1
           fi
-          # Collect run/PR metadata and bounded finding locators. Raw review bodies, logs and credentials are not exported.
+          # Collect only run/PR metadata. No logs, issue bodies, secrets or source code are exported.
           gh run list --repo "$GITHUB_REPOSITORY" --branch main --limit 50 \
             --json databaseId,workflowName,headBranch,status,conclusion,event,createdAt \
             > "$RUNNER_TEMP/glorifier-repair-runs.json"
           gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
             --json number,isDraft,mergeStateStatus,headRefOid,statusCheckRollup \
             > "$RUNNER_TEMP/glorifier-repair-pulls.json"
-          node scripts/security-finding-sync.mjs \
-            "$RUNNER_TEMP/glorifier-repair-pulls.json" \
-            "$RUNNER_TEMP/glorifier-security-finding-index.json"
-
-      - name: Collect direct DeepSource findings on trusted main
-        env:
-          DEEPSOURCE_API_TOKEN: ${{ secrets.DEEPSOURCE_API_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          node scripts/deepsource-finding-sync.js \
-            "$RUNNER_TEMP/glorifier-repair-pulls.json" \
-            "$RUNNER_TEMP/glorifier-deepsource-finding-index.json"
 
       - name: Generate evidence-based repair queue
         env:
@@ -90,7 +74,5 @@ jobs:
           path: |
             ${{ runner.temp }}/glorifier-repair-intake.json
             ${{ runner.temp }}/glorifier-repair-intake.md
-            ${{ runner.temp }}/glorifier-security-finding-index.json
-            ${{ runner.temp }}/glorifier-deepsource-finding-index.json
           if-no-files-found: error
           retention-days: 7
