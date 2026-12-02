@@ -547,10 +547,13 @@ const makeListInput = (params: JsonRecord, pageSize: number): A2AListTasksInput 
   ...(typeof params.statusTimestampAfter === 'string' ? { statusTimestampAfter: params.statusTimestampAfter } : {}),
 });
 
+const readPageSize = (params: JsonRecord): unknown =>
+  params.pageSize === undefined ? 50 : params.pageSize;
+
 const parseListRequest = (dependencies: A2AJsonRpcDependencies, id: RpcId, params: JsonRecord):
   { input: A2AListTasksInput } | { response: A2AJsonRpcResponse } => {
   if (!dependencies.requesterAgentId.trim()) return { response: requesterUnavailable(id) };
-  const pageSize = params.pageSize === undefined ? 50 : params.pageSize;
+  const pageSize = readPageSize(params);
   if (!validPageSize(pageSize)) {
     return { response: rpcError(id, -32602, 'pageSize must be an integer from 1 through 100.') };
   }
@@ -636,19 +639,30 @@ const validRpcEnvelope = (value: unknown): value is JsonRecord & { id: RpcId; me
   isRecord(value) && value.jsonrpc === '2.0' && typeof value.method === 'string' &&
   hasOwn(value, 'id') && validRpcId(value.id);
 
-// Map avoids inherited object keys being treated as RPC operations.
-const rpcOperations = new Map<string, RpcOperation>([
-  ['SendMessage', handleSendMessage],
-  ['ListTasks', handleListTasks],
-  ['CancelTask', handleCancelTask],
-  ['GetTask', handleGetTask],
-]);
+// Explicit protocol routing: a caller-controlled name cannot select a callable value.
+const dispatchRpcOperation = (
+  dependencies: A2AJsonRpcDependencies,
+  id: RpcId,
+  method: string,
+  params: JsonRecord,
+): Promise<A2AJsonRpcResponse> => {
+  switch (method) {
+    case 'SendMessage':
+      return handleSendMessage(dependencies, id, params);
+    case 'ListTasks':
+      return handleListTasks(dependencies, id, params);
+    case 'CancelTask':
+      return handleCancelTask(dependencies, id, params);
+    case 'GetTask':
+      return handleGetTask(dependencies, id, params);
+    default:
+      return Promise.resolve(rpcError(id, -32601, 'Method not found.'));
+  }
+};
 
 export const createA2AJsonRpcHandler = (dependencies: A2AJsonRpcDependencies) =>
   async (payload: unknown): Promise<A2AJsonRpcResponse> => {
     if (!validRpcEnvelope(payload)) return rpcError(null, -32600, 'Invalid Request');
     if (!isRecord(payload.params)) return rpcError(payload.id, -32602, 'Invalid params');
-    const operation = rpcOperations.get(payload.method);
-    if (!operation) return rpcError(payload.id, -32601, 'Method not found.');
-    return await operation(dependencies, payload.id, payload.params);
+    return await dispatchRpcOperation(dependencies, payload.id, payload.method, payload.params);
   };
