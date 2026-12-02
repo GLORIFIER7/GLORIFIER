@@ -97,6 +97,32 @@ test('denies drift from exact mission authority', async () => {
   }
 });
 
+test('standing authority is generation-bound to the exact zero-cost receipt recipe', async () => {
+  const generation = 'c'.repeat(32);
+  const standingGrant = {
+    ...grant,
+    standingGeneration: generation,
+    delegationId: `digital-me-standing-${generation}-${missionHash}`,
+    recipeId: 'dispatcher-receipt-limit',
+  };
+  const {getAuthorization, setEnvelope} = fixture(standingGrant);
+  assert.equal((await getAuthorization(request))?.grantId, standingGrant.delegationId);
+  for (const patch of [
+    { standingGeneration: 'd'.repeat(32) },
+    { standingGeneration: undefined },
+    { recipeId: 'admission-sqlstate-classification' },
+    { parentDelegationId: 'ambient' },
+    { revokedAt: grant.expiresAt },
+    { maxValue: 0.01 },
+    { capabilities: [...grant.capabilities, 'github.merge'] },
+  ]) {
+    setEnvelope({ ...standingGrant, ...patch });
+    assert.equal(await getAuthorization(request), null, JSON.stringify(patch));
+  }
+  setEnvelope(null);
+  assert.equal(await getAuthorization(request), null);
+});
+
 test('PostgreSQL grant reader has lookup-only access and sees revocation immediately', {
   skip: !process.env.DISPATCHER_TEST_DATABASE_URL,
 }, async () => {
