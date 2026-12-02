@@ -157,11 +157,57 @@ test('duplicate or invalid verifier credential fails before any request', async 
 });
 test('an unauthorized cross-principal artifact disclosure fails the independent probe', async t => {
   const verifierBearer = independentBearer();
+  let primaryArtifactUrl, injected=0;
   const f = fixture(t,async(response,request)=>{
-    if (request.method==='GET' && request.url.includes('/artifacts/') && request.headers.get('authorization')==='Bearer '+verifierBearer && response.status===404) {
+    if(request.method!=='GET'||!request.url.includes('/artifacts/'))return response;
+    const auth=request.headers.get('authorization');
+    if(auth==='Bearer '+config.bearer&&primaryArtifactUrl===undefined)primaryArtifactUrl=request.url;
+    if(auth==='Bearer '+verifierBearer&&request.url===primaryArtifactUrl){
+      injected++;
       return new Response('unexpected disclosure',{status:200});
     }
     return response;
   },verifierBearer);
   await assert.rejects(verifyStaging({...config,verifierBearer},f.fetcher),{message:'FOREIGN_ARTIFACT'});
+  assert.equal(injected,1,'the intended foreign artifact request must be mutated');
+});
+
+
+test('authentication checks reject incorrect 401 JSON-RPC envelopes',async t=>{
+  for(const [method,label] of [['POST','AUTH_ERROR'],['GET','ARTIFACT_AUTH']]){
+    for(const error of [{jsonrpc:'2.0',id:1,error:{code:-32600,message:'Authentication required'}},{jsonrpc:'2.0',id:null,error:{code:-32603,message:'wrong error'}},{jsonrpc:'2.0',id:null,result:{}}]){
+      const f=fixture(t,async(response,request)=>request.method===method&&response.status===401?Response.json(error,{status:401}):response);
+      await assert.rejects(verifyStaging(config,f.fetcher),{message:label});
+    }
+  }
+});
+test('artifact bytes with a wrong HTTP media type fail for each principal',async t=>{
+  const verifierBearer=independentBearer();
+  for(const [bearer,label] of [[config.bearer,'ARTIFACT_CONTENT_TYPE'],[verifierBearer,'VERIFIER_FILE_CONTENT_TYPE']]){
+    const f=fixture(t,async(response,request)=>{
+      if(request.method==='GET'&&request.url.includes('/artifacts/')&&response.status===200&&request.headers.get('authorization')==='Bearer '+bearer){
+        return new Response(response.body,{status:200,headers:{'Content-Type':'text/plain'}});
+      }
+      return response;
+    },verifierBearer);
+    await assert.rejects(verifyStaging({...config,verifierBearer},f.fetcher),{message:label});
+  }
+});
+
+
+test('authentication denials reject wrong and missing media types for both endpoints',async t=>{
+  for(const [method,label] of [['POST','AUTH_ERROR'],['GET','ARTIFACT_AUTH']]){
+    for(const type of ['text/plain',null]){
+      let injected=0;
+      const f=fixture(t,async(response,request)=>{
+        if(request.method!==method||response.status!==401)return response;
+        const headers=new Headers(response.headers);
+        if(type===null)headers.delete('content-type');else headers.set('content-type',type);
+        injected++;
+        return new Response(await response.arrayBuffer(),{status:401,headers});
+      });
+      await assert.rejects(verifyStaging(config,f.fetcher),{message:label});
+      assert.equal(injected,1,'the intended denial must be mutated');
+    }
+  }
 });
