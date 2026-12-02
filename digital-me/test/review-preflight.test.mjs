@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runReviewPreflight } from '../src/review-preflight.mjs';
+// Include the JavaScript fixtures in the existing Digital Me *.test.mjs suite.
+import './deepsource-finding-sync.test.js';
 const env={GITHUB_REPOSITORY:'GLORIFIER7/GLORIFIER',GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_ACTOR:'GLORIFIER7',GITHUB_TRIGGERING_ACTOR:'GLORIFIER7',DIGITAL_ME_REVIEW_PR:'42',DIGITAL_ME_APP_ID:'5876036',DIGITAL_ME_APP_PRIVATE_KEY:'fixture'};
 const sign=()=> 'fixture-jwt';
 const denyEvidence=async ({token,number})=>{assert.equal(token,'fixture-installation-token');assert.equal(number,42);return {complete:false};};
