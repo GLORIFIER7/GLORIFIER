@@ -114,3 +114,18 @@ test("local Picomatch override is explicit, locked, disclosed, and excluded from
   assert.ok(patchDocumentation.includes("not an official Picomatch release"));
   assert.ok(!manifest.files?.includes("vendor/picomatch"), "the local fork must not be shipped in the npm tarball");
 });
+
+
+test("December 2026 security remediation locks patched transitive dependencies", () => {
+  const manifest = JSON.parse(packageJsonText);
+  const packages = JSON.parse(packageLockText).packages;
+  const expected = {"minimatch":"11.0.10","tar":"8.0.5","websocket-driver":"0.8.3","websocket-extensions":"0.3.0","ws":"8.23.1"};
+  for (const [name, version] of Object.entries(expected)) {
+    const entry = packages["node_modules/" + name];
+    assert.equal(entry?.version, version);
+    assert.match(entry.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
+    assert.equal(entry.resolved, "https://registry.npmjs.org/" + name + "/-/" + name + "-" + version + ".tgz");
+  }
+  assert.equal(manifest.overrides?.["@capacitor/cli"]?.tar, "8.0.5");
+  assert.equal(packages["node_modules/websocket-driver"].dependencies["websocket-extensions"], ">=0.2.0");
+});
