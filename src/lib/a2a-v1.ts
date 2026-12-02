@@ -380,6 +380,12 @@ export function createA2AJsonRpcHandler(dependencies: A2AJsonRpcDependencies) {
     if (payload.method === 'SendMessage') {
       const params = payload.params;
       if (!isRecord(params.message)) return rpcError(id, -32602, 'Invalid params: message is required.');
+      if (hasOwn(params, 'configuration') &&
+          (!isRecord(params.configuration) ||
+            (hasOwn(params.configuration, 'returnImmediately') &&
+              typeof params.configuration.returnImmediately !== 'boolean'))) {
+        return rpcError(id, -32602, 'Invalid SendMessage configuration');
+      }
       if (isRecord(params.configuration) && hasOwn(params.configuration, 'taskPushNotificationConfig')) {
         return rpcError(id, -32003, 'Push notifications are not supported by this agent.');
       }
