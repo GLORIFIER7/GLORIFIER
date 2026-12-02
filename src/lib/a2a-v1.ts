@@ -366,7 +366,222 @@ function messageText(message: JsonRecord, describeSingleDataPart?: A2AJsonRpcDep
   };
 }
 
-export function createA2AJsonRpcHandler(dependencies: A2AJsonRpcDependencies) {
+const validateSendConfiguration = (id: string | number, params: JsonRecord): A2AJsonRpcResponse | undefined => {
+  if (hasOwn(params, 'configuration') &&
+      (!isRecord(params.configuration) ||
+        (hasOwn(params.configuration, 'returnImmediately') &&
+          typeof params.configuration.returnImmediately !== 'boolean'))) {
+    return rpcError(id, -32602, 'Invalid SendMessage configuration');
+  }
+  if (isRecord(params.configuration) && hasOwn(params.configuration, 'taskPushNotificationConfig')) {
+    return rpcError(id, -32003, 'Push notifications are not supported by this agent.');
+  }
+  return undefined;
+};
+
+const resolveMessageContext = async (
+  dependencies: A2AJsonRpcDependencies,
+  id: string | number,
+  parsed: { taskId?: string; contextId?: string; messageId: string },
+  referenceTaskId: string | undefined,
+): Promise<{ parentTaskId: string | undefined } | { response: A2AJsonRpcResponse }> => {
+  let parentTaskId: string | undefined;
+  if (referenceTaskId) {
+    const existing = await dependencies.getTask(referenceTaskId);
+    if (!existing || existing.requesterAgentId !== dependencies.requesterAgentId) {
+      return { response: rpcError(id, -32001, 'Task not found.') };
+    }
+    const contextId = existing.parentTaskId || existing.id;
+    if (parsed.contextId && parsed.contextId !== contextId) {
+      return { response: rpcError(id, -32001, 'Task not found.') };
+    }
+    if (['completed', 'failed', 'blocked', 'canceled'].includes(existing.status)) {
+      const replay = dependencies.getTaskForIdempotencyKey
+        ? await dependencies.getTaskForIdempotencyKey(parsed.messageId, dependencies.requesterAgentId)
+        : null;
+      if (!replay || replay.requesterAgentId !== dependencies.requesterAgentId) {
+        return { response: rpcError(id, -32004, 'A task in a terminal state cannot accept additional messages.') };
+      }
+      // A matching key is only permission to attempt an exact replay.
+      // createTask performs the atomic stored-fingerprint comparison and
+      // rejects a reused key carrying different message content.
+    }
+    parentTaskId = contextId;
+  }
+
+  return { parentTaskId };
+};
+
+const handleSendMessage = async (dependencies: A2AJsonRpcDependencies, id: string | number, params: JsonRecord): Promise<A2AJsonRpcResponse> => {
+  if (!isRecord(params.message)) return rpcError(id, -32602, 'Invalid params: message is required.');
+  const configurationError = validateSendConfiguration(id, params);
+  if (configurationError) return configurationError;
+  const parsed = messageText(params.message, dependencies.describeSingleDataPart);
+  if (!parsed) {
+    return rpcError(
+      id,
+      -32602,
+      'Invalid message. Submit a user message with text or JSON data parts and at most 20,000 characters.',
+    );
+  }
+  if (!dependencies.requesterAgentId.trim()) {
+    return rpcError(id, -32603, 'Authenticated requester identity is unavailable.');
+  }
+  if ('unsupportedMedia' in parsed) {
+    return rpcError(id, -32005, 'Message media type is not supported.');
+  }
+
+  try {
+    const referenceTaskId = parsed.taskId || parsed.contextId;
+    const context = await resolveMessageContext(dependencies, id, parsed, referenceTaskId);
+    if ('response' in context) return context.response;
+    const { parentTaskId } = context;
+
+    const taskInput: A2ACreateTaskInput = {
+      requesterAgentId: dependencies.requesterAgentId,
+      capability: 'a2a-message-intake',
+      objective: parsed.text,
+      input: {
+        messageId: params.message.messageId,
+        parts: parsed.normalizedParts,
+      },
+      idempotencyKey: parsed.messageId,
+      ...(parentTaskId ? { parentTaskId } : {}),
+    };
+    if (!referenceTaskId && dependencies.createDirectMessage) {
+      const direct = await dependencies.createDirectMessage(taskInput);
+      if (direct) return rpcResult(id, { message: direct });
+    }
+    const task = await dependencies.createTask(taskInput);
+    return rpcResult(id, { task: toA2ATask(task) });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'A2AIdempotencyConflictError') {
+      return rpcError(id, -32602, 'messageId was already used with different content.');
+    }
+    // Record a safe diagnostic without exposing submitted message content,
+    // database URLs, credentials, or provider details to the client.
+    console.warn('[A2A] Durable task creation failed.', {
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    });
+    return rpcError(id, -32603, 'The task could not be recorded.');
+  }
+};
+
+const validateListFilters = (id: string | number, params: JsonRecord): A2AJsonRpcResponse | undefined => {
+  if (params.pageToken !== undefined &&
+      (typeof params.pageToken !== 'string' || params.pageToken.length > 2048)) {
+    return rpcError(id, -32602, 'pageToken must be a string no longer than 2,048 characters.');
+  }
+  if (params.contextId !== undefined &&
+      (typeof params.contextId !== 'string' || !params.contextId.trim() || params.contextId.length > 256)) {
+    return rpcError(id, -32602, 'contextId must be a non-empty string no longer than 256 characters.');
+  }
+  if (params.statusTimestampAfter !== undefined &&
+      (typeof params.statusTimestampAfter !== 'string' ||
+       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(params.statusTimestampAfter) ||
+       !Number.isFinite(Date.parse(params.statusTimestampAfter)))) {
+    return rpcError(id, -32602, 'statusTimestampAfter must be a valid RFC 3339 timestamp.');
+  }
+
+  return undefined;
+};
+
+const handleListTasks = async (dependencies: A2AJsonRpcDependencies, id: string | number, params: JsonRecord): Promise<A2AJsonRpcResponse> => {
+  if (!dependencies.requesterAgentId.trim()) {
+    return rpcError(id, -32603, 'Authenticated requester identity is unavailable.');
+  }
+  const pageSizeValue = params.pageSize === undefined ? 50 : params.pageSize;
+  if (!Number.isInteger(pageSizeValue) || (pageSizeValue as number) < 1 || (pageSizeValue as number) > 100) {
+    return rpcError(id, -32602, 'pageSize must be an integer from 1 through 100.');
+  }
+  const filterError = validateListFilters(id, params);
+  if (filterError) return filterError;
+
+  const statusMap: Record<string, A2ATaskLike['status'][]> = {
+    TASK_STATE_SUBMITTED: ['queued'],
+    TASK_STATE_WORKING: ['running', 'degraded'],
+    TASK_STATE_COMPLETED: ['completed'],
+    TASK_STATE_FAILED: ['failed'],
+    TASK_STATE_REJECTED: ['blocked'],
+    TASK_STATE_CANCELED: ['canceled'],
+  };
+  let statuses: A2ATaskLike['status'][] | undefined;
+  if (params.status !== undefined) {
+    if (typeof params.status !== 'string' || !hasOwn(statusMap, params.status)) {
+      return rpcError(id, -32602, 'status is not a supported A2A task state.');
+    }
+    statuses = statusMap[params.status];
+  }
+
+  try {
+    const page = await dependencies.listTasks({
+      pageSize: pageSizeValue as number,
+      ...(typeof params.pageToken === 'string' ? { pageToken: params.pageToken } : {}),
+      ...(typeof params.contextId === 'string' ? { contextId: params.contextId } : {}),
+      ...(statuses ? { statuses } : {}),
+      ...(typeof params.statusTimestampAfter === 'string' ? { statusTimestampAfter: params.statusTimestampAfter } : {}),
+    });
+    return rpcResult(id, {
+      tasks: page.tasks.map((task) => toA2ATask(task, params.includeArtifacts === true)),
+      nextPageToken: page.nextPageToken,
+      pageSize: page.pageSize,
+      totalSize: page.totalSize,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'A2AInvalidPageTokenError') {
+      return rpcError(id, -32602, 'The task page token or filter is invalid.');
+    }
+    return rpcError(id, -32603, 'Task listing is temporarily unavailable.');
+  }
+};
+
+const handleCancelTask = async (dependencies: A2AJsonRpcDependencies, id: string | number, params: JsonRecord): Promise<A2AJsonRpcResponse> => {
+  const taskId = params.id;
+  if (typeof taskId !== 'string' || !taskId.trim()) {
+    return rpcError(id, -32602, 'Invalid params: task id is required.');
+  }
+  if (!dependencies.requesterAgentId.trim()) {
+    return rpcError(id, -32603, 'Authenticated requester identity is unavailable.');
+  }
+  if (!dependencies.cancelTask) {
+    return rpcError(id, -32601, 'CancelTask is not supported by this agent.');
+  }
+  try {
+    const task = await dependencies.cancelTask(taskId, dependencies.requesterAgentId);
+    if (!task || task.requesterAgentId !== dependencies.requesterAgentId) {
+      return rpcError(id, -32001, 'Task not found.');
+    }
+    if (task.status !== 'canceled') {
+      return rpcError(id, -32002, 'The task is not cancelable because it is no longer queued.');
+    }
+    return rpcResult(id, toA2ATask(task));
+  } catch {
+    return rpcError(id, -32603, 'Task cancellation is temporarily unavailable.');
+  }
+};
+
+const handleGetTask = async (dependencies: A2AJsonRpcDependencies, id: string | number, params: JsonRecord): Promise<A2AJsonRpcResponse> => {
+  const taskId = params.id;
+  if (typeof taskId !== 'string' || !taskId.trim()) {
+    return rpcError(id, -32602, 'Invalid params: task id is required.');
+  }
+  if (!dependencies.requesterAgentId.trim()) {
+    return rpcError(id, -32603, 'Authenticated requester identity is unavailable.');
+  }
+  try {
+    const task = await dependencies.getTask(taskId);
+    // A task ID is not an authorization credential. Keep task retrieval
+    // scoped to the authenticated creator and avoid revealing foreign IDs.
+    if (!task || task.requesterAgentId !== dependencies.requesterAgentId) {
+      return rpcError(id, -32001, 'Task not found.');
+    }
+    return rpcResult(id, toA2ATask(task));
+  } catch {
+    return rpcError(id, -32603, 'Task lookup is temporarily unavailable.');
+  }
+};
+
+export const createA2AJsonRpcHandler = (dependencies: A2AJsonRpcDependencies) => {
   return async (payload: unknown): Promise<A2AJsonRpcResponse> => {
     if (!isRecord(payload) || payload.jsonrpc !== '2.0' || typeof payload.method !== 'string' ||
         !hasOwn(payload, 'id') ||
@@ -377,198 +592,11 @@ export function createA2AJsonRpcHandler(dependencies: A2AJsonRpcDependencies) {
     const id = payload.id as string | number;
     if (!isRecord(payload.params)) return rpcError(id, -32602, 'Invalid params');
 
-    if (payload.method === 'SendMessage') {
-      const params = payload.params;
-      if (!isRecord(params.message)) return rpcError(id, -32602, 'Invalid params: message is required.');
-      if (hasOwn(params, 'configuration') &&
-          (!isRecord(params.configuration) ||
-            (hasOwn(params.configuration, 'returnImmediately') &&
-              typeof params.configuration.returnImmediately !== 'boolean'))) {
-        return rpcError(id, -32602, 'Invalid SendMessage configuration');
-      }
-      if (isRecord(params.configuration) && hasOwn(params.configuration, 'taskPushNotificationConfig')) {
-        return rpcError(id, -32003, 'Push notifications are not supported by this agent.');
-      }
-      const parsed = messageText(params.message, dependencies.describeSingleDataPart);
-      if (!parsed) {
-        return rpcError(
-          id,
-          -32602,
-          'Invalid message. Submit a user message with text or JSON data parts and at most 20,000 characters.',
-        );
-      }
-      if (!dependencies.requesterAgentId.trim()) {
-        return rpcError(id, -32603, 'Authenticated requester identity is unavailable.');
-      }
-      if ('unsupportedMedia' in parsed) {
-        return rpcError(id, -32005, 'Message media type is not supported.');
-      }
-
-      try {
-        let parentTaskId: string | undefined;
-        const referenceTaskId = parsed.taskId || parsed.contextId;
-        if (referenceTaskId) {
-          const existing = await dependencies.getTask(referenceTaskId);
-          if (!existing || existing.requesterAgentId !== dependencies.requesterAgentId) {
-            return rpcError(id, -32001, 'Task not found.');
-          }
-          const contextId = existing.parentTaskId || existing.id;
-          if (parsed.contextId && parsed.contextId !== contextId) {
-            return rpcError(id, -32001, 'Task not found.');
-          }
-          if (['completed', 'failed', 'blocked', 'canceled'].includes(existing.status)) {
-            const replay = dependencies.getTaskForIdempotencyKey
-              ? await dependencies.getTaskForIdempotencyKey(parsed.messageId, dependencies.requesterAgentId)
-              : null;
-            if (!replay || replay.requesterAgentId !== dependencies.requesterAgentId) {
-              return rpcError(id, -32004, 'A task in a terminal state cannot accept additional messages.');
-            }
-            // A matching key is only permission to attempt an exact replay.
-            // createTask performs the atomic stored-fingerprint comparison and
-            // rejects a reused key carrying different message content.
-          }
-          parentTaskId = contextId;
-        }
-
-        const taskInput: A2ACreateTaskInput = {
-          requesterAgentId: dependencies.requesterAgentId,
-          capability: 'a2a-message-intake',
-          objective: parsed.text,
-          input: {
-            messageId: params.message.messageId,
-            parts: parsed.normalizedParts,
-          },
-          idempotencyKey: parsed.messageId,
-          ...(parentTaskId ? { parentTaskId } : {}),
-        };
-        if (!referenceTaskId && dependencies.createDirectMessage) {
-          const direct = await dependencies.createDirectMessage(taskInput);
-          if (direct) return rpcResult(id, { message: direct });
-        }
-        const task = await dependencies.createTask(taskInput);
-        return rpcResult(id, { task: toA2ATask(task) });
-      } catch (error) {
-        if (error instanceof Error && error.name === 'A2AIdempotencyConflictError') {
-          return rpcError(id, -32602, 'messageId was already used with different content.');
-        }
-        // Record a safe diagnostic without exposing submitted message content,
-        // database URLs, credentials, or provider details to the client.
-        console.warn('[A2A] Durable task creation failed.', {
-          errorName: error instanceof Error ? error.name : 'UnknownError',
-        });
-        return rpcError(id, -32603, 'The task could not be recorded.');
-      }
-    }
-
-
-    if (payload.method === 'ListTasks') {
-      if (!dependencies.requesterAgentId.trim()) {
-        return rpcError(id, -32603, 'Authenticated requester identity is unavailable.');
-      }
-      const params = payload.params;
-      const pageSizeValue = params.pageSize === undefined ? 50 : params.pageSize;
-      if (!Number.isInteger(pageSizeValue) || (pageSizeValue as number) < 1 || (pageSizeValue as number) > 100) {
-        return rpcError(id, -32602, 'pageSize must be an integer from 1 through 100.');
-      }
-      if (params.pageToken !== undefined &&
-          (typeof params.pageToken !== 'string' || params.pageToken.length > 2048)) {
-        return rpcError(id, -32602, 'pageToken must be a string no longer than 2,048 characters.');
-      }
-      if (params.contextId !== undefined &&
-          (typeof params.contextId !== 'string' || !params.contextId.trim() || params.contextId.length > 256)) {
-        return rpcError(id, -32602, 'contextId must be a non-empty string no longer than 256 characters.');
-      }
-      if (params.statusTimestampAfter !== undefined &&
-          (typeof params.statusTimestampAfter !== 'string' ||
-           !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(params.statusTimestampAfter) ||
-           !Number.isFinite(Date.parse(params.statusTimestampAfter)))) {
-        return rpcError(id, -32602, 'statusTimestampAfter must be a valid RFC 3339 timestamp.');
-      }
-
-      const statusMap: Record<string, A2ATaskLike['status'][]> = {
-        TASK_STATE_SUBMITTED: ['queued'],
-        TASK_STATE_WORKING: ['running', 'degraded'],
-        TASK_STATE_COMPLETED: ['completed'],
-        TASK_STATE_FAILED: ['failed'],
-        TASK_STATE_REJECTED: ['blocked'],
-        TASK_STATE_CANCELED: ['canceled'],
-      };
-      let statuses: A2ATaskLike['status'][] | undefined;
-      if (params.status !== undefined) {
-        if (typeof params.status !== 'string' || !hasOwn(statusMap, params.status)) {
-          return rpcError(id, -32602, 'status is not a supported A2A task state.');
-        }
-        statuses = statusMap[params.status];
-      }
-
-      try {
-        const page = await dependencies.listTasks({
-          pageSize: pageSizeValue as number,
-          ...(typeof params.pageToken === 'string' ? { pageToken: params.pageToken } : {}),
-          ...(typeof params.contextId === 'string' ? { contextId: params.contextId } : {}),
-          ...(statuses ? { statuses } : {}),
-          ...(typeof params.statusTimestampAfter === 'string' ? { statusTimestampAfter: params.statusTimestampAfter } : {}),
-        });
-        return rpcResult(id, {
-          tasks: page.tasks.map((task) => toA2ATask(task, params.includeArtifacts === true)),
-          nextPageToken: page.nextPageToken,
-          pageSize: page.pageSize,
-          totalSize: page.totalSize,
-        });
-      } catch (error) {
-        if (error instanceof Error && error.name === 'A2AInvalidPageTokenError') {
-          return rpcError(id, -32602, 'The task page token or filter is invalid.');
-        }
-        return rpcError(id, -32603, 'Task listing is temporarily unavailable.');
-      }
-    }
-
-    if (payload.method === 'CancelTask') {
-      const taskId = payload.params.id;
-      if (typeof taskId !== 'string' || !taskId.trim()) {
-        return rpcError(id, -32602, 'Invalid params: task id is required.');
-      }
-      if (!dependencies.requesterAgentId.trim()) {
-        return rpcError(id, -32603, 'Authenticated requester identity is unavailable.');
-      }
-      if (!dependencies.cancelTask) {
-        return rpcError(id, -32601, 'CancelTask is not supported by this agent.');
-      }
-      try {
-        const task = await dependencies.cancelTask(taskId, dependencies.requesterAgentId);
-        if (!task || task.requesterAgentId !== dependencies.requesterAgentId) {
-          return rpcError(id, -32001, 'Task not found.');
-        }
-        if (task.status !== 'canceled') {
-          return rpcError(id, -32002, 'The task is not cancelable because it is no longer queued.');
-        }
-        return rpcResult(id, toA2ATask(task));
-      } catch {
-        return rpcError(id, -32603, 'Task cancellation is temporarily unavailable.');
-      }
-    }
-
-    if (payload.method === 'GetTask') {
-      const taskId = payload.params.id;
-      if (typeof taskId !== 'string' || !taskId.trim()) {
-        return rpcError(id, -32602, 'Invalid params: task id is required.');
-      }
-      if (!dependencies.requesterAgentId.trim()) {
-        return rpcError(id, -32603, 'Authenticated requester identity is unavailable.');
-      }
-      try {
-        const task = await dependencies.getTask(taskId);
-        // A task ID is not an authorization credential. Keep task retrieval
-        // scoped to the authenticated creator and avoid revealing foreign IDs.
-        if (!task || task.requesterAgentId !== dependencies.requesterAgentId) {
-          return rpcError(id, -32001, 'Task not found.');
-        }
-        return rpcResult(id, toA2ATask(task));
-      } catch {
-        return rpcError(id, -32603, 'Task lookup is temporarily unavailable.');
-      }
-    }
+    if (payload.method === 'SendMessage') return handleSendMessage(dependencies, id, payload.params);
+    if (payload.method === 'ListTasks') return handleListTasks(dependencies, id, payload.params);
+    if (payload.method === 'CancelTask') return handleCancelTask(dependencies, id, payload.params);
+    if (payload.method === 'GetTask') return handleGetTask(dependencies, id, payload.params);
 
     return rpcError(id, -32601, 'Method not found.');
   };
-}
+};
