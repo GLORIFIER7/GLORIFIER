@@ -633,7 +633,21 @@ External agents can now connect without a human provisioning credentials. `GET /
 
 Scope: signed source `089c4f8c51f47b6c5b5addaee05926096ddd6d16`, isolated Worker version 11, deployment `14a01cae-0247-46a1-8192-bd6125045cdd`, [dry-run artifact 15570205822](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46807986514/artifacts/15570205822). Independent [live run 46809728574](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46809728574) passed 14/14 local probe tests and all ten live check groups (59 requests, 12 reported new receipts, bilateral principal isolation PASS). This demonstrates only the declared bounded staging operations, not production or autonomous general-purpose execution.
 
-Pinned upstream TCK `104a7b4ae0d83f65c075e3793e322953a830eaba`, [run 46810198606](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46810198606), [report artifact 15571245360](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46810198606/artifacts/15571245360): **60.3% automated compatibility**, 51 passed, 11 failed, 199 skipped, 2 xfailed. MUST 40 passed / 8 failed / 43 skipped / 7 manual / 17 untested; SHOULD 4 passed / 0 failed / 6 skipped / 2 manual / 2 untested; MAY 0 passed / 2 failed / 2 skipped. The existing authenticated transport adapter was used; the raw outcome is not reclassified as a pass.
+Pinned upstream TCK `104a7b4ae0d83f65c075e3793e322953a830eaba`, [run 46810198606](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46810198606), [report artifact 15571245360](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46810198606/artifacts/15571245360): **60.3% automated compatibility**. The existing authenticated transport adapter was used; the raw outcome is not reclassified as a pass.
+
+The downloaded report ZIP (SHA-256 `3abfaba519fa36b3d435af925ae781cb80692b09e56b42981f0998ee5a4fbfaa`) contains two different reporting units:
+
+- **Pytest test cases:** 263 total = 51 passed + 11 failed + 199 skipped + 2 xfailed (console output). `junitreport.xml` records 263 tests, 11 failures, 0 errors and 201 skipped entries; the latter includes the two explicitly marked `pytest.xfail` cases (CORE-MULTI-001 and CORE-MULTI-002). The two xfails are separate from the 11 hard pytest failures.
+- **TCK requirement IDs:** `compatibility.json` aggregates test cases by requirement, including manual and not-tested requirements.
+
+| Requirement level | PASS | FAIL | SKIPPED | MANUAL | NOT TESTED | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| MUST | 40 | 8 | 43 | 7 | 17 | 115 |
+| SHOULD | 4 | 0 | 6 | 2 | 2 | 14 |
+| MAY | 0 | 2 | 2 | 0 | 0 | 4 |
+| Total | 44 | 10 | 51 | 9 | 19 | 133 |
+
+The 11 hard pytest failures map to eight distinct MUST requirement IDs: four artifact test cases share DM-ART-001, while the other seven failures map one-to-one. The two MAY xfails map to the two MAY requirement failures; they are included in the ten failed requirement IDs, **not** in the eleven hard pytest failures. Test-case counts must not be added to or compared as if they were requirement-ID counts. The automated compatibility score is reproduced as `44 / (44 + 10 + 19) = 60.3%` rounded to one decimal, including not-tested requirements and excluding skipped/manual requirements. The pytest pass/fail-only ratio (51/62) is a different metric, not the TCK score.
 
 ### Fixture reconciliation (upstream changes proposed, not applied)
 
