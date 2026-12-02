@@ -882,14 +882,20 @@ const confirmPostgresClaim = (task: A2ATask, updatedAt: unknown): ExecutionClaim
   return { claimed: true, task };
 };
 
+const readUnclaimedExecution = async (task: A2ATask): Promise<ExecutionClaim> => ({
+  claimed: false,
+  task: (await getA2ATaskForProtocol(task.id)) || task,
+});
+
 const retryLegacyTaskClaim = async (task: A2ATask): Promise<ExecutionClaim> => {
   const cached = memoryTasks.get(task.id);
-  if (!cached || cached.status !== 'queued') return { claimed: false, task: cached || task };
+  if (!cached) return { claimed: false, task };
+  if (cached.status !== 'queued') return { claimed: false, task: cached };
   // Legacy in-process creation may have persisted asynchronously.
   await persistTaskDurably(cached);
   const retry = await claimQueuedPostgresTask(task);
   if (retry.rows.length) return confirmPostgresClaim(task, retry.rows[0].updated_at);
-  return { claimed: false, task: (await getA2ATaskForProtocol(task.id)) || task };
+  return await readUnclaimedExecution(task);
 };
 
 const claimPostgresExecution = async (task: A2ATask): Promise<ExecutionClaim> => {
