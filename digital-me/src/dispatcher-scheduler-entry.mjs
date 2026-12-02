@@ -100,11 +100,7 @@ async function main(env){
   // Skip the extra inventory query when a reviewed repair is not needed or an eligible grant exists.
   const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,readBlocked:async()=>{
     const {rows}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
-      WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}
-  if(result.outcome?.failed!==false)process.exitCode=1;
-}
-try{await main(process.env);}catch{console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false}));process.exitCode=1;}
- AND status='blocked'
+      WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
         AND payload->>'title'='GitHub fix #471' AND lease_owner IS NULL AND lease_expires_at IS NULL
         AND payload->'dispatcher' IS NULL AND public.read_digital_me_dispatcher_grant(id,$2) IS NULL
       ORDER BY created_at,id LIMIT 101`,[owner,base]);
