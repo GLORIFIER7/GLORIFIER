@@ -211,3 +211,45 @@ test('authentication denials reject wrong and missing media types for both endpo
     }
   }
 });
+
+
+test('ordinary JSON-RPC and discovery responses reject mislabeled media types', async t => {
+  for (const [method,label] of [['GET','CARD_CONTENT_TYPE'],['POST','RPC_CONTENT_TYPE']]) {
+    for (const type of ['text/plain',null]) {
+      let injected=0;
+      const f=fixture(t,async(response,request)=>{
+        if(request.method!==method||response.status!==200||injected)return response;
+        const headers=new Headers(response.headers);
+        if(type===null)headers.delete('content-type');else headers.set('content-type',type);
+        injected++;
+        return new Response(await response.arrayBuffer(),{status:200,headers});
+      });
+      await assert.rejects(verifyStaging(config,f.fetcher),{message:label});
+      assert.equal(injected,1);
+    }
+  }
+});
+test('expected error code alone does not establish a valid JSON-RPC error object',async t=>{
+  for(const message of [undefined,'','   ',42]){
+    let injected=0;
+    const f=fixture(t,async(response,request)=>{
+      if(request.method!=='POST'||response.status!==200)return response;
+      const body=await response.clone().json();
+      if(body.error?.code!==-32005)return response;
+      body.error.message=message;injected++;
+      return Response.json(body);
+    });
+    await assert.rejects(verifyStaging(config,f.fetcher),{message:'RPC_ERROR_STRUCTURE'});
+    assert.equal(injected,1);
+  }
+});
+test('two consecutive independent runs use fresh identifiers on persistent staging storage',async t=>{
+  const f=fixture(t);
+  const first=await verifyStaging(config,f.fetcher);
+  const second=await verifyStaging(config,f.fetcher);
+  assert.equal(first.status,'PASS');assert.equal(second.status,'PASS');
+  assert.equal(first.officialTck,'NOT_EVALUATED');assert.equal(second.officialTck,'NOT_EVALUATED');
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n,16);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM direct_messages').get().n,2);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE json_extract(task_json,'$.status')='queued'").get().n,0);
+});
