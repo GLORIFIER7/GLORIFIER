@@ -620,8 +620,7 @@ const listMemoryTaskPage = (request: A2ATaskPageRequest, normalizedRequest: A2AT
   };
 };
 
-const listPostgresTaskPage = async (request: A2ATaskPageRequest, normalizedRequest: A2ATaskPageRequest, requester: string, pageSize: number, cursor: A2ATaskPageCursor | null, statusAfter: string | null): Promise<A2ATaskPage> => {
-  await initializeA2ARuntime();
+const buildTaskPageFilters = (request: A2ATaskPageRequest, normalizedRequest: A2ATaskPageRequest, requester: string, statusAfter: string | null) => {
   const filters = ['requester_agent_id = $1'];
   const filterParams: unknown[] = [requester];
   if (request.contextId) {
@@ -637,7 +636,10 @@ const listPostgresTaskPage = async (request: A2ATaskPageRequest, normalizedReque
     filters.push(`updated_at >= $${filterParams.length}::timestamptz`);
   }
 
-  const filterSql = filters.join(' AND ');
+  return { filterSql: filters.join(' AND '), filterParams };
+};
+
+const countTaskPageRows = async (filterSql: string, filterParams: unknown[]): Promise<number> => {
   const countResult = await getPostgresPool().query(
     `SELECT COUNT(*)::bigint AS total_size FROM a2a_tasks WHERE ${filterSql}`,
     filterParams,
@@ -647,6 +649,10 @@ const listPostgresTaskPage = async (request: A2ATaskPageRequest, normalizedReque
     throw new Error('A2A task count is outside the safe integer range.');
   }
 
+  return totalSize;
+};
+
+const buildTaskPageQuery = (filterSql: string, filterParams: unknown[], pageSize: number, cursor: A2ATaskPageCursor | null) => {
   const pageParams = [...filterParams];
   let pageSql = `SELECT id,parent_task_id,requester_agent_id,target_agent_id,capability,objective,input,status,
                         attempts,max_attempts,result,error,evidence_id,created_at,updated_at
@@ -657,35 +663,56 @@ const listPostgresTaskPage = async (request: A2ATaskPageRequest, normalizedReque
   }
   pageParams.push(pageSize + 1);
   pageSql += ` ORDER BY updated_at DESC, id DESC LIMIT $${pageParams.length}`;
+  return { pageSql, pageParams };
+};
+
+const nextTaskPageToken = (tasks: A2ATask[], hasMore: boolean, request: A2ATaskPageRequest): string =>
+  hasMore && tasks.length ? encodeA2ATaskPageCursor(tasks[tasks.length - 1], request) : '';
+
+const listPostgresTaskPage = async (request: A2ATaskPageRequest, normalizedRequest: A2ATaskPageRequest, requester: string, pageSize: number, cursor: A2ATaskPageCursor | null, statusAfter: string | null): Promise<A2ATaskPage> => {
+  await initializeA2ARuntime();
+  const { filterSql, filterParams } = buildTaskPageFilters(request, normalizedRequest, requester, statusAfter);
+  const totalSize = await countTaskPageRows(filterSql, filterParams);
+  const { pageSql, pageParams } = buildTaskPageQuery(filterSql, filterParams, pageSize, cursor);
   const pageResult = await getPostgresPool().query(pageSql, pageParams);
   const hasMore = pageResult.rows.length > pageSize;
   const tasks = pageResult.rows.slice(0, pageSize).map((row) => mapPersistedA2ATask(row));
   for (const task of tasks) memoryTasks.set(task.id, task);
   return {
     tasks,
-    nextPageToken: hasMore && tasks.length ? encodeA2ATaskPageCursor(tasks[tasks.length - 1], normalizedRequest) : '',
+    nextPageToken: nextTaskPageToken(tasks, hasMore, normalizedRequest),
     pageSize,
     totalSize,
   };
 };
 
+const normalizedRequesterId = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
+
+const normalizedTaskStatuses = (statuses?: A2ATaskStatus[]): A2ATaskStatus[] | undefined =>
+  statuses ? [...new Set(statuses)].sort((left, right) => left.localeCompare(right)) : undefined;
+
+const normalizeTaskPageRequest = (request: A2ATaskPageRequest): A2ATaskPageRequest => {
+  const requesterAgentId = normalizedRequesterId(request.requesterAgentId);
+  if (!requesterAgentId) throw new Error('Authenticated requester identity is required.');
+  return { ...request, requesterAgentId, pageSize: Math.max(1, Math.min(100, Math.floor(request.pageSize || 50))), statuses: normalizedTaskStatuses(request.statuses) };
+};
+
+const readTaskPageCursor = (request: A2ATaskPageRequest): A2ATaskPageCursor | null =>
+  request.pageToken ? decodeA2ATaskPageCursor(request.pageToken, request) : null;
+
+const readTaskStatusAfter = (request: A2ATaskPageRequest): string | null =>
+  request.statusTimestampAfter ? new Date(request.statusTimestampAfter).toISOString() : null;
+
 export const listA2ATaskPageForProtocol = async (request: A2ATaskPageRequest): Promise<A2ATaskPage> => {
-  const requester = typeof request.requesterAgentId === 'string' ? request.requesterAgentId.trim() : '';
-  if (!requester) throw new Error('Authenticated requester identity is required.');
-  const pageSize = Math.max(1, Math.min(100, Math.floor(request.pageSize || 50)));
-  const normalizedRequest = {
-    ...request,
-    requesterAgentId: requester,
-    pageSize,
-    statuses: request.statuses ? [...new Set(request.statuses)].sort((left, right) => left.localeCompare(right)) : undefined,
-  };
-  const cursor = request.pageToken ? decodeA2ATaskPageCursor(request.pageToken, normalizedRequest) : null;
-  const statusAfter = request.statusTimestampAfter ? new Date(request.statusTimestampAfter).toISOString() : null;
+  const normalizedRequest = normalizeTaskPageRequest(request);
+  const { requesterAgentId: requester, pageSize } = normalizedRequest;
+  const cursor = readTaskPageCursor(normalizedRequest);
+  const statusAfter = readTaskStatusAfter(normalizedRequest);
 
   if (!process.env.DATABASE_URL) {
     return listMemoryTaskPage(request, normalizedRequest, requester, pageSize, cursor, statusAfter);
   }
-  return listPostgresTaskPage(request, normalizedRequest, requester, pageSize, cursor, statusAfter);
+  return await listPostgresTaskPage(request, normalizedRequest, requester, pageSize, cursor, statusAfter);
 };
 
 export async function getA2ATaskForProtocol(id: string): Promise<A2ATask | null> {
@@ -708,6 +735,8 @@ export async function getA2ATaskForProtocol(id: string): Promise<A2ATask | null>
  * Retrieve a task with the requester predicate applied in SQL, preventing
  * cross-requester task existence checks from being performed by the protocol adapter.
  */
+const validScopedTaskKey = (id: string, requester: string): boolean => Boolean(id && requester);
+
 const getOwnedMemoryTask = (id: string, requester: string): A2ATask | null => {
   const task = memoryTasks.get(id);
   return task?.requesterAgentId === requester ? task : null;
@@ -717,8 +746,8 @@ export const getA2ATaskForRequesterProtocol = async (
   id: string,
   requesterAgentId: string,
 ): Promise<A2ATask | null> => {
-  const requester = typeof requesterAgentId === 'string' ? requesterAgentId.trim() : '';
-  if (!id || !requester) return null;
+  const requester = normalizedRequesterId(requesterAgentId);
+  if (!validScopedTaskKey(id, requester)) return null;
   if (!process.env.DATABASE_URL) return getOwnedMemoryTask(id, requester);
   await initializeA2ARuntime();
   const result = await getPostgresPool().query(
@@ -752,8 +781,8 @@ export const cancelA2ATaskForRequesterProtocol = async (
   id: string,
   requesterAgentId: string,
 ): Promise<A2ATask | null> => {
-  const requester = typeof requesterAgentId === 'string' ? requesterAgentId.trim() : '';
-  if (!id || !requester) return null;
+  const requester = normalizedRequesterId(requesterAgentId);
+  if (!validScopedTaskKey(id, requester)) return null;
 
   if (!process.env.DATABASE_URL) return cancelOwnedMemoryTask(id, requester);
 
@@ -801,130 +830,157 @@ export const createSignedHandoff = (task: A2ATask, toAgentId: string, payload: u
   return handoff;
 };
 
+const signaturesMatch = (signature: string, expected: string): boolean => {
+  const suppliedSignature = Buffer.from(signature);
+  const expectedSignature = Buffer.from(expected);
+  return suppliedSignature.length === expectedSignature.length && crypto.timingSafeEqual(suppliedSignature, expectedSignature);
+};
+
 export const verifySignedHandoff = (handoff: A2AHandoff) => {
   try {
     if (!signingSecret()) return { valid: false, reason: 'signing_not_configured' as const };
     if (new Date(handoff.expiresAt).getTime() <= Date.now()) return { valid: false, reason: 'expired' as const };
     const { signature, ...unsigned } = handoff;
     const expected = sign(unsigned);
-    const suppliedSignature = Buffer.from(signature);
-    const expectedSignature = Buffer.from(expected);
-    if (suppliedSignature.length !== expectedSignature.length || !crypto.timingSafeEqual(suppliedSignature, expectedSignature)) return { valid: false, reason: 'invalid_signature' as const };
+    if (!signaturesMatch(signature, expected)) return { valid: false, reason: 'invalid_signature' as const };
     return { valid: true, reason: 'verified' as const };
   } catch {
     return { valid: false, reason: 'verification_error' as const };
   }
 };
 
-export const executeA2ATask = async (
-  task: A2ATask,
-  executor: (prompt: string, options?: Record<string, unknown>) => Promise<{ text: string; model: string } | null>,
-) => {
-  if (task.status !== 'queued') return task;
+type A2AExecutor = (prompt: string, options?: Record<string, unknown>) => Promise<{ text: string; model: string } | null>;
+type ExecutionClaim = { claimed: true; task: A2ATask } | { claimed: false; task: A2ATask };
 
-  if (process.env.DATABASE_URL) {
-    await initializeA2ARuntime();
-    let claim = await getPostgresPool().query(
-      `UPDATE a2a_tasks
-          SET status = 'running', attempts = 1, updated_at = NOW()
-        WHERE id = $1 AND requester_agent_id = $2 AND status = 'queued'
-        RETURNING updated_at`,
-      [task.id, task.requesterAgentId],
-    );
-    if (!claim.rows.length) {
-      const current = await getA2ATaskForProtocol(task.id);
-      if (current) return current;
-      // Legacy in-process callers may have inserted the task asynchronously.
-      // Persist it before retrying the same atomic claim; do not overwrite an
-      // existing canceled/running row.
-      const cached = memoryTasks.get(task.id);
-      if (!cached || cached.status !== 'queued') return cached || task;
-      await persistTaskDurably(cached);
-      claim = await getPostgresPool().query(
-        `UPDATE a2a_tasks
-            SET status = 'running', attempts = 1, updated_at = NOW()
-          WHERE id = $1 AND requester_agent_id = $2 AND status = 'queued'
-          RETURNING updated_at`,
-        [task.id, task.requesterAgentId],
-      );
-      if (!claim.rows.length) return (await getA2ATaskForProtocol(task.id)) || task;
-    }
-    task.status = 'running';
-    task.attempts = 1;
-    task.updatedAt = claim.rows[0].updated_at instanceof Date
-      ? claim.rows[0].updated_at.toISOString()
-      : new Date(String(claim.rows[0].updated_at)).toISOString();
-    memoryTasks.set(task.id, task);
-  } else {
-    const current = memoryTasks.get(task.id);
-    if (current && current.status !== 'queued') return current;
-    task.status = 'running';
-    task.attempts = 1;
-    task.updatedAt = new Date().toISOString();
-    memoryTasks.set(task.id, task);
-  }
+const markTaskRunning = (task: A2ATask, updatedAt: string, attempts = 1): void => {
+  task.status = 'running';
+  task.attempts = attempts;
+  task.updatedAt = updatedAt;
+  memoryTasks.set(task.id, task);
+};
 
+const claimMemoryExecution = (task: A2ATask): ExecutionClaim => {
+  const current = memoryTasks.get(task.id);
+  if (current && current.status !== 'queued') return { claimed: false, task: current };
+  markTaskRunning(task, new Date().toISOString());
+  return { claimed: true, task };
+};
+
+const claimQueuedPostgresTask = (task: A2ATask) => getPostgresPool().query(
+  `UPDATE a2a_tasks
+      SET status = 'running', attempts = 1, updated_at = NOW()
+    WHERE id = $1 AND requester_agent_id = $2 AND status = 'queued'
+    RETURNING updated_at`,
+  [task.id, task.requesterAgentId],
+);
+
+const claimTimestamp = (value: unknown): string =>
+  value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString();
+
+const confirmPostgresClaim = (task: A2ATask, updatedAt: unknown): ExecutionClaim => {
+  markTaskRunning(task, claimTimestamp(updatedAt));
+  return { claimed: true, task };
+};
+
+const retryLegacyTaskClaim = async (task: A2ATask): Promise<ExecutionClaim> => {
+  const cached = memoryTasks.get(task.id);
+  if (!cached || cached.status !== 'queued') return { claimed: false, task: cached || task };
+  // Legacy in-process creation may have persisted asynchronously.
+  await persistTaskDurably(cached);
+  const retry = await claimQueuedPostgresTask(task);
+  if (retry.rows.length) return confirmPostgresClaim(task, retry.rows[0].updated_at);
+  return { claimed: false, task: (await getA2ATaskForProtocol(task.id)) || task };
+};
+
+const claimPostgresExecution = async (task: A2ATask): Promise<ExecutionClaim> => {
+  await initializeA2ARuntime();
+  const claim = await claimQueuedPostgresTask(task);
+  if (claim.rows.length) return confirmPostgresClaim(task, claim.rows[0].updated_at);
+  const current = await getA2ATaskForProtocol(task.id);
+  if (current) return { claimed: false, task: current };
+  return retryLegacyTaskClaim(task);
+};
+
+const selectExecutionAgents = (task: A2ATask): string[] => {
   const route = routeAgentCapability(task.capability);
-  const candidates = task.targetAgentId ? [task.targetAgentId] : route.specialists.length ? route.specialists : ['ai-ceo'];
-  let lastError = 'No eligible agent/provider available';
+  if (task.targetAgentId) return [task.targetAgentId];
+  return route.specialists.length ? route.specialists : ['ai-ceo'];
+};
 
+const persistExecutionState = async (task: A2ATask): Promise<void> => {
+  if (process.env.DATABASE_URL) await persistTaskDurably(task);
+  else persistTask(task);
+};
+
+const beginRetryAttempt = async (task: A2ATask, attempt: number): Promise<void> => {
+  if (attempt === 1) return;
+  markTaskRunning(task, new Date().toISOString(), attempt);
+  await persistExecutionState(task);
+};
+
+const buildExecutionPrompt = (task: A2ATask, target: string): string => [
+  'You are an authorized GLORIFIER A2A specialist.',
+  `Agent identity: ${target}`,
+  `Capability: ${task.capability}`,
+  `Objective: ${task.objective}`,
+  task.input ? `Input: ${JSON.stringify(task.input)}` : '',
+  'Return an evidence-aware artifact. Never claim an external action happened unless external evidence proves it.',
+  'Explicitly distinguish observation, inference, proposed action, and verification.'
+].filter(Boolean).join('\n');
+
+const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AExecutor): Promise<A2ATask> => {
+  const handoff = createSignedHandoff(task, target, task.input);
+  const verified = verifySignedHandoff(handoff);
+  if (!verified.valid) throw new Error(`Handoff rejected: ${verified.reason}`);
+  const result = await executor(buildExecutionPrompt(task, target), { taskId: task.id, agentId: target, capability: task.capability });
+  if (!result) throw new Error('No configured provider available for this agent task');
+  return {
+    ...task,
+    status: 'completed',
+    result: { agentId: target, model: result.model, artifact: result.text, handoffId: handoff.handoffId },
+    evidenceId: `a2a-evidence-${crypto.randomUUID()}`,
+    error: undefined,
+    updatedAt: new Date().toISOString(),
+  };
+};
+
+const recordProviderFailure = async (task: A2ATask, attempt: number, error: unknown): Promise<void> => {
+  task.error = error instanceof Error ? error.message : String(error);
+  task.status = attempt === task.maxAttempts ? 'failed' : 'degraded';
+  task.updatedAt = new Date().toISOString();
+  await persistExecutionState(task);
+};
+
+const commitCompletedExecution = async (task: A2ATask, completedTask: A2ATask): Promise<A2ATask> => {
+  // Never retry inference on an ambiguous or failed receipt write.
+  await persistExecutionState(completedTask);
+  Object.assign(task, completedTask);
+  memoryTasks.set(task.id, task);
+  return task;
+};
+
+const executeClaimedTask = async (task: A2ATask, executor: A2AExecutor): Promise<A2ATask> => {
+  const candidates = selectExecutionAgents(task);
   for (let attempt = 1; attempt <= task.maxAttempts; attempt += 1) {
-    if (attempt > 1) {
-      task.attempts = attempt;
-      task.status = 'running';
-      task.updatedAt = new Date().toISOString();
-      if (process.env.DATABASE_URL) await persistTaskDurably(task);
-      else persistTask(task);
-    }
-
+    await beginRetryAttempt(task, attempt);
     const target = candidates[(attempt - 1) % candidates.length];
     let completedTask: A2ATask;
     try {
-      const handoff = createSignedHandoff(task, target, task.input);
-      const verified = verifySignedHandoff(handoff);
-      if (!verified.valid) throw new Error(`Handoff rejected: ${verified.reason}`);
-
-      const prompt = [
-        'You are an authorized GLORIFIER A2A specialist.',
-        `Agent identity: ${target}`,
-        `Capability: ${task.capability}`,
-        `Objective: ${task.objective}`,
-        task.input ? `Input: ${JSON.stringify(task.input)}` : '',
-        'Return an evidence-aware artifact. Never claim an external action happened unless external evidence proves it.',
-        'Explicitly distinguish observation, inference, proposed action, and verification.'
-      ].filter(Boolean).join('\n');
-
-      const result = await executor(prompt, { taskId: task.id, agentId: target, capability: task.capability });
-      if (!result) throw new Error('No configured provider available for this agent task');
-
-      completedTask = {
-        ...task,
-        status: 'completed',
-        result: { agentId: target, model: result.model, artifact: result.text, handoffId: handoff.handoffId },
-        evidenceId: `a2a-evidence-${crypto.randomUUID()}`,
-        error: undefined,
-        updatedAt: new Date().toISOString(),
-      };
+      completedTask = await runProviderAttempt(task, target, executor);
     } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error);
-      task.error = lastError;
-      task.status = attempt === task.maxAttempts ? 'failed' : 'degraded';
-      task.updatedAt = new Date().toISOString();
-      if (process.env.DATABASE_URL) await persistTaskDurably(task);
-      else persistTask(task);
+      await recordProviderFailure(task, attempt, error);
       continue;
     }
-
-    // Receipt persistence is not provider execution. A failed or ambiguous
-    // completion write must propagate without invoking the provider again.
-    // Keep the cached task running until the durable completion is confirmed.
-    if (process.env.DATABASE_URL) await persistTaskDurably(completedTask);
-    else persistTask(completedTask);
-    Object.assign(task, completedTask);
-    memoryTasks.set(task.id, task);
-    return task;
+    return commitCompletedExecution(task, completedTask);
   }
   return task;
+};
+
+export const executeA2ATask = async (task: A2ATask, executor: A2AExecutor): Promise<A2ATask> => {
+  if (task.status !== 'queued') return task;
+  const claim = process.env.DATABASE_URL ? await claimPostgresExecution(task) : claimMemoryExecution(task);
+  if (!claim.claimed) return claim.task;
+  return executeClaimedTask(claim.task, executor);
 };
 
 const readExecutionResult = (result: unknown): { agentId?: string; handoffId?: string } => {
