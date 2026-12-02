@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import { createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictError, A2AInvalidPageTokenError, executeA2ATask, getA2AProtocolManifest, listA2ATasks, listA2ATaskPageForProtocol, getA2ATaskForRequesterProtocol, cancelA2ATaskForRequesterProtocol } from './a2a-runtime.ts';
 import { test } from 'node:test';
 import crypto from 'node:crypto';
+import { getPostgresPool } from './db/postgres';
 
 const withA2ATestEnvironment = async (run: () => Promise<void>): Promise<void> => {
   const previousDatabaseUrl = process.env.DATABASE_URL;
@@ -432,5 +433,46 @@ void test('A2A protocol message idempotency is durable, requester-scoped, and co
       'the same messageId may be used independently by a different authenticated requester');
     assert.equal(records.size, 2);
     assert.equal(queryCalls.length, 4, 'the second requester must use its own scoped idempotency record');
+  });
+});
+
+await test('A2A execution never retries a provider after a successful result whose durable receipt write fails', async (t) => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'receipt-failure-test',
+      capability: 'research',
+      objective: 'Verify durable receipt failure does not repeat inference',
+      maxAttempts: 3,
+    });
+    // The pool is stubbed before any database query; no network or real credentials.
+    process.env.DATABASE_URL = 'postgresql://test:test@127.0.0.1:1/test';
+    const pool = getPostgresPool();
+    let providerCalls = 0;
+    let completedWrites = 0;
+    const query = t.mock.method(pool, 'query', async (sql: string, values: unknown[] = []) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS a2a_tasks')) return { rows: [] };
+      if (sql.includes("SET status = 'running'")) return { rows: [{ updated_at: new Date(task.updatedAt) }] };
+      if (sql.includes('INSERT INTO a2a_handoffs')) return { rows: [] };
+      if (sql.includes('INSERT INTO a2a_tasks')) {
+        if (values[7] === 'completed') {
+          completedWrites += 1;
+          if (completedWrites === 1) throw new Error('receipt persistence unavailable');
+        }
+        return { rows: [] };
+      }
+      throw new Error('Unexpected test persistence query');
+    });
+    try {
+      await assert.rejects(executeA2ATask(task, async () => {
+        providerCalls += 1;
+        return { text: 'actual provider result', model: 'test-model' };
+      }), /receipt persistence unavailable/);
+      assert.equal(providerCalls, 1);
+      assert.equal(completedWrites, 1);
+      assert.equal(task.status, 'running');
+      assert.ok(!task.evidenceId, 'uncommitted completion must not be advertised');
+    } finally {
+      query.mock.restore();
+    }
   });
 });
