@@ -1,0 +1,67 @@
+name: GLORIFIER AWS OIDC audit
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: glorifier-aws-oidc-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.repository_id == '1377237797' && github.repository_owner_id == '32674233' && github.ref == 'refs/heads/main' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    env:
+      AWS_ROLE_ARN: ${{ vars.AWS_AUDIT_ROLE_ARN }}
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_PAGER: ''
+      AWS_CLI_AUTO_PROMPT: 'off'
+    steps:
+      - name: Verify temporary identity and read-only audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$AWS_ROLE_ARN" =~ ^arn:aws:iam::([0-9]{12}):role/GLORIFIER-DigitalMe-Audit$ ]] || { echo 'AWS_AUDIT_ROLE_ARN missing or invalid'; exit 1; }
+          expected_account="${BASH_REMATCH[1]}"
+          temp="$(mktemp -d)"
+          trap 'rm -rf -- "$temp"' EXIT
+          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE AWS_SECURITY_TOKEN AWS_ENDPOINT_URL AWS_ENDPOINT_URL_STS
+          export AWS_CONFIG_FILE="$temp/config" AWS_SHARED_CREDENTIALS_FILE="$temp/credentials"
+          : > "$AWS_CONFIG_FILE"
+          : > "$AWS_SHARED_CREDENTIALS_FILE"
+          export AWS_WEB_IDENTITY_TOKEN_FILE="$temp/token"
+          export AWS_ROLE_SESSION_NAME="geas-audit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.parse
+          url = urllib.parse.urlsplit(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"])
+          if url.scheme != "https":
+              raise SystemExit("OIDC endpoint must use HTTPS")
+          query = urllib.parse.parse_qsl(url.query, keep_blank_values=True)
+          query = [(k, v) for k, v in query if k != "audience"] + [("audience", "sts.amazonaws.com")]
+          request = urllib.request.Request(url._replace(query=urllib.parse.urlencode(query)).geturl(),
+              headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+          with urllib.request.urlopen(request, timeout=20) as response:
+              token = json.load(response)["value"]
+          if not isinstance(token, str) or not token or len(token.split(".")) != 3:
+              raise SystemExit("Invalid OIDC token response")
+          with open(os.environ["AWS_WEB_IDENTITY_TOKEN_FILE"], "x", encoding="utf-8") as f:
+              f.write(token)
+          PY
+          identity="$(aws sts get-caller-identity --output json --no-cli-pager)"
+          jq -e --arg account "$expected_account" --arg arn "arn:aws:sts::${expected_account}:assumed-role/GLORIFIER-DigitalMe-Audit/${AWS_ROLE_SESSION_NAME}" '.Account == $account and .Arn == $arn' <<<"$identity" >/dev/null
+          mfa="$(aws iam get-account-summary --query 'SummaryMap.AccountMFAEnabled' --output text)"
+          models="$(aws bedrock list-foundation-models --query 'length(modelSummaries)' --output text)"
+          free="$(aws freetier get-free-tier-usage --query 'length(freeTierUsages)' --output text)"
+          [[ "$mfa" =~ ^[01]$ && "$models" =~ ^[0-9]+$ && "$free" =~ ^[0-9]+$ ]]
+          {
+            echo '### AWS OIDC audit'
+            echo '- Temporary assumed-role identity: verified'
+            echo "- Root MFA enabled (1=yes): $mfa"
+            echo "- Bedrock catalog entries: $models"
+            echo "- Free-tier usage entries: $free (not proof of eligibility)"
+            echo '- No inference, deployment, or AWS resource mutations attempted.'
+          } >> "$GITHUB_STEP_SUMMARY"
