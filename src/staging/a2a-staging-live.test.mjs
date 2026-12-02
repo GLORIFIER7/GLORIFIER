@@ -193,3 +193,21 @@ test('artifact bytes with a wrong HTTP media type fail for each principal',async
     await assert.rejects(verifyStaging({...config,verifierBearer},f.fetcher),{message:label});
   }
 });
+
+
+test('authentication denials reject wrong and missing media types for both endpoints',async t=>{
+  for(const [method,label] of [['POST','AUTH_ERROR'],['GET','ARTIFACT_AUTH']]){
+    for(const type of ['text/plain',null]){
+      let injected=0;
+      const f=fixture(t,async(response,request)=>{
+        if(request.method!==method||response.status!==401)return response;
+        const headers=new Headers(response.headers);
+        if(type===null)headers.delete('content-type');else headers.set('content-type',type);
+        injected++;
+        return new Response(await response.arrayBuffer(),{status:401,headers});
+      });
+      await assert.rejects(verifyStaging(config,f.fetcher),{message:label});
+      assert.equal(injected,1,'the intended denial must be mutated');
+    }
+  }
+});
