@@ -49,14 +49,19 @@ export async function verifyStaging(config, fetcher = fetch) {
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await fetcher(ORIGIN + path, {method,headers,redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000),...(body === undefined ? {} : {body:JSON.stringify(body)})});
     check(response.status < 300 || response.status >= 400, 'REDIRECT_DENIED');
-    return {status:response.status,body:await bounded(response)};
+    return {status:response.status,contentType:(response.headers.get('content-type')??'').split(';')[0].trim().toLowerCase(),body:await bounded(response)};
   }
   function json(bytes) { try { return JSON.parse(bytes.toString('utf8')); } catch { throw new ProbeFailure('INVALID_JSON'); } }
+  function authDenied(response,label) {
+    equal(response.status,401,label);
+    const result=json(response.body);
+    check(record(result)&&result.jsonrpc==='2.0'&&result.id===null&&!Object.hasOwn(result,'result')&&record(result.error)&&result.error.code===-32600&&typeof result.error.message==='string'&&result.error.message.length>0,label);
+  }
   async function rpc(method, params, bearer = config.bearer, expectedStatus = 200) {
     const id = ++sequence;
     const response = await call(RPC,'POST',{jsonrpc:'2.0',id,method,params},bearer);
     equal(response.status,expectedStatus,'HTTP_STATUS');
-    if (expectedStatus !== 200) return;
+    if (expectedStatus === 401) {authDenied(response,'AUTH_ERROR');return;}
     const result = json(response.body);
     check(record(result) && result.jsonrpc === '2.0' && result.id === id && (Object.hasOwn(result,'result') !== Object.hasOwn(result,'error')), 'RPC_ENVELOPE');
     return result;
@@ -103,8 +108,8 @@ export async function verifyStaging(config, fetcher = fetch) {
       primaryFileId=t.id;
       const path=ARTIFACT_PREFIX+t.id;
       equal(part,{url:ORIGIN+path,mediaType:'application/octet-stream'},'ARTIFACT_URL');
-      const downloaded=await call(path,'GET');equal(downloaded.status,200,'ARTIFACT_HTTP');equal(downloaded.body,Buffer.from(value),'ARTIFACT_BYTES');
-      equal((await call(path,'GET',undefined,null)).status,401,'ARTIFACT_AUTH');
+      const downloaded=await call(path,'GET');equal(downloaded.status,200,'ARTIFACT_HTTP');equal(downloaded.contentType,'application/octet-stream','ARTIFACT_CONTENT_TYPE');equal(downloaded.body,Buffer.from(value),'ARTIFACT_BYTES');
+      authDenied(await call(path,'GET',undefined,null),'ARTIFACT_AUTH');
     }
     equal(await good('GetTask',{id:t.id}),t,'ARTIFACT_DURABILITY');
     equal((await good('SendMessage',params)).task,t,'ARTIFACT_REPLAY');
@@ -167,7 +172,7 @@ export async function verifyStaging(config, fetcher = fetch) {
     const otherPath=ARTIFACT_PREFIX+otherFile.id;
     equal(otherFile.artifacts?.[0]?.parts,[{url:ORIGIN+otherPath,mediaType:'application/octet-stream'}],'VERIFIER_FILE_URL');
     const download=await call(otherPath,'GET',undefined,verifier);
-    equal(download.status,200,'VERIFIER_FILE_HTTP');equal(download.body,Buffer.from('Independent download'),'VERIFIER_FILE_BYTES');
+    equal(download.status,200,'VERIFIER_FILE_HTTP');equal(download.contentType,'application/octet-stream','VERIFIER_FILE_CONTENT_TYPE');equal(download.body,Buffer.from('Independent download'),'VERIFIER_FILE_BYTES');
     equal((await call(ARTIFACT_PREFIX+primaryFileId,'GET',undefined,verifier)).status,404,'FOREIGN_ARTIFACT');
     equal((await call(otherPath,'GET')).status,404,'FOREIGN_ARTIFACT');
     const otherReply=await good('SendMessage',direct,verifier);
