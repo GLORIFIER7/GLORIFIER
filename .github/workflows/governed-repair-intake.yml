@@ -35,7 +35,7 @@ jobs:
           node-version: 24
 
       - name: Verify the fail-closed repair intake contract
-        run: node --test scripts/governed-repair-intake.test.mjs
+        run: node --test scripts/governed-repair-intake.test.mjs scripts/deepsource-finding-sync.test.js
 
       - name: Collect bounded GitHub read-only evidence
         shell: bash
@@ -59,6 +59,17 @@ jobs:
             "$RUNNER_TEMP/glorifier-repair-pulls.json" \
             "$RUNNER_TEMP/glorifier-security-finding-index.json"
 
+      - name: Collect direct DeepSource findings on trusted main
+        env:
+          DEEPSOURCE_API_TOKEN: ${{ secrets.DEEPSOURCE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          node scripts/deepsource-finding-sync.js \
+            "$RUNNER_TEMP/glorifier-repair-pulls.json" \
+            "$RUNNER_TEMP/glorifier-deepsource-finding-index.json"
+
       - name: Generate evidence-based repair queue
         env:
           RUNS_JSON: ${{ runner.temp }}/glorifier-repair-runs.json
@@ -80,5 +91,6 @@ jobs:
             ${{ runner.temp }}/glorifier-repair-intake.json
             ${{ runner.temp }}/glorifier-repair-intake.md
             ${{ runner.temp }}/glorifier-security-finding-index.json
+            ${{ runner.temp }}/glorifier-deepsource-finding-index.json
           if-no-files-found: error
           retention-days: 7
