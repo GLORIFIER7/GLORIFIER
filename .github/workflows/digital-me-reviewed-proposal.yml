@@ -55,6 +55,7 @@ jobs:
       PATHS: ${{ inputs.allowed_paths }}
       REVIEW_DIGEST: ${{ inputs.review_digest }}
       CONFIRM: ${{ inputs.confirm_reviewed }}
+      REQUIRE_PUBLICATION_EVIDENCE: ${{ inputs.publish }}
     steps:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -159,6 +160,22 @@ jobs:
            const cfg=config({...e,EXPECTED_MAIN:main,PROPOSAL_BASE:base,PATHS:paths.join(','),REVIEW_DIGEST:review});
            return {cfg,files};
           }
+          function publicationScope(c){
+           return {schemaVersion:1,repository:REPO,proposal:c.pr,base:c.base,head:c.head,paths:c.paths,digest:c.review};
+          }
+          export async function requirePublicationEvidence(c,api){
+           const path='.github/digital-me-authorizations/'+c.pr+'-'+c.head+'.json';
+           const object=await entry(api,c.main,path);
+           ok(sha(object),'PUBLICATION_EVIDENCE_MISSING');
+           const encoded=await contents(api,c.main,path,object);
+           const bytes=Buffer.from(encoded,'base64');
+           ok(bytes.length<=8192,'PUBLICATION_EVIDENCE_TOO_LARGE');
+           const evidence=JSON.parse(bytes.toString('utf8'));
+           const expected=publicationScope(c);
+           ok(evidence&&Object.keys(evidence).length===Object.keys(expected).length&&
+              Object.entries(expected).every(([key,value])=>Object.hasOwn(evidence,key)&&eq(evidence[key],value)),
+              'PUBLICATION_EVIDENCE_MISMATCH');
+          }
           export async function publish(c,m,api){
            ok(eq(m,await inspect(c,api)),'MANIFEST_CHANGED');
            const history=await api(R+'/pulls?state=all&head='+encodeURIComponent('GLORIFIER7:'+c.branch)+'&per_page=1');ok(Array.isArray(history)&&history.length===0,'DUPLICATE_PUBLICATION');
@@ -178,7 +195,7 @@ jobs:
           function github(token){return async(path,method='GET',body)=>{const r=await fetch('https://api.github.com'+path,{method,redirect:'error',signal:AbortSignal.timeout(30000),headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28'},...(body===undefined?{}:{body:JSON.stringify(body)})});ok(r.ok,'GITHUB_HTTP_'+r.status);if(r.status===204)return null;const j=await r.json();ok(!j?.errors?.length,'GITHUB_REJECTED');return j;};}
           function jwt(pem){const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),now=Math.floor(Date.now()/1000),m=enc({alg:'RS256',typ:'JWT'})+'.'+enc({iss:String(APP),iat:now-30,exp:now+540});return m+'.'+createSign('RSA-SHA256').update(m).sign(pem).toString('base64url');}
           async function withApp(pem,fn){const api=github(jwt(pem)),i=await api(R+'/installation');ok(i?.app_id===APP&&i.account?.login==='GLORIFIER7'&&i.repository_selection==='selected'&&Number.isSafeInteger(i.id)&&Object.entries(PERMS).every(([k,v])=>i.permissions?.[k]===v),'APP_SCOPE_MISMATCH');const t=await api('/app/installations/'+i.id+'/access_tokens','POST',{repositories:['GLORIFIER'],permissions:PERMS});ok(typeof t?.token==='string'&&t.token.length>0,'TOKEN_UNAVAILABLE');const scoped=github(t.token);try{ok(t.repository_selection==='selected'&&t.repositories?.length===1&&t.repositories[0].full_name===REPO&&Object.entries(PERMS).every(([k,v])=>t.permissions?.[k]===v)&&Object.entries(t.permissions).every(([k,v])=>k in PERMS||(k==='metadata'&&v==='read')),'TOKEN_SCOPE_MISMATCH');return await fn(scoped);}finally{try{await scoped('/installation/token','DELETE');}catch{console.warn('TOKEN_REVOCATION_UNCONFIRMED');}}}
-          async function run(){ownerDispatch(process.env);const mode=process.argv[2],file=process.argv[3];ok(typeof file==='string','MANIFEST_REQUIRED');if(mode==='prepare'){ok(!!process.env.GITHUB_TOKEN,'READ_TOKEN_REQUIRED');const m=await prepare(process.env,github(process.env.GITHUB_TOKEN));writeFileSync(file,JSON.stringify(m),{mode:0o600,flag:'wx'});console.log('REVIEWED_INERT_DATA_VALIDATED');}else if(mode==='publish'){const pem=process.env.DIGITAL_ME_APP_PRIVATE_KEY;delete process.env.DIGITAL_ME_APP_PRIVATE_KEY;ok(!!pem,'APP_KEY_REQUIRED');console.log(JSON.stringify(await withApp(pem,async api=>{const m=JSON.parse(readFileSync(file,'utf8')),fresh=await prepare(process.env,api);ok(eq(m,fresh),'MANIFEST_CHANGED');return publish(fresh.cfg,m,api);})));}else throw Error('INVALID_MODE');}
+          async function run(){ownerDispatch(process.env);const mode=process.argv[2],file=process.argv[3];ok(typeof file==='string','MANIFEST_REQUIRED');if(mode==='prepare'){ok(!!process.env.GITHUB_TOKEN,'READ_TOKEN_REQUIRED');const api=github(process.env.GITHUB_TOKEN),m=await prepare(process.env,api);if(process.env.REQUIRE_PUBLICATION_EVIDENCE==='true')await requirePublicationEvidence(m.cfg,api);else console.log(JSON.stringify({authorizationPath:'.github/digital-me-authorizations/'+m.cfg.pr+'-'+m.cfg.head+'.json',scope:publicationScope(m.cfg)}));writeFileSync(file,JSON.stringify(m),{mode:0o600,flag:'wx'});console.log('REVIEWED_INERT_DATA_VALIDATED');}else if(mode==='publish'){const pem=process.env.DIGITAL_ME_APP_PRIVATE_KEY;delete process.env.DIGITAL_ME_APP_PRIVATE_KEY;ok(!!pem,'APP_KEY_REQUIRED');console.log(JSON.stringify(await withApp(pem,async api=>{const m=JSON.parse(readFileSync(file,'utf8')),fresh=await prepare(process.env,api);ok(eq(m,fresh),'MANIFEST_CHANGED');await requirePublicationEvidence(fresh.cfg,api);return publish(fresh.cfg,m,api);})));}else throw Error('INVALID_MODE');}
           if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)run().catch(e=>{console.error(/^[A-Z0-9_]{1,80}$/.test(e?.message??'')?e.message:'PUBLICATION_FAILED_RECONCILE');process.exitCode=1;});
           PUBLISHER_JS
           cat > publisher.test.mjs <<'PUBLISHER_TEST'
@@ -232,6 +249,27 @@ jobs:
             assert.ok(bad.calls.every(x=>x.method==='GET'));
            }
            for(const edit of [{PATHS:path},{CONFIRM:'false'},{PROPOSAL_HEAD:base},{GITHUB_SHA:base}])await assert.rejects(publisher.prepare({...inputs,...edit},api));
+          });
+          test('publication requires an exact independently reviewed manifest from signed main',async()=>{
+           const f=fixture(), manifest=await inspect(f.cfg,f.api);
+           const scope={schemaVersion:1,repository:repo,proposal:1073,base,head,paths:[path],digest:f.cfg.review};
+           const read=async record=>{
+            const bytes=Buffer.from(JSON.stringify(record)), sha=blob(bytes);
+            const chain=['1','2','3'].map(c=>c.repeat(40));
+            const file='1073-'+head+'.json';
+            const api=async(p,method='GET')=>{
+             assert.equal(method,'GET');
+             if(p===root+'/git/commits/'+main)return {sha:main,tree:{sha:chain[0]}};
+             const index=chain.indexOf(p.split('/').at(-1));
+             if(p.includes('/git/trees/')&&index>=0)return {sha:chain[index],truncated:false,tree:[index===2?{path:file,type:'blob',mode:'100644',sha}:{path:['.github','digital-me-authorizations'][index],type:'tree',mode:'040000',sha:chain[index+1]}]};
+             if(p===root+'/contents/.github/digital-me-authorizations/'+file+'?ref='+main)return {path:'.github/digital-me-authorizations/'+file,type:'file',encoding:'base64',sha,content:bytes.toString('base64')};
+             throw Error('unexpected read');
+            };
+            return publisher.requirePublicationEvidence(manifest.cfg,api);
+           };
+           await read(scope);
+           for(const change of [{base:main},{head:signed},{paths:[path,'src/other.ts']},{digest:'0'.repeat(64)},{proposal:1234}])await assert.rejects(read({...scope,...change}),/PUBLICATION_EVIDENCE_MISMATCH/);
+           await assert.rejects(publisher.requirePublicationEvidence(manifest.cfg,async()=>{throw Error('missing');}));
           });
           test('wrong reviewed digest stops preflight',async()=>{const f=fixture();await assert.rejects(inspect(config({...env,REVIEW_DIGEST:'0'.repeat(64)}),f.api));});
           test('publishes signed bot draft with exact data and never merges or closes source',async()=>{const f=fixture();const m=await inspect(f.cfg,f.api);const r=await publish(f.cfg,m,f.api);assert.equal(r.pr,1234);assert.equal(r.head,signed);assert.ok(f.calls.filter(x=>x.method!=='GET').every(x=>[root+'/git/refs','/graphql',root+'/pulls'].includes(x.p)));});
