@@ -70,3 +70,16 @@ export async function verifyDispatcherCandidate(checkout, request, candidate) {
     return false;
   }
 }
+
+// Only exercise a reviewed repair already present in the exact trusted checkout.
+// The recipe's applied branch reruns its focused tests with a scrubbed environment.
+export async function verifyReconciledRuntime(checkout,{sourceSha,recipeId}){
+  const recipe=getDispatcherRepairRecipe(recipeId);
+  if(!recipe)return false;
+  try{
+    if(recipe.repairStatus(recipe.readRepairFiles(checkout,sourceSha))!=='already-applied')return false;
+    return (await recipe.verifyCandidate(checkout,sourceSha)).outcome==='already-applied';
+  }catch{
+    return false;
+  }
+}
