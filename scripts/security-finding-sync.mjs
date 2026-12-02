@@ -46,6 +46,8 @@ export function createFindingReadApi(token, fetcher = fetch) {
   };
 }
 
+class IncompleteInventoryError extends Error {}
+
 const paginated = async (get, path, key) => {
   const rows = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
@@ -55,11 +57,11 @@ const paginated = async (get, path, key) => {
     if (!Array.isArray(items) || typeof next !== 'boolean') throw Error('Invalid inventory');
     rows.push(...items);
     if (!next) {
-      if (key && data.total_count !== rows.length) throw Error('Incomplete inventory');
+      if (key && data.total_count !== rows.length) throw new IncompleteInventoryError('Incomplete inventory');
       return rows;
     }
   }
-  throw Error('Pagination limit');
+  throw new IncompleteInventoryError('Pagination limit');
 };
 
 const reviewRecord = (row, head, number) => ({
@@ -73,6 +75,7 @@ const inlineRecord = (row, head, number) => ({
   rule: ruleId(row.body), bodySha256: fingerprint(row.body), resolution: 'not-observed',
   url: WEB + '/pull/' + number + '#discussion_r' + row.id,
 });
+// GitHub permits PR conversation reads with pull_requests:read OR issues:read.
 const conversationRecord = (row, number) => ({
   kind: 'conversation', id: rowId(row.id), ...identity(row.user), headBinding: 'unbound',
   rule: ruleId(row.body), bodySha256: fingerprint(row.body),
@@ -112,8 +115,8 @@ const collectChannel = async (report, channel, read) => {
     const rows = await read();
     report.records.push(...rows);
     report.channels[channel] = 'observed';
-  } catch {
-    report.channels[channel] = 'unavailable';
+  } catch (error) {
+    report.channels[channel] = error instanceof IncompleteInventoryError ? 'incomplete' : 'unavailable';
   }
 };
 
@@ -134,7 +137,7 @@ const collectCheckRecords = async (get, head, report) => {
     if (!check.output.annotations_count) continue;
     await collectChannel(report, 'annotations:' + check.id, async () => {
       const annotations = await paginated(get, ROOT + '/check-runs/' + check.id + '/annotations');
-      if (annotations.length !== check.output.annotations_count) throw Error('Annotation count mismatch');
+      if (annotations.length !== check.output.annotations_count) throw new IncompleteInventoryError('Annotation count mismatch');
       return annotations.map((row, index) => annotationRecord(row, check, index + 1));
     });
   }
@@ -146,11 +149,13 @@ const collectPull = async (get, item) => {
   const head = item.headRefOid;
   const path = ROOT + '/pulls/' + number;
   const report = { number, headSha: head, state: 'observed', channels: {}, records: [] };
+  let initialPull;
   try {
-    if (!matchPull((await get(path)).data, number, head)) throw Error('Stale head');
+    initialPull = (await get(path)).data;
   } catch {
     return { ...report, state: 'unavailable', complete: false };
   }
+  if (!matchPull(initialPull, number, head)) return { ...report, state: 'stale', complete: false };
   await collectChannel(report, 'reviews', async () => validIds(await paginated(get, path + '/reviews')).map(row => reviewRecord(row, head, number)));
   await collectChannel(report, 'inlineReviews', async () => validIds(await paginated(get, path + '/comments')).map(row => inlineRecord(row, head, number)));
   await collectChannel(report, 'conversation', async () => validIds(await paginated(get, ROOT + '/issues/' + number + '/comments')).map(row => conversationRecord(row, number)));
