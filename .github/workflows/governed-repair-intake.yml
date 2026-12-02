@@ -11,6 +11,8 @@ permissions:
   contents: read
   pull-requests: read
   checks: read
+  statuses: read
+  issues: read
 
 concurrency:
   group: glorifier-governed-repair-intake
@@ -46,13 +48,16 @@ jobs:
             echo '::error::Repair intake is restricted to GLORIFIER7/GLORIFIER.'
             exit 1
           fi
-          # Collect only run/PR metadata. No logs, issue bodies, secrets or source code are exported.
+          # Collect run/PR metadata and bounded finding locators. Raw review bodies, logs and credentials are not exported.
           gh run list --repo "$GITHUB_REPOSITORY" --branch main --limit 50 \
             --json databaseId,workflowName,headBranch,status,conclusion,event,createdAt \
             > "$RUNNER_TEMP/glorifier-repair-runs.json"
           gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
             --json number,isDraft,mergeStateStatus,headRefOid,statusCheckRollup \
             > "$RUNNER_TEMP/glorifier-repair-pulls.json"
+          node scripts/security-finding-sync.mjs \
+            "$RUNNER_TEMP/glorifier-repair-pulls.json" \
+            "$RUNNER_TEMP/glorifier-security-finding-index.json"
 
       - name: Generate evidence-based repair queue
         env:
@@ -74,5 +79,6 @@ jobs:
           path: |
             ${{ runner.temp }}/glorifier-repair-intake.json
             ${{ runner.temp }}/glorifier-repair-intake.md
+            ${{ runner.temp }}/glorifier-security-finding-index.json
           if-no-files-found: error
           retention-days: 7
