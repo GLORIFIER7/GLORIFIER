@@ -107,8 +107,9 @@ const latestStatuses = rows => {
   });
 };
 
+// Fork PRs have a different head repository; the base repository and exact head SHA are what must match.
 const matchPull = (pr, number, head) => pr?.number === number && pr?.state === 'open' &&
-  pr.head?.sha === head && pr.head?.repo?.full_name === REPO && pr.base?.repo?.full_name === REPO;
+  pr.head?.sha === head && pr.base?.repo?.full_name === REPO;
 
 const collectChannel = async (report, channel, read) => {
   try {
