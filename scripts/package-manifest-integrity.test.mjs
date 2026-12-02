@@ -114,3 +114,30 @@ test("local Picomatch override is explicit, locked, disclosed, and excluded from
   assert.ok(patchDocumentation.includes("not an official Picomatch release"));
   assert.ok(!manifest.files?.includes("vendor/picomatch"), "the local fork must not be shipped in the npm tarball");
 });
+
+
+test("December 2026 security remediation maintains patched transitive dependencies", () => {
+  const manifest = JSON.parse(packageJsonText);
+  const packages = JSON.parse(packageLockText).packages;
+  const minimum = {
+    minimatch: [11, 0, 10],
+    tar: [8, 0, 5],
+    "websocket-driver": [0, 8, 3],
+    "websocket-extensions": [0, 3, 0],
+    ws: [8, 23, 1],
+    "fast-xml-parser": [5, 12, 1],
+    "fast-xml-builder": [1, 3, 2],
+  };
+  for (const [name, floor] of Object.entries(minimum)) {
+    const entry = packages["node_modules/" + name];
+    if (!entry) throw new Error("Missing locked dependency: " + name);
+    assert.match(entry.version, /^\d+\.\d+\.\d+$/);
+    const version = entry.version.split(".").map(Number);
+    const firstDifference = version.findIndex((part, index) => part !== floor[index]);
+    assert.ok(firstDifference === -1 || version[firstDifference] > floor[firstDifference],
+      name + " must not regress below " + floor.join("."));
+    assert.match(entry.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
+    assert.equal(entry.resolved, "https://registry.npmjs.org/" + name + "/-/" + name + "-" + entry.version + ".tgz");
+  }
+  assert.equal(manifest.overrides?.["@capacitor/cli"]?.tar, packages["node_modules/tar"].version);
+});
