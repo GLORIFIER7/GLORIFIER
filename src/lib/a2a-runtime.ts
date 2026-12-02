@@ -868,6 +868,7 @@ export async function executeA2ATask(
     }
 
     const target = candidates[(attempt - 1) % candidates.length];
+    let completedTask: A2ATask;
     try {
       const handoff = createSignedHandoff(task, target, task.input);
       const verified = verifySignedHandoff(handoff);
@@ -886,15 +887,14 @@ export async function executeA2ATask(
       const result = await executor(prompt, { taskId: task.id, agentId: target, capability: task.capability });
       if (!result) throw new Error('No configured provider available for this agent task');
 
-      const evidenceId = `a2a-evidence-${crypto.randomUUID()}`;
-      task.status = 'completed';
-      task.result = { agentId: target, model: result.model, artifact: result.text, handoffId: handoff.handoffId };
-      task.evidenceId = evidenceId;
-      task.error = undefined;
-      task.updatedAt = new Date().toISOString();
-      if (process.env.DATABASE_URL) await persistTaskDurably(task);
-      else persistTask(task);
-      return task;
+      completedTask = {
+        ...task,
+        status: 'completed',
+        result: { agentId: target, model: result.model, artifact: result.text, handoffId: handoff.handoffId },
+        evidenceId: `a2a-evidence-${crypto.randomUUID()}`,
+        error: undefined,
+        updatedAt: new Date().toISOString(),
+      };
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
       task.error = lastError;
@@ -902,7 +902,17 @@ export async function executeA2ATask(
       task.updatedAt = new Date().toISOString();
       if (process.env.DATABASE_URL) await persistTaskDurably(task);
       else persistTask(task);
+      continue;
     }
+
+    // Receipt persistence is not provider execution. A failed or ambiguous
+    // completion write must propagate without invoking the provider again.
+    // Keep the cached task running until the durable completion is confirmed.
+    if (process.env.DATABASE_URL) await persistTaskDurably(completedTask);
+    else persistTask(completedTask);
+    Object.assign(task, completedTask);
+    memoryTasks.set(task.id, task);
+    return task;
   }
   return task;
 }
