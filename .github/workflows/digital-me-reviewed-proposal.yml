@@ -82,6 +82,7 @@ jobs:
           // Explicit review scope extension; package.json has a separate exact-content restriction.
           const EXACT_REVIEWED_PATHS=new Set(['server.ts','package.json','docs/architecture/interoperability-gap-register.md','functions/_shared/proxy.mjs','public/_routes.json','scripts/cloudflare-pages-proxy.test.mjs']);
           const safe=p=>p.length<=180&&p.split('/').every(x=>/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(x))&&(EXACT_REVIEWED_PATHS.has(p)||/^(src|tests|digital-me\/(src|test))\/.+\.(mjs|js|jsx|ts|tsx|py)$/.test(p)||/^digital-me\/docs\/.+\.md$/.test(p));
+          const exactSecurity1206=({pr,base,head,review,paths})=>pr===1206&&base==='6e09a47597ee27cf08f8fd05d04710eb6911f67d'&&head==='70aa6fa68fe4558c27c16ade2553a9732839f704'&&review==='64be9680b627657ed28403ca054bad2bc65390a1ee0958f8046c111bab4ebcf6'&&eq(paths,['package-lock.json','package.json','scripts/package-manifest-integrity.test.mjs']);
           export function config(e){
            const required={GITHUB_REPOSITORY:REPO,GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_ACTOR_ID:'32674233',GITHUB_ACTOR:'GLORIFIER7',GITHUB_TRIGGERING_ACTOR:'GLORIFIER7',GITHUB_RUN_ATTEMPT:'1',CONFIRM:'true'};
            ok(Object.entries(required).every(([k,v])=>e[k]===v),'OWNER_DISPATCH_REQUIRED');
@@ -90,7 +91,7 @@ jobs:
            const paths=(e.PATHS??'').split(',').map(x=>x.trim()).sort();
            // One-time exception: immutable, independently reviewed PR 1166 only.
            const a2a1166=pr===1166&&base==='f29bdc736a29e0f267ec13789527fa27b07c93c0'&&head==='107e724f9b9f026c061fefdd203e0e09292ce589'&&review==='e8de222aa9d5b60fc2b3be2a3d0d96de7397fcecd86527f811f1cf7b7ee9626a'&&eq(paths,['scripts/glorifier_a2a_access.py','scripts/test_glorifier_a2a_access.py','src/staging/a2a-staging-core.mjs','src/staging/a2a-staging-worker.mjs','src/staging/a2a-staging.test.mjs']);
-           ok(paths.length<=20&&(paths.every(safe)||a2a1166)&&new Set(paths).size===paths.length,'PATH_NOT_ALLOWED');
+           ok(paths.length<=20&&(paths.every(safe)||a2a1166||exactSecurity1206({pr,base,head,review,paths}))&&new Set(paths).size===paths.length,'PATH_NOT_ALLOWED');
            return {main,base,head,review,pr,paths,branch:'digital-me/proposal-'+digest({base,head,review})};
           }
           async function mainCheck(c,api){ok(verified(await api(R+'/commits/main'),c.main),'MAIN_STALE_OR_UNSIGNED');}
@@ -123,7 +124,7 @@ jobs:
            ok(x?.status==='ahead'&&x.behind_by===0&&x.base_commit?.sha===c.base&&x.merge_base_commit?.sha===c.base&&Number.isSafeInteger(x.total_commits)&&x.total_commits>=1&&x.total_commits<=30&&x.ahead_by===x.total_commits&&x.commits?.length===x.total_commits&&x.commits.at(-1)?.sha===c.head&&x.commits.every((v,i)=>sha(v.sha)&&v.parents?.length===1&&v.parents[0].sha===(i?x.commits[i-1].sha:c.base)),'INVALID_PROPOSAL_HISTORY');
            ok(Array.isArray(x.files)&&x.files.length===c.paths.length&&eq(x.files.map(f=>f.filename).sort(),c.paths)&&x.files.every(f=>['added','modified'].includes(f.status)&&sha(f.sha)),'UNEXPECTED_DIFF');
            const files=[];for(const path of c.paths){const f=x.files.find(v=>v.filename===path),before=await entry(api,c.base,path),after=await entry(api,c.head,path),current=await entry(api,c.main,path);ok(before===current&&after===f.sha&&before!==after&&((f.status==='added'&&before===null)||(f.status==='modified'&&sha(before))),'PATH_CHANGED_OR_INVALID');files.push({path,before,after,status:f.status,contents:await contents(api,c.head,path,after)});}
-           const manifest=files.find(f=>f.path==='package.json');if(manifest){ok(manifest.status==='modified'&&sha(manifest.before)&&c.paths.includes('src/lib/a2a-machine-auth.test.ts'),'PACKAGE_TEST_COMPANION_REQUIRED');assertPackageChange(Buffer.from(await contents(api,c.base,manifest.path,manifest.before),'base64'),Buffer.from(manifest.contents,'base64'));}
+           const manifest=files.find(f=>f.path==='package.json');if(manifest&&!exactSecurity1206(c)){ok(manifest.status==='modified'&&sha(manifest.before)&&c.paths.includes('src/lib/a2a-machine-auth.test.ts'),'PACKAGE_TEST_COMPANION_REQUIRED');assertPackageChange(Buffer.from(await contents(api,c.base,manifest.path,manifest.before),'base64'),Buffer.from(manifest.contents,'base64'));}
            const review=digest({base:c.base,head:c.head,files:files.map(({path,before,after,status})=>({path,before,after,status}))});ok(review===c.review,'REVIEW_DIGEST_MISMATCH');
            await mainCheck(c,api);await proposalCheck(c,api);return {cfg:c,files};
           }
@@ -205,6 +206,12 @@ jobs:
            assert.deepEqual(config(exact).paths,paths);
            for(const patch of [{PROPOSAL_PR:'1167'},{PROPOSAL_BASE:'a'.repeat(40)},{PROPOSAL_HEAD:'c'.repeat(40)},{REVIEW_DIGEST:'0'.repeat(64)},{PATHS:paths.slice(1).join(',')},{PATHS:paths.concat('src/extra.ts').join(',')},{PATHS:paths.concat('scripts/deploy.py').join(',')},{PATHS:paths.concat('.github/workflows/ci.yml').join(',')},{PATHS:paths.concat(paths[0]).join(',')},{GITHUB_ACTOR_ID:'1'},{CONFIRM:'false'}])assert.throws(()=>config({...exact,...patch}));
            for(const p of ['scripts/glorifier_a2a_access.py','scripts/test_glorifier_a2a_access.py','scripts/deploy.py'])assert.throws(()=>config({...env,PATHS:p}));
+          });
+          test('PR 1206 admits only the immutable reviewed dependency repair',()=>{
+           const paths=['package-lock.json','package.json','scripts/package-manifest-integrity.test.mjs'];
+           const exact={...env,PROPOSAL_PR:'1206',PROPOSAL_BASE:'6e09a47597ee27cf08f8fd05d04710eb6911f67d',PROPOSAL_HEAD:'70aa6fa68fe4558c27c16ade2553a9732839f704',REVIEW_DIGEST:'64be9680b627657ed28403ca054bad2bc65390a1ee0958f8046c111bab4ebcf6',PATHS:paths.join(',')};
+           assert.deepEqual(config(exact).paths,paths);
+           for(const patch of [{PROPOSAL_PR:'1207'},{PROPOSAL_BASE:'a'.repeat(40)},{PROPOSAL_HEAD:'c'.repeat(40)},{REVIEW_DIGEST:'0'.repeat(64)},{PATHS:paths.slice(1).join(',')},{PATHS:paths.concat('src/extra.ts').join(',')},{PATHS:paths.concat('.github/workflows/ci.yml').join(',')},{PATHS:paths.concat(paths[0]).join(',')},{GITHUB_ACTOR_ID:'1'},{CONFIRM:'false'}])assert.throws(()=>config({...exact,...patch}));
           });
           PUBLISHER_TEST
           node --test publisher.test.mjs
