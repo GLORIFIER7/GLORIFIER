@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
 import { collectDeepSourceFindings } from './deepsource-finding-sync.js';
 
 const head = 'a'.repeat(40);
@@ -9,13 +10,15 @@ const connection = nodes => ({ totalCount: nodes.length, pageInfo: { hasNextPage
 const issue = { id: 'issue-id', shortcode: 'JS-R1005', path: 'src/lib/a2a-runtime.ts', beginLine: 885, endLine: 890, severity: 'MINOR', category: 'ANTIPATTERN', source: 'STATIC_ANALYSIS', isSuppressed: false, title: 'SECRET-DO-NOT-EXPORT' };
 const check = { id: 'check-id', status: 'FAILURE', analyzer: { shortcode: 'javascript' }, summary: { occurrencesIntroduced: 1, occurrencesResolved: 0, occurrencesSuppressed: 0 } };
 const run = { id: 'run-id', runUid: '12345678-1234-1234-1234-123456789abc', commitOid: head, status: 'COMPLETED', finishedAt: '2026-12-02T08:00:00Z', repository: { id: repository.id }, checks: connection([check]) };
-const input = { repository: repo, targets: [{ headSha: head, number: 1224 }], token: 'fixture-token' };
+// In-memory mock credential; never used for a real API request.
+const fixtureCredential = randomUUID();
+const input = { repository: repo, targets: [{ headSha: head, number: 1224 }], token: fixtureCredential };
 const response = data => new Response(JSON.stringify({ data }));
 const mock = ({ runData = run, issueData = connection([issue]) } = {}) => (url, options) => {
   assert.equal(url, 'https://api.deepsource.com/graphql/');
   assert.equal(options.method, 'POST');
   assert.equal(options.redirect, 'error');
-  assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+  assert.equal(options.headers.Authorization, `Bearer ${fixtureCredential}`);
   const { query, variables } = JSON.parse(options.body);
   assert.match(query, /^query /);
   assert.doesNotMatch(query, /\bmutation\b/);
@@ -35,7 +38,9 @@ await test('exact-head DeepSource issues enter the evidence index without exposi
   assert.equal(report.targets[0].headSha, head);
   assert.equal(report.targets[0].checks[0].records[0].rule, 'JS-R1005');
   assert.equal(report.targets[0].checks[0].records[0].line, 885);
-  assert.doesNotMatch(JSON.stringify(report), /fixture-token|SECRET-DO-NOT-EXPORT/);
+  const serialized = JSON.stringify(report);
+  assert.ok(!serialized.includes(fixtureCredential), 'mock credential must not be exported');
+  assert.doesNotMatch(serialized, /SECRET-DO-NOT-EXPORT/);
 });
 
 await test('wrong repository or stale commit is never accepted as findings evidence', async () => {
