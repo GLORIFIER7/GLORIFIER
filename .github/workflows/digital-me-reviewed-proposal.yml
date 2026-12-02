@@ -3,28 +3,28 @@ on:
   workflow_dispatch:
     inputs:
       expected_main:
-        description: Current signed main SHA (after bootstrap merge)
-        required: true
+        description: Optional recovery override for current signed main SHA
+        required: false
         type: string
       proposal_pr:
         description: Open same-repository proposal PR number
         required: true
         type: string
       proposal_base:
-        description: Original signed proposal base SHA
-        required: true
+        description: Optional recovery override for signed proposal base SHA
+        required: false
         type: string
       proposal_head:
         description: Exact reviewed proposal head SHA
         required: true
         type: string
       allowed_paths:
-        description: Exact comma-separated reviewed source/test or specifically allowed backend, routing and documentation paths
-        required: true
+        description: Optional recovery override for the exact comma-separated reviewed paths
+        required: false
         type: string
       review_digest:
-        description: SHA-256 of reviewed base/head and sorted before/after blob manifest
-        required: true
+        description: Optional recovery override for the reviewed blob manifest SHA-256
+        required: false
         type: string
       confirm_reviewed:
         description: I reviewed this exact proposal and scope
@@ -82,9 +82,12 @@ jobs:
           // Explicit review scope extension; package.json has a separate exact-content restriction.
           const EXACT_REVIEWED_PATHS=new Set(['server.ts','package.json','docs/architecture/interoperability-gap-register.md','functions/_shared/proxy.mjs','public/_routes.json','scripts/cloudflare-pages-proxy.test.mjs']);
           const safe=p=>p.length<=180&&p.split('/').every(x=>/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(x))&&(EXACT_REVIEWED_PATHS.has(p)||/^(src|tests|digital-me\/(src|test))\/.+\.(mjs|js|jsx|ts|tsx|py)$/.test(p)||/^digital-me\/docs\/.+\.md$/.test(p));
-          export function config(e){
+          function ownerDispatch(e){
            const required={GITHUB_REPOSITORY:REPO,GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_ACTOR_ID:'32674233',GITHUB_ACTOR:'GLORIFIER7',GITHUB_TRIGGERING_ACTOR:'GLORIFIER7',GITHUB_RUN_ATTEMPT:'1',CONFIRM:'true'};
            ok(Object.entries(required).every(([k,v])=>e[k]===v),'OWNER_DISPATCH_REQUIRED');
+          }
+          export function config(e){
+           ownerDispatch(e);
            const main=e.EXPECTED_MAIN,base=e.PROPOSAL_BASE,head=e.PROPOSAL_HEAD,review=e.REVIEW_DIGEST,pr=Number(e.PROPOSAL_PR);
            ok(sha(main)&&main===e.GITHUB_SHA&&sha(base)&&sha(head)&&head!==base&&head!==main&&/^[a-f0-9]{64}$/.test(review??'')&&/^[1-9][0-9]{0,15}$/.test(e.PROPOSAL_PR??'')&&Number.isSafeInteger(pr),'INVALID_IMMUTABLE_SCOPE');
            const paths=(e.PATHS??'').split(',').map(x=>x.trim()).sort();
@@ -118,7 +121,7 @@ jobs:
            ok(prior.scripts&&Object.hasOwn(prior.scripts,'test:a2a-v1-express')&&!Object.hasOwn(prior.scripts,'test:a2a-machine-auth')&&!Object.hasOwn(prior.scripts,'pretest:a2a-machine-auth')&&!Object.hasOwn(prior.scripts,'posttest:a2a-machine-auth')&&old.split(anchor).length===2,'PACKAGE_SCRIPT_SCOPE_DENIED');
            ok(Buffer.from(old.replace(anchor,anchor+addition),'utf8').equals(after),'PACKAGE_MANIFEST_CHANGE_DENIED');
           }
-          export async function inspect(c,api){
+          async function readManifest(c,api){
            await mainCheck(c,api);await proposalCheck(c,api);ok(verified(await api(R+'/commits/'+c.base),c.base),'PROPOSAL_BASE_UNSIGNED');
            if(c.main!==c.base){const a=await api(R+'/compare/'+c.base+'...'+c.main+'?per_page=1');ok(a?.status==='ahead'&&a.behind_by===0&&a.base_commit?.sha===c.base&&a.merge_base_commit?.sha===c.base,'BASE_NOT_ANCESTOR');}
            const x=await api(R+'/compare/'+c.base+'...'+c.head+'?per_page=100');
@@ -126,8 +129,35 @@ jobs:
            ok(Array.isArray(x.files)&&x.files.length===c.paths.length&&eq(x.files.map(f=>f.filename).sort(),c.paths)&&x.files.every(f=>['added','modified'].includes(f.status)&&sha(f.sha)),'UNEXPECTED_DIFF');
            const files=[];for(const path of c.paths){const f=x.files.find(v=>v.filename===path),before=await entry(api,c.base,path),after=await entry(api,c.head,path),current=await entry(api,c.main,path);ok(before===current&&after===f.sha&&before!==after&&((f.status==='added'&&before===null)||(f.status==='modified'&&sha(before))),'PATH_CHANGED_OR_INVALID');files.push({path,before,after,status:f.status,contents:await contents(api,c.head,path,after)});}
            const manifest=files.find(f=>f.path==='package.json');if(manifest){ok(manifest.status==='modified'&&sha(manifest.before)&&c.paths.includes('src/lib/a2a-machine-auth.test.ts'),'PACKAGE_TEST_COMPANION_REQUIRED');assertPackageChange(Buffer.from(await contents(api,c.base,manifest.path,manifest.before),'base64'),Buffer.from(manifest.contents,'base64'));}
-           const review=digest({base:c.base,head:c.head,files:files.map(({path,before,after,status})=>({path,before,after,status}))});ok(review===c.review,'REVIEW_DIGEST_MISMATCH');
-           await mainCheck(c,api);await proposalCheck(c,api);return {cfg:c,files};
+           const review=digest({base:c.base,head:c.head,files:files.map(({path,before,after,status})=>({path,before,after,status}))});
+           await mainCheck(c,api);await proposalCheck(c,api);
+           return {review,files};
+          }
+          export async function inspect(c,api){
+           const {review,files}=await readManifest(c,api);
+           ok(review===c.review,'REVIEW_DIGEST_MISMATCH');
+           return {cfg:c,files};
+          }
+          export async function prepare(e,api){
+           ownerDispatch(e);
+           const overrides=[e.EXPECTED_MAIN,e.PROPOSAL_BASE,e.PATHS,e.REVIEW_DIGEST];
+           if(overrides.some(Boolean))return inspect(config(e),api);
+
+           const main=e.GITHUB_SHA,head=e.PROPOSAL_HEAD,pr=Number(e.PROPOSAL_PR);
+           ok(sha(main)&&sha(head)&&main!==head&&/^[1-9][0-9]{0,15}$/.test(e.PROPOSAL_PR??'')&&Number.isSafeInteger(pr),'INVALID_IMMUTABLE_SCOPE');
+           const target={main,head,pr};
+           await mainCheck(target,api);
+           await proposalCheck(target,api);
+           const range=await api(R+'/compare/'+main+'...'+head+'?per_page=1');
+           const base=range?.merge_base_commit?.sha;
+           ok(range?.base_commit?.sha===main&&sha(base)&&base!==head,'INVALID_PROPOSAL_BASE');
+           const comparison=await api(R+'/compare/'+base+'...'+head+'?per_page=100');
+           ok(Array.isArray(comparison?.files)&&comparison.files.length>0&&comparison.files.length<=20,'UNEXPECTED_DIFF');
+           const paths=comparison.files.map(f=>f?.filename).sort();
+           ok(new Set(paths).size===paths.length&&paths.every(p=>typeof p==='string'&&p!=='package.json'&&safe(p)),'PATH_NOT_ALLOWED');
+           const {review,files}=await readManifest({...target,base,paths},api);
+           const cfg=config({...e,EXPECTED_MAIN:main,PROPOSAL_BASE:base,PATHS:paths.join(','),REVIEW_DIGEST:review});
+           return {cfg,files};
           }
           export async function publish(c,m,api){
            ok(eq(m,await inspect(c,api)),'MANIFEST_CHANGED');
@@ -148,7 +178,7 @@ jobs:
           function github(token){return async(path,method='GET',body)=>{const r=await fetch('https://api.github.com'+path,{method,redirect:'error',signal:AbortSignal.timeout(30000),headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28'},...(body===undefined?{}:{body:JSON.stringify(body)})});ok(r.ok,'GITHUB_HTTP_'+r.status);if(r.status===204)return null;const j=await r.json();ok(!j?.errors?.length,'GITHUB_REJECTED');return j;};}
           function jwt(pem){const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),now=Math.floor(Date.now()/1000),m=enc({alg:'RS256',typ:'JWT'})+'.'+enc({iss:String(APP),iat:now-30,exp:now+540});return m+'.'+createSign('RSA-SHA256').update(m).sign(pem).toString('base64url');}
           async function withApp(pem,fn){const api=github(jwt(pem)),i=await api(R+'/installation');ok(i?.app_id===APP&&i.account?.login==='GLORIFIER7'&&i.repository_selection==='selected'&&Number.isSafeInteger(i.id)&&Object.entries(PERMS).every(([k,v])=>i.permissions?.[k]===v),'APP_SCOPE_MISMATCH');const t=await api('/app/installations/'+i.id+'/access_tokens','POST',{repositories:['GLORIFIER'],permissions:PERMS});ok(typeof t?.token==='string'&&t.token.length>0,'TOKEN_UNAVAILABLE');const scoped=github(t.token);try{ok(t.repository_selection==='selected'&&t.repositories?.length===1&&t.repositories[0].full_name===REPO&&Object.entries(PERMS).every(([k,v])=>t.permissions?.[k]===v)&&Object.entries(t.permissions).every(([k,v])=>k in PERMS||(k==='metadata'&&v==='read')),'TOKEN_SCOPE_MISMATCH');return await fn(scoped);}finally{try{await scoped('/installation/token','DELETE');}catch{console.warn('TOKEN_REVOCATION_UNCONFIRMED');}}}
-          async function run(){const c=config(process.env),mode=process.argv[2],file=process.argv[3];ok(typeof file==='string','MANIFEST_REQUIRED');if(mode==='prepare'){ok(!!process.env.GITHUB_TOKEN,'READ_TOKEN_REQUIRED');const m=await inspect(c,github(process.env.GITHUB_TOKEN));writeFileSync(file,JSON.stringify(m),{mode:0o600,flag:'wx'});console.log('REVIEWED_INERT_DATA_VALIDATED');}else if(mode==='publish'){const pem=process.env.DIGITAL_ME_APP_PRIVATE_KEY;delete process.env.DIGITAL_ME_APP_PRIVATE_KEY;ok(!!pem,'APP_KEY_REQUIRED');console.log(JSON.stringify(await withApp(pem,api=>publish(c,JSON.parse(readFileSync(file,'utf8')),api))));}else throw Error('INVALID_MODE');}
+          async function run(){ownerDispatch(process.env);const mode=process.argv[2],file=process.argv[3];ok(typeof file==='string','MANIFEST_REQUIRED');if(mode==='prepare'){ok(!!process.env.GITHUB_TOKEN,'READ_TOKEN_REQUIRED');const m=await prepare(process.env,github(process.env.GITHUB_TOKEN));writeFileSync(file,JSON.stringify(m),{mode:0o600,flag:'wx'});console.log('REVIEWED_INERT_DATA_VALIDATED');}else if(mode==='publish'){const pem=process.env.DIGITAL_ME_APP_PRIVATE_KEY;delete process.env.DIGITAL_ME_APP_PRIVATE_KEY;ok(!!pem,'APP_KEY_REQUIRED');console.log(JSON.stringify(await withApp(pem,async api=>{const m=JSON.parse(readFileSync(file,'utf8')),fresh=await prepare(process.env,api);ok(eq(m,fresh),'MANIFEST_CHANGED');return publish(fresh.cfg,m,api);})));}else throw Error('INVALID_MODE');}
           if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)run().catch(e=>{console.error(/^[A-Z0-9_]{1,80}$/.test(e?.message??'')?e.message:'PUBLICATION_FAILED_RECONCILE');process.exitCode=1;});
           PUBLISHER_JS
           cat > publisher.test.mjs <<'PUBLISHER_TEST'
@@ -172,7 +202,7 @@ jobs:
             if(p===root+'/commits/'+base)return verified(base);
             if(p===root+'/pulls/1073')return {...pr,head:{...pr.head,sha:o.moved?main:head}};
             if(p.includes('/compare/'+base+'...'+main))return {status:'ahead',behind_by:0,base_commit:{sha:base},merge_base_commit:{sha:base}};
-            if(p.includes('/compare/'+base+'...'+head))return {status:'ahead',behind_by:0,base_commit:{sha:base},merge_base_commit:{sha:base},total_commits:1,ahead_by:1,commits:[{sha:head,parents:[{sha:base}],commit:{verification:{verified:false}}}],files:[{filename:o.extra?'src/other.ts':path,sha:blob(next),status:'modified'}]};
+            if(p.includes('/compare/'+base+'...'+head))return {status:'ahead',behind_by:0,base_commit:{sha:base},merge_base_commit:{sha:base},total_commits:1,ahead_by:1,commits:[{sha:head,parents:[{sha:base}],commit:{verification:{verified:false}}}],files:[{filename:o.protected?'.github/workflows/ci.yml':o.extra?'src/other.ts':path,sha:blob(next),status:'modified'}]};
             if(p.includes('/git/commits/')){const sha=p.split('/').at(-1);return {sha,tree:{sha:treeByCommit[sha]}};}
             if(p.includes('/git/trees/')){const sha=p.split('/').at(-1);const n=sha[0];const items=Object.values(treeByCommit);let tree;if(items.includes(sha))tree=[{path:'digital-me',mode:'040000',type:'tree',sha:child(sha,5)}];else if(sha.endsWith('5'.repeat(39)))tree=[{path:'docs',mode:'040000',type:'tree',sha:child(sha,6)}];else tree=[{path:'coding-agent.md',mode:o.symlink?'120000':'100644',type:'blob',sha:blob(n==='1'||(n==='2'&&!o.conflict)?old:next)}];return {sha,truncated:false,tree};}
             if(p.includes('/contents/')){const b=p.endsWith(head)||p.endsWith(signed)?next:old;return {path,type:'file',encoding:'base64',sha:blob(b),content:(o.badBytes?old:b).toString('base64')};}
@@ -180,7 +210,7 @@ jobs:
             if(p.includes('/git/matching-refs/'))return [];
             if(p===root+'/git/refs')return {ref:body.ref,object:{sha:main}};
             if(p==='/graphql')return {data:{createCommitOnBranch:{commit:{oid:signed}}}};
-            if(p===root+'/commits/'+signed)return {...verified(signed),author:{login:o.wrongSigner?'other':'glorifier-digital-me[bot]'},parents:[{sha:main}],files:[{filename:path,sha:blob(next),status:'modified'}]};
+            if(p===root+'/commits/'+signed)return {...(o.invalidSignature?{sha:signed,commit:{verification:{verified:false,reason:'invalid'}}}:verified(signed)),author:{login:o.wrongSigner?'other':'glorifier-digital-me[bot]'},parents:[{sha:main}],files:[{filename:path,sha:blob(next),status:'modified'}]};
             if(p===root+'/pulls'&&method==='POST')return draft;
             if(p===root+'/pulls/1234')return draft;
             throw Error('unexpected '+p);
@@ -189,9 +219,23 @@ jobs:
           test('owner-only config rejects workflows, unreviewed paths and wrong context',()=>{for(const patch of [{GITHUB_ACTOR_ID:'1'},{GITHUB_EVENT_NAME:'issue_comment'},{CONFIRM:'false'},{PATHS:'.github/workflows/evil.yml'},{PATHS:'digital-me/docs/../x.md'},{PATHS:path+','+path},{REVIEW_DIGEST:'bad'},{EXPECTED_MAIN:base}])assert.throws(()=>config({...env,...patch}));});
           test('unsigned proposal is inert and exact reviewed bytes pass against unchanged signed main',async()=>{const f=fixture();const m=await inspect(f.cfg,f.api);assert.equal(m.files[0].contents,next.toString('base64'));assert.ok(f.calls.every(x=>x.method==='GET'));});
           test('stale proposal, changed main path, extra files, symlink, byte mismatch or unsigned main fail closed',async()=>{for(const o of [{moved:true},{conflict:true},{extra:true},{symlink:true},{badBytes:true},{unsignedMain:true}]){const f=fixture(o);await assert.rejects(inspect(f.cfg,f.api));assert.ok(f.calls.every(x=>x.method==='GET'));}});
+          test('derives owner-reviewed scope and digest without writes',async()=>{
+           const f=fixture();
+           const inputs={...env,EXPECTED_MAIN:'',PROPOSAL_BASE:'',PATHS:'',REVIEW_DIGEST:''};
+           const api=async(p,...args)=>p===root+'/compare/'+main+'...'+head+'?per_page=1'?{base_commit:{sha:main},merge_base_commit:{sha:base}}:f.api(p,...args);
+           assert.deepEqual(await publisher.prepare(inputs,api),await inspect(f.cfg,f.api));
+           assert.ok(f.calls.every(x=>x.method==='GET'));
+           for(const variant of [{moved:true},{protected:true},{badBytes:true},{unsignedMain:true}]){
+            const bad=fixture(variant);
+            const read=async(p,...args)=>p===root+'/compare/'+main+'...'+head+'?per_page=1'?{base_commit:{sha:main},merge_base_commit:{sha:base}}:bad.api(p,...args);
+            await assert.rejects(publisher.prepare(inputs,read));
+            assert.ok(bad.calls.every(x=>x.method==='GET'));
+           }
+           for(const edit of [{PATHS:path},{CONFIRM:'false'},{PROPOSAL_HEAD:base},{GITHUB_SHA:base}])await assert.rejects(publisher.prepare({...inputs,...edit},api));
+          });
           test('wrong reviewed digest stops preflight',async()=>{const f=fixture();await assert.rejects(inspect(config({...env,REVIEW_DIGEST:'0'.repeat(64)}),f.api));});
           test('publishes signed bot draft with exact data and never merges or closes source',async()=>{const f=fixture();const m=await inspect(f.cfg,f.api);const r=await publish(f.cfg,m,f.api);assert.equal(r.pr,1234);assert.equal(r.head,signed);assert.ok(f.calls.filter(x=>x.method!=='GET').every(x=>[root+'/git/refs','/graphql',root+'/pulls'].includes(x.p)));});
-          test('wrong signer prevents draft creation; duplicates prevent writes',async()=>{for(const o of [{wrongSigner:true},{duplicate:true}]){const f=fixture(o);await assert.rejects(publish(f.cfg,await inspect(f.cfg,f.api),f.api));assert.ok(!f.calls.some(x=>x.method==='POST'&&x.p===root+'/pulls'));if(o.duplicate)assert.ok(f.calls.every(x=>x.method==='GET'));}});
+          test('wrong signer or invalid signature prevents draft creation; duplicates prevent writes',async()=>{for(const o of [{wrongSigner:true},{invalidSignature:true},{duplicate:true}]){const f=fixture(o);await assert.rejects(publish(f.cfg,await inspect(f.cfg,f.api),f.api));assert.ok(!f.calls.some(x=>x.method==='POST'&&x.p===root+'/pulls'));if(o.duplicate)assert.ok(f.calls.every(x=>x.method==='GET'));}});
           test('manifest mutation fails before writes',async()=>{const f=fixture();const m=await inspect(f.cfg,f.api);m.files[0].contents='altered';await assert.rejects(publish(f.cfg,m,f.api));assert.ok(f.calls.every(x=>x.method==='GET'));});
           test('allows reviewed A2A backend and routing paths without allowing unrelated privileged files',()=>{for(const p of ['server.ts','package.json','docs/architecture/interoperability-gap-register.md','functions/_shared/proxy.mjs','public/_routes.json','scripts/cloudflare-pages-proxy.test.mjs'])assert.deepEqual(config({...env,PATHS:p}).paths,[p]);for(const p of ['package-lock.json','wrangler.toml','.env','.github/workflows/ci.yml','scripts/deploy.mjs','public/other.json','functions/admin.ts','docs/architecture/other.md','server.ts/../x.ts'])assert.throws(()=>config({...env,PATHS:p}));});
           test('package manifest is limited to the exact A2A test script insertion; rejects altered CI scripts, dependencies, hooks and other additions',()=>{
