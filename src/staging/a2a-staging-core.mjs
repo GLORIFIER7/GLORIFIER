@@ -177,7 +177,7 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
           if(!saved||saved.scope!==scope||saved.expires_at<=now)throw invalidCursor();
           ids=JSON.parse(saved.ids_json);position=saved.position;expiresAt=saved.expires_at;
         }else{
-          tasks.sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt)||(a.id<b.id?-1:a.id>b.id?1:0));
+          tasks.sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt)||(a.id>b.id?-1:a.id<b.id?1:0));
           ids=tasks.map(t=>t.id);
         }
         // Freeze membership/order, but read current authorized data and reapply filters.
