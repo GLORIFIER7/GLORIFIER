@@ -12,7 +12,13 @@ const check = { id: 'check-id', status: 'FAILURE', analyzer: { shortcode: 'javas
 const run = { id: 'run-id', runUid: '12345678-1234-1234-1234-123456789abc', commitOid: head, status: 'SUCCESS', finishedAt: '2026-12-02T08:00:00Z', repository: { id: repository.id }, checks: connection([check]) };
 // In-memory mock credential; never used for a real API request.
 const fixtureCredential = randomUUID();
-const input = { repository: repo, targets: [{ headSha: head, number: 1224 }], token: fixtureCredential };
+const pull = { number: 1224, state: 'open', base: { repo: { full_name: repo } },
+  head: { sha: head, repo: { full_name: repo } } };
+const input = { repository: repo, targets: [{ headSha: head, number: 1224 }], token: fixtureCredential,
+  get: async path => {
+    assert.equal(path, '/repos/GLORIFIER7/GLORIFIER/pulls/1224');
+    return { data: pull };
+  } };
 const response = data => new Response(JSON.stringify({ data }));
 const mock = ({ runData = run, issueData = connection([issue]) } = {}) => (url, options) => {
   assert.equal(url, 'https://api.deepsource.com/graphql/');
@@ -38,6 +44,8 @@ await test('exact-head DeepSource issues enter the evidence index without exposi
   assert.equal(report.targets[0].headSha, head);
   assert.equal(report.targets[0].checks[0].records[0].rule, 'JS-R1005');
   assert.equal(report.targets[0].checks[0].records[0].line, 885);
+  assert.equal(report.targets[0].checks[0].records[0].sourceUrl,
+    'https://github.com/' + repo + '/blob/' + head + '/src/lib/a2a-runtime.ts#L885-L890');
   const serialized = JSON.stringify(report);
   assert.ok(!serialized.includes(fixtureCredential), 'mock credential must not be exported');
   assert.doesNotMatch(serialized, /SECRET-DO-NOT-EXPORT/);
@@ -88,5 +96,24 @@ await test('valid special filenames retain coordinates; invalid locators make De
     const result = report.targets[0].checks[0];
     assert.equal(result.complete, usable);
     assert.equal(result.records[0].path, usable ? special : null);
+  }
+});
+
+await test('drops observed findings if the PR advances during the DeepSource read', async () => {
+  let reads = 0;
+  const report = await collectDeepSourceFindings({ ...input, get: async () => ({ data: ++reads === 1 ?
+    pull : { ...pull, head: { ...pull.head, sha: 'b'.repeat(40) } } }) }, mock());
+  assert.equal(reads, 2);
+  assert.equal(report.complete, false);
+  assert.equal(report.targets[0].state, 'stale');
+  assert.deepEqual(report.targets[0].checks, []);
+});
+
+await test('a missing or denied GitHub read cannot substantiate a current PR finding', async () => {
+  for (const get of [undefined, async () => { throw Error('read denied'); }]) {
+    const report = await collectDeepSourceFindings({ ...input, get }, mock());
+    assert.equal(report.complete, false);
+    assert.equal(report.targets[0].state, 'unavailable');
+    assert.deepEqual(report.targets[0].checks, []);
   }
 });

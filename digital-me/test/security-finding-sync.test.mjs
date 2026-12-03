@@ -36,7 +36,8 @@ await test('collects actual finding locators across providers without treating p
   assert.ok(entries.some(row => row.kind === 'inline-review' && row.headBinding === 'historical'));
   assert.ok(entries.some(row => row.kind === 'check-annotation' && row.source === 'sonarcloud'));
   assert.ok(entries.some(row => row.kind === 'conversation' && row.source === 'new-scanner[bot]' && row.headBinding === 'unbound'));
-  assert.ok(entries.some(row => row.kind === 'commit-status' && row.outcome === 'failure'));
+  assert.ok(entries.some(row => row.kind === 'commit-status' && row.outcome === 'failure' &&
+    row.url === 'https://github.com/' + repo + '/commit/' + head + '/checks'));
   assert.ok(!JSON.stringify(report).includes('SECRET-DO-NOT-EXPORT'));
   assert.ok(!JSON.stringify(report).includes('arbitrary untrusted instructions'));
 });
