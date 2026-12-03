@@ -2,6 +2,7 @@
 // text, API error bodies, tokens, or any authorization decision.
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { createFindingReadApi } from './security-finding-sync.mjs';
 
 const REPO = 'GLORIFIER7/GLORIFIER';
 const ENDPOINT = 'https://api.deepsource.com/graphql/';
@@ -68,15 +69,21 @@ const readConnection = async readPage => {
   throw Error('inventory exceeds budget');
 };
 
-const record = issue => ({
+const sourceUrl = (headSha, path, start, end) => {
+  if (path === null) return null;
+  const fragment = start === null ? '' : '#L' + start + (end !== null && end > start ? '-L' + end : '');
+  return 'https://github.com/' + REPO + '/blob/' + headSha + '/' + path.split('/').map(encodeURIComponent).join('/') + fragment;
+};
+
+const record = (issue, headSha) => ({
   id: issue.id, source: 'deepsource', kind: 'analysis-issue', rule: atom(issue.shortcode),
   path: safePath(issue.path), line: line(issue.beginLine), endLine: line(issue.endLine),
   severity: atom(issue.severity), category: atom(issue.category), issueSource: atom(issue.source),
   suppressed: typeof issue.isSuppressed === 'boolean' ? issue.isSuppressed : null,
-  headBinding: 'exact',
+  headBinding: 'exact', sourceUrl: sourceUrl(headSha, safePath(issue.path), line(issue.beginLine), line(issue.endLine)),
 });
 
-const readCheck = async (read, check) => {
+const readCheck = async (read, check, headSha) => {
   const report = { id: check.id, analyzer: atom(check.analyzer?.shortcode), status: atom(check.status),
     introduced: count(check.summary?.occurrencesIntroduced), resolved: count(check.summary?.occurrencesResolved),
     suppressed: count(check.summary?.occurrencesSuppressed), complete: false, records: [] };
@@ -86,7 +93,7 @@ const readCheck = async (read, check) => {
       if (node?.id !== check.id) throw Error('check mismatch');
       return node.issues;
     });
-    const records = issues.map(record);
+    const records = issues.map(issue => record(issue, headSha));
     return { ...report, complete: records.every(issue => issue.path !== null), records };
   } catch {
     return report;
@@ -105,7 +112,7 @@ const readTarget = async (read, repositoryId, target) => {
       identity = run;
       return run.checks;
     });
-    for (const check of checks) report.checks.push(await readCheck(read, check));
+    for (const check of checks) report.checks.push(await readCheck(read, check, target.headSha));
     // AnalysisRunStatus.SUCCESS means the scan finished successfully, not that its findings passed.
     const complete = identity.status === 'SUCCESS' && checks.length > 0 && report.checks.every(check => check.complete);
     return { ...report, state: complete ? 'observed' : 'incomplete', complete, runStatus: atom(identity.status), runUid: atom(identity.runUid) };
@@ -117,7 +124,20 @@ const readTarget = async (read, repositoryId, target) => {
 const validTarget = target => validSha(target?.headSha) &&
   (target.number === null || (Number.isSafeInteger(target.number) && target.number > 0));
 
-export const collectDeepSourceFindings = async ({ repository, targets, token }, fetcher = fetch) => {
+const checkCurrentPull = async (get, target) => {
+  if (target.number === null) return 'current'; // Main is an explicit workflow commit, not a PR snapshot.
+  if (typeof get !== 'function') return 'unavailable';
+  try {
+    const { data } = await get('/repos/' + REPO + '/pulls/' + target.number);
+    if (data?.number !== target.number || data.base?.repo?.full_name !== REPO ||
+        !validSha(data.head?.sha)) return 'unavailable';
+    return data.state === 'open' && data.head.sha === target.headSha ? 'current' : 'stale';
+  } catch {
+    return 'unavailable';
+  }
+};
+
+export const collectDeepSourceFindings = async ({ repository, targets, token, get }, fetcher = fetch) => {
   if (repository !== REPO || !Array.isArray(targets) || targets.length > 101 || !targets.every(validTarget)) throw Error('scope denied');
   const report = { schemaVersion: 'glorifier-deepsource-finding-index/v1', repository: REPO,
     observedAt: new Date().toISOString(), state: 'not-configured', complete: false,
@@ -129,7 +149,18 @@ export const collectDeepSourceFindings = async ({ repository, targets, token }, 
     const identity = (await read(REPOSITORY_QUERY)).repository;
     if (!validId(identity?.id) || identity.name !== 'GLORIFIER' || identity.vcsProvider !== 'GITHUB' ||
       identity.defaultBranch !== 'main' || identity.isActivated !== true) throw Error('repository mismatch');
-    for (const target of targets.slice(0, MAX_TARGETS)) report.targets.push(await readTarget(read, identity.id, target));
+    for (const target of targets.slice(0, MAX_TARGETS)) {
+      let state = await checkCurrentPull(get, target);
+      if (state === 'current') {
+        const result = await readTarget(read, identity.id, target);
+        state = await checkCurrentPull(get, target);
+        if (state === 'current') {
+          report.targets.push(result);
+          continue;
+        }
+      }
+      report.targets.push({ ...target, state, complete: false, checks: [] });
+    }
     const complete = targets.length > 0 && targets.length <= MAX_TARGETS && report.targets.every(target => target.complete);
     return { ...report, state: complete ? 'observed' : 'incomplete', complete, inspectedTargets: report.targets.length };
   } catch {
@@ -145,7 +176,9 @@ const main = async () => {
   if (!Array.isArray(pulls)) throw Error('invalid pull inventory');
   const targets = [{ number: null, headSha: process.env.GITHUB_SHA },
     ...pulls.map(pull => ({ number: pull.number, headSha: pull.headRefOid }))];
-  const report = await collectDeepSourceFindings({ repository: REPO, targets, token: process.env.DEEPSOURCE_API_TOKEN });
+  const ghToken = process.env.GH_TOKEN;
+  const get = ghToken?.trim() ? createFindingReadApi(ghToken) : undefined;
+  const report = await collectDeepSourceFindings({ repository: REPO, targets, token: process.env.DEEPSOURCE_API_TOKEN, get });
   await writeFile(reportFile, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
   console.log(JSON.stringify({ status: report.state, complete: report.complete, inspectedTargets: report.inspectedTargets }));
 };

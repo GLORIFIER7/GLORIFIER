@@ -83,9 +83,10 @@ const conversationRecord = (row, number) => ({
   rule: ruleId(row.body), bodySha256: fingerprint(row.body),
   url: WEB + '/pull/' + number + '#issuecomment-' + row.id,
 });
-const statusRecord = row => ({
+const statusRecord = (row, head) => ({
   kind: 'commit-status', id: rowId(row.id), ...identity(row.creator), name: safeName(row.context),
   headBinding: 'exact', outcome: outcome(row.state), rule: null,
+  url: WEB + '/commit/' + head + '/checks',
 });
 const checkRecord = row => ({
   kind: 'check-run', id: rowId(row.id), ...appIdentity(row.app), name: safeName(row.name),
@@ -166,7 +167,7 @@ const collectPull = async (get, item) => {
   await collectChannel(report, 'inlineReviews', async () => validIds(await paginated(get, path + '/comments')).map(row => inlineRecord(row, head, number)), hasLocators);
   await collectChannel(report, 'conversation', async () => validIds(await paginated(get, ROOT + '/issues/' + number + '/comments')).map(row => conversationRecord(row, number)));
   await collectChannel(report, 'checks', () => collectCheckRecords(get, head, report));
-  await collectChannel(report, 'statuses', async () => latestStatuses(validIds(await paginated(get, ROOT + '/commits/' + head + '/statuses'))).map(statusRecord));
+  await collectChannel(report, 'statuses', async () => latestStatuses(validIds(await paginated(get, ROOT + '/commits/' + head + '/statuses'))).map(row => statusRecord(row, head)));
   try {
     if (!matchPull((await get(path)).data, number, head)) return { ...report, state: 'stale', complete: false, records: [] };
   } catch {
