@@ -9,7 +9,12 @@ const DATA_SCOPE = 'public-source';
 const CAPABILITIES = ['digital-me.prepare-repair', 'digital-me.publish-draft'] as const;
 
 type GrantRequest = { repository: string; missionId: string; base: string };
-type DispatcherEnvelope = AuthorityEnvelope & { repository: string; base: string; recipeId: string };
+type DispatcherEnvelope = AuthorityEnvelope & {
+  repository: string;
+  base: string;
+  recipeId: string;
+  standingGeneration?: string;
+};
 
 function includesExactly(values: unknown, expected: readonly string[]): boolean {
   return Array.isArray(values) && values.length === expected.length && expected.every(value => values.includes(value));
@@ -27,7 +32,14 @@ export function createDispatcherAuthorization(database: Pick<Pool, 'query'>) {
       [missionId, base],
     );
     const envelope = rows.length === 1 ? rows[0].envelope : null;
-    const delegationId = GRANT_PREFIX + missionId.slice(MISSION_PREFIX.length);
+    const missionHash = missionId.slice(MISSION_PREFIX.length);
+    let delegationId = GRANT_PREFIX + missionHash;
+    if (envelope && Object.hasOwn(envelope, 'standingGeneration')) {
+      const generation = envelope.standingGeneration;
+      if (typeof generation !== 'string' || !/^[a-f0-9]{32}$/.test(generation) ||
+          envelope.recipeId !== 'dispatcher-receipt-limit') return null;
+      delegationId = `digital-me-standing-${generation}-${missionHash}`;
+    }
     if (!envelope || typeof envelope !== 'object' || envelope.delegationId !== delegationId || envelope.contextId !== missionId ||
         envelope.repository !== repository || envelope.base !== base ||
         envelope.delegator !== OWNER || envelope.principal !== 'digital-me' ||
