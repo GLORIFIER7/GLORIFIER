@@ -112,6 +112,7 @@ async function main(env){
   });
   const reconstruction=result.outcome?.status==='IDLE'
     ? await reconstructReviewedProposal({cwd:root,sourceSha:base,api,readMain:evidence.readMain})
+      .catch(()=>({status:'RECONSTRUCTION_INVENTORY_DENIED',publicationAuthorized:false}))
     : {status:'DEFERRED_DURING_MISSION_TICK',publicationAuthorized:false};
   const recipeInventory=inspectDispatcherRecipes(root,base);
   // Planning is advisory. Only the existing independently issued grant can authorize a claim.

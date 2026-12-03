@@ -54,6 +54,12 @@ test('reconstructs exact reviewed merge contents without altering refs or a work
   }), /REVIEW_DIGEST_MISMATCH/);
   await assert.rejects(reconstructReviewedProposal({ ...schedulerInput, readMain: async () => ({ sha: base }) },
     dependencies), /RECONSTRUCTION_SCOPE_CHANGED/);
+  const denied = { status: 'RECONSTRUCTION_CANDIDATES_DENIED', denied: 1, publicationAuthorized: false };
+  assert.deepEqual(await reconstructReviewedProposal(schedulerInput, { ...dependencies,
+    readInventory: () => [{ ...record, digest: '0'.repeat(64) }],
+  }), denied);
+  assert.deepEqual(await reconstructReviewedProposal({ ...schedulerInput, readMain: async () => ({ sha: base }) },
+    dependencies), denied);
   assert.equal(git('show-ref'), refs);
   assert.equal(git('rev-parse', 'HEAD'), head);
   assert.equal(git('status', '--porcelain'), '');
@@ -63,6 +69,8 @@ test('reconstructs exact reviewed merge contents without altering refs or a work
   mkdirSync(join(cwd, '.github', 'digital-me-authorizations'), { recursive: true });
   writeFileSync(join(cwd, '.github', 'digital-me-authorizations', '1232-' + head + '.json'),
     JSON.stringify({ schemaVersion: 1, repository: repo.full_name, ...record }));
+  writeFileSync(join(cwd, '.github', 'digital-me-authorizations', '1232-' + head + '-supersedes-1231.json'),
+    JSON.stringify({ schemaVersion: 1, repository: repo.full_name, ...record, supersedes: 1231 }));
   git('add', '.');
   git('commit', '-qm', 'independently reviewed scope record');
   const currentMain = git('rev-parse', 'HEAD');
