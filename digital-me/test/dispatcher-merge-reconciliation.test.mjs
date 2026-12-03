@@ -5,10 +5,10 @@ const base='a'.repeat(40),head='b'.repeat(40),merge='c'.repeat(40),current='d'.r
 const at='2026-11-28T16:10:45.333Z', now=Date.parse('2026-11-28T17:00:00Z');
 const details={schemaVersion:1,missionId:id,repository:'GLORIFIER7/GLORIFIER',base,recipeId:'dispatcher-receipt-limit',grantId:'digital-me-grant-'+id.slice(15),workerId:'github-run-1',attempt:1,maximumCostMicrousd:0,at,candidateDigest:digest};
 const row={id,requester:'github:32674233',title:'GitHub fix #471',status:'blocked',version:4,verificationState:'pending-external-evidence',lastError:'old',evidenceRefs:['existing'],dispatcher:{phase:'awaiting-review',base,head,pr:1129,digest,recipeId:details.recipeId,grantId:details.grantId,attempts:1,provenance:[{...details,phase:'publishing',outcome:'CANDIDATE_VERIFIED',candidateVerification:{baselinePassed:true,redReproduced:true,greenPassed:true,independentVerifierPassed:true}},{...details,phase:'awaiting-review',outcome:'SIGNED_DRAFT_VERIFIED',head,pr:1129,signatureVerified:true,ciJobsCreated:true}]}};
-const proof={status:'MERGED',recipeId:details.recipeId,pr:1129,head,base,mergeSha:merge,mainSha:current,digest,mergedAt:'2026-11-28T16:14:01Z',reviewerId:32674233,checkIds:[1,2,3,4,5,6]};
-function fixture(){let saved=structuredClone(row),writes=0;return {get row(){return saved},get writes(){return writes},deps:{rows:[structuredClone(row)],now,sourceSha:current,workerId:'github-run-2',readMerge:async()=>proof,store:{get:async()=>structuredClone(saved),save:async(next,version)=>{if(saved.version!==version)return null;writes++;saved={...next,version:version+1};return saved;}}}};}
-test('a proven historical merge reconciles without grant renewal or another publication',async()=>{const f=fixture();const r=await reconcileMergedMissions(f.deps);assert.equal(r.reconciled,1);assert.equal(f.row.status,'completed');assert.equal(f.row.dispatcher.phase,'merged-reconciled');assert.equal(f.row.verificationState,'pending-external-evidence');assert.equal(f.row.dispatcher.provenance.at(-1).outcome,'PROTECTED_MERGE_RECONCILED');assert.equal(f.row.dispatcher.provenance.at(-1).mergeSha,merge);assert.equal(f.row.version,5);assert.ok(f.row.evidenceRefs.includes('existing'));await reconcileMergedMissions(f.deps);assert.equal(f.writes,1);});
-test('open, closed without merge, unverifiable, or mismatched proof does not mark complete',async()=>{for(const result of [{status:'PENDING'},{status:'CLOSED_UNMERGED'},{...proof,head:base},{...proof,mainSha:base},{...proof,digest:'f'.repeat(64)},{...proof,recipeId:'unreviewed'}]){const f=fixture();f.deps.readMerge=async()=>result;await reconcileMergedMissions(f.deps);assert.equal(f.writes,0);assert.equal(f.row.status,'blocked');}});
+const proof={status:'MERGED',recipeId:details.recipeId,pr:1129,head,base,mergeSha:merge,mainSha:current,digest,mergedAt:'2026-11-28T16:14:01Z',reviewerId:32674233,protectedSourceVerified:true,checkIds:[1,2,3,4,5,6]};
+function fixture(){let saved=structuredClone(row),writes=0;return {get row(){return saved},get writes(){return writes},deps:{rows:[structuredClone(row)],now,sourceSha:current,workerId:'github-run-2',readMerge:async()=>proof,verifyRuntime:async()=>true,store:{get:async()=>structuredClone(saved),save:async(next,version)=>{if(saved.version!==version)return null;writes++;saved={...next,version:version+1};return saved;}}}};}
+test('a proven historical merge reconciles without grant renewal or another publication',async()=>{const f=fixture();const r=await reconcileMergedMissions(f.deps);assert.equal(r.reconciled,1);assert.equal(f.row.status,'completed');assert.equal(f.row.dispatcher.phase,'merged-reconciled');assert.equal(f.row.verificationState,'pending-external-evidence');assert.equal(f.row.dispatcher.provenance.at(-1).outcome,'PROTECTED_MERGE_RECONCILED');assert.equal(f.row.dispatcher.provenance.at(-1).mergeSha,merge);assert.equal(f.row.dispatcher.provenance.at(-1).protectedSourceVerified,true);assert.equal(f.row.dispatcher.provenance.at(-1).repairRuntimeVerified,true);assert.equal(f.row.version,5);assert.ok(f.row.evidenceRefs.includes('existing'));await reconcileMergedMissions(f.deps);assert.equal(f.writes,1);});
+test('open, closed without merge, unverifiable, or mismatched proof does not mark complete',async()=>{for(const result of [{status:'PENDING'},{status:'CLOSED_UNMERGED'},{...proof,protectedSourceVerified:false},{...proof,head:base},{...proof,mainSha:base},{...proof,digest:'f'.repeat(64)},{...proof,recipeId:'unreviewed'}]){const f=fixture();f.deps.readMerge=async()=>result;await reconcileMergedMissions(f.deps);assert.equal(f.writes,0);assert.equal(f.row.status,'blocked');}});
 test('invalid durable provenance prevents external reads and writes',async()=>{const f=fixture();f.deps.rows[0].dispatcher.provenance.pop();f.deps.readMerge=async()=>{assert.fail('unexpected read');};assert.equal((await reconcileMergedMissions(f.deps)).rejected,1);assert.equal(f.writes,0);});
 test('CAS failure does not claim completion',async()=>{const f=fixture();f.deps.store.save=async()=>null;assert.equal((await reconcileMergedMissions(f.deps)).pending,1);assert.equal(f.writes,0);});
 
@@ -47,4 +47,31 @@ test('a second reviewed recipe retains its identity through merge reconciliation
   f.deps.readMerge=async request=>{assert.equal(request.recipeId,recipeId);return {...proof,recipeId};};
   assert.equal((await reconcileMergedMissions(f.deps)).reconciled,1);
   assert.equal(completed.dispatcher.provenance.at(-1).recipeId,recipeId);
+});
+
+test('exact-source repair tests must pass before the ledger advances',async()=>{
+ for(const verifyRuntime of [async()=>false,async()=>{throw Error('verification failed');}]){
+  const f=fixture();
+  f.deps.verifyRuntime=async(request)=>{
+   assert.deepEqual(request,{sourceSha:current,recipeId:details.recipeId});
+   return verifyRuntime();
+  };
+  assert.equal((await reconcileMergedMissions(f.deps)).reconciled,0);
+  assert.equal(f.writes,0);
+ }
+});
+
+test('standing grant reconciliation binds the exact approved repair and mission',async()=>{
+  for(const [grantId,recipeId,expected] of [
+    ['digital-me-standing-'+'1'.repeat(32)+'-'+id.slice(15),details.recipeId,1],
+    ['digital-me-standing-'+'1'.repeat(32)+'-'+'2'.repeat(64),details.recipeId,0],
+    ['digital-me-standing-'+'1'.repeat(32)+'-'+id.slice(15),'admission-sqlstate-classification',0],
+  ]){
+    const f=fixture(),observed=f.deps.rows[0];
+    Object.assign(observed.dispatcher,{grantId,recipeId});
+    for(const event of observed.dispatcher.provenance)Object.assign(event,{grantId,recipeId});
+    f.deps.store.get=async()=>structuredClone(observed);
+    f.deps.readMerge=async()=>{assert.equal(expected,1);return {...proof,recipeId};};
+    assert.equal((await reconcileMergedMissions(f.deps)).reconciled,expected);
+  }
 });

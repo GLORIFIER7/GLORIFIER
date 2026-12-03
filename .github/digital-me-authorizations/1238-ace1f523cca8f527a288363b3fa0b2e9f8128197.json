@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "repository": "GLORIFIER7/GLORIFIER",
+  "proposal": 1238,
+  "base": "2f7d32d2a42a76110ea1f265ced0ca943bce4d77",
+  "head": "ace1f523cca8f527a288363b3fa0b2e9f8128197",
+  "paths": [
+    "digital-me/src/coding-agent-admission-actions.mjs",
+    "digital-me/src/dispatcher-github-evidence.mjs",
+    "digital-me/src/dispatcher-merge-reconciliation.mjs",
+    "digital-me/src/dispatcher-repair-recipes.mjs",
+    "digital-me/src/dispatcher-review-remediation.mjs",
+    "digital-me/src/dispatcher-reviewed-reconstruction.mjs",
+    "digital-me/src/dispatcher-scheduler-entry.mjs",
+    "digital-me/src/linear-reconstruction.mjs",
+    "digital-me/test/coding-agent-intake.test.mjs",
+    "digital-me/test/dispatcher-github-evidence.test.mjs",
+    "digital-me/test/dispatcher-merge-reconciliation.test.mjs",
+    "digital-me/test/dispatcher-multi-recipe-publication.test.mjs",
+    "digital-me/test/dispatcher-repair-recipes.test.mjs",
+    "digital-me/test/dispatcher-review-remediation.test.mjs",
+    "digital-me/test/dispatcher-scheduler-workflow.test.mjs",
+    "digital-me/test/linear-reconstruction.test.mjs",
+    "src/lib/governance/digital-me-dispatcher-authority.test.ts",
+    "src/lib/governance/digital-me-dispatcher-authority.ts"
+  ],
+  "digest": "cfcfc38c354be89a1f909af2e169c9d3549fac1aaf531cbc41e563fe8300197a"
+}

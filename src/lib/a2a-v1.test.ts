@@ -819,3 +819,36 @@ await test('A2A ListTasks passes a fresh status array to persistence for each re
   assert.equal(typeof (await handler(request)).error, 'undefined');
   assert.deepEqual(observed, [['running', 'degraded'], ['running', 'degraded']]);
 });
+
+await test('intake-only A2A rejects blocking SendMessage before task creation', async () => {
+  const created: A2ACreateTaskInput[] = [];
+  const handler = createA2AJsonRpcHandler({
+    requesterAgentId: 'intake-user',
+    taskIntakeOnly: true,
+    createTask(input) {
+      created.push(input);
+      return baseTask({ requesterAgentId: input.requesterAgentId });
+    },
+    getTask: () => null,
+    listTasks: () => ({ tasks: [], nextPageToken: '', pageSize: 1, totalSize: 0 }),
+  });
+  const message = { messageId: 'intake-m1', role: 'ROLE_USER', parts: [{ text: 'Owner review only' }] };
+  const send = (configuration?: unknown, taskId?: string) => handler({
+    jsonrpc: '2.0', id: 'intake-mode', method: 'SendMessage',
+    params: { message: { ...message, ...(taskId ? { taskId } : {}) }, ...(configuration === undefined ? {} : { configuration }) },
+  });
+  for (const configuration of [undefined, {}, { returnImmediately: false }]) {
+    const rejected = await send(configuration);
+    assert.equal(rejected.error?.code, -32004);
+    assert.equal(rejected.result, undefined);
+  }
+  assert.equal((await send({ returnImmediately: 'true' })).error?.code, -32602);
+  assert.equal((await send({ returnImmediately: false, taskPushNotificationConfig: {} })).error?.code, -32003);
+  assert.equal((await send({ returnImmediately: false }, 'unavailable-task')).error?.code, -32001);
+  assert.equal(created.length, 0);
+  const accepted = await send({ returnImmediately: true });
+  assert.equal(accepted.error, undefined);
+  assert.equal((accepted.result as { task?: { status: { state: string } } })?.task?.status.state, 'TASK_STATE_SUBMITTED');
+  assert.equal(created.length, 1);
+  assert.equal(created[0].idempotencyKey, 'intake-m1');
+});

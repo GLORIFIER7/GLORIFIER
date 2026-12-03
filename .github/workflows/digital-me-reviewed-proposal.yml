@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       publish:
-        description: Publish App-signed draft (false is read-only)
+        description: Request signed repair or submit its authorization record for review (false is read-only)
         type: boolean
         default: false
 permissions:
@@ -99,7 +99,7 @@ jobs:
            return {main,base,head,review,pr,paths,branch:'digital-me/proposal-'+digest({base,head,review})};
           }
           async function mainCheck(c,api){ok(verified(await api(R+'/commits/main'),c.main),'MAIN_STALE_OR_UNSIGNED');}
-          async function proposalCheck(c,api){const p=await api(R+'/pulls/'+c.pr);ok(p?.number===c.pr&&p.state==='open'&&p.head?.sha===c.head&&p.head?.repo?.full_name===REPO&&p.base?.repo?.full_name===REPO&&p.base.ref==='main','PROPOSAL_CHANGED');}
+          async function proposalCheck(c,api){const p=await api(R+'/pulls/'+c.pr);ok(p?.number===c.pr&&p.state==='open'&&p.head?.sha===c.head&&p.head?.repo?.full_name===REPO&&p.base?.repo?.full_name===REPO&&p.base.ref==='main','PROPOSAL_CHANGED');return p;}
           async function entry(api,commit,path){
            const c=await api(R+'/git/commits/'+commit);ok(c?.sha===commit&&sha(c.tree?.sha),'INVALID_TREE');let tree=c.tree.sha;
            const parts=path.split('/');for(let i=0;i<parts.length;i++){
@@ -159,17 +159,180 @@ jobs:
            const cfg=config({...e,EXPECTED_MAIN:main,PROPOSAL_BASE:base,PATHS:paths.join(','),REVIEW_DIGEST:review});
            return {cfg,files};
           }
-          export async function publish(c,m,api){
+          export async function inspect(c,api){
+           const {review,files}=await readManifest(c,api);
+           ok(review===c.review,'REVIEW_DIGEST_MISMATCH');
+           return {cfg:c,files};
+          }
+          export async function prepare(e,api){
+           ownerDispatch(e);
+           const overrides=[e.EXPECTED_MAIN,e.PROPOSAL_BASE,e.PATHS,e.REVIEW_DIGEST];
+           if(overrides.some(Boolean))return inspect(config(e),api);
+
+           const main=e.GITHUB_SHA,head=e.PROPOSAL_HEAD,pr=Number(e.PROPOSAL_PR);
+           ok(sha(main)&&sha(head)&&main!==head&&/^[1-9][0-9]{0,15}$/.test(e.PROPOSAL_PR??'')&&Number.isSafeInteger(pr),'INVALID_IMMUTABLE_SCOPE');
+           const target={main,head,pr};
+           await mainCheck(target,api);
+           await proposalCheck(target,api);
+           const range=await api(R+'/compare/'+main+'...'+head+'?per_page=1');
+           const base=range?.merge_base_commit?.sha;
+           ok(range?.base_commit?.sha===main&&sha(base)&&base!==head,'INVALID_PROPOSAL_BASE');
+           const comparison=await api(R+'/compare/'+base+'...'+head+'?per_page=100');
+           ok(Array.isArray(comparison?.files)&&comparison.files.length>0&&comparison.files.length<=20,'UNEXPECTED_DIFF');
+           const paths=comparison.files.map(f=>f?.filename).sort();
+           ok(new Set(paths).size===paths.length&&paths.every(p=>typeof p==='string'&&p!=='package.json'&&safe(p)),'PATH_NOT_ALLOWED');
+           const {review,files}=await readManifest({...target,base,paths},api);
+           const cfg=config({...e,EXPECTED_MAIN:main,PROPOSAL_BASE:base,PATHS:paths.join(','),REVIEW_DIGEST:review});
+           return {cfg,files};
+          }
+          function publicationScope(c){
+           const scope={schemaVersion:1,repository:REPO,proposal:c.pr,base:c.base,head:c.head,paths:c.paths,digest:c.review};
+           return c.supersedes?{...scope,supersedes:c.supersedes}:scope;
+          }
+          const evidencePath=c=>'.github/digital-me-authorizations/'+c.pr+'-'+c.head+(c.supersedes?'-supersedes-'+c.supersedes:'')+'.json';
+          const evidenceBranch=c=>'digital-me/authorization-'+digest(publicationScope(c));
+          async function evidenceHistory(c,api){
+           const history=await api(R+'/pulls?state=all&head='+encodeURIComponent('GLORIFIER7:'+evidenceBranch(c))+'&per_page=2');
+           ok(Array.isArray(history)&&history.length<=1&&history.every(p=>Number.isSafeInteger(p?.number)&&p.number>0),
+               'EVIDENCE_HISTORY_UNCERTAIN');
+           return history;
+          }
+          async function readPublicationEvidence(c,api){
+           const path=evidencePath(c);
+           const object=await entry(api,c.main,path);
+           if(object===null)return false;
+           ok(sha(object),'PUBLICATION_EVIDENCE_INVALID');
+           const encoded=await contents(api,c.main,path,object);
+           const bytes=Buffer.from(encoded,'base64');
+           ok(bytes.length<=8192,'PUBLICATION_EVIDENCE_TOO_LARGE');
+           let evidence;
+           try{evidence=JSON.parse(bytes.toString('utf8'));}catch{throw Error('PUBLICATION_EVIDENCE_INVALID');}
+           const expected=publicationScope(c);
+           ok(evidence&&Object.keys(evidence).length===Object.keys(expected).length&&
+              Object.entries(expected).every(([key,value])=>Object.hasOwn(evidence,key)&&eq(evidence[key],value)),
+              'PUBLICATION_EVIDENCE_MISMATCH');
+           return true;
+          }
+          export async function requirePublicationEvidence(c,api){
+           ok(await readPublicationEvidence(c,api),'PUBLICATION_EVIDENCE_MISSING');
+          }
+          export async function requireIndependentAuthorizationReview(c,api){
+           const [first]=await evidenceHistory(c,api);
+           ok(first,'AUTHORIZATION_PR_MISSING');
+           const proposal=await proposalCheck(c,api);
+           const pr=await api(R+'/pulls/'+first.number);
+           ok(Number.isSafeInteger(proposal.user?.id)&&pr?.number===first.number&&pr.state==='closed'&&pr.merged===true&&
+              pr.user?.login===BOT&&pr.head?.ref===evidenceBranch(c)&&pr.head.repo?.full_name===REPO&&sha(pr.head.sha)&&
+              pr.base?.ref==='main'&&pr.base.repo?.full_name===REPO&&Number.isFinite(Date.parse(pr.merged_at)),
+              'AUTHORIZATION_PR_UNVERIFIED');
+           const path=evidencePath(c), expected=blob(Buffer.from(JSON.stringify(publicationScope(c),null,2)+'\n'));
+           const commit=await api(R+'/commits/'+pr.head.sha);
+           ok(verified(commit,pr.head.sha)&&commit.author?.login===BOT&&commit.files?.length===1&&
+              commit.files[0].filename===path&&commit.files[0].sha===expected&&commit.files[0].status==='added',
+              'AUTHORIZATION_PR_SCOPE_UNVERIFIED');
+           const reviews=await api(R+'/pulls/'+first.number+'/reviews?per_page=100');
+           ok(Array.isArray(reviews)&&reviews.length<100,'AUTHORIZATION_REVIEWS_INCOMPLETE');
+           const decisions=new Map();
+           for(const review of reviews){
+            if(!['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(review?.state))continue;
+            if(review.user?.type!=='User'||review.user.id===proposal.user.id||
+               !['OWNER','MEMBER','COLLABORATOR'].includes(review.author_association))continue;
+            const at=Date.parse(review.submitted_at);
+            ok(Number.isSafeInteger(review.user.id)&&Number.isSafeInteger(review.id)&&Number.isFinite(at),
+                'AUTHORIZATION_REVIEW_INVALID');
+            const previous=decisions.get(review.user.id);
+            if(!previous||at>previous.at||(at===previous.at&&review.id>previous.review.id))decisions.set(review.user.id,{at,review});
+           }
+           ok(![...decisions.values()].some(({review})=>review.state==='CHANGES_REQUESTED')&&
+              [...decisions.values()].some(({at,review})=>review.state==='APPROVED'&&review.commit_id===pr.head.sha&&at<=Date.parse(pr.merged_at)),
+              'INDEPENDENT_AUTHORIZATION_REVIEW_REQUIRED');
+          }
+          export async function selectAuthorization(c,api,{read=readPublicationEvidence,review=requireIndependentAuthorizationReview,history=evidenceHistory}={}){
+           let candidate=c;
+           for(let depth=0;depth<8;depth++){
+            if(!await read(candidate,api))return {candidate,approved:false};
+            try{
+             await review(candidate,api);
+             return {candidate,approved:true};
+            }catch(error){
+             if(error?.message!=='INDEPENDENT_AUTHORIZATION_REVIEW_REQUIRED')throw error;
+            }
+            const [previous]=await history(candidate,api);
+            ok(Number.isSafeInteger(previous?.number)&&previous.number>(candidate.supersedes??0),'EVIDENCE_RECOVERY_HISTORY_INVALID');
+            candidate={...c,supersedes:previous.number};
+           }
+           throw Error('EVIDENCE_RECOVERY_LIMIT');
+          }
+          export async function submitPublicationEvidence(c,api){
+           const path=evidencePath(c);
+           const payload=Buffer.from(JSON.stringify(publicationScope(c),null,2)+'\n');
+           const expected=blob(payload);
+           const branch=evidenceBranch(c),ref='refs/heads/'+branch;
+           const history=await evidenceHistory(c,api);
+           const validateHead=async head=>{
+            ok(sha(head),'EVIDENCE_COMMIT_UNCONFIRMED');
+            const commit=await api(R+'/commits/'+head);
+            ok(verified(commit,head)&&commit.author?.login===BOT&&commit.parents?.length===1&&
+                sha(commit.parents[0].sha)&&commit.files?.length===1&&commit.files[0].filename===path&&
+                commit.files[0].sha===expected&&commit.files[0].status==='added','EVIDENCE_COMMIT_INVALID');
+            ok(await entry(api,head,path)===expected&&await contents(api,head,path,expected)===payload.toString('base64'),
+                'EVIDENCE_CONTENT_UNVERIFIED');
+            return commit.parents[0].sha;
+           };
+           const validatePull=async p=>{
+            ok(Number.isSafeInteger(p?.number)&&p.number>0&&p.state==='open'&&p.draft===false&&p.user?.login===BOT&&
+               p.head?.ref===branch&&p.head.repo?.full_name===REPO&&p.base?.ref==='main'&&p.base.repo?.full_name===REPO,
+               'EVIDENCE_PR_UNCONFIRMED');
+            await validateHead(p.head.sha);
+            return {status:'AUTHORIZATION_REVIEW_REQUIRED',pr:p.number,head:p.head.sha};
+           };
+           if(history.length)return validatePull(await api(R+'/pulls/'+history[0].number));
+           const refs=await api(R+'/git/matching-refs/heads/'+branch);
+           ok(Array.isArray(refs),'EVIDENCE_BRANCH_RECONCILE');
+           const matches=refs.filter(r=>r?.ref===ref);
+           ok(matches.length<=1&&matches.every(r=>r.object?.type==='commit'&&sha(r.object.sha)),'EVIDENCE_BRANCH_RECONCILE');
+           const guard=async()=>{await mainCheck(c,api);await proposalCheck(c,api);};
+           await guard();
+           let head=matches[0]?.object.sha;
+           if(!head){
+            const created=await api(R+'/git/refs','POST',{ref,sha:c.main});
+            ok(created?.ref===ref&&created.object?.sha===c.main,'EVIDENCE_BRANCH_UNCONFIRMED');
+            head=c.main;
+           }
+           if(head===c.main){
+           await guard();
+           const written=await api('/graphql','POST',{query:'mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}',variables:{input:{
+            branch:{repositoryNameWithOwner:REPO,branchName:branch},expectedHeadOid:c.main,message:{headline:'Request independent Digital Me authorization review'},
+            fileChanges:{additions:[{path,contents:payload.toString('base64')}]}
+           }}});
+           head=written?.data?.createCommitOnBranch?.commit?.oid;
+           ok(await validateHead(head)===c.main,'EVIDENCE_PARENT_MISMATCH');
+           }else{
+            const parent=await validateHead(head);
+            ok(verified(await api(R+'/commits/'+parent),parent),'EVIDENCE_PARENT_MISMATCH');
+           }
+           await guard();
+           const p=await api(R+'/pulls','POST',{title:'Review Digital Me authorization for #'+c.pr,head:branch,base:'main',draft:false,
+             body:'Scope evidence for proposal #'+c.pr+' at '+c.head+'. ' +(c.supersedes?' Supersedes authorization PR #'+c.supersedes+'.':'')+' Approval of this record is independent of approval of any signed repair. This request grants no immediate authorization.'});
+           ok(Number.isSafeInteger(p?.number)&&p.number>0,'EVIDENCE_PR_UNCONFIRMED');
+           const observed=await api(R+'/pulls/'+p.number);
+           ok(observed?.number===p.number&&observed.head?.sha===head,'EVIDENCE_PR_READBACK_MISMATCH');
+           return validatePull(observed);
+          }
+          export async function publish(c,m,api,assertAuthorization){
+           ok(typeof assertAuthorization==='function','AUTHORIZATION_FENCE_REQUIRED');
+           const guard=async()=>{await mainCheck(c,api);await proposalCheck(c,api);await assertAuthorization();};
            ok(eq(m,await inspect(c,api)),'MANIFEST_CHANGED');
            const history=await api(R+'/pulls?state=all&head='+encodeURIComponent('GLORIFIER7:'+c.branch)+'&per_page=1');ok(Array.isArray(history)&&history.length===0,'DUPLICATE_PUBLICATION');
            const refs=await api(R+'/git/matching-refs/heads/'+c.branch);ok(Array.isArray(refs)&&!refs.some(r=>r.ref==='refs/heads/'+c.branch),'ORPHAN_BRANCH_RECONCILE');
-           await mainCheck(c,api);await proposalCheck(c,api);
+           await guard();
            const ref='refs/heads/'+c.branch,r=await api(R+'/git/refs','POST',{ref,sha:c.main});ok(r?.ref===ref&&r.object?.sha===c.main,'BRANCH_UNCONFIRMED');
+           await guard();
            const result=await api('/graphql','POST',{query:'mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}',variables:{input:{branch:{repositoryNameWithOwner:REPO,branchName:c.branch},expectedHeadOid:c.main,message:{headline:'feat: publish owner-reviewed AI proposal under Digital Me'},fileChanges:{additions:m.files.map(({path,contents})=>({path,contents}))}}}});
            const head=result?.data?.createCommitOnBranch?.commit?.oid;ok(sha(head),'COMMIT_UNCONFIRMED');
            const s=await api(R+'/commits/'+head);ok(verified(s,head)&&s.author?.login===BOT&&s.parents?.length===1&&s.parents[0].sha===c.main&&s.files?.length===m.files.length&&m.files.every(f=>s.files.some(x=>x.filename===f.path&&x.sha===f.after&&x.status===f.status)),'SIGNED_CONTENT_UNVERIFIED');
            for(const f of m.files)ok(await entry(api,head,f.path)===f.after&&await contents(api,head,f.path,f.after)===f.contents,'SIGNED_READBACK_MISMATCH');
-           await mainCheck(c,api);await proposalCheck(c,api);
+           await guard();
            const p=await api(R+'/pulls','POST',{title:'feat: Digital Me signed proposal #'+c.pr,head:c.branch,base:'main',draft:true,body:`Source proposal #${c.pr}\nReviewed head: ${c.head}\nReview digest: ${c.review}\nSigned base: ${c.main}\nCandidate code was not executed. Required CI and independent review remain mandatory. Original PR preserved; no auto-merge.`});
            const n=p?.number;const identity=x=>Number.isSafeInteger(n)&&n>0&&x?.number===n&&x.state==='open'&&x.draft===true&&x.user?.login===BOT&&x.head?.sha===head&&x.head.ref===c.branch&&x.head.repo?.full_name===REPO&&x.base?.sha===c.main&&x.base.ref==='main'&&x.base.repo?.full_name===REPO;
            ok(identity(p),'DRAFT_UNCONFIRMED_RECONCILE');ok(identity(await api(R+'/pulls/'+n)),'DRAFT_READBACK_RECONCILE');await mainCheck(c,api);
@@ -179,6 +342,7 @@ jobs:
           function jwt(pem){const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),now=Math.floor(Date.now()/1000),m=enc({alg:'RS256',typ:'JWT'})+'.'+enc({iss:String(APP),iat:now-30,exp:now+540});return m+'.'+createSign('RSA-SHA256').update(m).sign(pem).toString('base64url');}
           async function withApp(pem,fn){const api=github(jwt(pem)),i=await api(R+'/installation');ok(i?.app_id===APP&&i.account?.login==='GLORIFIER7'&&i.repository_selection==='selected'&&Number.isSafeInteger(i.id)&&Object.entries(PERMS).every(([k,v])=>i.permissions?.[k]===v),'APP_SCOPE_MISMATCH');const t=await api('/app/installations/'+i.id+'/access_tokens','POST',{repositories:['GLORIFIER'],permissions:PERMS});ok(typeof t?.token==='string'&&t.token.length>0,'TOKEN_UNAVAILABLE');const scoped=github(t.token);try{ok(t.repository_selection==='selected'&&t.repositories?.length===1&&t.repositories[0].full_name===REPO&&Object.entries(PERMS).every(([k,v])=>t.permissions?.[k]===v)&&Object.entries(t.permissions).every(([k,v])=>k in PERMS||(k==='metadata'&&v==='read')),'TOKEN_SCOPE_MISMATCH');return await fn(scoped);}finally{try{await scoped('/installation/token','DELETE');}catch{console.warn('TOKEN_REVOCATION_UNCONFIRMED');}}}
           async function run(){ownerDispatch(process.env);const mode=process.argv[2],file=process.argv[3];ok(typeof file==='string','MANIFEST_REQUIRED');if(mode==='prepare'){ok(!!process.env.GITHUB_TOKEN,'READ_TOKEN_REQUIRED');const m=await prepare(process.env,github(process.env.GITHUB_TOKEN));writeFileSync(file,JSON.stringify(m),{mode:0o600,flag:'wx'});console.log('REVIEWED_INERT_DATA_VALIDATED');}else if(mode==='publish'){const pem=process.env.DIGITAL_ME_APP_PRIVATE_KEY;delete process.env.DIGITAL_ME_APP_PRIVATE_KEY;ok(!!pem,'APP_KEY_REQUIRED');console.log(JSON.stringify(await withApp(pem,async api=>{const m=JSON.parse(readFileSync(file,'utf8')),fresh=await prepare(process.env,api);ok(eq(m,fresh),'MANIFEST_CHANGED');return publish(fresh.cfg,m,api);})));}else throw Error('INVALID_MODE');}
+          async function run(){ownerDispatch(process.env);const mode=process.argv[2],file=process.argv[3];ok(typeof file==='string','MANIFEST_REQUIRED');if(mode==='prepare'){ok(!!process.env.GITHUB_TOKEN,'READ_TOKEN_REQUIRED');const api=github(process.env.GITHUB_TOKEN),m=await prepare(process.env,api);console.log(JSON.stringify({authorizationPath:evidencePath(m.cfg),scope:publicationScope(m.cfg)}));writeFileSync(file,JSON.stringify(m),{mode:0o600,flag:'wx'});console.log('REVIEWED_INERT_DATA_VALIDATED');}else if(mode==='publish'){const pem=process.env.DIGITAL_ME_APP_PRIVATE_KEY;delete process.env.DIGITAL_ME_APP_PRIVATE_KEY;ok(!!pem,'APP_KEY_REQUIRED');console.log(JSON.stringify(await withApp(pem,async api=>{const m=JSON.parse(readFileSync(file,'utf8')),fresh=await prepare(process.env,api);ok(eq(m,fresh),'MANIFEST_CHANGED');const authorization=await selectAuthorization(fresh.cfg,api);if(!authorization.approved)return submitPublicationEvidence(authorization.candidate,api);return publish(fresh.cfg,m,api,async()=>{const current=await selectAuthorization(fresh.cfg,api);ok(current.approved&&eq(current.candidate,authorization.candidate),'AUTHORIZATION_CHANGED');});})));}else throw Error('INVALID_MODE');}
           if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)run().catch(e=>{console.error(/^[A-Z0-9_]{1,80}$/.test(e?.message??'')?e.message:'PUBLICATION_FAILED_RECONCILE');process.exitCode=1;});
           PUBLISHER_JS
           cat > publisher.test.mjs <<'PUBLISHER_TEST'
@@ -237,6 +401,123 @@ jobs:
           test('publishes signed bot draft with exact data and never merges or closes source',async()=>{const f=fixture();const m=await inspect(f.cfg,f.api);const r=await publish(f.cfg,m,f.api);assert.equal(r.pr,1234);assert.equal(r.head,signed);assert.ok(f.calls.filter(x=>x.method!=='GET').every(x=>[root+'/git/refs','/graphql',root+'/pulls'].includes(x.p)));});
           test('wrong signer or invalid signature prevents draft creation; duplicates prevent writes',async()=>{for(const o of [{wrongSigner:true},{invalidSignature:true},{duplicate:true}]){const f=fixture(o);await assert.rejects(publish(f.cfg,await inspect(f.cfg,f.api),f.api));assert.ok(!f.calls.some(x=>x.method==='POST'&&x.p===root+'/pulls'));if(o.duplicate)assert.ok(f.calls.every(x=>x.method==='GET'));}});
           test('manifest mutation fails before writes',async()=>{const f=fixture();const m=await inspect(f.cfg,f.api);m.files[0].contents='altered';await assert.rejects(publish(f.cfg,m,f.api));assert.ok(f.calls.every(x=>x.method==='GET'));});
+          test('publication requires an exact independently reviewed manifest from signed main',async()=>{
+           const f=fixture(), manifest=await inspect(f.cfg,f.api);
+           const scope={schemaVersion:1,repository:repo,proposal:1073,base,head,paths:[path],digest:f.cfg.review};
+           const read=async (record,raw=false)=>{
+            const bytes=Buffer.from(raw?record:JSON.stringify(record)), sha=blob(bytes);
+            const chain=['1','2','3'].map(c=>c.repeat(40));
+            const file='1073-'+head+'.json';
+            const api=async(p,method='GET')=>{
+             assert.equal(method,'GET');
+             if(p===root+'/git/commits/'+main)return {sha:main,tree:{sha:chain[0]}};
+             const index=chain.indexOf(p.split('/').at(-1));
+             if(p.includes('/git/trees/')&&index>=0)return {sha:chain[index],truncated:false,tree:[index===2?{path:file,type:'blob',mode:'100644',sha}:{path:['.github','digital-me-authorizations'][index],type:'tree',mode:'040000',sha:chain[index+1]}]};
+             if(p===root+'/contents/.github/digital-me-authorizations/'+file+'?ref='+main)return {path:'.github/digital-me-authorizations/'+file,type:'file',encoding:'base64',sha,content:bytes.toString('base64')};
+             throw Error('unexpected read');
+            };
+            return publisher.requirePublicationEvidence(manifest.cfg,api);
+           };
+           await read(scope);
+           await assert.rejects(read('{',true),/PUBLICATION_EVIDENCE_INVALID/);
+           for(const change of [{base:main},{head:signed},{paths:[path,'src/other.ts']},{digest:'0'.repeat(64)},{proposal:1234}])await assert.rejects(read({...scope,...change}),/PUBLICATION_EVIDENCE_MISMATCH/);
+           await assert.rejects(publisher.requirePublicationEvidence(manifest.cfg,async()=>{throw Error('missing');}));
+          });
+          test('missing authorization generates only a signed review PR, and retries reuse it',async()=>{
+           const f=fixture(),cfg=f.cfg,scope={schemaVersion:1,repository:repo,proposal:1073,base,head,paths:[path],digest:cfg.review};
+           const name='1073-'+head+'.json',record='.github/digital-me-authorizations/'+name;
+           const bytes=Buffer.from(JSON.stringify(scope,null,2)+'\n'),object=blob(bytes);
+           const branch='digital-me/authorization-'+digest(scope),ref='refs/heads/'+branch,bot='glorifier-digital-me[bot]';
+           const pr={number:2222,state:'open',draft:false,user:{login:bot},head:{ref:branch,sha:signed,repo:{full_name:repo}},base:{ref:'main',repo:{full_name:repo}}};
+           const writes=[];
+           let submitted=false,wrongSigner=false,existingHead;
+           const trees=['1','2','3'].map(c=>c.repeat(40));
+           const api=async(p,method='GET',body)=>{
+            if(method!=='GET')writes.push(p);
+            if(p.startsWith(root+'/pulls?'))return submitted?[pr]:[];
+            if(p===root+'/git/matching-refs/heads/'+branch)return existingHead?[{ref,object:{type:'commit',sha:existingHead}}]:[];
+            if(p===root+'/git/refs'){assert.deepEqual(body,{ref,sha:main});return {ref,object:{sha:main}};}
+            if(p==='/graphql'){
+             const {fileChanges,expectedHeadOid}=body.variables.input;
+             assert.deepEqual(fileChanges,{additions:[{path:record,contents:bytes.toString('base64')}]});
+             assert.equal(expectedHeadOid,main);
+             return {data:{createCommitOnBranch:{commit:{oid:signed}}}};
+            }
+            if(p===root+'/commits/'+main)return verified(main);
+            if(p===root+'/commits/'+signed)return {...verified(signed),author:{login:wrongSigner?'other':bot},parents:[{sha:main}],files:[{filename:record,sha:object,status:'added'}]};
+            if(p===root+'/git/commits/'+signed)return {sha:signed,tree:{sha:trees[0]}};
+            if(p.startsWith(root+'/git/trees/')){
+             const sha=p.split('/').at(-1),index=trees.indexOf(sha);
+             return {sha,truncated:false,tree:[index===2?{path:name,mode:'100644',type:'blob',sha:object}:{path:['.github','digital-me-authorizations'][index],mode:'040000',type:'tree',sha:trees[index+1]}]};
+            }
+            if(p===root+'/contents/'+record+'?ref='+signed)return {path:record,type:'file',sha:object,encoding:'base64',content:bytes.toString('base64')};
+            if(p===root+'/pulls'&&method==='POST'){assert.equal(body.draft,false);assert.equal(body.head,branch);submitted=true;return pr;}
+            if(p===root+'/pulls/2222')return pr;
+            return f.api(p,method,body);
+           };
+           const result={status:'AUTHORIZATION_REVIEW_REQUIRED',pr:2222,head:signed};
+           assert.deepEqual(await publisher.submitPublicationEvidence(cfg,api),result);
+           assert.deepEqual(writes,[root+'/git/refs','/graphql',root+'/pulls']);
+           assert.deepEqual(await publisher.submitPublicationEvidence(cfg,api),result);
+           assert.equal(writes.length,3);
+           wrongSigner=true;
+           await assert.rejects(publisher.submitPublicationEvidence(cfg,api),/EVIDENCE_COMMIT_INVALID/);
+           assert.equal(writes.length,3);
+           wrongSigner=false;
+           submitted=false;
+           existingHead=main;
+           await publisher.submitPublicationEvidence(cfg,api);
+           assert.deepEqual(writes.splice(3),['/graphql',root+'/pulls']);
+           submitted=false;
+           existingHead=signed;
+           await publisher.submitPublicationEvidence(cfg,api);
+           assert.deepEqual(writes.splice(3),[root+'/pulls']);
+          });
+          test('publication requires a current independent human approval on the exact signed evidence head',async()=>{
+           const cfg=config(env), scope={schemaVersion:1,repository:repo,proposal:1073,base,head,paths:[path],digest:cfg.review};
+           const branch='digital-me/authorization-'+digest(scope), record='.github/digital-me-authorizations/1073-'+head+'.json';
+           const bot='glorifier-digital-me[bot]', when='2026-12-01T00:00:00Z';
+           const approval={id:1,state:'APPROVED',commit_id:signed,author_association:'MEMBER',submitted_at:when,user:{id:82,type:'User'}};
+           const apiFor=reviews=>async url=>{
+            if(url.startsWith(root+'/pulls?'))return [{number:2222}];
+            if(url===root+'/pulls/1073')return {number:1073,state:'open',user:{id:81},head:{sha:head,repo:{full_name:repo}},base:{ref:'main',repo:{full_name:repo}}};
+            if(url===root+'/pulls/2222')return {number:2222,state:'closed',merged:true,merged_at:'2026-12-01T00:01:00Z',user:{login:bot},head:{ref:branch,sha:signed,repo:{full_name:repo}},base:{ref:'main',repo:{full_name:repo}}};
+            if(url===root+'/commits/'+signed)return {...verified(signed),author:{login:bot},files:[{filename:record,sha:blob(Buffer.from(JSON.stringify(scope,null,2)+'\n')),status:'added'}]};
+            if(url===root+'/pulls/2222/reviews?per_page=100')return reviews;
+            throw Error('unexpected read');
+           };
+           await publisher.requireIndependentAuthorizationReview(cfg,apiFor([approval]));
+           for(const reviews of [[],[{...approval,commit_id:base}],[{...approval,user:{id:81,type:'User'}}],
+             [{...approval,user:{id:82,type:'Bot'}}],[approval,{...approval,id:2,state:'DISMISSED'}],
+             [approval,{...approval,id:2,user:{id:83,type:'User'},state:'CHANGES_REQUESTED'}]]) {
+            await assert.rejects(publisher.requireIndependentAuthorizationReview(cfg,apiFor(reviews)),/INDEPENDENT_AUTHORIZATION_REVIEW_REQUIRED/);
+           }
+          });
+          test('merged authorization without independent approval selects a distinct recoverable generation',async()=>{
+           const cfg=config(env);
+           let recovered=false;
+           const history=async c=>[{number:c.supersedes?1239:1238}];
+           const read=async c=>!c.supersedes||recovered;
+           const review=async c=>{if(!c.supersedes)throw Error('INDEPENDENT_AUTHORIZATION_REVIEW_REQUIRED');};
+           assert.deepEqual(await publisher.selectAuthorization(cfg,null,{read,review,history}),
+            {candidate:{...cfg,supersedes:1238},approved:false});
+           recovered=true;
+           assert.deepEqual(await publisher.selectAuthorization(cfg,null,{read,review,history}),
+            {candidate:{...cfg,supersedes:1238},approved:true});
+           await assert.rejects(publisher.selectAuthorization(cfg,null,{read,history,review:async()=>{throw Error('AUTHORIZATION_REVIEWS_INCOMPLETE');}}),/AUTHORIZATION_REVIEWS_INCOMPLETE/);
+          });
+          test('wrong reviewed digest stops preflight',async()=>{const f=fixture();await assert.rejects(inspect(config({...env,REVIEW_DIGEST:'0'.repeat(64)}),f.api));});
+          test('publishes signed bot draft with exact data and never merges or closes source',async()=>{const f=fixture();const m=await inspect(f.cfg,f.api);const r=await publish(f.cfg,m,f.api,async()=>{});assert.equal(r.pr,1234);assert.equal(r.head,signed);assert.ok(f.calls.filter(x=>x.method!=='GET').every(x=>[root+'/git/refs','/graphql',root+'/pulls'].includes(x.p)));});
+          test('wrong signer or invalid signature prevents draft creation; duplicates prevent writes',async()=>{for(const o of [{wrongSigner:true},{invalidSignature:true},{duplicate:true}]){const f=fixture(o);await assert.rejects(publish(f.cfg,await inspect(f.cfg,f.api),f.api,async()=>{}));assert.ok(!f.calls.some(x=>x.method==='POST'&&x.p===root+'/pulls'));if(o.duplicate)assert.ok(f.calls.every(x=>x.method==='GET'));}});
+          test('repair signing rechecks authorization before each write',async()=>{
+           const f=fixture(),m=await inspect(f.cfg,f.api);
+           let calls=0;
+           await assert.rejects(publish(f.cfg,m,f.api,async()=>{
+            if(++calls===2)throw Error('REVOKED');
+           }),/REVOKED/);
+           assert.deepEqual(f.calls.filter(call=>call.method!=='GET').map(call=>call.p),[root+'/git/refs']);
+          });
+          test('manifest mutation fails before writes',async()=>{const f=fixture();const m=await inspect(f.cfg,f.api);m.files[0].contents='altered';await assert.rejects(publish(f.cfg,m,f.api,async()=>{}));assert.ok(f.calls.every(x=>x.method==='GET'));});
           test('allows reviewed A2A backend and routing paths without allowing unrelated privileged files',()=>{for(const p of ['server.ts','package.json','docs/architecture/interoperability-gap-register.md','functions/_shared/proxy.mjs','public/_routes.json','scripts/cloudflare-pages-proxy.test.mjs'])assert.deepEqual(config({...env,PATHS:p}).paths,[p]);for(const p of ['package-lock.json','wrangler.toml','.env','.github/workflows/ci.yml','scripts/deploy.mjs','public/other.json','functions/admin.ts','docs/architecture/other.md','server.ts/../x.ts'])assert.throws(()=>config({...env,PATHS:p}));});
           test('package manifest is limited to the exact A2A test script insertion; rejects altered CI scripts, dependencies, hooks and other additions',()=>{
            const old=Buffer.from(['{','  "scripts": {','    "test:a2a-v1-express": "tsx src/lib/a2a-v1-express.test.ts",','    "test": "node --test"','  },','  "dependencies": {"express":"5.0.0"}','}',''].join('\n'));
