@@ -12,6 +12,10 @@ const PNG = 'glorifier://mcp/media/interoperability-icon.png';
 const WAV = 'glorifier://mcp/media/reference-tone.wav';
 const TOOL = 'github_get_repository';
 const SCHEMA = `glorifier://mcp/tools/${TOOL}`;
+const GUIDE = 'glorifier_tool_guide';
+const GUIDE_TOOL = 'github_read_file';
+const GUIDE_TOOLS = [TOOL, 'github_list_open_pull_requests', 'github_list_workflow_runs', GUIDE_TOOL];
+const FORM = { elicitation: { form: {} } };
 const META = 'io.modelcontextprotocol/serverInfo';
 const MAX_BYTES = 2_000_000;
 const PNG_HASH = '1950ab3dae9953a6fa14e2cae5444a8aab41f0e544db643c0e7b55d336cbf099';
@@ -95,11 +99,13 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
   assert.equal(targetUrl, ENDPOINT, 'Only the exact public GLORIFIER MCP endpoint is permitted');
   const checks = [];
   let id = 0;
-  async function rpc(method, params = {}, { stream = false, progressToken } = {}) {
+  async function rpc(method, params = {}, {
+    stream = false, progressToken, capabilities = {}, resultType = 'complete',
+  } = {}) {
     const requestId = ++id;
     const metadata = {
       'io.modelcontextprotocol/protocolVersion': VERSION,
-      'io.modelcontextprotocol/clientCapabilities': {},
+      'io.modelcontextprotocol/clientCapabilities': capabilities,
       ...(progressToken === undefined ? {} : { progressToken }),
     };
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
@@ -134,7 +140,7 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
     if (result === null || typeof result !== 'object' || Array.isArray(result)) {
       throw new DiagnosticFailure('invalid_result');
     }
-    assert.equal(result.resultType, 'complete');
+    assert.equal(result.resultType, resultType);
     assert(result._meta?.[META], 'Missing server identity');
     assert.notEqual(result.isError, true, `Tool returned error: ${method}`);
     return { result, frames };
@@ -145,7 +151,7 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
   }
   await check('catalog_and_schema_template', async () => {
     const { result } = await rpc('tools/list');
-    assert.deepEqual(result.tools.map(tool => tool.name), [TOOL, 'github_list_open_pull_requests', 'github_list_workflow_runs', 'github_read_file']);
+    assert.deepEqual(result.tools.map(tool => tool.name), GUIDE_TOOLS);
     assert(result.tools.every(tool => tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint === false));
     const template = (await rpc('resources/templates/list')).result.resourceTemplates;
     assert(template.some(item => item.uriTemplate === 'glorifier://mcp/tools/{name}'));
@@ -182,6 +188,54 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
     assert(guide.some(message => message.content?.type === 'resource' && message.content.resource?.uri === SCHEMA));
     const complete = (await rpc('completion/complete', { ref: { type: 'ref/prompt', name: 'glorifier_tool_guide' }, argument: { name: 'name', value: 'github_get' } })).result.completion;
     assert.deepEqual(complete.values, [TOOL]);
+  });
+  // Exercise the stateless prompt interaction without executing the selected tool.
+  await check('prompt_input_roundtrip', async () => {
+    const { prompts } = (await rpc('prompts/list')).result;
+    const catalog = prompts.find(prompt => prompt.name === GUIDE);
+    assert.equal(catalog?.arguments?.find(argument => argument.name === 'name')?.required, false);
+
+    const guide = async (params, resultType = 'complete') => (await rpc('prompts/get',
+      { name: GUIDE, ...params }, { capabilities: FORM, resultType })).result;
+    const verifyPending = (result) => {
+      assert(!Object.hasOwn(result, 'requestState'), 'Expected a stateless prompt');
+      assert.deepEqual(Object.keys(result.inputRequests), ['tool_selection']);
+      const selection = result.inputRequests.tool_selection;
+      assert.equal(selection.method, 'elicitation/create');
+      assert.equal(selection.params.mode, 'form');
+      assert.equal(selection.params.requestedSchema.type, 'object');
+      assert.deepEqual(selection.params.requestedSchema.required, ['name']);
+      assert.deepEqual(selection.params.requestedSchema.properties.name,
+        { type: 'string', enum: GUIDE_TOOLS });
+    };
+    const verifyStatelessCompletion = (result) => {
+      assert(!Object.hasOwn(result, 'inputRequests'));
+      assert(!Object.hasOwn(result, 'requestState'));
+      assert(Array.isArray(result.messages));
+    };
+
+    verifyPending(await guide({}, 'input_required'));
+    verifyPending(await guide({ inputResponses: {} }, 'input_required'));
+    const accepted = await guide({
+      inputResponses: { tool_selection: { action: 'accept', content: { name: GUIDE_TOOL } } },
+    });
+    verifyStatelessCompletion(accepted);
+    const resource = accepted.messages.find(message => message.content?.type === 'resource')?.content.resource;
+    assert.equal(resource?.uri, `glorifier://mcp/tools/${GUIDE_TOOL}`);
+    assert.equal(resource.mimeType, 'application/json');
+    const schema = JSON.parse(resource.text);
+    assert.equal(schema.name, GUIDE_TOOL);
+    assert.equal(schema.annotations?.readOnlyHint, true);
+    assert.equal(schema.annotations?.destructiveHint, false);
+
+    for (const action of ['decline', 'cancel']) {
+      const stopped = await guide({ inputResponses: { tool_selection: { action } } });
+      verifyStatelessCompletion(stopped);
+      assert.equal(stopped.messages.length, 1);
+      const content = stopped.messages[0].content;
+      assert.equal(content.type, 'text');
+      assert.match(content.text, /No tool was executed\./);
+    }
   });
   await check('mixed_media_and_request_scoped_sse_progress', async () => {
     const token = 'glorifier-live-capability-probe';
