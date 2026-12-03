@@ -8,18 +8,24 @@ const positive=v=>Number.isSafeInteger(v)&&v>0;
 const deny=()=>{throw Error('MERGE_RECONCILIATION_DENIED');};
 const requireThat=v=>{if(!v)deny();};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function historicGrantMatches(row,p){
+  const missionSuffix=row.id.slice(15);
+  if(p.grantId==='digital-me-grant-'+missionSuffix)return true;
+  const standing=typeof p.grantId==='string'&&/^digital-me-standing-[a-f0-9]{32}-([a-f0-9]{64})$/.exec(p.grantId);
+  return p.recipeId==='dispatcher-receipt-limit'&&standing&&standing[1]===missionSuffix;
+}
 function validate(row){
   if(!row)throw Error('MERGE_RECONCILIATION_DENIED');
   const p=row.dispatcher;
   if(!p)throw Error('MERGE_RECONCILIATION_DENIED');
-  requireThat(/^mission-coding-[a-f0-9]{64}$/.test(row.id??'')&&row.requester===owner&&row.title==='GitHub fix #471'&&row.status==='blocked'&&positive(row.version)&&!row.leaseOwner&&!row.leaseExpiresAt&&p.phase==='awaiting-review'&&isReviewedDispatcherRecipe(p.recipeId)&&sha(p.base)&&sha(p.head)&&p.base!==p.head&&positive(p.pr)&&hash(p.digest)&&[1,2].includes(p.attempts)&&p.grantId==='digital-me-grant-'+row.id.slice(15)&&Array.isArray(p.provenance)&&p.provenance.length<=5);
+  requireThat(/^mission-coding-[a-f0-9]{64}$/.test(row.id??'')&&row.requester===owner&&row.title==='GitHub fix #471'&&row.status==='blocked'&&positive(row.version)&&!row.leaseOwner&&!row.leaseExpiresAt&&p.phase==='awaiting-review'&&isReviewedDispatcherRecipe(p.recipeId)&&sha(p.base)&&sha(p.head)&&p.base!==p.head&&positive(p.pr)&&hash(p.digest)&&[1,2].includes(p.attempts)&&historicGrantMatches(row,p)&&Array.isArray(p.provenance)&&p.provenance.length<=5);
   const match=e=>e?.schemaVersion===1&&e.missionId===row.id&&e.repository===repo&&e.base===p.base&&e.recipeId===p.recipeId&&e.grantId===p.grantId&&e.attempt===p.attempts&&e.maximumCostMicrousd===0&&e.candidateDigest===p.digest&&Number.isFinite(Date.parse(e.at));
   const last=p.provenance.at(-1),candidate=p.provenance.at(-2);
   requireThat(match(last)&&last.outcome==='SIGNED_DRAFT_VERIFIED'&&last.phase==='awaiting-review'&&last.head===p.head&&last.pr===p.pr&&last.signatureVerified===true&&last.ciJobsCreated===true&&match(candidate)&&candidate.outcome==='CANDIDATE_VERIFIED'&&candidate.phase==='publishing'&&['baselinePassed','redReproduced','greenPassed','independentVerifierPassed'].every(k=>candidate.candidateVerification?.[k]===true));
   return p;
 }
-export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId,readMerge}){
-  requireThat(Array.isArray(rows)&&rows.length<=100&&Number.isSafeInteger(now)&&now>0&&sha(sourceSha)&&/^github-run-\d+$/.test(workerId)&&typeof store?.get==='function'&&typeof store?.save==='function'&&typeof readMerge==='function');
+export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId,readMerge,verifyRuntime}){
+  requireThat(Array.isArray(rows)&&rows.length<=100&&Number.isSafeInteger(now)&&now>0&&sha(sourceSha)&&/^github-run-\d+$/.test(workerId)&&typeof store?.get==='function'&&typeof store?.save==='function'&&typeof readMerge==='function'&&typeof verifyRuntime==='function');
   let reconciled=0,pending=0,rejected=0;
   for(const observed of rows){
     // A denied historic receipt must not starve unrelated missions. No raw
@@ -29,8 +35,9 @@ export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId
       if(!row||row.version!==observed.version){pending++;continue;}
       requireThat(same(row.dispatcher,p)&&row.status===observed.status);validate(row);
       const proof=await readMerge({missionId:row.id,base:p.base,head:p.head,pr:p.pr,digest:p.digest,sourceSha,recipeId:p.recipeId});
-      if(proof?.status!=='MERGED'||proof.recipeId!==p.recipeId||proof.pr!==p.pr||proof.head!==p.head||proof.base!==p.base||proof.digest!==p.digest||proof.mainSha!==sourceSha||!sha(proof.mergeSha)||proof.reviewerId!==32674233||!Array.isArray(proof.checkIds)||proof.checkIds.length!==6||!proof.checkIds.every(positive)||new Set(proof.checkIds).size!==6||!Number.isFinite(Date.parse(proof.mergedAt))||Date.parse(proof.mergedAt)<Date.parse(p.provenance.at(-1).at)||Date.parse(proof.mergedAt)>now){pending++;continue;}
-      const at=new Date(now).toISOString(),event={schemaVersion:1,missionId:row.id,repository:repo,base:p.base,recipeId:p.recipeId,grantId:p.grantId,workerId,attempt:p.attempts,maximumCostMicrousd:0,phase:'merged-reconciled',outcome:'PROTECTED_MERGE_RECONCILED',at,candidateDigest:p.digest,pr:p.pr,head:p.head,mergeSha:proof.mergeSha,mainSha:sourceSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,checkIds:proof.checkIds};
+      if(proof?.status!=='MERGED'||proof.recipeId!==p.recipeId||proof.pr!==p.pr||proof.head!==p.head||proof.base!==p.base||proof.digest!==p.digest||proof.mainSha!==sourceSha||!sha(proof.mergeSha)||proof.reviewerId!==32674233||proof.protectedSourceVerified!==true||!Array.isArray(proof.checkIds)||proof.checkIds.length!==6||!proof.checkIds.every(positive)||new Set(proof.checkIds).size!==6||!Number.isFinite(Date.parse(proof.mergedAt))||Date.parse(proof.mergedAt)<Date.parse(p.provenance.at(-1).at)||Date.parse(proof.mergedAt)>now){pending++;continue;}
+      if(await verifyRuntime({sourceSha,recipeId:p.recipeId})!==true){pending++;continue;}
+      const at=new Date(now).toISOString(),event={schemaVersion:1,missionId:row.id,repository:repo,base:p.base,recipeId:p.recipeId,grantId:p.grantId,workerId,attempt:p.attempts,maximumCostMicrousd:0,phase:'merged-reconciled',outcome:'PROTECTED_MERGE_RECONCILED',at,candidateDigest:p.digest,pr:p.pr,head:p.head,mergeSha:proof.mergeSha,mainSha:sourceSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,checkIds:proof.checkIds,protectedSourceVerified:true,repairRuntimeVerified:true};
       const next={...row,status:'completed',verificationState:'pending-external-evidence',updatedAt:at,dispatcher:{...p,phase:'merged-reconciled',mergeSha:proof.mergeSha,provenance:[...p.provenance.slice(-4),event]},evidenceRefs:[...new Set([...(Array.isArray(row.evidenceRefs)?row.evidenceRefs:[]),'https://github.com/'+repo+'/pull/'+p.pr,'https://github.com/'+repo+'/commit/'+proof.mergeSha])]};
       delete next.lastError;delete next.nextRunAt;delete next.leaseOwner;delete next.leaseExpiresAt;
       const saved=await store.save(next,row.version);
