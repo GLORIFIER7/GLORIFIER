@@ -58,8 +58,8 @@ async function readFinding(api, row, base, now) {
 // Only prioritizes a separately authorized mission already in the dispatcher
 // queue. A review is neither an execution grant nor approval to modify its PR.
 export async function pickReviewRemediation({ awaiting, eligible, base, api, readMain, getAuthorization, now = Date.now }) {
-  if (!Array.isArray(awaiting) || !Array.isArray(eligible) || !eligible.length || !sha(base)) return null;
-  const pending = awaiting.filter(verifiedDraft).slice(0, 2);
+  if (!Array.isArray(awaiting) || !Array.isArray(eligible) || awaiting.length > 100 || eligible.length > 100 || !eligible.length || !sha(base)) return null;
+  const pending = awaiting.filter(verifiedDraft);
   if (!pending.length) return null;
   const time = now();
   if (!Number.isSafeInteger(time) || time < 1) return null;
@@ -70,7 +70,7 @@ export async function pickReviewRemediation({ awaiting, eligible, base, api, rea
     let finding;
     try { finding = await readFinding(api, row, base, time); } catch { continue; }
     if (!finding) continue;
-    for (const candidate of eligible.slice(0, 10)) {
+    for (const candidate of eligible) {
       if (!missionId(candidate?.id) || candidate.id === row.id) continue;
       let grant;
       try { grant = await getAuthorization({ repository: REPO, missionId: candidate.id, base }); } catch { continue; }
