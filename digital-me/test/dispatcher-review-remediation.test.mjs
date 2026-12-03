@@ -91,3 +91,12 @@ test('unverified, superseded, altered, or unauthorized findings do not nominate 
     assert.equal(await pickReviewRemediation(options), null);
   }
 });
+
+test('declines a grant that expires during lookup or when the clock moves backward', async () => {
+  for (const afterLookup of [Date.parse(allow.expiresAt), time - 1]) {
+    const { options } = fixture();
+    let samples = 0;
+    options.now = () => samples++ === 0 ? time : afterLookup;
+    assert.equal(await pickReviewRemediation(options), null);
+  }
+});

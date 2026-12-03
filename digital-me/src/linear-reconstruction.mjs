@@ -28,6 +28,9 @@ export function reconstructLinearProposal({ cwd, main, head, reviewedBase, allow
     cwd,
     env: {
       PATH: process.env.PATH,
+  const git = (...args) => execFileSync('/usr/bin/git', ['--no-replace-objects', ...args], {
+    cwd,
+    env: {
       GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_INDEX_FILE: join(temp, 'index'),

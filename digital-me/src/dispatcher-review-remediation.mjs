@@ -60,6 +60,8 @@ async function readFinding(api, row, base, now) {
 export async function pickReviewRemediation({ awaiting, eligible, base, api, readMain, getAuthorization, now = Date.now }) {
   if (!Array.isArray(awaiting) || !Array.isArray(eligible) || !eligible.length || !sha(base)) return null;
   const pending = awaiting.filter(verifiedDraft).slice(0, 2);
+  if (!Array.isArray(awaiting) || !Array.isArray(eligible) || awaiting.length > 100 || eligible.length > 100 || !eligible.length || !sha(base)) return null;
+  const pending = awaiting.filter(verifiedDraft);
   if (!pending.length) return null;
   const time = now();
   if (!Number.isSafeInteger(time) || time < 1) return null;
@@ -78,6 +80,16 @@ export async function pickReviewRemediation({ awaiting, eligible, base, api, rea
           grant.recipeId === finding.recipeId && grant.revoked === false &&
           grant.executionAuthorized === true && grant.publicationAuthorized === true &&
           grant.maximumCostMicrousd === 0 && Date.parse(grant.expiresAt) > now()) {
+    for (const candidate of eligible) {
+      if (!missionId(candidate?.id) || candidate.id === row.id) continue;
+      let grant;
+      try { grant = await getAuthorization({ repository: REPO, missionId: candidate.id, base }); } catch { continue; }
+      const checkedAt = now();
+      if (!Number.isSafeInteger(checkedAt) || checkedAt < time) return null;
+      if (grant?.repository === REPO && grant.missionId === candidate.id && grant.base === base &&
+          grant.recipeId === finding.recipeId && grant.revoked === false &&
+          grant.executionAuthorized === true && grant.publicationAuthorized === true &&
+          grant.maximumCostMicrousd === 0 && Date.parse(grant.expiresAt) > checkedAt) {
         return { ...finding, missionId: candidate.id };
       }
     }
