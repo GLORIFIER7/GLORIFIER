@@ -1,0 +1,1469 @@
+{
+  "schema_version": 1,
+  "observation_time_utc": "2026-12-03T08:23:14+00:00",
+  "repository": "https://github.com/GLORIFIER7/GLORIFIER",
+  "issue_urls": [
+    "https://github.com/GLORIFIER7/GLORIFIER/issues/471",
+    "https://github.com/GLORIFIER7/GLORIFIER/issues/1034"
+  ],
+  "disposition": "OPEN",
+  "repository_baseline": {
+    "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+    "signature": "GitHub verified=true; reason=valid",
+    "merge_pr": "https://github.com/GLORIFIER7/GLORIFIER/pull/1251",
+    "independent_merge_actor": "zernaeus"
+  },
+  "remediation": {
+    "scope": "local documentation and evidence corrections only",
+    "repo_publication": "not published",
+    "runtime_changes": false,
+    "additional_expenditure_usd": "0.00"
+  },
+  "workflow_inventory": {
+    "count": 102,
+    "checked": "strict YAML syntax, duplicate keys, trigger and job inventory; not a runtime audit",
+    "workflows": [
+      {
+        "path": ".github/workflows/a2a-independent-live-regression.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/a2a-staging-preflight.yml",
+        "triggers": [
+          "pull_request",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/a2a-tck-conformance.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/ai-coding-fleet.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 4,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/android-release.yml",
+        "triggers": [
+          "push"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/architecture-contract-validation.yml",
+        "triggers": [
+          "pull_request",
+          "push"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/architecture-governance.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/bot-review-auto-approval.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/bounty-discovery.yml",
+        "triggers": [
+          "push",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/brand-web-monitor.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/build-test.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/business-reliability.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/c-durable-memory.yml",
+        "triggers": [
+          "pull_request",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/ci.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 4,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/claude-development.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/cloudflare-worker.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/codeql-alert-inventory.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch",
+          "workflow_run"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/codeql.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/codex-gemini-review.yml",
+        "triggers": [
+          "pull_request"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/continuous-improvement.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/databricks-api-check.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/dependency-review.yml",
+        "triggers": [
+          "pull_request",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-coding-intake.yml",
+        "triggers": [
+          "issue_comment"
+        ],
+        "job_count": 3,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-coding-plan.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-coding-repair.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-dispatcher-preflight.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-dispatcher-scheduler.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-publish-frontend-repair.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-publish-reviewed-patch.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-publish-reviewer-v3.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-review-preflight.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-reviewed-proposal.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-ruleset-preflight.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me-signed-repair-promotion.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/digital-me.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/docker-image.yml",
+        "triggers": [
+          "pull_request",
+          "workflow_run"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/external-mcp-conformance.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/free-tier-governance.yml",
+        "triggers": [
+          "pull_request",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/frontend-build.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/full-stack-e2e.yml",
+        "triggers": [
+          "workflow_dispatch",
+          "workflow_run"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/full-stack-evidence-audit.yml",
+        "triggers": [
+          "push",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/full-stack-verification.yml",
+        "triggers": [
+          "workflow_dispatch",
+          "workflow_run"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/gcef-ci-startup-recovery.yml",
+        "triggers": [
+          "workflow_run"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/gcef-reviewed-repair.yml",
+        "triggers": [
+          "issue_comment",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/gcef-validation.yml",
+        "triggers": [
+          "pull_request",
+          "push"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/geas-architecture-scan.yml",
+        "triggers": [
+          "pull_request",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/geas-enterprise-controls.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/geas-reconciliation.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/gemini-collaborator.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/gemini-development.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/gemini-pr-review.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/github-zite-contract.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/global-collaboration.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/global-resolution.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-bnb-mainnet-reconcile.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-bnb-mainnet-release-gate.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-bnb-testnet-deploy.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-bot-dependency-guardian.yml",
+        "triggers": [
+          "pull_request",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-code-guardian.yml",
+        "triggers": [
+          "push",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-contracts.yml",
+        "triggers": [
+          "pull_request",
+          "push"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-sepolia-rpc-check.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-solana-actions-bootstrap.yml",
+        "triggers": [
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-solana-devnet-reconcile.yml",
+        "triggers": [
+          "push",
+          "workflow_dispatch",
+          "workflow_run"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-solana-devnet-resume.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-solana-devnet.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-solana-mainnet-release.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 4,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/glorifier-testnet-deploy.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/governed-repair-intake.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/huggingface-space-deploy.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/infrastructure-health.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/intelligence-pipeline.yml",
+        "triggers": [
+          "pull_request",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/interoperability-contract.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/interoperability-linux.yml",
+        "triggers": [
+          "pull_request",
+          "push"
+        ],
+        "job_count": 3,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/live-ai-connectivity.yml",
+        "triggers": [
+          "pull_request",
+          "workflow_dispatch"
+        ],
+        "job_count": 3,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/live-ai-inference-verification.yml",
+        "triggers": [
+          "pull_request",
+          "workflow_dispatch"
+        ],
+        "job_count": 3,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/mdash-agentic-security.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/mediator-expansion.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/mphr-hosting.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/neural-ai-review-status.yml",
+        "triggers": [
+          "push",
+          "schedule"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/neural-ci.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/neural-cloudflare-worker.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 3,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/neural-database-integration.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/nft-contract-review.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/nft-erc721-review.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/npm-security.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/nvidia-assisted-maintenance-pr.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 3,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/nvidia-ci-triage.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/octopus-deploy.yml",
+        "triggers": [
+          "workflow_dispatch",
+          "workflow_run"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/platform-sync-audit.yml",
+        "triggers": [
+          "pull_request",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/plugin-interoperability.yml",
+        "triggers": [
+          "pull_request",
+          "push"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/polyglot-memory.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/polyglot-sdk.yml",
+        "triggers": [
+          "pull_request",
+          "push"
+        ],
+        "job_count": 14,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/publish-ai-ceo.yml",
+        "triggers": [
+          "workflow_dispatch"
+        ],
+        "job_count": 3,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/publish-package.yml",
+        "triggers": [
+          "pull_request",
+          "release",
+          "workflow_dispatch"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/pypi-python-sdk.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/python-sdk.yml",
+        "triggers": [
+          "pull_request",
+          "push"
+        ],
+        "job_count": 2,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/repository-free-ai-contributors.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/skillhub-registry-contract.yml",
+        "triggers": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/summary.yml",
+        "triggers": [
+          "issues"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/system-health-guardian.yml",
+        "triggers": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/verification-contract-validation.yml",
+        "triggers": [
+          "pull_request",
+          "push"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      },
+      {
+        "path": ".github/workflows/workflow-syntax-validation.yml",
+        "triggers": [
+          "pull_request"
+        ],
+        "job_count": 1,
+        "runtime_result_not_inferred": true
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "id": "a2a-1.0",
+      "status": "FAILED",
+      "acceptance_criterion": "Official frozen v1.0.1 JSON-RPC TCK and independent authenticated external acceptance",
+      "observation": "Pinned staging run is not passing; independent narrower staging regression passed.",
+      "commit_sha": "089c4f8c51f47b6c5b5addaee05926096ddd6d16",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46810198606/job/143218215804",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46820179257/job/143251663447",
+        "https://a2a-protocol.org/v1.0.1/specification/"
+      ],
+      "tests": {
+        "passed": 51,
+        "failed": 11,
+        "skipped": 199,
+        "expected_failures": 2
+      },
+      "runtime": "Cloudflare staging v11",
+      "signature": "GitHub verified for deployed source",
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": null,
+      "next_executable_action": "Reconcile benign protocol failures against the pinned spec offline; do not special-case fixture IDs or weaken protections.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "mcp-2025-11-25",
+      "status": "PARTIALLY VERIFIED",
+      "acceptance_criterion": "Frozen legacy negotiation, lifecycle and supported-capability acceptance",
+      "observation": "Legacy tools/list scenario passed 3/3; not the complete frozen requirement set.",
+      "commit_sha": "95ee82cfe57f47d1bad1a94f8a3ddc246e049866",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46338296918/job/141583658844",
+        "https://modelcontextprotocol.io/specification/2025-11-25"
+      ],
+      "tests": {
+        "legacy_tools_list_passed": 3
+      },
+      "runtime": "External workflow; workflow SHA does not prove runtime parity",
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": null,
+      "next_executable_action": "Compare frozen legacy expectations against an isolated local adapter before an authorized external run.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "mcp-2026-07-28",
+      "status": "FAILED",
+      "acceptance_criterion": "Full frozen modern server suite and independent external-client evidence",
+      "observation": "Scoped modern checks passed; full server requirement suite failed. Raw totals are not a score.",
+      "commit_sha": "95ee82cfe57f47d1bad1a94f8a3ddc246e049866",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46338296918/job/141583658844",
+        "https://blog.modelcontextprotocol.io/posts/2026-07-28/"
+      ],
+      "tests": {
+        "raw_passed": 99,
+        "raw_failed": 63,
+        "non_scoring_extension_pending_scenarios": 13
+      },
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": null,
+      "next_executable_action": "Isolate genuinely advertised-capability failures and test them locally.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "a2a-cryptographic-identity",
+      "status": "IMPLEMENTED BUT NOT VERIFIED",
+      "acceptance_criterion": "Independently verify trusted signed Agent Card, expiry/revocation and credential/authority separation",
+      "observation": "A2A client authentication and GitHub commit signatures are not Agent Card signature proof.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/interoperability-gap-register.md"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "No independent target-bound trusted-card verification evidence",
+      "next_executable_action": "Identify the existing trusted key and approved staging verification surface without reading key material.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "machine-auth-and-communication",
+      "status": "PARTIALLY VERIFIED",
+      "acceptance_criterion": "Exchange authenticated A2A tasks/receipts across principals and designated services",
+      "observation": "Two staging machine principals exchanged scoped task/receipt traffic; broader GLORIFIER/NEURAL end-to-end execution not demonstrated.",
+      "commit_sha": "089c4f8c51f47b6c5b5addaee05926096ddd6d16",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46809728574/job/143216613926",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46820179257/job/143251663447"
+      ],
+      "tests": null,
+      "runtime": "Staging v11; no provider execution",
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": null,
+      "next_executable_action": "Confirm signed exact artifact and separate $0 deployment authorization before testing new source.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "cross-principal-isolation",
+      "status": "PARTIALLY VERIFIED",
+      "acceptance_criterion": "Independent exact-release live authorization boundaries",
+      "observation": "Recorded v11 two-client staging run passed; production and newer source not covered.",
+      "commit_sha": "089c4f8c51f47b6c5b5addaee05926096ddd6d16",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46809728574/job/143216613926"
+      ],
+      "tests": {
+        "requests": 59,
+        "receipts": 12
+      },
+      "runtime": "Staging v11",
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": null,
+      "next_executable_action": "Retain successful v11 scope; check release parity before any new acceptance run.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "runtime-sandbox-quarantine",
+      "status": "BLOCKED",
+      "acceptance_criterion": "Live isolated harmless workload, policy denial and quarantine/termination evidence",
+      "observation": "Source policies are not runtime containment evidence.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/interoperability-gap-register.md"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "No verified isolated target and lease",
+      "next_executable_action": "Locate an existing eligible $0 isolated runner and authorized harmless test scope.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "general-purpose-autonomous-execution",
+      "status": "BLOCKED",
+      "acceptance_criterion": "Governed new task under a live lease through independently accepted outcome",
+      "observation": "No new fully evidenced end-to-end task; scheduler opening a run is not execution.",
+      "commit_sha": null,
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/1034",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46933946098/job/143650303869"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "No verified currently eligible exact-head mission or independent lifecycle proof",
+      "next_executable_action": "Check existing GEAS grant/lease and original independent review records for bounded harmless work.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "native-digital-me-repair",
+      "status": "PARTIALLY VERIFIED",
+      "acceptance_criterion": "Native scheduled repair through signing, independent approval, protected merge and reconciliation",
+      "observation": "Scheduler tick was IDLE, eligible missions 0; historical bounded signed PR does not demonstrate a new unattended lifecycle.",
+      "commit_sha": null,
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1129",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1246",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46933946098/job/143650303869",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47061029922/job/144096270483"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "Standing-policy migration application not proven; no verified exact-head eligible mission",
+      "next_executable_action": "Perform a least-privilege catalog readback and reconcile existing grant/review evidence before publication.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "kubernetes-gpu",
+      "status": "IMPLEMENTED BUT NOT VERIFIED",
+      "acceptance_criterion": "Existing no-cost cluster reschedules named workload and enumerates actual GPU",
+      "observation": "GPU workload manifest exists; no named live cluster evidence.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/deployments/vllm/kubernetes.yaml"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "No authorized GPU cluster with verified $0 capacity",
+      "next_executable_action": "Find documented sponsor/free capacity plus exact-target approval; do not provision.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "nvidia-dynamo",
+      "status": "IMPLEMENTED BUT NOT VERIFIED",
+      "acceptance_criterion": "Pinned Dynamo deployment, pinned runtime tuple, authenticated readiness and rollback",
+      "observation": "Adapter tests only; no live Dynamo evidence.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/services/neural/tests/test_nvidia_dynamo_provider.py"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "No authorized GPU runtime at verified $0",
+      "next_executable_action": "Validate the non-secret pinned deployment tuple offline; await verified $0 GPU runtime.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "provider-semantic-equivalence",
+      "status": "BLOCKED",
+      "acceptance_criterion": "Same workload, pinned model cohort, normalized outputs and independent thresholds",
+      "observation": "Mocks are not live equivalence. Production inference and egress remain disabled.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/interoperability-gap-register.md"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "No authorized zero-cost inference cohort",
+      "next_executable_action": "Reuse the deterministic local corpus; require separately authorized, provably $0 provider capacity before live calls.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "provider-billing",
+      "status": "IMPLEMENTED BUT NOT VERIFIED",
+      "acceptance_criterion": "Provider invoices/exports and request meters reconcile for exact account, period and currency",
+      "observation": "FOCUS reconciliation controls exist; source cannot establish invoice authenticity.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/geas-provider-billing-integrity-control.md"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "No independently sourced comparable exports in evidence",
+      "next_executable_action": "Obtain authorized read-only same-period provider exports and match to exact metering.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "economic-outcomes",
+      "status": "BLOCKED",
+      "acceptance_criterion": "Externally authoritative task outcome and matching settlement evidence",
+      "observation": "Source economic contract exists; no independently corroborated outcome or settlement.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/governed-economic-system-architecture.md"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "No independent settlement and outcome records for the same authorized task",
+      "next_executable_action": "Reconcile already-existing read-only authoritative records only; no transactions or financial writes.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "automated-frontend-e2e",
+      "status": "VERIFIED",
+      "acceptance_criterion": "Actually run the three existing production Playwright acceptance tests with no skips",
+      "observation": "Current-main workflow passed all three scoped tests. This does not verify deployed source parity.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47058780039/job/144088716487"
+      ],
+      "tests": {
+        "passed": 3,
+        "skipped": 0
+      },
+      "runtime": "Existing production frontend; not latest-main parity",
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": null,
+      "next_executable_action": "Preserve the existing controlled gate; obtain running release provenance before release-wide claims.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "firebase-authentication",
+      "status": "VERIFIED",
+      "acceptance_criterion": "Existing production Firebase authenticated session/API/persistence and unauthenticated boundary",
+      "observation": "Real Playwright run passed, including authenticated and unauthenticated cases.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47058780039/job/144088716487"
+      ],
+      "tests": null,
+      "runtime": "Existing production frontend",
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": null,
+      "next_executable_action": "Do not rerun stale HTTP 400 failures as if current; keep dedicated test-account controls.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "cross-cloud-identity",
+      "status": "PARTIALLY VERIFIED",
+      "acceptance_criterion": "Least-privilege actual cloud principal on every named provider, with live authority and no persistent credential expansion",
+      "observation": "Cloudflare exact-version metadata exists; AWS/Azure readback is not live cross-cloud OIDC success.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1215",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1227",
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/interoperability-gap-register.md"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "No corroborated common workload identity proof across AWS, Azure and Google Cloud",
+      "next_executable_action": "Read back existing cloud principals and documented admission/zero-cost scopes through authorized accounts.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "ci-cd-and-recovery",
+      "status": "PARTIALLY VERIFIED",
+      "acceptance_criterion": "Required exact-main checks plus reviewed, demonstrable eligible recovery",
+      "observation": "Eleven exact-head push workflows passed. Old V8 comment startup failures predate retirement; GCEF eligible live retry unproven.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1250",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1251",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47058425365",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47058425468"
+      ],
+      "tests": {
+        "exact_main_push_workflows_passed": 11,
+        "offline_evidence_and_protocol_contracts_passed": 52,
+        "new_regressions_red_then_green": 2
+      },
+      "runtime": null,
+      "signature": "GitHub verified valid",
+      "independent_approval_url": "https://github.com/GLORIFIER7/GLORIFIER/pull/1251",
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": null,
+      "next_executable_action": "Keep recovery fail-closed; monitor naturally occurring eligible evidence without forcing production runs.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "deployment-parity",
+      "status": "BLOCKED",
+      "acceptance_criterion": "Exact signed source matches deployed environment with approved rollback and $0 capacity",
+      "observation": "Production v1021 is at 95ee82c; A2A staging v11 at 089c4f8; verified CI staging artifact is not deployed.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47052000866/artifacts/15693915304"
+      ],
+      "tests": null,
+      "runtime": "Production v1021; staging v11",
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "Cloudflare capacity/spend readback restricted; no exact artifact rollout approval",
+      "next_executable_action": "Reuse existing artifact; require Cloudflare free-capacity readback and exact rollout authorization.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "linux-host-and-neural",
+      "status": "BLOCKED",
+      "acceptance_criterion": "Owner-enrolled Linux host completes a fixed least-privilege task, revocation and authenticated Neural exchange",
+      "observation": "CI and binding presence do not prove real host enrollment or Neural execution.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/interoperability-capabilities.json",
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/471"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "No real enrolled host or approved current live exchange evidence",
+      "next_executable_action": "Identify existing authorized no-cost host and exact service authority. Do not provision.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "chain-and-organization-identity",
+      "status": "PARTIALLY VERIFIED",
+      "acceptance_criterion": "Corroborated chain-specific deployment provenance and verified organization identity",
+      "observation": "Historical read-only chain checkpoints do not establish current settlement or organization domain and mail authority.",
+      "commit_sha": null,
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/471",
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/interoperability-capabilities.json"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "Canonical Ethereum selection, Solana provenance and organization identity not confirmed",
+      "next_executable_action": "Read existing signed chain/organization records; preserve separate canonical and economic claims.",
+      "scope": "evidence readback"
+    },
+    {
+      "id": "external-quality-synchronization",
+      "status": "PARTIALLY VERIFIED",
+      "acceptance_criterion": "Exact-head findings interoperably collected and independently dispositioned",
+      "observation": "CodeQL exact-head succeeded; old bot-origin startup failures are not source findings; no claim that every vendor is green.",
+      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1225",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47058425468"
+      ],
+      "tests": null,
+      "runtime": null,
+      "signature": null,
+      "independent_approval_url": null,
+      "additional_expenditure": {
+        "currency": "USD",
+        "amount": "0.00",
+        "scope": "this checkpoint only; historical provider charges not audited"
+      },
+      "remaining_blocker": "No complete exact-head multi-vendor finding inventory",
+      "next_executable_action": "Use the existing findings collector and reconcile current SonarCloud, DeepSource, Qodo, Dependabot and Red Hat records by exact head.",
+      "scope": "evidence readback"
+    }
+  ]
+}

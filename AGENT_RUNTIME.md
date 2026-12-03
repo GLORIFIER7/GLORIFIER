@@ -38,6 +38,12 @@ The scheduler releases a step only after each prerequisite is completed with ver
 
 Dependencies are stored in the existing JSONB mission payload, so this feature does not require a new database, scheduler, hosted platform, paid service, or schema migration. This graph contract is not a claim that every third-party agent framework is connected or that external A2A/MCP conformance has been completed.
 
+### Digital Me agent proposal intake
+
+Agents using a repository-authorized GitHub App bot can submit a same-repository pull request targeting `main`. The bot comments `/glorifier propose <40-character head SHA>` on a pull request it authored. The existing Digital Me coding intake workflow checks the event actor against the repository variable `DIGITAL_ME_AGENT_ALLOWED_BOT_IDS`, a comma-separated list of numeric GitHub bot account IDs. The job requires both `DIGITAL_ME_ADMISSION_ENABLED=true` and `DIGITAL_ME_AGENT_INTAKE_ENABLED=true`. Removing the bot account ID disables new submissions from that account.
+
+The workflow reads back the unedited comment, exact pull request head, and current verified signed `main` commit before opening the dedicated admission store. It stores a blocked mission with the submitter and source snapshot. The provider behind the bot is not part of the authorization decision. A separate GEAS execution grant and independent review remain required. This intake has no signing credential, model inference, or publication permissions.
+
 ### Unified observation intake
 
 The system daemon now submits component failures to the same persistent mission ledger through `src/lib/autopilot-observation-intake.ts`. Observation sources are allowlisted (daemon components, continuous improvement, CI, GEAS, providers, integrations, security, opportunities, agent runtime, and business operations). Each event is bounded, timestamp-validated, credential-redacted, and assigned a deterministic source-scoped idempotency key. The event is stored as an investigation mission; intake does not start execution or bypass AI CEO planning, GEAS/GATS policy, capability authorization, budget controls, or human approval. Observation text is explicitly untrusted data and cannot become an instruction to the executor.

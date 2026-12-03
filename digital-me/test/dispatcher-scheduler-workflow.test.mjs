@@ -63,3 +63,11 @@ test('execution and historical reconciliation select only the source-reviewed re
   assert.ok(admission.includes('[owner,base,reviewedDispatcherRecipeIds]'));
   assert.ok(entry.includes('inspectDispatcherRecipes(root,base)'));
 });
+test('advisory grant inventory supplies PostgreSQL with a complete mission-ID pattern', () => {
+  const start = entry.indexOf('const grantPlan=await planDispatcherGrant');
+  const end = entry.indexOf('return rows.map(row=>row.payload)', start);
+  assert.ok(start >= 0 && end > start);
+  const query = entry.slice(start, end);
+  assert.match(query, /id ~ '\^mission-coding-\[a-f0-9\]\{64\}\$'\s+AND status='blocked'/);
+  assert.doesNotMatch(query, /process\.exitCode|await main\(/);
+});
