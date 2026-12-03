@@ -26,8 +26,11 @@ function readRecordInventory(cwd, sourceSha) {
   const entries = git(cwd, 'ls-tree', '-r', '-z', sourceSha, '--', recordDir + '/').split('\0').filter(Boolean);
   requireThat(entries.length <= 100, 'RECONSTRUCTION_REVIEW_INVENTORY_LIMIT');
   return entries.map(entry => {
-    const file = /^100644 blob ([a-f0-9]{40})\t\.github\/digital-me-authorizations\/([1-9][0-9]{0,15})-([a-f0-9]{40})\.json$/.exec(entry);
-    requireThat(file && Number.isSafeInteger(Number(file[2])), 'RECONSTRUCTION_REVIEW_RECORD_FILE');
+    // Optional "-supersedes-<number>" suffix is accepted; the record body is still
+    // checked against the primary proposal number in file[2] below.
+    const file = /^100644 blob ([a-f0-9]{40})\t\.github\/digital-me-authorizations\/([1-9][0-9]{0,15})-([a-f0-9]{40})(?:-supersedes-([1-9][0-9]{0,15}))?\.json$/.exec(entry);
+    requireThat(file && Number.isSafeInteger(Number(file[2])) &&
+      (file[4] === undefined || Number.isSafeInteger(Number(file[4]))), 'RECONSTRUCTION_REVIEW_RECORD_FILE');
     requireThat(Number(git(cwd, 'cat-file', '-s', file[1]).trim()) <= 8192, 'RECONSTRUCTION_REVIEW_RECORD_SIZE');
     const record = JSON.parse(git(cwd, 'cat-file', 'blob', file[1]));
     requireThat(record?.schemaVersion === 1 && record.repository === repository &&
@@ -55,30 +58,37 @@ export async function reconstructReviewedProposal({ cwd, sourceSha, api, readMai
   { readInventory = readRecordInventory, withObjects = withProposalObjects } = {}) {
   requireThat(sha(sourceSha) && typeof api === 'function' && typeof readMain === 'function', 'RECONSTRUCTION_CONTEXT_DENIED');
   const records = readInventory(cwd, sourceSha);
+  let rejected = 0;
   for (const record of records) {
-    const pull = await api('/repos/' + repository + '/pulls/' + record.proposal);
-    requireThat(pull?.number === record.proposal, 'RECONSTRUCTION_PULL_SCOPE');
-    if (pull.state === 'closed' || pull.head?.sha !== record.head) continue;
-    requireThat(pull.state === 'open' && pull.head.repo?.full_name === repository &&
-      pull.base?.repo?.full_name === repository && pull.base.ref === 'main' && pull.base.sha === sourceSha, 'RECONSTRUCTION_PULL_SCOPE');
-    const commits = await api('/repos/' + repository + '/pulls/' + record.proposal + '/commits?per_page=31');
-    requireThat(Array.isArray(commits) && commits.length > 0 && commits.length <= 30 &&
-      commits.at(-1)?.sha === record.head && commits.every(commit => sha(commit?.sha) &&
-        Array.isArray(commit.parents) && commit.parents.length > 0 && commit.parents.every(parent => sha(parent?.sha))),
-      'RECONSTRUCTION_COMMIT_INVENTORY');
-    if (!commits.some(commit => commit.parents.length > 1)) continue;
-    const candidate = withObjects(sourceSha, record, objectDir => reconstructLinearProposal({
-      cwd: objectDir, main: sourceSha, head: record.head, reviewedBase: record.base,
-      allowedPaths: record.paths, reviewDigest: record.digest,
-    }));
-    const main = await readMain();
-    const current = await api('/repos/' + repository + '/pulls/' + record.proposal);
-    requireThat(main?.sha === sourceSha && main.verified === true && main.reason === 'valid' &&
-      current?.number === record.proposal && current.state === 'open' &&
-      current.head?.sha === record.head && current.head.repo?.full_name === repository &&
-      current.base?.repo?.full_name === repository && current.base.ref === 'main' && current.base.sha === sourceSha, 'RECONSTRUCTION_SCOPE_CHANGED');
-    return { status: 'EXACT_TREE_VERIFIED', proposal: record.proposal, digest: record.digest,
-      ...candidate, publicationAuthorized: false };
+    // A stale or unreconstructable record is counted and skipped so one record
+    // cannot block the other records or the dispatcher tick result.
+    try {
+      const pull = await api('/repos/' + repository + '/pulls/' + record.proposal);
+      requireThat(pull?.number === record.proposal, 'RECONSTRUCTION_PULL_SCOPE');
+      if (pull.state === 'closed' || pull.head?.sha !== record.head) continue;
+      requireThat(pull.state === 'open' && pull.head.repo?.full_name === repository &&
+        pull.base?.repo?.full_name === repository && pull.base.ref === 'main' && pull.base.sha === sourceSha, 'RECONSTRUCTION_PULL_SCOPE');
+      const commits = await api('/repos/' + repository + '/pulls/' + record.proposal + '/commits?per_page=31');
+      requireThat(Array.isArray(commits) && commits.length > 0 && commits.length <= 30 &&
+        commits.at(-1)?.sha === record.head && commits.every(commit => sha(commit?.sha) &&
+          Array.isArray(commit.parents) && commit.parents.length > 0 && commit.parents.every(parent => sha(parent?.sha))),
+        'RECONSTRUCTION_COMMIT_INVENTORY');
+      if (!commits.some(commit => commit.parents.length > 1)) continue;
+      const candidate = withObjects(sourceSha, record, objectDir => reconstructLinearProposal({
+        cwd: objectDir, main: sourceSha, head: record.head, reviewedBase: record.base,
+        allowedPaths: record.paths, reviewDigest: record.digest,
+      }));
+      const main = await readMain();
+      const current = await api('/repos/' + repository + '/pulls/' + record.proposal);
+      requireThat(main?.sha === sourceSha && main.verified === true && main.reason === 'valid' &&
+        current?.number === record.proposal && current.state === 'open' &&
+        current.head?.sha === record.head && current.head.repo?.full_name === repository &&
+        current.base?.repo?.full_name === repository && current.base.ref === 'main' && current.base.sha === sourceSha, 'RECONSTRUCTION_SCOPE_CHANGED');
+      return { status: 'EXACT_TREE_VERIFIED', proposal: record.proposal, digest: record.digest,
+        ...candidate, publicationAuthorized: false };
+    } catch {
+      rejected++;
+    }
   }
-  return { status: 'NO_ELIGIBLE_NONLINEAR_PROPOSAL', publicationAuthorized: false };
+  return { status: 'NO_ELIGIBLE_NONLINEAR_PROPOSAL', rejected, publicationAuthorized: false };
 }

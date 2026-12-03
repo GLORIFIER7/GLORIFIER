@@ -110,9 +110,14 @@ async function main(env){
     publish:async(candidate,fence)=>{manifest=candidate;await assertFence(fence);return withDispatcherApp(pem,api=>createReceiptPublisher({api,assertFence})(candidate,fence));},
     readPublication:async(fence,written)=>{const deadline=Math.min(Date.now()+90000,Date.parse(fence.leaseExpiresAt)-20000);while(Date.now()<deadline){await assertFence(fence);try{return await evidence.readPublication(fence,written);}catch{const left=deadline-Date.now();if(left<=0)break;await pause(Math.min(5000,left));}}throw Error('DISPATCHER_PUBLICATION_RECONCILIATION_REQUIRED');}
   });
-  const reconstruction=result.outcome?.status==='IDLE'
-    ? await reconstructReviewedProposal({cwd:root,sourceSha:base,api,readMain:evidence.readMain})
-    : {status:'DEFERRED_DURING_MISSION_TICK',publicationAuthorized:false};
+  let reconstruction;
+  try{
+    reconstruction=result.outcome?.status==='IDLE'
+      ? await reconstructReviewedProposal({cwd:root,sourceSha:base,api,readMain:evidence.readMain})
+      : {status:'DEFERRED_DURING_MISSION_TICK',publicationAuthorized:false};
+  }catch{
+    reconstruction={status:'RECONSTRUCTION_UNAVAILABLE',publicationAuthorized:false};
+  }
   const recipeInventory=inspectDispatcherRecipes(root,base);
   // Planning is advisory. Only the existing independently issued grant can authorize a claim.
   // Skip the extra inventory query when a reviewed repair is not needed or an eligible grant exists.
