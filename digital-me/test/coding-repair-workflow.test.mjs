@@ -1,107 +1,53 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname, join} from 'node:path';
 
-const root = new URL('../../', import.meta.url);
-const workflow = readFileSync(new URL('.github/workflows/digital-me-coding-repair.yml', root), 'utf8');
-const rules = [...workflow.matchAll(/<<'V7_REPAIR'\n([\s\S]*?)^          V7_REPAIR$/gm)]
-  .map(match => match[1].replace(/^          /gm, ''));
-const paths = ['digital-me/src/coding-admission-actions.mjs', 'digital-me/test/coding-admission-actions.test.mjs'];
-const historical = JSON.parse(readFileSync(new URL('./fixtures/coding-admission-repair.json', import.meta.url), 'utf8'));
-const applied = historical.files.map(file => file.contents);
-const original = [
-  applied[0].replace("'08007','57P01','57P02','57P03','57P05'", "'08007','08P01','57P01','57P02','57P03','57P04','57P05'"),
-  applied[1]
-    .replace("'08007','57P01','57P02','57P03','57P05'", "'08007','08P01','57P01','57P02','57P03','57P04','57P05'")
-    .replace(",['08P01','ADMISSION_DB_WRITE_FAILED'],['57P04','ADMISSION_DB_WRITE_FAILED']", ''),
-];
-const blob = text => createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest('hex');
+const workflow = readFileSync(new URL('../../.github/workflows/digital-me-coding-repair.yml', import.meta.url), 'utf8');
+const source = workflow.match(/<<'V8_STATUS'\n([\s\S]*?)^          V8_STATUS$/m)?.[1];
+const fixtures = JSON.parse(readFileSync(new URL('./fixtures/coding-admission-repair.json', import.meta.url), 'utf8')).files;
+const head = 'a'.repeat(40);
 
-function fixture(t, files, rule = rules[0]) {
-  const dir = mkdtempSync(join(tmpdir(), 'glorifier-coding-repair-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  paths.forEach((path, index) => {
-    mkdirSync(dirname(join(dir, path)), { recursive: true });
-    writeFileSync(join(dir, path), files[index]);
+function run(t, {edit, omit} = {}) {
+  assert.ok(source);
+  const dir = mkdtempSync(join(tmpdir(), 'glorifier-v8-status-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const files = new Map();
+  fixtures.forEach(({path, contents}, index) => {
+    if (index === omit) return;
+    const target = join(dir, path);
+    mkdirSync(dirname(target), {recursive:true});
+    const text = index === edit ? contents+'\n' : contents;
+    files.set(target, text);
+    writeFileSync(target, text);
   });
-  writeFileSync(join(dir, 'repair.mjs'), rule);
-  const output = join(dir, 'outputs');
-  const manifest = join(dir, 'manifest.json');
-  return {
-    dir, output, manifest,
-    files: () => paths.map(path => readFileSync(join(dir, path), 'utf8')),
-    run: mode => spawnSync(process.execPath, [join(dir, 'repair.mjs'), mode, manifest], {
-      cwd: dir, env: { PATH: process.env.PATH, GITHUB_OUTPUT: output }, encoding: 'utf8',
-    }),
-  };
+  const summary = join(dir, 'summary');
+  const before = readdirSync(dir, {recursive:true});
+  const result = spawnSync(process.execPath, ['--input-type=module'], {
+    cwd:dir, env:{GITHUB_SHA:head, GITHUB_STEP_SUMMARY:summary}, input:source, encoding:'utf8',
+  });
+  assert.equal(result.status,0,result.stderr);
+  for (const [file,text] of files) assert.equal(readFileSync(file,'utf8'),text);
+  assert.deepEqual(readdirSync(dir,{recursive:true}).filter(n=>n!=='summary').sort(),before.sort());
+  assert.match(readFileSync(summary,'utf8'),/cannot admit missions, change source, publish, or rerun CI/);
+  return JSON.parse(result.stdout);
 }
 
-test('candidate and publication use the same bounded repair rule', () => {
-  assert.deepEqual(historical.files.map(file => file.path), paths);
-  assert.equal(rules.length, 2);
-  assert.equal(rules[0], rules[1]);
-  assert.deepEqual(original.map(blob), ['9e89a276070e5c35d768a5a0958c5e850c480ebc', 'd868c05eae6dc029b15fbcd70a3c624455d48bf8']);
+test('legacy workflow can only be manually dispatched by the owner on main', () => {
+  assert.match(workflow,/^on:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n/m);
+  assert.match(workflow,/github\.ref == 'refs\/heads\/main'.+github\.actor_id == '32674233'.+github\.triggering_actor == 'GLORIFIER7'.+github\.run_attempt == 1/);
+  assert.match(workflow,/persist-credentials: false/);
+  assert.doesNotMatch(workflow,/issue_comment|workflow_run:|pull_request_target|schedule:|\w+: write|secrets\.|environment:|GITHUB_TOKEN|\brevoke\b|fetch\(/);
 });
 
-test('the already-merged repair reports a no-op without creating a candidate or writing source', t => {
-  const f = fixture(t, applied);
-  const result = f.run('status');
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.trim(), 'REPAIR_ALREADY_APPLIED');
-  assert.deepEqual(f.files(), applied);
-  assert.equal(existsSync(f.manifest), false);
-  assert.equal(existsSync(f.output), false);
+test('the exact applied repair is reported without writing any source or candidate', t => {
+  assert.deepEqual(run(t), {status:'REPAIR_ALREADY_APPLIED',sourceSha:head,readOnly:true});
 });
 
-test('the original reviewed defect still produces exactly the reviewed repair', t => {
-  const f = fixture(t, original);
-  const status = f.run('status');
-  assert.equal(status.status, 0, status.stderr);
-  assert.equal(status.stdout.trim(), 'REPAIR_REQUIRED');
-  assert.deepEqual(f.files(), original);
-  const red = f.run('red');
-  assert.equal(red.status, 0, red.stderr);
-  assert.deepEqual(f.files(), [original[0], applied[1]]);
-  const green = f.run('green');
-  assert.equal(green.status, 0, green.stderr);
-  assert.deepEqual(f.files(), applied);
-  const manifest = JSON.parse(readFileSync(f.manifest, 'utf8'));
-  assert.equal(readFileSync(f.output, 'utf8'), `candidate_digest=${manifest.digest}\n`);
-});
-
-test('mixed, altered and unknown files are denied without mutation or publication outputs', t => {
-  for (const files of [[original[0], applied[1]], [applied[0], original[1]], [applied[0] + '\n', applied[1]], ['unknown', 'unknown']]) {
-    const f = fixture(t, files);
-    const result = f.run('status');
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /REPAIR_RULE_DENIED/);
-    assert.deepEqual(f.files(), files);
-    assert.equal(existsSync(f.manifest), false);
-    assert.equal(existsSync(f.output), false);
+test('changed or missing bytes report archive drift without attempting a repair', t => {
+  for (const options of [{edit:0},{edit:1},{omit:1}]) {
+    assert.deepEqual(run(t,options), {status:'RETIRED_RECIPE_SOURCE_CHANGED',sourceSha:head,readOnly:true});
   }
-});
-
-test('publication re-derivation still rejects an already-applied repair', t => {
-  const f = fixture(t, applied, rules[1]);
-  const result = f.run('derive');
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /REPAIR_RULE_DENIED/);
-  assert.equal(existsSync(f.manifest), false);
-  assert.deepEqual(f.files(), applied);
-});
-
-test('workflow verifies tests before a no-op and only publishes a newly validated candidate', () => {
-  const candidate = workflow.slice(workflow.indexOf('  candidate:'), workflow.indexOf('  publish:'));
-  const publish = workflow.slice(workflow.indexOf('  publish:'));
-  assert.match(candidate, /repair_status: \$\{\{ steps\.repair\.outputs\.repair_status \}\}/);
-  assert.match(candidate, /node --test "\$\{tests\[@\]\}"[\s\S]*?repair\.mjs" status/);
-  assert.match(candidate, /REPAIR_ALREADY_APPLIED[\s\S]*?repair_status=already-applied[\s\S]*?exit 0[\s\S]*?repair\.mjs" red/);
-  assert.match(candidate, /node --test "\$\{tests\[@\]\}"[\s\S]*?git diff --check[\s\S]*?repair_status=candidate-created/);
-  assert.match(candidate, /#471 remains open/);
-  assert.match(publish, /if: vars\.DIGITAL_ME_AUTO_DISPATCH == 'true' && needs\.candidate\.outputs\.repair_status == 'candidate-created' && needs\.candidate\.outputs\.candidate_digest != ''/);
-  assert.match(publish, /environment: digital-me-publish/);
 });
