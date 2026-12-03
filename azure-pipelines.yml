@@ -24,7 +24,7 @@ jobs:
 
   - bash: |
       set -euo pipefail
-      npm ci --no-audit --no-fund
+      npm ci --ignore-scripts --no-audit --no-fund
       npm run lint
       npm run test:package-manifest-integrity
       node --import tsx src/lib/auth/backend-auth.test.ts
