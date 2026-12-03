@@ -13,9 +13,10 @@ const ISSUE_QUERY = 'query CheckFindings($id:ID!,$after:String) { node(id:$id) {
 const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_+\/=-]{1,250}$/.test(value);
 const atom = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,100}$/.test(value) ? value : null;
-const safePath = value => typeof value === 'string' && value.length <= 250 &&
-  /^(?:[A-Za-z0-9_. -]+\/)*[A-Za-z0-9_. -]+$/.test(value) &&
-  !value.split('/').some(part => part === '.' || part === '..') ? value : null;
+// Repository-relative display data only; never use a locator as a local filename.
+const safePath = value => typeof value === 'string' && value.length > 0 && value.length <= 250 &&
+  !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\\]/u.test(value) && !/^[A-Za-z]:/.test(value) &&
+  value.split('/').every(part => part && part !== '.' && part !== '..') ? value : null;
 const line = value => Number.isSafeInteger(value) && value > 0 ? value : null;
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const finished = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
@@ -85,7 +86,8 @@ const readCheck = async (read, check) => {
       if (node?.id !== check.id) throw Error('check mismatch');
       return node.issues;
     });
-    return { ...report, complete: true, records: issues.map(record) };
+    const records = issues.map(record);
+    return { ...report, complete: records.every(issue => issue.path !== null), records };
   } catch {
     return report;
   }
@@ -99,12 +101,13 @@ const readTarget = async (read, repositoryId, target) => {
       const run = (await read(RUN_QUERY, { sha: target.headSha, after })).run;
       if (!validId(run?.id) || run.commitOid !== target.headSha || run.repository?.id !== repositoryId) throw Error('run mismatch');
       if (!finished(run.finishedAt)) throw Error('run unfinished');
-      if (identity && (identity.id !== run.id || identity.finishedAt !== run.finishedAt)) throw Error('run changed');
+      if (identity && (identity.id !== run.id || identity.finishedAt !== run.finishedAt || identity.status !== run.status)) throw Error('run changed');
       identity = run;
       return run.checks;
     });
     for (const check of checks) report.checks.push(await readCheck(read, check));
-    const complete = checks.length > 0 && report.checks.every(check => check.complete);
+    // AnalysisRunStatus.SUCCESS means the scan finished successfully, not that its findings passed.
+    const complete = identity.status === 'SUCCESS' && checks.length > 0 && report.checks.every(check => check.complete);
     return { ...report, state: complete ? 'observed' : 'incomplete', complete, runStatus: atom(identity.status), runUid: atom(identity.runUid) };
   } catch {
     return report;

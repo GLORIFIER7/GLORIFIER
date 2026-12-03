@@ -15,8 +15,10 @@ const MAX_REQUESTS = 180;
 const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const safeActor = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?:\[bot\])?$/.test(value) ? value : 'unknown';
-const safePath = value => typeof value === 'string' && value.length <= 250 && /^(?:[A-Za-z0-9_. -]+\/)*[A-Za-z0-9_. -]+$/.test(value) &&
-  !value.split('/').some(part => part === '.' || part === '..') ? value : null;
+// Repository-relative display data only; never use a locator as a local filename.
+const safePath = value => typeof value === 'string' && value.length > 0 && value.length <= 250 &&
+  !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\\]/u.test(value) && !/^[A-Za-z]:/.test(value) &&
+  value.split('/').every(part => part && part !== '.' && part !== '..') ? value : null;
 const safeName = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9 .:/_()+-]{0,119}$/.test(value) ? value : null;
 const ruleId = value => typeof value === 'string' ? value.slice(0, 12000).match(/\b(?:JS-[A-Z]?\d{4}|PY-[A-Z]?\d{4}|[A-Za-z]{2,12}:S\d{2,6}|CVE-\d{4}-\d{4,9}|CWE-\d{1,5}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})\b/)?.[0] ?? null : null;
 const fingerprint = value => typeof value === 'string' ? createHash('sha256').update(value).digest('hex') : null;
@@ -100,7 +102,9 @@ const annotationRecord = (row, check, index) => ({
 const latestStatuses = rows => {
   const seen = new Set();
   return rows.filter(row => {
-    const key = JSON.stringify([row.context, row.creator?.id]);
+    // REST lists statuses newest first; status contexts are case-insensitive.
+    if (typeof row.context !== 'string' || !row.context.trim()) throw new IncompleteInventoryError('Invalid status context');
+    const key = row.context.toLowerCase();
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -108,13 +112,15 @@ const latestStatuses = rows => {
 };
 
 const matchPull = (pr, number, head) => pr?.number === number && pr?.state === 'open' &&
-  pr.head?.sha === head && pr.head?.repo?.full_name === REPO && pr.base?.repo?.full_name === REPO;
+  pr.head?.sha === head && pr.base?.repo?.full_name === REPO;
 
-const collectChannel = async (report, channel, read) => {
+const hasLocators = rows => rows.every(row => row.path !== null);
+
+const collectChannel = async (report, channel, read, isComplete = () => true) => {
   try {
     const rows = await read();
     report.records.push(...rows);
-    report.channels[channel] = 'observed';
+    report.channels[channel] = isComplete(rows) ? 'observed' : 'incomplete';
   } catch (error) {
     report.channels[channel] = error instanceof IncompleteInventoryError ? 'incomplete' : 'unavailable';
   }
@@ -139,7 +145,7 @@ const collectCheckRecords = async (get, head, report) => {
       const annotations = await paginated(get, ROOT + '/check-runs/' + check.id + '/annotations');
       if (annotations.length !== check.output.annotations_count) throw new IncompleteInventoryError('Annotation count mismatch');
       return annotations.map((row, index) => annotationRecord(row, check, index + 1));
-    });
+    }, hasLocators);
   }
   return [];
 };
@@ -157,7 +163,7 @@ const collectPull = async (get, item) => {
   }
   if (!matchPull(initialPull, number, head)) return { ...report, state: 'stale', complete: false };
   await collectChannel(report, 'reviews', async () => validIds(await paginated(get, path + '/reviews')).map(row => reviewRecord(row, head, number)));
-  await collectChannel(report, 'inlineReviews', async () => validIds(await paginated(get, path + '/comments')).map(row => inlineRecord(row, head, number)));
+  await collectChannel(report, 'inlineReviews', async () => validIds(await paginated(get, path + '/comments')).map(row => inlineRecord(row, head, number)), hasLocators);
   await collectChannel(report, 'conversation', async () => validIds(await paginated(get, ROOT + '/issues/' + number + '/comments')).map(row => conversationRecord(row, number)));
   await collectChannel(report, 'checks', () => collectCheckRecords(get, head, report));
   await collectChannel(report, 'statuses', async () => latestStatuses(validIds(await paginated(get, ROOT + '/commits/' + head + '/statuses'))).map(statusRecord));
