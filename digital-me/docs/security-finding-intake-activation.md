@@ -68,6 +68,7 @@ jobs:
 
       - name: Collect direct DeepSource findings on trusted main
         env:
+          GH_TOKEN: ${{ github.token }} # Read-only; confirms the current PR head around DeepSource collection.
           DEEPSOURCE_API_TOKEN: ${{ secrets.DEEPSOURCE_API_TOKEN }}
         shell: bash
         run: |
