@@ -82,6 +82,8 @@ jobs:
           node-version: '24'
       - run: node --test digital-me/test/coding-agent-intake.test.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test digital-me/test/coding-agent-intake.test.mjs
       - name: Admit authenticated proposal as a blocked mission
         env:
           GITHUB_TOKEN: ${{ github.token }}
