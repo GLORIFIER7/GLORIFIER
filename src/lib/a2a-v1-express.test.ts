@@ -95,7 +95,7 @@ function postAgentMessage(
       jsonrpc: '2.0',
       id: requestId,
       method: 'SendMessage',
-      params: { message: { messageId: requestId, role: 'ROLE_USER', parts: [{ text: 'Test' }] } },
+      params: { configuration: { returnImmediately: true }, message: { messageId: requestId, role: 'ROLE_USER', parts: [{ text: 'Test' }] } },
     }),
   });
 }
@@ -122,7 +122,7 @@ await withServer(baseDependencies(), async (origin) => {
       jsonrpc: '2.0',
       id: 'express-send-1',
       method: 'SendMessage',
-      params: { message: { messageId: 'express-message-1', role: 'ROLE_USER', parts: [{ text: 'Review this request' }] } },
+      params: { configuration: { returnImmediately: true }, message: { messageId: 'express-message-1', role: 'ROLE_USER', parts: [{ text: 'Review this request' }] } },
     }),
   });
   assert.equal(response.status, 200);
@@ -130,6 +130,27 @@ await withServer(baseDependencies(), async (origin) => {
   assert.equal(body.id, 'express-send-1');
   assert.equal(body.result?.task.id, 'express-a2a-task');
   assert.equal(body.result?.task.status.state, 'TASK_STATE_SUBMITTED');
+});
+
+await withServer({
+  ...baseDependencies(),
+  createTask: async () => assert.fail('blocking request must not create a task'),
+}, async (origin) => {
+  for (const configuration of [undefined, { returnImmediately: false }]) {
+    const response = await fetch(`${origin}/api/a2a/v1`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'A2A-Version': '1.0' },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 'blocking-intake', method: 'SendMessage',
+        params: { configuration, message: { messageId: 'blocking-msg', role: 'ROLE_USER', parts: [{ text: 'Review only' }] } },
+      }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as { id: string; error?: { code: number }; result?: unknown };
+    assert.equal(body.id, 'blocking-intake');
+    assert.equal(body.error?.code, -32004);
+    assert.equal(body.result, undefined);
+  }
 });
 
 await withServer({
@@ -382,6 +403,7 @@ await withServer({
         id: 'express-terminal-replay',
         method: 'SendMessage',
         params: {
+          configuration: { returnImmediately: true },
           message: {
             messageId: 'express-terminal-replay-message',
             role: 'ROLE_USER',

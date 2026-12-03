@@ -139,9 +139,33 @@ function mergeFixture(){
  const reviews=[{id:1,state:'APPROVED',user:{login:'GLORIFIER7',id:32674233},commit_id:head,submitted_at:reviewAt}];
  const checks={total_count:6,check_runs:s.rules.rules[4].parameters.required_status_checks.map((c,i)=>({id:i+1,name:c.context,app:{id:15368},head_sha:head,status:'completed',conclusion:'success',completed_at:reviewAt}))};
  const compare={status:'ahead',behind_by:0,merge_base_commit:{sha:merge},base_commit:{sha:merge}};
- const state={pr,commit,merged,reviews,checks,compare};
- const api=async p=>{if(p===root+'/rulesets/28293483')return s.rules;if(p===root+'/commits/main')return s.main;if(p===root+'/pulls/9')return state.pr;if(p===root+'/commits/'+head)return state.commit;if(p===root+'/commits/'+merge)return state.merged;if(p===root+'/pulls/9/reviews?per_page=100')return state.reviews;if(p===root+'/commits/'+head+'/check-runs?per_page=100')return state.checks;if(p===root+'/compare/'+merge+'...'+main+'?per_page=1')return state.compare;throw Error('unexpected route '+p);};
+ const sourceTree='1'.repeat(40), digitalMeTree='2'.repeat(40), srcTree='3'.repeat(40), testTree='4'.repeat(40);
+ const folder=(path,sha)=>({path,sha,mode:'040000',type:'tree'});
+ const file=(path,sha)=>({path,sha,mode:'100644',type:'blob'});
+ const gitTree=(sha,tree)=>({sha,tree,truncated:false});
+ const source={...s.main,commit:{...s.main.commit,tree:{sha:sourceTree}}};
+ const trees={
+  [sourceTree]:gitTree(sourceTree,[folder('digital-me',digitalMeTree)]),
+  [digitalMeTree]:gitTree(digitalMeTree,[folder('src',srcTree),folder('test',testTree)]),
+  [srcTree]:gitTree(srcTree,[file('mission-dispatcher.mjs',mergeFiles[0].sha)]),
+  [testTree]:gitTree(testTree,[file('dispatcher-provenance.test.mjs',mergeFiles[1].sha)]),
+ };
+ const state={pr,commit,merged,reviews,checks,compare,source,trees,srcTree};
+ const api=async p=>{if(p===root+'/rulesets/28293483')return s.rules;if(p===root+'/commits/main')return s.main;if(p===root+'/pulls/9')return state.pr;if(p===root+'/commits/'+head)return state.commit;if(p===root+'/commits/'+merge)return state.merged;if(p===root+'/pulls/9/reviews?per_page=100')return state.reviews;if(p===root+'/commits/'+head+'/check-runs?per_page=100')return state.checks;if(p===root+'/compare/'+merge+'...'+main+'?per_page=1')return state.compare;if(p===root+'/commits/'+main)return state.source;if(p.startsWith(root+'/git/trees/'))return state.trees[p.split('/').at(-1)];throw Error('unexpected route '+p);};
  return {state,read:()=>createGithubEvidence({api,resolveManifest:async()=>{throw Error('no publication');}}).readMergedReceipt({missionId:id,base,head,pr:9,digest:mergeDigest,sourceSha:main})};
 }
-test('historical signed squash merge matches the exact recipe, independent review, trusted checks and main ancestry',async()=>{const f=mergeFixture();const r=await f.read();assert.equal(r.status,'MERGED');assert.equal(r.mergeSha,merge);assert.equal(r.checkIds.length,6);});
+test('historical signed squash merge matches the exact recipe, independent review, trusted checks and main ancestry',async()=>{const f=mergeFixture();const r=await f.read();assert.equal(r.status,'MERGED');assert.equal(r.mergeSha,merge);assert.equal(r.checkIds.length,6);assert.equal(r.protectedSourceVerified,true);});
 test('unmerged or incomplete proof does not certify a merge',async()=>{const f=mergeFixture();f.state.pr.merged=false;assert.equal((await f.read()).status,'CLOSED_UNMERGED');for(const alter of [s=>s.commit.author.id=7,s=>s.merged.commit.verification.verified=false,s=>s.merged.commit.tree.sha=base,s=>s.merged.files.pop(),s=>s.reviews[0].commit_id=base,s=>s.reviews.push({...s.reviews[0],id:2,state:'DISMISSED'}),s=>s.checks.check_runs[0].app.id=7,s=>s.checks.check_runs[0].completed_at='2026-11-29T00:00:00Z',s=>s.compare.behind_by=1]){const x=mergeFixture();alter(x.state);await assert.rejects(x.read);}});
+
+test('a later revert, unexpectedly replaced file or truncated tree blocks current-source verification',async()=>{
+ for(const alter of [
+  s=>s.trees[s.srcTree].tree[0].sha=base,
+  s=>s.trees[s.srcTree].tree[0].mode='120000',
+  s=>s.trees[s.srcTree].tree=[],
+  s=>s.trees[s.srcTree].truncated=true,
+  s=>s.source.commit.verification.verified=false,
+ ]){
+  const f=mergeFixture();alter(f.state);
+  await assert.rejects(f.read,{message:'DISPATCHER_GITHUB_EVIDENCE_DENIED'});
+ }
+});
