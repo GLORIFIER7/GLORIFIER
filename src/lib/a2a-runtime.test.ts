@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import { createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictError, A2AInvalidPageTokenError, executeA2ATask, getA2AProtocolManifest, listA2ATasks, listA2ATaskPageForProtocol, getA2ATaskForRequesterProtocol, cancelA2ATaskForRequesterProtocol } from './a2a-runtime.ts';
 import { test } from 'node:test';
 import crypto from 'node:crypto';
+import { getPostgresPool } from './db/postgres';
 
 const withA2ATestEnvironment = async (run: () => Promise<void>): Promise<void> => {
   const previousDatabaseUrl = process.env.DATABASE_URL;
@@ -19,7 +20,7 @@ const withA2ATestEnvironment = async (run: () => Promise<void>): Promise<void> =
   }
 };
 
-void test('A2A task listing is requester-scoped unless an explicit all-task grant is present', async () => {
+await test('A2A task listing is requester-scoped unless an explicit all-task grant is present', async () => {
   await withA2ATestEnvironment(async () => {
     const alice = createA2ATask({
       requesterAgentId: 'alice-uid',
@@ -49,7 +50,7 @@ void test('A2A task listing is requester-scoped unless an explicit all-task gran
   });
 });
 
-void test('A2A executor prompts use real line boundaries', async () => {
+await test('A2A executor prompts use real line boundaries', async () => {
   await withA2ATestEnvironment(async () => {
     const promptTask = createA2ATask({
       requesterAgentId: 'a2a-runtime-test',
@@ -79,7 +80,7 @@ void test('A2A executor prompts use real line boundaries', async () => {
 });
 
 
-void test('A2A protocol task pages are requester-scoped, filtered, and cursor-stable', async () => {
+await test('A2A protocol task pages are requester-scoped, filtered, and cursor-stable', async () => {
   await withA2ATestEnvironment(async () => {
     const requester = `a2a-page-${crypto.randomUUID()}`;
     const otherRequester = `a2a-page-other-${crypto.randomUUID()}`;
@@ -133,7 +134,7 @@ void test('A2A protocol task pages are requester-scoped, filtered, and cursor-st
   });
 });
 
-void test('A2A malformed and mismatched cursors expose a safe, distinguishable validation error', async () => {
+await test('A2A malformed and mismatched cursors expose a safe, distinguishable validation error', async () => {
   await withA2ATestEnvironment(async () => {
     const cursor = {
       version: 1, requesterAgentId: 'cursor-owner', contextId: 'original-context', statuses: null,
@@ -155,7 +156,7 @@ void test('A2A malformed and mismatched cursors expose a safe, distinguishable v
 });
 
 
-void test('A2A protocol task lookup applies requester scope before returning a task', async () => {
+await test('A2A protocol task lookup applies requester scope before returning a task', async () => {
   await withA2ATestEnvironment(async () => {
     const owner = `a2a-read-owner-${crypto.randomUUID()}`;
     const stranger = `a2a-read-stranger-${crypto.randomUUID()}`;
@@ -173,7 +174,7 @@ void test('A2A protocol task lookup applies requester scope before returning a t
 });
 
 
-void test('A2A cancellation is requester-scoped, queued-only, and prevents later execution', async () => {
+await test('A2A cancellation is requester-scoped, queued-only, and prevents later execution', async () => {
   await withA2ATestEnvironment(async () => {
     const queued = createA2ATask({ requesterAgentId: 'alice', capability: 'research', objective: 'Cancelable queued task' });
     const cancelled = await cancelA2ATaskForRequesterProtocol(queued.id, 'alice');
@@ -197,7 +198,7 @@ void test('A2A cancellation is requester-scoped, queued-only, and prevents later
   });
 });
 
-void test('A2A canceled tasks remain filterable across pages and appear in the protocol lifecycle', async () => {
+await test('A2A canceled tasks remain filterable across pages and appear in the protocol lifecycle', async () => {
   await withA2ATestEnvironment(async () => {
     const requester = `a2a-canceled-page-${crypto.randomUUID()}`;
     const created = [
@@ -247,7 +248,7 @@ void test('A2A canceled tasks remain filterable across pages and appear in the p
 
 
 
-void test('A2A JSON data retries ignore object-key order in the derived objective', async () => {
+await test('A2A JSON data retries ignore object-key order in the derived objective', async () => {
   await withA2ATestEnvironment(async () => {
     type Stored = Record<string, unknown> & {
       idempotency_hash: string;
@@ -312,7 +313,7 @@ void test('A2A JSON data retries ignore object-key order in the derived objectiv
   });
 });
 
-void test('A2A protocol message idempotency is durable, requester-scoped, and content-bound', async () => {
+await test('A2A protocol message idempotency is durable, requester-scoped, and content-bound', async () => {
   await withA2ATestEnvironment(async () => {
     type Stored = Record<string, unknown> & {
       idempotency_hash: string;
@@ -432,5 +433,47 @@ void test('A2A protocol message idempotency is durable, requester-scoped, and co
       'the same messageId may be used independently by a different authenticated requester');
     assert.equal(records.size, 2);
     assert.equal(queryCalls.length, 4, 'the second requester must use its own scoped idempotency record');
+  });
+});
+
+await test('A2A execution never retries a provider after a successful result whose durable receipt write fails', async (t) => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'receipt-failure-test',
+      capability: 'research',
+      objective: 'Verify durable receipt failure does not repeat inference',
+      maxAttempts: 3,
+    });
+    // The pool is stubbed before any database query; no network or real credentials.
+    process.env.DATABASE_URL = 'postgresql://test:test@127.0.0.1:1/test';
+    const pool = getPostgresPool();
+    let providerCalls = 0;
+    let completedWrites = 0;
+    const receiptWrite = (values: unknown[]) => {
+      if (values[7] === 'completed') {
+        completedWrites += 1;
+        if (completedWrites === 1) return Promise.reject(new Error('receipt persistence unavailable'));
+      }
+      return Promise.resolve({ rows: [] });
+    };
+    const query = t.mock.method(pool, 'query', (sql: string, values: unknown[] = []) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS a2a_tasks')) return Promise.resolve({ rows: [] });
+      if (sql.includes("SET status = 'running'")) return Promise.resolve({ rows: [{ updated_at: new Date(task.updatedAt) }] });
+      if (sql.includes('INSERT INTO a2a_handoffs')) return Promise.resolve({ rows: [] });
+      if (sql.includes('INSERT INTO a2a_tasks')) return receiptWrite(values);
+      return Promise.reject(new Error('Unexpected test persistence query'));
+    });
+    try {
+      await assert.rejects(executeA2ATask(task, () => {
+        providerCalls += 1;
+        return Promise.resolve({ text: 'actual provider result', model: 'test-model' });
+      }), /receipt persistence unavailable/);
+      assert.equal(providerCalls, 1);
+      assert.equal(completedWrites, 1);
+      assert.equal(task.status, 'running');
+      assert.ok(!task.evidenceId, 'uncommitted completion must not be advertised');
+    } finally {
+      query.mock.restore();
+    }
   });
 });
