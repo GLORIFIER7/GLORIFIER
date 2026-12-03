@@ -9,7 +9,7 @@ const repository = { id: 'repo-id', name: 'GLORIFIER', vcsProvider: 'GITHUB', de
 const connection = nodes => ({ totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, edges: nodes.map(node => ({ node })) });
 const issue = { id: 'issue-id', shortcode: 'JS-R1005', path: 'src/lib/a2a-runtime.ts', beginLine: 885, endLine: 890, severity: 'MINOR', category: 'ANTIPATTERN', source: 'STATIC_ANALYSIS', isSuppressed: false, title: 'SECRET-DO-NOT-EXPORT' };
 const check = { id: 'check-id', status: 'FAILURE', analyzer: { shortcode: 'javascript' }, summary: { occurrencesIntroduced: 1, occurrencesResolved: 0, occurrencesSuppressed: 0 } };
-const run = { id: 'run-id', runUid: '12345678-1234-1234-1234-123456789abc', commitOid: head, status: 'COMPLETED', finishedAt: '2026-12-02T08:00:00Z', repository: { id: repository.id }, checks: connection([check]) };
+const run = { id: 'run-id', runUid: '12345678-1234-1234-1234-123456789abc', commitOid: head, status: 'SUCCESS', finishedAt: '2026-12-02T08:00:00Z', repository: { id: repository.id }, checks: connection([check]) };
 // In-memory mock credential; never used for a real API request.
 const fixtureCredential = randomUUID();
 const input = { repository: repo, targets: [{ headSha: head, number: 1224 }], token: fixtureCredential };
@@ -67,4 +67,26 @@ await test('GraphQL errors, unfinished runs and incomplete inventories fail clos
   const error = await collectDeepSourceFindings(input, () => Promise.resolve(new Response(JSON.stringify({ errors: [{ message: 'private' }] }))));
   assert.equal(error.complete, false);
   assert.doesNotMatch(JSON.stringify(error), /private/);
+});
+
+await test('finished failed or unknown DeepSource analysis never counts as complete', async () => {
+  for (const status of ['FAILURE', 'UNKNOWN', null]) {
+    const report = await collectDeepSourceFindings(input, mock({ runData: { ...run, status } }));
+    assert.equal(report.complete, false);
+    assert.equal(report.targets[0].complete, false);
+    assert.equal(report.targets[0].state, 'incomplete');
+    assert.equal(report.targets[0].runStatus, status);
+  }
+});
+
+await test('valid special filenames retain coordinates; invalid locators make DeepSource incomplete', async () => {
+  const special = 'src/@scope/(example).ts';
+  for (const path of [special, 'src/../private.ts', 'src/control\u0085.ts', 'src\\windows.ts', '/absolute.ts', 'C:/absolute.ts']) {
+    const report = await collectDeepSourceFindings(input, mock({ issueData: connection([{ ...issue, path }]) }));
+    const usable = path === special;
+    assert.equal(report.complete, usable, path);
+    const result = report.targets[0].checks[0];
+    assert.equal(result.complete, usable);
+    assert.equal(result.records[0].path, usable ? special : null);
+  }
 });

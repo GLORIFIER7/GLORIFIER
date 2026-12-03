@@ -87,3 +87,51 @@ await test('distinguishes bounded pagination from unavailable transport', async 
   assert.equal(report.pulls[0].channels.reviews, 'incomplete');
   assert.ok(!report.pulls[0].records.some(row => row.kind === 'review'));
 });
+
+await test('collects fork PR findings and still discards them if the exact head changes', async () => {
+  const fork = { ...pr, head: { ...pr.head, repo: { full_name: 'contributor/fork' } } };
+  for (const changes of [false, true]) {
+    let reads = 0;
+    const report = await collectSecurityFindings({ repository: repo, pulls: [{ number: 1224, headRefOid: head }], get: path => {
+      if (path !== root + '/pulls/1224') return get(path);
+      const changedHead = ++reads === 2 && changes;
+      return Promise.resolve({ data: changedHead ? { ...fork, head: { ...fork.head, sha: 'b'.repeat(40) } } : fork, next: false });
+    } });
+    assert.equal(reads, 2);
+    assert.equal(report.complete, !changes);
+    assert.equal(report.pulls[0].state, changes ? 'stale' : 'observed');
+    assert.equal(report.pulls[0].records.length > 0, !changes);
+  }
+});
+
+await test('keeps newest status per case-insensitive context across different creators', async () => {
+  const report = await collectSecurityFindings({ repository: repo, pulls: [{ number: 1224, headRefOid: head }], get: path => {
+    if (!path.includes('/statuses?')) return get(path);
+    const [older] = data[root + '/commits/' + head + '/statuses'];
+    const newer = { id: 7, context: 'deepsource: javascript', state: 'success', creator: { login: 'new-app[bot]', id: 73 } };
+    return Promise.resolve({ data: [newer, older], next: false });
+  } });
+  assert.deepEqual(report.pulls[0].records.filter(row => row.kind === 'commit-status').map(row => [row.id, row.outcome, row.sourceId]), [[7, 'success', 73]]);
+});
+
+await test('keeps valid locators and marks channels incomplete for unusable paths', async () => {
+  const special = 'src/@scope/(example).ts';
+  const invalid = ['src/../private.ts', '/absolute.ts', 'src/bad\u0085.ts', 'src\\windows.ts', 'src//duplicate.ts', 'C:/absolute.ts'];
+  for (const candidate of [special, ...invalid]) {
+    const report = await collectSecurityFindings({ repository: repo, pulls: [{ number: 1224, headRefOid: head }], get: async path => {
+      const result = await get(path);
+      if (path.includes('/pulls/1224/comments?') || path.includes('/annotations?')) {
+        return { ...result, data: result.data.map(row => ({ ...row, path: candidate })) };
+      }
+      return result;
+    } });
+    const usable = candidate === special;
+    assert.equal(report.complete, usable, candidate);
+    for (const channel of ['inlineReviews', 'annotations:5']) {
+      assert.equal(report.pulls[0].channels[channel], usable ? 'observed' : 'incomplete', candidate);
+    }
+    const entries = report.pulls[0].records.filter(row => ['inline-review', 'check-annotation'].includes(row.kind));
+    assert.ok(entries.length > 0);
+    assert.ok(entries.every(row => row.path === (usable ? special : null)));
+  }
+});
