@@ -10,27 +10,24 @@ on:
       - GCEF offline validation
       - GLORIFIER Build and Test
     types: [completed]
-  pull_request_target:
-    types: [ready_for_review]
-    branches: [main]
+    # GitHub evaluates this branch filter on the triggering run.
+    # Only the existing Digital Me GCEF proposal branch family is in scope.
+    branches: ['digital-me/gcef-*']
 permissions:
   actions: write
   contents: read
   pull-requests: read
 concurrency:
-  group: glorifier-gcef-ci-recovery-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+  group: glorifier-gcef-ci-recovery-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 jobs:
   recover:
-    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && vars.DIGITAL_ME_AUTO_DISPATCH == 'true' && ((github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'startup_failure' && github.event.workflow_run.run_attempt == 1) || (github.event_name == 'pull_request_target' && github.event.action == 'ready_for_review' && github.event.pull_request.head.repo.full_name == 'GLORIFIER7/GLORIFIER' && github.event.pull_request.user.login == 'glorifier-digital-me[bot]' && github.event.pull_request.base.ref == 'main'))
+    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && vars.DIGITAL_ME_AUTO_DISPATCH == 'true' && github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'startup_failure' && github.event.workflow_run.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       AUTO_ENABLED: ${{ vars.DIGITAL_ME_AUTO_DISPATCH }}
       TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
-      READY_ACTION: ${{ github.event.action }}
-      READY_PR: ${{ github.event.pull_request.number }}
-      READY_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -57,15 +54,14 @@ jobs:
           function eligibleRun(r,p,now){const t=Date.parse(r?.created_at);return id(r?.id)&&id(r.workflow_id)&&PATHS.has(r.path)&&r.event==='pull_request'&&r.status==='completed'&&r.conclusion==='startup_failure'&&r.run_attempt===1&&r.head_sha===p.head.sha&&r.head_branch===p.head.ref&&r.head_repository?.full_name===REPO&&r.repository?.full_name===REPO&&Number.isFinite(t)&&t<=now&&now-t<=24*60*60*1000&&Array.isArray(r.pull_requests)&&(r.pull_requests.length===0||(r.pull_requests.length===1&&r.pull_requests[0].number===p.number&&r.pull_requests[0].head?.sha===p.head.sha&&r.pull_requests[0].head?.ref===p.head.ref&&r.pull_requests[0].base?.ref==='main'));}
           async function inventory(api,p){const r=await api(ROOT+'/actions/runs?event=pull_request&head_sha='+p.head.sha+'&per_page=100');ok(Array.isArray(r?.workflow_runs)&&Number.isSafeInteger(r.total_count)&&r.total_count===r.workflow_runs.length&&r.total_count<100,'INCOMPLETE_RUN_INVENTORY');return r.workflow_runs;}
           export async function recover(e,api,now=Date.now()){
-           const ready=e.GITHUB_EVENT_NAME==='pull_request_target';
-           ok(e.GITHUB_REPOSITORY===REPO&&e.GITHUB_REF==='refs/heads/main'&&e.GITHUB_RUN_ATTEMPT==='1'&&e.AUTO_ENABLED==='true'&&sha(e.GITHUB_SHA)&&(ready?(e.READY_ACTION==='ready_for_review'&&/^[1-9][0-9]{0,15}$/.test(e.READY_PR??'')&&id(Number(e.READY_PR))&&sha(e.READY_HEAD)):(e.GITHUB_EVENT_NAME==='workflow_run'&&/^[1-9][0-9]{0,15}$/.test(e.TRIGGER_RUN_ID??'')&&id(Number(e.TRIGGER_RUN_ID)))),'RECOVERY_DISABLED_OR_INVALID');
+           ok(e.GITHUB_REPOSITORY===REPO&&e.GITHUB_REF==='refs/heads/main'&&e.GITHUB_RUN_ATTEMPT==='1'&&e.AUTO_ENABLED==='true'&&sha(e.GITHUB_SHA)&&e.GITHUB_EVENT_NAME==='workflow_run'&&/^[1-9][0-9]{0,15}$/.test(e.TRIGGER_RUN_ID??'')&&id(Number(e.TRIGGER_RUN_ID)),'RECOVERY_DISABLED_OR_INVALID');
            const repo=await api(ROOT);ok(repo?.full_name===REPO&&repo.private===false&&repo.visibility==='public','PUBLIC_REPOSITORY_REQUIRED');
            const base=e.GITHUB_SHA;const main=await api(ROOT+'/commits/main');ok(main?.sha===base&&signed(main),'STALE_OR_UNSIGNED_MAIN');
            const prs=await api(ROOT+'/pulls?state=open&per_page=100');ok(Array.isArray(prs)&&prs.length<100,'INCOMPLETE_PR_INVENTORY');
-           if(prs.length!==1||!eligiblePr(prs[0],base)||(ready&&(prs[0].number!==Number(e.READY_PR)||prs[0].head.sha!==e.READY_HEAD)))return status('NO_ELIGIBLE_PR');
+           if(prs.length!==1||!eligiblePr(prs[0],base))return status('NO_ELIGIBLE_PR');
            const p=await api(ROOT+'/pulls/'+prs[0].number);if(!eligiblePr(p,base)||p.number!==prs[0].number||p.head.sha!==prs[0].head.sha||p.head.ref!==prs[0].head.ref)return status('PR_CHANGED');
            const c=await api(ROOT+'/commits/'+p.head.sha);if(c?.sha!==p.head.sha||c.author?.login!==BOT||!signed(c)||c.parents?.length!==1||c.parents[0].sha!==base||!Array.isArray(c.files)||!c.files.length||c.files.length>7||!c.files.every(f=>TESTS.has(f.filename)&&f.status==='modified'))return status('UNVERIFIED_PR_SCOPE');
-           const runs=await inventory(api,p);const candidates=runs.filter(r=>(ready||r.id===Number(e.TRIGGER_RUN_ID))&&eligibleRun(r,p,now)&&runs.filter(x=>x.workflow_id===r.workflow_id).length===1).sort((a,b)=>a.id-b.id);
+           const runs=await inventory(api,p);const candidates=runs.filter(r=>r.id===Number(e.TRIGGER_RUN_ID)&&eligibleRun(r,p,now)&&runs.filter(x=>x.workflow_id===r.workflow_id).length===1).sort((a,b)=>a.id-b.id);
            if(!candidates.length)return status('NO_ELIGIBLE_STARTUP_FAILURE');
            const results=[];
            for(const r of candidates){results.push(await recoverOne(r,p,base,api,now));}
@@ -105,9 +101,8 @@ jobs:
           test('invalid triggering ID fails closed before API calls',async()=>{const f=fixture();await assert.rejects(recover({...env,TRIGGER_RUN_ID:'123/../../rerun'},f.api,now));assert.equal(f.calls.length,0);});
           
           test('actual GitHub startup failure with empty PR association matches exact signed branch',async()=>{const r={...run,pull_requests:[]};const f=fixture({runs:[r],readback:{pull_requests:[]}});assert.equal((await recover(env,f.api,now)).status,'RECOVERY_CONFIRMED');assert.equal(writes(f).length,1);});
-          test('ready event recovers original startup failure after draft becomes ready',async()=>{const f=fixture();const e={...env,GITHUB_EVENT_NAME:'pull_request_target',TRIGGER_RUN_ID:'',READY_ACTION:'ready_for_review',READY_PR:'1063',READY_HEAD:sha};const result=await recover(e,f.api,now);assert.equal(result.status,'RECOVERY_CONFIRMED');assert.equal(writes(f).length,1);});
-          
-          test('ready fallback rejects mismatched event PR/head before writes',async()=>{for(const e of [{READY_PR:'99'},{READY_HEAD:base},{READY_ACTION:'opened'}]){const f=fixture();const x={...env,GITHUB_EVENT_NAME:'pull_request_target',TRIGGER_RUN_ID:'',READY_ACTION:'ready_for_review',READY_PR:'1063',READY_HEAD:sha,...e};try{await recover(x,f.api,now);}catch{}assert.equal(writes(f).length,0);}});
+          test('GitHub-disallowed ready event cannot invoke recovery',async()=>{const f=fixture();const e={...env,GITHUB_EVENT_NAME:'pull_request_target'};await assert.rejects(recover(e,f.api,now),/RECOVERY_DISABLED_OR_INVALID/);assert.equal(f.calls.length,0);});
+          test('multiple open PRs preserve the original fail-closed rule',async()=>{const f=fixture({prs:[pr,{...pr,number:1064}]});assert.equal((await recover(env,f.api,now)).status,'NO_ELIGIBLE_PR');assert.equal(writes(f).length,0);});
           test('empty association cannot bypass exact branch and repository matching',async()=>{for(const extra of [{head_branch:'wrong'},{head_repository:{full_name:'other/repo'}},{repository:{full_name:'other/repo'}}]){const f=fixture({runs:[{...run,pull_requests:[],...extra}]});await recover(env,f.api,now);assert.equal(writes(f).length,0);}});
           RECOVERY_TEST
           node --test recovery.test.mjs
