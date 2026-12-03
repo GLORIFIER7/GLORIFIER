@@ -201,6 +201,7 @@ test('A2A authenticated exchange verifies bearer identity and scopes task lifecy
         id: 'alice-submit',
         method: 'SendMessage',
         params: {
+          configuration: { returnImmediately: true },
           message: {
             messageId: 'alice-message-1',
             role: 'ROLE_USER',

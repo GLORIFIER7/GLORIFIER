@@ -45,7 +45,7 @@ const createTestHandler = () => {
   return { created, existing, handler };
 };
 
-void test('A2A v1 Agent Card advertises a valid protocol and requires owner approval', () => {
+await test('A2A v1 Agent Card advertises a valid protocol and requires owner approval', () => {
   const card = buildA2AAgentCard('https://glorifier.glorifier.workers.dev', '0.2.1', true);
   const defaultCard = buildA2AAgentCard('https://glorifier.glorifier.workers.dev');
   assert.equal(defaultCard.securitySchemes.oauth2, undefined);
@@ -100,7 +100,7 @@ void test('A2A v1 Agent Card advertises a valid protocol and requires owner appr
 });
 
 
-void test('A2A SendMessage returns an exact retry after the referenced task becomes terminal', async () => {
+await test('A2A SendMessage returns an exact retry after the referenced task becomes terminal', async () => {
   const requesterAgentId = 'verified-user-terminal-retry';
   const messageId = 'terminal-replay-message';
   const terminalTask = baseTask({
@@ -175,7 +175,7 @@ void test('A2A SendMessage returns an exact retry after the referenced task beco
     'terminal lifecycle protection must still reject a new message before durable task creation');
 });
 
-void test('A2A SendMessage rejects oversized idempotency message IDs', async () => {
+await test('A2A SendMessage rejects oversized idempotency message IDs', async () => {
   const { created, handler } = createTestHandler();
   const response = await handler({
     jsonrpc: '2.0',
@@ -193,7 +193,7 @@ void test('A2A SendMessage rejects oversized idempotency message IDs', async () 
   assert.equal(created.length, 0, 'invalid replay identifiers must not reach durable task creation');
 });
 
-void test('A2A SendMessage creates a task for the authenticated requester', async () => {
+await test('A2A SendMessage creates a task for the authenticated requester', async () => {
   const { created, handler } = createTestHandler();
   const submit = await handler({
     jsonrpc: '2.0',
@@ -233,7 +233,7 @@ void test('A2A SendMessage creates a task for the authenticated requester', asyn
     'the authenticated SendMessage messageId must flow into durable idempotency');
 });
 
-void test('A2A GetTask returns only tasks owned by the authenticated requester', async () => {
+await test('A2A GetTask returns only tasks owned by the authenticated requester', async () => {
   const { existing, handler } = createTestHandler();
   const getTask = await handler({
     jsonrpc: '2.0',
@@ -268,7 +268,7 @@ void test('A2A GetTask returns only tasks owned by the authenticated requester',
   assert.equal((missingTask.error as { code: number }).code, -32001);
 });
 
-void test('A2A JSON-RPC rejects invalid message roles, parts, and disabled push configuration', async () => {
+await test('A2A JSON-RPC rejects invalid message roles, parts, and disabled push configuration', async () => {
   const { handler } = createTestHandler();
 
   const invalidRole = await handler({
@@ -315,7 +315,7 @@ void test('A2A JSON-RPC rejects invalid message roles, parts, and disabled push 
     'the current A2A 1.0 push configuration field must be rejected when push is disabled');
 });
 
-void test('A2A SendMessage accepts every JSON value supported by Part.data', async () => {
+await test('A2A SendMessage accepts every JSON value supported by Part.data', async () => {
   const { created, handler } = createTestHandler();
   const values: unknown[] = [
     { nested: { enabled: true }, tags: ['a', 'b'] },
@@ -352,7 +352,7 @@ void test('A2A SendMessage accepts every JSON value supported by Part.data', asy
   assert.equal(created.length, values.length);
 });
 
-void test('A2A SendMessage continues a requester-owned task inside its stable context', async () => {
+await test('A2A SendMessage continues a requester-owned task inside its stable context', async () => {
   const { existing, created, handler } = createTestHandler();
   const continued = await handler({
     jsonrpc: '2.0',
@@ -375,7 +375,7 @@ void test('A2A SendMessage continues a requester-owned task inside its stable co
   assert.equal(task.contextId, existing.id);
 });
 
-void test('A2A SendMessage rejects foreign and terminal task continuations', async () => {
+await test('A2A SendMessage rejects foreign and terminal task continuations', async () => {
   const { existing } = createTestHandler();
   const foreign = createA2AJsonRpcHandler({
     requesterAgentId: 'other-user',
@@ -415,7 +415,7 @@ void test('A2A SendMessage rejects foreign and terminal task continuations', asy
     'canceled tasks are terminal and must reject follow-up messages');
 });
 
-void test('A2A SendMessage maps idempotency conflicts to invalid params', async () => {
+await test('A2A SendMessage maps idempotency conflicts to invalid params', async () => {
   const handler = createA2AJsonRpcHandler({
     requesterAgentId: 'verified-user-42',
     createTask: async (input) => {
@@ -453,7 +453,7 @@ void test('A2A SendMessage maps idempotency conflicts to invalid params', async 
   });
 });
 
-void test('A2A ListTasks returns a bounded requester-scoped page with stable result fields', async () => {
+await test('A2A ListTasks returns a bounded requester-scoped page with stable result fields', async () => {
   const existing = baseTask({ status: 'running', result: { secret: 'only include when requested' } });
   let received: unknown;
   const handler = createA2AJsonRpcHandler({
@@ -490,7 +490,7 @@ void test('A2A ListTasks returns a bounded requester-scoped page with stable res
   assert.equal((invalid.error as { code: number }).code, -32602);
 });
 
-void test('A2A ListTasks rejects inherited object keys before calling persistence', async () => {
+await test('A2A ListTasks rejects inherited object keys before calling persistence', async () => {
   let calls = 0;
   const handler = createA2AJsonRpcHandler({
     requesterAgentId: 'verified-user-42',
@@ -511,7 +511,7 @@ void test('A2A ListTasks rejects inherited object keys before calling persistenc
   assert.equal(calls, 1);
 });
 
-void test('A2A ListTasks reports storage failures as internal errors without leaking details', async () => {
+await test('A2A ListTasks reports storage failures as internal errors without leaking details', async () => {
   for (const failure of [new Error('postgresql://private:credential@database.invalid/tasks'), 'private driver payload']) {
     const handler = createA2AJsonRpcHandler({
       requesterAgentId: 'verified-user-42',
@@ -527,7 +527,7 @@ void test('A2A ListTasks reports storage failures as internal errors without lea
   }
 });
 
-void test('A2A ListTasks retains invalid-params errors for rejected pagination tokens', async () => {
+await test('A2A ListTasks retains invalid-params errors for rejected pagination tokens', async () => {
   const handler = createA2AJsonRpcHandler({
     requesterAgentId: 'verified-user-42',
     createTask: () => { throw new Error('not used'); },
@@ -541,7 +541,7 @@ void test('A2A ListTasks retains invalid-params errors for rejected pagination t
   });
 });
 
-void test('A2A JSON-RPC rejects unsupported methods and invalid protocol versions', async () => {
+await test('A2A JSON-RPC rejects unsupported methods and invalid protocol versions', async () => {
   const { existing, handler } = createTestHandler();
 
   const unsupportedMethod = await handler({
@@ -561,7 +561,7 @@ void test('A2A JSON-RPC rejects unsupported methods and invalid protocol version
   assert.equal((invalidVersion.error as { code: number }).code, -32600);
 });
 
-void test('A2A CancelTask scopes atomic cancellation to the authenticated requester', async () => {
+await test('A2A CancelTask scopes atomic cancellation to the authenticated requester', async () => {
   const requester = 'verified-user-42';
   const queued = baseTask({ id: 'queued-cancel', requesterAgentId: requester, status: 'queued' });
   const running = baseTask({ id: 'running-cancel', requesterAgentId: requester, status: 'running' });
@@ -613,7 +613,7 @@ void test('A2A CancelTask scopes atomic cancellation to the authenticated reques
     'every cancellation request must carry the authenticated requester identity');
 });
 
-void test('A2A JSON-RPC enforces the inclusive text limit and rejects unsupported file parts', async () => {
+await test('A2A JSON-RPC enforces the inclusive text limit and rejects unsupported file parts', async () => {
   const { handler } = createTestHandler();
 
   const oversized = await handler({
@@ -665,7 +665,7 @@ void test('A2A JSON-RPC enforces the inclusive text limit and rejects unsupporte
     'unadvertised file parts must be rejected rather than silently discarded');
 });
 
-void test('A2A task status maps failures and governance blocks without exposing diagnostics', () => {
+await test('A2A task status maps failures and governance blocks without exposing diagnostics', () => {
   assert.equal(toA2ATask(baseTask({ status: 'completed' })).status.state, 'TASK_STATE_COMPLETED');
 
   const failedTaskView = toA2ATask(baseTask({
@@ -688,7 +688,7 @@ void test('A2A task status maps failures and governance blocks without exposing 
   assert.equal(toA2ATask(baseTask({ status: 'degraded' })).status.state, 'TASK_STATE_WORKING');
 });
 
-void test('A2A JSON-RPC waits for durable creation and reports persistence failures', async () => {
+await test('A2A JSON-RPC waits for durable creation and reports persistence failures', async () => {
   const { existing } = createTestHandler();
   let finishDurableCreate!: (task: A2ATaskLike) => void;
   const durableCreate = new Promise<A2ATaskLike>((resolve) => {
@@ -744,7 +744,7 @@ void test('A2A JSON-RPC waits for durable creation and reports persistence failu
   console.log('A2A 1.0 JSON-RPC contract tests passed.');
 });
 
-void test('A2A distinguishes unsupported media from malformed messages without creating tasks', async () => {
+await test('A2A distinguishes unsupported media from malformed messages without creating tasks', async () => {
   const { handler, created } = createTestHandler();
   const send = (parts: unknown[]) => handler({
     jsonrpc: '2.0', id: 81, method: 'SendMessage',
@@ -772,4 +772,83 @@ void test('A2A distinguishes unsupported media from malformed messages without c
   assert.equal(created.length, 0);
   assert.equal((await send([{text:'hello',mediaType:'Text/Plain; charset=utf-8'}])).error, undefined);
   assert.equal(created.length, 1);
+});
+
+await test('A2A SendMessage rejects malformed configuration before creating a task', async () => {
+  const { handler, created } = createTestHandler();
+  for (const configuration of [null, [], 'invalid', 1, false, { returnImmediately: null }, { returnImmediately: 'true' }, { returnImmediately: 1 }, { returnImmediately: [] }]) {
+    const response = await handler({
+      jsonrpc: '2.0',
+      id: 'invalid-config',
+      method: 'SendMessage',
+      params: {
+        message: { messageId: 'invalid-config-message', role: 'ROLE_USER', parts: [{ text: 'Review this proposal' }] },
+        configuration,
+      },
+    });
+    assert.equal(response.error?.code, -32602, JSON.stringify(configuration));
+    assert.equal(created.length, 0, 'invalid input must not create a task');
+  }
+});
+
+await test('A2A dispatch rejects inherited method names without admitting tasks', async () => {
+  const { handler, created } = createTestHandler();
+  for (const method of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+    const response = await handler({ jsonrpc: '2.0', id: method, method, params: {} });
+    assert.equal(response.error?.code, -32601, method);
+    assert.equal(response.id, method);
+  }
+  assert.equal(created.length, 0);
+});
+
+await test('A2A ListTasks passes a fresh status array to persistence for each request', async () => {
+  const observed: unknown[][] = [];
+  const handler = createA2AJsonRpcHandler({
+    requesterAgentId: 'verified-user-filter-isolation',
+    createTask: () => { throw new Error('unexpected task admission'); },
+    getTask: () => null,
+    listTasks: (input) => {
+      assert.ok(input.statuses);
+      observed.push([...input.statuses]);
+      input.statuses.length = 0;
+      return { tasks: [], nextPageToken: '', pageSize: input.pageSize, totalSize: 0 };
+    },
+  });
+  const request = { jsonrpc: '2.0', id: 'status-isolation', method: 'ListTasks', params: { status: 'TASK_STATE_WORKING' } };
+  assert.equal(typeof (await handler(request)).error, 'undefined');
+  assert.equal(typeof (await handler(request)).error, 'undefined');
+  assert.deepEqual(observed, [['running', 'degraded'], ['running', 'degraded']]);
+});
+
+await test('intake-only A2A rejects blocking SendMessage before task creation', async () => {
+  const created: A2ACreateTaskInput[] = [];
+  const handler = createA2AJsonRpcHandler({
+    requesterAgentId: 'intake-user',
+    taskIntakeOnly: true,
+    createTask(input) {
+      created.push(input);
+      return baseTask({ requesterAgentId: input.requesterAgentId });
+    },
+    getTask: () => null,
+    listTasks: () => ({ tasks: [], nextPageToken: '', pageSize: 1, totalSize: 0 }),
+  });
+  const message = { messageId: 'intake-m1', role: 'ROLE_USER', parts: [{ text: 'Owner review only' }] };
+  const send = (configuration?: unknown, taskId?: string) => handler({
+    jsonrpc: '2.0', id: 'intake-mode', method: 'SendMessage',
+    params: { message: { ...message, ...(taskId ? { taskId } : {}) }, ...(configuration === undefined ? {} : { configuration }) },
+  });
+  for (const configuration of [undefined, {}, { returnImmediately: false }]) {
+    const rejected = await send(configuration);
+    assert.equal(rejected.error?.code, -32004);
+    assert.equal(rejected.result, undefined);
+  }
+  assert.equal((await send({ returnImmediately: 'true' })).error?.code, -32602);
+  assert.equal((await send({ returnImmediately: false, taskPushNotificationConfig: {} })).error?.code, -32003);
+  assert.equal((await send({ returnImmediately: false }, 'unavailable-task')).error?.code, -32001);
+  assert.equal(created.length, 0);
+  const accepted = await send({ returnImmediately: true });
+  assert.equal(accepted.error, undefined);
+  assert.equal((accepted.result as { task?: { status: { state: string } } })?.task?.status.state, 'TASK_STATE_SUBMITTED');
+  assert.equal(created.length, 1);
+  assert.equal(created[0].idempotencyKey, 'intake-m1');
 });
