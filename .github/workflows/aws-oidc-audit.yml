@@ -54,8 +54,9 @@ jobs:
           identity="$(aws sts get-caller-identity --output json --no-cli-pager)"
           jq -e --arg account "$expected_account" --arg arn "arn:aws:sts::${expected_account}:assumed-role/GLORIFIER-DigitalMe-Audit/${AWS_ROLE_SESSION_NAME}" '.Account == $account and .Arn == $arn' <<<"$identity" >/dev/null
           mfa="$(aws iam get-account-summary --query 'SummaryMap.AccountMFAEnabled' --output text)"
-          models="$(aws bedrock list-foundation-models --query 'length(modelSummaries)' --output text)"
-          free="$(aws freetier get-free-tier-usage --query 'length(freeTierUsages)' --output text)"
+          # JSON applies the length query to the full response, not once per page.
+          models="$(aws bedrock list-foundation-models --query 'length(modelSummaries)' --output json)"
+          free="$(aws freetier get-free-tier-usage --query 'length(freeTierUsages)' --output json)"
           [[ "$mfa" =~ ^[01]$ && "$models" =~ ^[0-9]+$ && "$free" =~ ^[0-9]+$ ]]
           {
             echo '### AWS OIDC audit'
