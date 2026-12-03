@@ -62,10 +62,25 @@ const mergedAt='2026-11-28T16:14:01Z',reviewAt='2026-11-28T16:13:47Z';
 function mergeFixture({tamper=false,wrongReview=false}={}){
  const pull={...draft,state:'closed',draft:false,merged:true,merge_commit_sha:merge,merged_at:mergedAt};
  const merged={sha:merge,parents:[{sha:base}],files,commit:{tree:{sha:tree},verification:{verified:true,reason:'valid'}}};
+ const folders=['1','2','3','4'].map(n=>n.repeat(40));
+ const dir=(path,sha)=>({path,sha,mode:'040000',type:'tree'});
+ const blob=f=>({path:f.path.split('/').at(-1),sha:f.after,mode:'100644',type:'blob'});
+ const trees=[
+  [dir('digital-me',folders[1])],
+  [dir('src',folders[2]),dir('test',folders[3])],
+  changes.filter(f=>f.path.startsWith('digital-me/src/')).map(blob),
+  changes.filter(f=>f.path.startsWith('digital-me/test/')).map(blob),
+ ];
  const api=async p=>{
   if(contentMatch(p,base)){const f=source(contentPath(p));return tamper?{...f,content:Buffer.from('wrong bytes').toString('base64')}:f;}
   if(p===root+'/rulesets/28293483')return rules;
   if(p===root+'/commits/main')return {sha:current,commit:{verification:{verified:true,reason:'valid'}}};
+  if(p===root+'/commits/'+current)return {sha:current,commit:{tree:{sha:folders[0]},verification:{verified:true,reason:'valid'}}};
+  if(p.startsWith(root+'/git/trees/')){
+   const sha=p.split('/').at(-1),index=folders.indexOf(sha);
+   assert.ok(index>=0);
+   return {sha,tree:trees[index],truncated:false};
+  }
   if(p===root+'/pulls/'+pr)return pull;
   if(p===root+'/commits/'+head)return commit;
   if(p===root+'/commits/'+merge)return merged;

@@ -108,6 +108,8 @@ export interface A2ADirectMessage {
 
 export interface A2AJsonRpcDependencies {
   requesterAgentId: string;
+  /** Queue-only adapter: blocking task requests must not record a queued receipt. */
+  taskIntakeOnly?: boolean;
   /** Optional trusted adapter summary for a single validated data part; the full part remains in task input. */
   describeSingleDataPart?(data: unknown): string | undefined;
   /** Optional trusted adapter for direct replies to validated new messages. */
@@ -465,11 +467,15 @@ const createMessageResult = async (
   dependencies: A2AJsonRpcDependencies,
   id: RpcId,
   input: A2ACreateTaskInput,
-  referenceTaskId?: string,
+  referenceTaskId: string | undefined,
+  returnImmediately: boolean,
 ): Promise<A2AJsonRpcResponse> => {
   if (!referenceTaskId && dependencies.createDirectMessage) {
     const direct = await dependencies.createDirectMessage(input);
     if (direct) return rpcResult(id, { message: direct });
+  }
+  if (dependencies.taskIntakeOnly && !returnImmediately) {
+    return rpcError(id, -32004, 'Blocking SendMessage is unavailable on this task-intake endpoint. Set configuration.returnImmediately to true to submit for owner review.');
   }
   const task = await dependencies.createTask(input);
   return rpcResult(id, { task: toA2ATask(task) });
@@ -494,7 +500,8 @@ const handleSendMessage: RpcOperation = async (dependencies, id, params) => {
     const referenceTaskId = parsed.taskId || parsed.contextId;
     const context = await resolveMessageContext(dependencies, id, parsed, referenceTaskId);
     if ('response' in context) return context.response;
-    return await createMessageResult(dependencies, id, makeTaskInput(dependencies, parsed, context.parentTaskId), referenceTaskId);
+    const returnImmediately = isRecord(params.configuration) && params.configuration.returnImmediately === true;
+    return await createMessageResult(dependencies, id, makeTaskInput(dependencies, parsed, context.parentTaskId), referenceTaskId, returnImmediately);
   } catch (error) {
     return sendFailure(id, error);
   }

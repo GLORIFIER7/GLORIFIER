@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { recipeId } from '../src/coding-repair-recipe.mjs';
-import { prepareDispatcherCandidate, verifyDispatcherCandidate, getDispatcherRepairRecipe, inspectDispatcherRecipes } from '../src/dispatcher-repair-recipes.mjs';
+import { prepareDispatcherCandidate, verifyDispatcherCandidate, verifyReconciledRuntime, getDispatcherRepairRecipe, inspectDispatcherRecipes } from '../src/dispatcher-repair-recipes.mjs';
 import {reviewedDispatcherRecipeIds} from '../src/dispatcher-recipe-catalog.mjs';
 
 const checkout = fileURLToPath(new URL('../../', import.meta.url));
@@ -30,4 +31,12 @@ test('catalog resolves only reviewed recipe implementations and cannot be modifi
 });
 test('inventory does not interpret an invalid source revision as a repair candidate',()=>{
   assert.deepEqual(inspectDispatcherRecipes(checkout,base),reviewedDispatcherRecipeIds.map(recipeId=>({recipeId,state:'unavailable'})));
+});
+
+test('reconciliation reruns the reviewed tests on the exact applied recipe only', async () => {
+  const sourceSha=execFileSync('git',['rev-parse','HEAD'],{cwd:checkout,encoding:'utf8'}).trim();
+  const appliedRecipe='dispatcher-receipt-limit';
+  assert.equal(await verifyReconciledRuntime(checkout,{sourceSha,recipeId:appliedRecipe}),true);
+  assert.equal(await verifyReconciledRuntime(checkout,{sourceSha:base,recipeId:appliedRecipe}),false);
+  assert.equal(await verifyReconciledRuntime(checkout,{sourceSha,recipeId:'unreviewed'}),false);
 });
