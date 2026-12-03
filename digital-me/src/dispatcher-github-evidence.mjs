@@ -148,6 +148,34 @@ export function createGithubEvidence({api,resolveManifest}={}){
   requireThat(match(finalPull)&&finalPull.user.id===BOT_ID&&finalPull.merge_commit_sha===tested&&(await readMain()).sha===base);
   return {missionId,base,digest:hash,head,pr,author:BOT,verified:true,reason:'valid',draft:true,ciJobsCreated:true,ciRunId:run.id};
  }
+ // A signed descendant proves merge ancestry, but its tree also needs to
+ // retain the repair. A later deletion, revert, or mode change is evidence drift.
+ async function verifyProtectedSource(sourceSha,expected){
+  const source=await api(ROOT+'/commits/'+sourceSha);
+  const rootTree=source?.commit?.tree?.sha;
+  requireThat(signed(source,sourceSha)&&sha(rootTree));
+  const trees=new Map();
+  for(const [path,blob] of expected){
+   const segments=path.split('/');
+   let treeSha=rootTree;
+   for(const [index,segment] of segments.entries()){
+    if(!trees.has(treeSha)){
+     const tree=await api(ROOT+'/git/trees/'+treeSha);
+     requireThat(tree?.sha===treeSha&&tree.truncated===false&&Array.isArray(tree.tree));
+     trees.set(treeSha,tree.tree);
+    }
+    const entries=trees.get(treeSha).filter(entry=>entry?.path===segment);
+    requireThat(entries.length===1&&sha(entries[0].sha));
+    const {mode,type,sha:object}=entries[0];
+    if(index===segments.length-1){
+     requireThat(mode==='100644'&&type==='blob'&&object===blob);
+    }else{
+     requireThat(mode==='040000'&&type==='tree');
+     treeSha=object;
+    }
+   }
+  }
+ }
  // Historic receipt-limit proof is retained exactly. Other reviewed recipes
  // independently re-derive the immutable manifest from the original base.
  async function readMergedReceipt({missionId,base,head,pr,digest:hash,sourceSha,recipeId='dispatcher-receipt-limit'}={}){
@@ -196,8 +224,9 @@ export function createGithubEvidence({api,resolveManifest}={}){
   requireThat(Array.isArray(checks?.check_runs)&&checks.total_count===checks.check_runs.length&&checks.total_count<100);
   const checkIds=CHECKS.map(name=>{const matching=checks.check_runs.filter(c=>c?.name===name&&c.app?.id===15368&&c.head_sha===head);requireThat(matching.length===1);const c=matching[0];requireThat(positive(c.id)&&c.status==='completed'&&c.conclusion==='success'&&Number.isFinite(Date.parse(c.completed_at))&&Date.parse(c.completed_at)<=stamp);return c.id;});
   requireThat(new Set(checkIds).size===CHECKS.length);
+  await verifyProtectedSource(sourceSha,expected);
   const final=await api(ROOT+'/pulls/'+pr);requireThat(match(final)&&final.merged===true&&final.state==='closed'&&final.draft===false&&final.merge_commit_sha===mergeSha&&final.merged_at===mergedAt&&(await readMain()).sha===sourceSha);
-  return {status:'MERGED',recipeId,pr,base,head,mergeSha,mainSha:sourceSha,digest:hash,mergedAt,reviewerId:32674233,checkIds};
+  return {status:'MERGED',recipeId,pr,base,head,mergeSha,mainSha:sourceSha,digest:hash,mergedAt,reviewerId:32674233,checkIds,protectedSourceVerified:true};
  }
  return Object.freeze({readMain,readPublication,readMergedReceipt});
 }

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +17,7 @@ function requireThat(condition, reason) {
 // The caller supplies signed-main and reviewed-scope evidence. This function
 // only builds a Git tree from immutable objects. It updates neither refs nor files.
 export function reconstructLinearProposal({ cwd, main, head, reviewedBase, allowedPaths }) {
+export function reconstructLinearProposal({ cwd, main, head, reviewedBase, allowedPaths, reviewDigest }) {
   requireThat([main, head, reviewedBase].every(sha) && main !== head, 'INVALID_PROPOSAL_SHAS');
   requireThat(Array.isArray(allowedPaths) && allowedPaths.length > 0 && allowedPaths.length <= 20 &&
     allowedPaths.every(sourcePath) && new Set(allowedPaths).size === allowedPaths.length, 'INVALID_REVIEWED_PATHS');
@@ -25,6 +27,12 @@ export function reconstructLinearProposal({ cwd, main, head, reviewedBase, allow
     cwd,
     env: {
       PATH: process.env.PATH,
+  if (reviewDigest !== undefined) requireThat(typeof reviewDigest === 'string' && /^[a-f0-9]{64}$/.test(reviewDigest), 'INVALID_REVIEW_DIGEST');
+
+  const temp = mkdtempSync(join(tmpdir(), 'glorifier-linear-'));
+  const git = (...args) => execFileSync('/usr/bin/git', ['--no-replace-objects', ...args], {
+    cwd,
+    env: {
       GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_INDEX_FILE: join(temp, 'index'),
@@ -59,6 +67,13 @@ export function reconstructLinearProposal({ cwd, main, head, reviewedBase, allow
         (status === 'A' ? '' : `100644 blob ${before}\t${path}\0`), 'MAIN_PREIMAGE_CHANGED');
       requireThat(git('cat-file', '-t', after).trim() === 'blob', 'EXPECTED_BLOB');
       changes.push({ path, after });
+      changes.push({ path, before: status === 'A' ? null : before, after, status: status === 'A' ? 'added' : 'modified' });
+    }
+
+    if (reviewDigest !== undefined) {
+      const files = changes.toSorted((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+      const actual = createHash('sha256').update(JSON.stringify({ base: reviewedBase, head, files })).digest('hex');
+      requireThat(actual === reviewDigest, 'REVIEW_DIGEST_MISMATCH');
     }
 
     git('read-tree', main);
