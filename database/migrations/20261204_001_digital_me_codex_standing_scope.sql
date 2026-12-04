@@ -198,11 +198,17 @@ BEGIN
   -- be the restricted dispatcher and obey the transitions below.
   IF current_user = pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid = TG_RELID))
     THEN RETURN NEW; END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.requester = 'github:32674233'
+      AND coalesce(NEW.payload->>'title','') ~ '^GitHub proposal #[1-9][0-9]{0,14}$'
+      AND NOT pg_has_role(current_user, 'digital_me_admission', 'USAGE') THEN
+      RAISE insufficient_privilege USING MESSAGE='Only the restricted admission identity may insert Codex missions';
+    END IF;
+    RETURN NEW;
+  END IF;
   IF NOT pg_has_role(current_user, 'digital_me_dispatcher', 'USAGE') THEN
-    IF OLD.requester = 'github:32674233' AND (
-      coalesce(OLD.payload->>'title','') ~ '^GitHub proposal #[1-9][0-9]{0,14}$'
-      OR coalesce(NEW.payload->>'title','') ~ '^GitHub proposal #[1-9][0-9]{0,14}$'
-    ) THEN
+    IF (OLD.requester = 'github:32674233' AND coalesce(OLD.payload->>'title','') ~ '^GitHub proposal #[1-9][0-9]{0,14}$')
+      OR (NEW.requester = 'github:32674233' AND coalesce(NEW.payload->>'title','') ~ '^GitHub proposal #[1-9][0-9]{0,14}$') THEN
       RAISE insufficient_privilege USING MESSAGE='Only the restricted dispatcher may update Codex claims';
     END IF;
     RETURN NEW;
@@ -277,7 +283,7 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.digital_me_fence_codex_claim() FROM PUBLIC;
 CREATE TRIGGER digital_me_codex_claim_fence
-BEFORE UPDATE ON public.glorifier_autopilot_missions
+BEFORE INSERT OR UPDATE ON public.glorifier_autopilot_missions
 FOR EACH ROW EXECUTE FUNCTION public.digital_me_fence_codex_claim();
 
 COMMIT;
