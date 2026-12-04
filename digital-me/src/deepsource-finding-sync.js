@@ -8,10 +8,37 @@ const REPO = 'GLORIFIER7/GLORIFIER';
 const ENDPOINT = 'https://api.deepsource.com/graphql/';
 const MAX_TARGETS = 12;
 const MAX_PAGES = 5;
+const EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1000;
+export function parseCredentialExpiry(expiry) {
+  if (typeof expiry !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(expiry)) return null;
+  const parsed = Date.parse(expiry);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === expiry.replace('Z', '.000Z') ? parsed : null;
+}
+export function expiryState(expiry, now) {
+  if (expiry === undefined || expiry === null || expiry === '') return 'unknown';
+  const parsed = parseCredentialExpiry(expiry);
+  if (parsed === null) return 'invalid';
+  if (parsed <= now) return 'expired';
+  return parsed - now <= EXPIRY_WARNING_MS ? 'expiring-soon' : 'not-due';
+}
+class CredentialRejected extends Error {}
+class CredentialExpired extends Error {}
+const credentialStop = error => error instanceof CredentialRejected || error instanceof CredentialExpired;
+const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+const validRun = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
+const validAttempt = value => typeof value === 'string' && /^[1-9][0-9]{0,5}$/.test(value);
+const WORKFLOW_REF = REPO + '/.github/workflows/governed-repair-intake.yml@refs/heads/main';
+export function workflowEvidenceBinding(env) {
+  if (env.GITHUB_REPOSITORY !== REPO || env.GITHUB_REF !== 'refs/heads/main' ||
+    env.GITHUB_WORKFLOW_REF !== WORKFLOW_REF || !['schedule', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME) ||
+    !validSha(env.GITHUB_SHA) || !validRun(env.GITHUB_RUN_ID) || !validAttempt(env.GITHUB_RUN_ATTEMPT)) {
+    throw Error('collector workflow scope denied');
+  }
+  return { sourceSha: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT };
+}
 const REPOSITORY_QUERY = 'query RepositoryIdentity { repository(name:"GLORIFIER",login:"GLORIFIER7",vcsProvider:GITHUB) { id name vcsProvider defaultBranch isActivated } }';
 const RUN_QUERY = 'query CommitAnalysis($sha:String!,$after:String) { run(commitOid:$sha) { id runUid commitOid status finishedAt repository { id } checks(first:30,after:$after) { totalCount pageInfo { hasNextPage endCursor } edges { node { id status analyzer { shortcode } summary { occurrencesIntroduced occurrencesResolved occurrencesSuppressed } } } } } }';
 const ISSUE_QUERY = 'query CheckFindings($id:ID!,$after:String) { node(id:$id) { ... on Check { id issues(first:100,after:$after) { totalCount pageInfo { hasNextPage endCursor } edges { node { id shortcode path beginLine endLine severity category source isSuppressed } } } } } }';
-const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_+\/=-]{1,250}$/.test(value);
 const atom = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,100}$/.test(value) ? value : null;
 // Repository-relative display data only; never use a locator as a local filename.
@@ -22,10 +49,11 @@ const line = value => Number.isSafeInteger(value) && value > 0 ? value : null;
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const finished = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
 
-const createReader = (token, fetcher) => {
+const createReader = (token, fetcher, requireLiveCredential) => {
   const deadline = Date.now() + 120000;
   let remaining = 100;
   return async (query, variables = {}) => {
+    requireLiveCredential();
     if (--remaining < 0 || Date.now() >= deadline) throw Error('read budget');
     const response = await fetcher(ENDPOINT, {
       method: 'POST', redirect: 'error',
@@ -33,8 +61,11 @@ const createReader = (token, fetcher) => {
       headers: { Authorization: 'Bearer ' + token, Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ query, variables }),
     });
+    requireLiveCredential();
+    if (response.status === 401 || response.status === 403) throw new CredentialRejected();
     if (!response.ok) throw Error('API unavailable');
     const body = await response.json();
+    requireLiveCredential();
     if (!body?.data || body.errors?.length) throw Error('GraphQL unavailable');
     return body.data;
   };
@@ -95,7 +126,8 @@ const readCheck = async (read, check, headSha) => {
     });
     const records = issues.map(issue => record(issue, headSha));
     return { ...report, complete: records.every(issue => issue.path !== null), records };
-  } catch {
+  } catch (error) {
+    if (credentialStop(error)) throw error;
     return report;
   }
 };
@@ -116,7 +148,8 @@ const readTarget = async (read, repositoryId, target) => {
     // AnalysisRunStatus.SUCCESS means the scan finished successfully, not that its findings passed.
     const complete = identity.status === 'SUCCESS' && checks.length > 0 && report.checks.every(check => check.complete);
     return { ...report, state: complete ? 'observed' : 'incomplete', complete, runStatus: atom(identity.status), runUid: atom(identity.runUid) };
-  } catch {
+  } catch (error) {
+    if (credentialStop(error)) throw error;
     return report;
   }
 };
@@ -137,18 +170,29 @@ const checkCurrentPull = async (get, target) => {
   }
 };
 
-export const collectDeepSourceFindings = async ({ repository, targets, token, get }, fetcher = fetch) => {
+export const collectDeepSourceFindings = async ({ repository, targets, token, tokenExpiresAt, credentialGeneration, get, now = Date.now }, fetcher = fetch) => {
   if (repository !== REPO || !Array.isArray(targets) || targets.length > 101 || !targets.every(validTarget)) throw Error('scope denied');
-  const report = { schemaVersion: 'glorifier-deepsource-finding-index/v1', repository: REPO,
-    observedAt: new Date().toISOString(), state: 'not-configured', complete: false,
+  const timestamp = now();
+  const credentialExpiry = expiryState(tokenExpiresAt, timestamp);
+  const observedAt = new Date(timestamp).toISOString();
+  const report = { schemaVersion: 'glorifier-deepsource-finding-index/v2', repository: REPO,
+    observedAt, state: 'not-configured', complete: false,
+    credentialExpiry, credentialAccess: 'not-checked',
+    expiresAt: parseCredentialExpiry(tokenExpiresAt) === null ? null : tokenExpiresAt,
+    credentialGeneration: typeof credentialGeneration === 'string' && /^epoch-[0-9]{1,12}$/.test(credentialGeneration) ? credentialGeneration : null,
     executionAuthorized: false, approvalAuthorized: false, mergeAuthorized: false,
     requestedTargets: targets.length, inspectedTargets: 0, targets: [] };
   if (typeof token !== 'string' || !token.trim()) return report;
-  const read = createReader(token, fetcher);
+  if (credentialExpiry === 'expired' || credentialExpiry === 'invalid') return { ...report, state: 'unavailable' };
+  const requireLiveCredential = () => {
+    if (expiryState(tokenExpiresAt, now()) === 'expired') throw new CredentialExpired();
+  };
+  const read = createReader(token, fetcher, requireLiveCredential);
   try {
     const identity = (await read(REPOSITORY_QUERY)).repository;
     if (!validId(identity?.id) || identity.name !== 'GLORIFIER' || identity.vcsProvider !== 'GITHUB' ||
       identity.defaultBranch !== 'main' || identity.isActivated !== true) throw Error('repository mismatch');
+    report.credentialAccess = 'repository-confirmed';
     for (const target of targets.slice(0, MAX_TARGETS)) {
       let state = await checkCurrentPull(get, target);
       if (state === 'current') {
@@ -161,26 +205,37 @@ export const collectDeepSourceFindings = async ({ repository, targets, token, ge
       }
       report.targets.push({ ...target, state, complete: false, checks: [] });
     }
+    requireLiveCredential();
     const complete = targets.length > 0 && targets.length <= MAX_TARGETS && report.targets.every(target => target.complete);
     return { ...report, state: complete ? 'observed' : 'incomplete', complete, inspectedTargets: report.targets.length };
-  } catch {
+  } catch (error) {
+    if (error instanceof CredentialExpired) {
+      return { ...report, state: 'unavailable', observedAt: new Date(now()).toISOString(),
+        credentialExpiry: 'expired', inspectedTargets: 0, targets: [] };
+    }
+    if (error instanceof CredentialRejected) {
+      return { ...report, state: 'unavailable', credentialAccess: 'rejected', inspectedTargets: 0, targets: [] };
+    }
     return { ...report, state: 'unavailable' };
   }
 };
 
 const main = async () => {
   const [pullFile, reportFile] = process.argv.slice(2);
-  if (!pullFile || !reportFile || process.env.GITHUB_REPOSITORY !== REPO ||
-      process.env.GITHUB_REF !== 'refs/heads/main' || !validSha(process.env.GITHUB_SHA)) throw Error('CLI scope denied');
+  if (!pullFile || !reportFile) throw Error('CLI scope denied');
+  const binding = workflowEvidenceBinding(process.env);
   const pulls = JSON.parse(await readFile(pullFile, 'utf8'));
   if (!Array.isArray(pulls)) throw Error('invalid pull inventory');
   const targets = [{ number: null, headSha: process.env.GITHUB_SHA },
     ...pulls.map(pull => ({ number: pull.number, headSha: pull.headRefOid }))];
   const ghToken = process.env.GH_TOKEN;
   const get = ghToken?.trim() ? createFindingReadApi(ghToken) : undefined;
-  const report = await collectDeepSourceFindings({ repository: REPO, targets, token: process.env.DEEPSOURCE_API_TOKEN, get });
-  await writeFile(reportFile, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
-  console.log(JSON.stringify({ status: report.state, complete: report.complete, inspectedTargets: report.inspectedTargets }));
+  const report = await collectDeepSourceFindings({ repository: REPO, targets, token: process.env.DEEPSOURCE_API_TOKEN,
+    tokenExpiresAt: process.env.DEEPSOURCE_TOKEN_EXPIRES_AT,
+    credentialGeneration: process.env.DEEPSOURCE_CREDENTIAL_GENERATION, get });
+  await writeFile(reportFile, JSON.stringify({ ...report, ...binding }, null, 2) + '\n', { mode: 0o600 });
+  console.log(JSON.stringify({ status: report.state, complete: report.complete, credentialExpiry: report.credentialExpiry,
+    credentialAccess: report.credentialAccess, inspectedTargets: report.inspectedTargets }));
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

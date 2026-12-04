@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { collectDeepSourceFindings } from '../src/deepsource-finding-sync.js';
+import { collectDeepSourceFindings, workflowEvidenceBinding } from '../src/deepsource-finding-sync.js';
 
 const head = 'a'.repeat(40);
 const repo = 'GLORIFIER7/GLORIFIER';
@@ -116,4 +116,93 @@ await test('a missing or denied GitHub read cannot substantiate a current PR fin
     assert.equal(report.targets[0].state, 'unavailable');
     assert.deepEqual(report.targets[0].checks, []);
   }
+});
+
+await test('credential expiry metadata is optional, classified, and never treated as observed without a repository read', async () => {
+  const fail = () => assert.fail('expired or malformed metadata must not query DeepSource');
+  for (const tokenExpiresAt of ['2000-01-01T00:00:00Z', '2099-02-31T00:00:00Z']) {
+    const report = await collectDeepSourceFindings({ ...input, tokenExpiresAt }, fail);
+    assert.equal(report.credentialExpiry, tokenExpiresAt.startsWith('2000') ? 'expired' : 'invalid');
+    assert.equal(report.credentialAccess, 'not-checked');
+    assert.equal(report.complete, false);
+    assert.equal(report.executionAuthorized, false);
+  }
+  const tokenExpiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const warning = await collectDeepSourceFindings({ ...input, tokenExpiresAt }, mock());
+  assert.equal(warning.credentialExpiry, 'expiring-soon');
+  assert.equal(warning.credentialAccess, 'repository-confirmed');
+  const unknown = await collectDeepSourceFindings(input, mock());
+  assert.equal(unknown.credentialExpiry, 'unknown');
+});
+
+await test('authorization rejection during inventory discards partial evidence without exposing the response', async () => {
+  for (const status of [401, 403]) {
+    const report = await collectDeepSourceFindings(input, (url, options) => {
+      if (JSON.parse(options.body).query.includes('CheckFindings')) {
+        return Promise.resolve(new Response('private-provider-error', { status }));
+      }
+      return mock()(url, options);
+    });
+    assert.equal(report.state, 'unavailable');
+    assert.equal(report.credentialAccess, 'rejected');
+    assert.equal(report.complete, false);
+    assert.deepEqual(report.targets, []);
+    assert.doesNotMatch(JSON.stringify(report), /private-provider-error/);
+  }
+});
+
+await test('seven-day cutoff and expiry boundary have explicit request counts', async () => {
+  const at = Date.parse('2026-12-04T06:00:00Z');
+  for (const [offset, expected, calls] of [[604801, 'not-due', 3], [604800, 'expiring-soon', 3],
+    [604799, 'expiring-soon', 3], [1, 'expiring-soon', 3], [0, 'expired', 0], [-1, 'expired', 0]]) {
+    let requests = 0;
+    const tokenExpiresAt = new Date(at + offset * 1000).toISOString().replace('.000Z', 'Z');
+    const report = await collectDeepSourceFindings({ ...input, tokenExpiresAt, now: () => at }, (...args) => {
+      requests += 1;
+      return mock()(...args);
+    });
+    assert.equal(report.credentialExpiry, expected, String(offset));
+    assert.equal(requests, calls, String(offset));
+  }
+});
+
+await test('401 and 403 reject immediately; a rate limit is not credential rejection', async () => {
+  for (const status of [401, 403, 429]) {
+    let requests = 0;
+    const report = await collectDeepSourceFindings(input, async () => {
+      requests += 1;
+      return new Response('untrusted diagnostics', { status });
+    });
+    assert.equal(requests, 1);
+    assert.equal(report.credentialAccess, status === 429 ? 'not-checked' : 'rejected');
+    assert.equal(report.complete, false);
+  }
+});
+
+await test('workflow collector accepts only the exact protected intake context', () => {
+  const env = { GITHUB_REPOSITORY: repo, GITHUB_REF: 'refs/heads/main', GITHUB_SHA: head,
+    GITHUB_WORKFLOW_REF: repo + '/.github/workflows/governed-repair-intake.yml@refs/heads/main',
+    GITHUB_RUN_ID: '1234', GITHUB_RUN_ATTEMPT: '2', GITHUB_EVENT_NAME: 'schedule' };
+  assert.deepEqual(workflowEvidenceBinding(env), { sourceSha: head, runId: '1234', runAttempt: '2' });
+  for (const patch of [{ GITHUB_REPOSITORY: 'other/repo' }, { GITHUB_RUN_ATTEMPT: '0' }, { GITHUB_RUN_ID: '' },
+    { GITHUB_EVENT_NAME: 'pull_request' }, { GITHUB_WORKFLOW_REF: 'other' }, { GITHUB_REF: 'refs/heads/test' }]) {
+    assert.throws(() => workflowEvidenceBinding({ ...env, ...patch }), /workflow scope denied/);
+  }
+});
+
+await test('expiry while reading a provider response discards partial evidence and stops requests', async () => {
+  const at = Date.parse('2026-12-04T06:00:00Z');
+  let instant = at;
+  let requests = 0;
+  const report = await collectDeepSourceFindings({ ...input, now: () => instant, tokenExpiresAt: '2026-12-04T06:00:01Z' },
+    async (...args) => {
+      requests += 1;
+      if (requests === 2) instant = at + 1_000;
+      return mock()(...args);
+    });
+  assert.equal(requests, 2);
+  assert.equal(report.credentialExpiry, 'expired');
+  assert.equal(report.complete, false);
+  assert.equal(report.observedAt, '2026-12-04T06:00:01.000Z');
+  assert.deepEqual(report.targets, []);
 });

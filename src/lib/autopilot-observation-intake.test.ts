@@ -92,3 +92,33 @@ test('observation intake redacts credentials from summaries and evidence referen
   assert.doesNotMatch(result.mission.objective, /super-secret-value/);
   assert.match(result.mission.objective, /token=\[REDACTED\]/);
 });
+
+test('DeepSource replay-safe queue deduplicates the same credential incident across workflow runs', async () => {
+  const projection = await import('../../scripts/governed-repair-intake.mjs');
+  const store = new MemoryMissionStore();
+  const repository = 'GLORIFIER7/GLORIFIER';
+  const sourceSha = 'a'.repeat(40);
+  const observedAt = '2026-12-04T06:00:00.000Z';
+  function observe(runId: string, runAttempt: string, credentialGeneration: string) {
+    const result = projection.buildRepairIntake({
+      repository, observedAt, runs: [], pulls: [], mainSha: sourceSha, actionRunId: runId, actionRunAttempt: runAttempt,
+      deepSource: {
+        schemaVersion: 'glorifier-deepsource-finding-index/v2', repository, observedAt,
+        sourceSha, runId, runAttempt, credentialGeneration, expiresAt: null, credentialExpiry: 'unknown',
+        credentialAccess: 'not-checked', state: 'not-configured', complete: false,
+        executionAuthorized: false, approvalAuthorized: false, mergeAuthorized: false, inspectedTargets: 0, targets: [],
+      },
+    });
+    assert.equal(result.autopilotObservationProposals.length, 1);
+    return createAutopilotObservationMission(store, result.autopilotObservationProposals[0] as AutopilotObservation);
+  }
+  const first = await observe('10001', '1', 'epoch-1');
+  const observationAgain = await observe('10002', '2', 'epoch-1');
+  assert.equal(observationAgain.duplicate, true);
+  assert.equal(observationAgain.mission.id, first.mission.id);
+  assert.equal((await store.get(first.mission.id))?.status, 'queued');
+  assert.equal(observationAgain.executionStarted, false);
+  const rotated = await observe('10003', '1', 'epoch-2');
+  assert.equal(rotated.duplicate, false);
+  assert.equal(store.records.size, 2);
+});
