@@ -63,8 +63,13 @@ test('the PR-controlled MCP conformance job does not receive a GitHub credential
 test('versioned loopback runs cover their scoped scenarios and preserve failures', async () => {
   const workflow = await readFile(new URL('../.github/workflows/interoperability-linux.yml', import.meta.url), 'utf8');
   assert.match(workflow, /MCP_CONFORMANCE_URL: http:\/\/127\.0\.0\.1:8787\/mcp/);
-  const legacyStart = workflow.indexOf('for scenario in server-initialize ping tools-list; do');
-  const modernStart = workflow.indexOf('for scenario in tools-list tools-call-error dns-rebinding-protection http-header-validation prompts-list resources-list; do');
+  const legacyHeader = 'for scenario in server-initialize ping tools-list; do';
+  const modernHeader = 'for scenario in tools-list tools-call-error dns-rebinding-protection http-header-validation prompts-list resources-list; do';
+  const countOccurrences = (text, needle) => text.split(needle).length - 1;
+  assert.equal(countOccurrences(workflow, legacyHeader), 1, 'legacy scenario loop must appear exactly once');
+  assert.equal(countOccurrences(workflow, modernHeader), 1, 'modern scenario loop must appear exactly once');
+  const legacyStart = workflow.indexOf(legacyHeader);
+  const modernStart = workflow.indexOf(modernHeader);
   const end = workflow.indexOf('- name: Capture local MCP harness diagnostics', modernStart);
   assert.ok(legacyStart >= 0 && modernStart > legacyStart && end > modernStart);
   for (const [start, stop, version] of [
