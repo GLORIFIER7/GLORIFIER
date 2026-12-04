@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "repository": "GLORIFIER7/GLORIFIER",
+  "proposal": 1281,
+  "base": "3fb7a06d318c42485f66c6ba0d314c22d360795a",
+  "head": "922b48cc724c9a5982c80b7b430b8598b90f3aec",
+  "paths": [
+    "database/migrations/20261204_001_digital_me_codex_standing_scope.sql",
+    "docs/operations/20261204_001_digital_me_codex_standing_scope.rollback.sql"
+  ],
+  "digest": "656ebaed558629ea3a522ffc850a4242bce02393a9d9aa6301e57a365f285c0d",
+  "sqlBootstrap": {
+    "base": "3fb7a06d318c42485f66c6ba0d314c22d360795a",
+    "expiresAt": "2026-12-07T16:10:00.000Z",
+    "files": [
+      {
+        "path": "database/migrations/20261204_001_digital_me_codex_standing_scope.sql",
+        "before": "bb819180d6ba6ef17bac27fea1458108fb9df6fa",
+        "sha256": "b02d99f91e77d1f8ef60fd43c1b1dab60b7721d3257745b5029c33f075560115"
+      },
+      {
+        "path": "docs/operations/20261204_001_digital_me_codex_standing_scope.rollback.sql",
+        "before": "4e793d62157a9937e189e418442fde1b3cfe1731",
+        "sha256": "b0d0bbbd583abc428c86568f400d4637c7fd78b358a676f3c2c650810f5a8d94"
+      }
+    ]
+  }
+}
