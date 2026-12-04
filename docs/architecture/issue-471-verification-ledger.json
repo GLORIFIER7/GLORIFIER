@@ -982,7 +982,8 @@
       "evidence": [
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46338296918/job/141583658844",
         "https://modelcontextprotocol.io/specification/2025-11-25",
-        "https://github.com/modelcontextprotocol/conformance/blob/96a6f9478b7f2e125cf0360a213383cf57533893/requirements/2025-11-25.yaml"
+        "https://github.com/modelcontextprotocol/conformance/blob/96a6f9478b7f2e125cf0360a213383cf57533893/requirements/2025-11-25.yaml",
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/471#issuecomment-7407601967"
       ],
       "tests": {
         "legacy_tools_list_passed": 3
@@ -1010,7 +1011,8 @@
         "https://blog.modelcontextprotocol.io/posts/2026-07-28/",
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1264",
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1265",
-        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47245759352"
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47245759352",
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/471#issuecomment-7407601967"
       ],
       "tests": {
         "raw_passed": 99,
