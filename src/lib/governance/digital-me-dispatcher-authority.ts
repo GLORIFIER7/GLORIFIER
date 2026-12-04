@@ -14,6 +14,7 @@ type DispatcherEnvelope = AuthorityEnvelope & {
   base: string;
   recipeId: string;
   standingGeneration?: string;
+  codexScope?: Record<string, unknown>;
 };
 
 function includesExactly(values: unknown, expected: readonly string[]): boolean {
@@ -37,7 +38,9 @@ export function createDispatcherAuthorization(database: Pick<Pool, 'query'>) {
     if (envelope && Object.hasOwn(envelope, 'standingGeneration')) {
       const generation = envelope.standingGeneration;
       if (typeof generation !== 'string' || !/^[a-f0-9]{32}$/.test(generation) ||
-          envelope.recipeId !== 'dispatcher-receipt-limit') return null;
+          (envelope.codexScope
+            ? envelope.recipeId !== 'scheduler-evidence-exact-name'
+            : envelope.recipeId !== 'dispatcher-receipt-limit')) return null;
       delegationId = `digital-me-standing-${generation}-${missionHash}`;
     }
     if (!envelope || typeof envelope !== 'object' || envelope.delegationId !== delegationId || envelope.contextId !== missionId ||
@@ -51,6 +54,22 @@ export function createDispatcherAuthorization(database: Pick<Pool, 'query'>) {
         !includesExactly(envelope.capabilities, CAPABILITIES) ||
         !includesExactly(envelope.resourceScopes, [repository]) ||
         !includesExactly(envelope.dataScopes, [DATA_SCOPE])) return null;
+
+    if (envelope.recipeId === 'scheduler-evidence-exact-name' && !envelope.codexScope) return null;
+
+    if (Object.hasOwn(envelope, 'codexScope') &&
+        (!envelope.standingGeneration || !envelope.codexScope ||
+         envelope.codexScope.missionId !== missionId || envelope.codexScope.sourceSha !== base ||
+         envelope.codexScope.submitter !== 'github:199175422' ||
+         envelope.codexScope.recipeId !== envelope.recipeId ||
+         envelope.codexScope.proposalHead === base ||
+         typeof envelope.codexScope.proposalHead !== 'string' ||
+         !/^[a-f0-9]{40}$/.test(envelope.codexScope.proposalHead) ||
+         typeof envelope.codexScope.candidateDigest !== 'string' ||
+         !/^[a-f0-9]{64}$/.test(envelope.codexScope.candidateDigest) ||
+         !includesExactly(envelope.codexScope.paths, ['scripts/governed-repair-intake.mjs',
+           'scripts/governed-repair-intake.test.mjs']) ||
+         envelope.codexScope.maximumCostMicrousd !== 0)) return null;
 
     const allowed = CAPABILITIES.every(capability => evaluateAuthorityChain(envelope, {
       capability,
@@ -71,6 +90,7 @@ export function createDispatcherAuthorization(database: Pick<Pool, 'query'>) {
       publicationAuthorized: true,
       maximumCostMicrousd: 0,
       expiresAt: envelope.expiresAt,
+      ...(envelope.codexScope ? { codexScope: envelope.codexScope } : {}),
     };
   };
 }
