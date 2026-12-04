@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 const expectedSha256 = "6d76341a1a892d05d7c4162176e69e3741f0eda1ae4765fd8ceb8b345e85b790";
 const canonicalCid = "bafkreidnoy2bugujfuc5prawef3onhrxihyo3inoi5s73dhlrm2f5bnxsa";
@@ -79,4 +80,28 @@ test("brand policy records the NFT-matched asset and historical hash distinction
   assert.match(policy, new RegExp(canonicalCid));
   assert.match(policy, /ERC-721/);
   assert.match(policy, /0a0d5b0e485dbd4a5ed7383a7bfd288c893b22d8834680b641475c33dd9c8513/);
+});
+
+test("local brand image links in the master emblem document resolve", async () => {
+  const doc = new URL("../docs/assets/master-emblem.md", import.meta.url);
+  const text = await readFile(doc, "utf8");
+  const links = [...text.matchAll(/\]\((\.\.?\/[^)]+\.(?:png|jpe?g))(?:[?#][^)]*)?\)/gi)];
+  assert.ok(links.length >= 2, "expected both master-emblem artwork links");
+  for (const [, path] of links) {
+    const target = new URL(path, doc);
+    assert.ok((await stat(target)).isFile(), `Missing local image: ${fileURLToPath(target)}`);
+  }
+});
+
+test("historical NFT inventory canonical images still resolve in the checkout", async () => {
+  const inventory = JSON.parse(await read("../nft/image-inventory-2026-11-03.json", "utf8"));
+  const root = new URL("../", import.meta.url);
+  // Aliases describe the frozen observation, not paths required on current main.
+  for (const item of [...inventory.assets, ...inventory.other_image_assets]) {
+    const path = item.canonical_path;
+    const target = new URL(path.split("/").map(encodeURIComponent).join("/"), root);
+    const info = await stat(target);
+    assert.ok(info.isFile(), `Not a canonical image file: ${path}`);
+    assert.equal(info.size, item.size_bytes, `Canonical image size changed: ${path}`);
+  }
 });
