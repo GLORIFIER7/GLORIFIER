@@ -24,6 +24,7 @@ export function expiryState(expiry, now) {
 class CredentialRejected extends Error {}
 class CredentialExpired extends Error {}
 const credentialStop = error => error instanceof CredentialRejected || error instanceof CredentialExpired;
+const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const validRun = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
 const validAttempt = value => typeof value === 'string' && /^[1-9][0-9]{0,5}$/.test(value);
 const WORKFLOW_REF = REPO + '/.github/workflows/governed-repair-intake.yml@refs/heads/main';
@@ -38,7 +39,6 @@ export function workflowEvidenceBinding(env) {
 const REPOSITORY_QUERY = 'query RepositoryIdentity { repository(name:"GLORIFIER",login:"GLORIFIER7",vcsProvider:GITHUB) { id name vcsProvider defaultBranch isActivated } }';
 const RUN_QUERY = 'query CommitAnalysis($sha:String!,$after:String) { run(commitOid:$sha) { id runUid commitOid status finishedAt repository { id } checks(first:30,after:$after) { totalCount pageInfo { hasNextPage endCursor } edges { node { id status analyzer { shortcode } summary { occurrencesIntroduced occurrencesResolved occurrencesSuppressed } } } } } }';
 const ISSUE_QUERY = 'query CheckFindings($id:ID!,$after:String) { node(id:$id) { ... on Check { id issues(first:100,after:$after) { totalCount pageInfo { hasNextPage endCursor } edges { node { id shortcode path beginLine endLine severity category source isSuppressed } } } } } }';
-const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_+\/=-]{1,250}$/.test(value);
 const atom = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,100}$/.test(value) ? value : null;
 // Repository-relative display data only; never use a locator as a local filename.
