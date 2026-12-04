@@ -101,6 +101,7 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
   let id = 0;
   async function rpc(method, params = {}, {
     stream = false, progressToken, capabilities = {}, resultType = 'complete',
+    expectedStatus = 200, expectedErrorCode,
   } = {}) {
     const requestId = ++id;
     const metadata = {
@@ -120,7 +121,7 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
     } catch (error) {
       throw requestFailure(error);
     }
-    if (response.status !== 200) {
+    if (response.status !== expectedStatus) {
       const status = response.status;
       await response.body?.cancel().catch(() => {});
       throw new DiagnosticFailure(Number.isInteger(status) && status >= 100 && status <= 599
@@ -135,6 +136,13 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
     const matching = frames.filter(frame => frame.id === requestId);
     assert.equal(matching.length, 1, 'Missing or duplicate final response ID');
     const final = matching[0];
+    if (expectedErrorCode !== undefined) {
+      assert.equal(type, 'application/json');
+      assert(!Object.hasOwn(final, 'result'));
+      assert.equal(final.error?.code, expectedErrorCode);
+      assert.equal(typeof final.error.message, 'string');
+      return { error: final.error };
+    }
     assert.equal(final.error, undefined, `JSON-RPC failure: ${method}`);
     const result = final.result;
     if (result === null || typeof result !== 'object' || Array.isArray(result)) {
@@ -214,6 +222,11 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
       assert(Array.isArray(result.messages));
     };
 
+    const { error } = await rpc('prompts/get', { name: GUIDE }, {
+      expectedStatus: 400, expectedErrorCode: -32021,
+    });
+    assert.deepEqual(error.data?.requiredCapabilities, FORM);
+
     verifyPending(await guide({}, 'input_required'));
     verifyPending(await guide({ inputResponses: {} }, 'input_required'));
     const accepted = await guide({
@@ -221,12 +234,19 @@ export async function verifyLiveCapabilities({ targetUrl = ENDPOINT, fetchImpl =
     });
     verifyStatelessCompletion(accepted);
     const resource = accepted.messages.find(message => message.content?.type === 'resource')?.content.resource;
-    assert.equal(resource?.uri, `glorifier://mcp/tools/${GUIDE_TOOL}`);
+    assert(resource, 'Missing selected guide resource');
+    assert.equal(resource.uri, `glorifier://mcp/tools/${GUIDE_TOOL}`);
     assert.equal(resource.mimeType, 'application/json');
     const schema = JSON.parse(resource.text);
     assert.equal(schema.name, GUIDE_TOOL);
     assert.equal(schema.annotations?.readOnlyHint, true);
     assert.equal(schema.annotations?.destructiveHint, false);
+
+    const { result: namedGuide } = await rpc('prompts/get', {
+      name: GUIDE, arguments: { name: GUIDE_TOOL },
+    });
+    verifyStatelessCompletion(namedGuide);
+    assert.deepEqual(namedGuide.messages, accepted.messages);
 
     for (const action of ['decline', 'cancel']) {
       const stopped = await guide({ inputResponses: { tool_selection: { action } } });
