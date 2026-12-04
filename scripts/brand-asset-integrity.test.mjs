@@ -93,11 +93,52 @@ test("local brand image links in the master emblem document resolve", async () =
   }
 });
 
+function canonicalInventoryItems(inventory) {
+  assert.ok(inventory && typeof inventory === "object" && !Array.isArray(inventory),
+    "NFT image inventory must be an object");
+  const fields = ["assets", "other_image_assets"];
+  return fields.flatMap((field) => {
+    const items = inventory[field];
+    assert.ok(Array.isArray(items), `NFT image inventory ${field} must be an array`);
+    assert.ok(items.length > 0, `NFT image inventory ${field} must not be empty`);
+    for (const [index, item] of items.entries()) {
+      const entry = `NFT image inventory ${field}[${index}]`;
+      assert.ok(typeof item?.canonical_path === "string" && item.canonical_path.trim(),
+        `${entry} must have a non-empty canonical_path`);
+      assert.ok(Number.isSafeInteger(item.size_bytes) && item.size_bytes > 0,
+        `${entry} must have a positive integer size_bytes`);
+    }
+    return items;
+  });
+}
+
+test("malformed NFT inventory cannot silently skip canonical image checks", () => {
+  const valid = [{ canonical_path: "image.png", size_bytes: 42 }];
+  const baseline = { assets: valid, other_image_assets: valid };
+  for (const field of ["assets", "other_image_assets"]) {
+    for (const invalid of [undefined, null, {}, "image.png"]) {
+      // JSON serialization omits the undefined field, as in a missing JSON key.
+      const inventory = JSON.parse(JSON.stringify({ ...baseline, [field]: invalid }));
+      assert.throws(() => canonicalInventoryItems(inventory),
+        { name: "AssertionError", message: `NFT image inventory ${field} must be an array` });
+    }
+    assert.throws(() => canonicalInventoryItems({ ...baseline, [field]: [] }),
+      { name: "AssertionError", message: `NFT image inventory ${field} must not be empty` });
+  }
+  assert.throws(() => canonicalInventoryItems(null), /inventory must be an object/);
+  assert.throws(() => canonicalInventoryItems({ ...baseline, assets: [null] }),
+    /assets\[0\] must have a non-empty canonical_path/);
+  assert.throws(() => canonicalInventoryItems({
+    ...baseline, other_image_assets: [{ canonical_path: "image.png", size_bytes: "42" }],
+  }), /other_image_assets\[0\] must have a positive integer size_bytes/);
+  assert.deepEqual(canonicalInventoryItems(baseline), [...valid, ...valid]);
+});
+
 test("historical NFT inventory canonical images still resolve in the checkout", async () => {
   const inventory = JSON.parse(await read("../nft/image-inventory-2026-11-03.json", "utf8"));
   const root = new URL("../", import.meta.url);
   // Aliases describe the frozen observation, not paths required on current main.
-  for (const item of [...inventory.assets, ...inventory.other_image_assets]) {
+  for (const item of canonicalInventoryItems(inventory)) {
     const path = item.canonical_path;
     const target = new URL(path.split("/").map(encodeURIComponent).join("/"), root);
     const info = await stat(target);
