@@ -98,8 +98,9 @@ GRANT EXECUTE ON FUNCTION public.read_digital_me_dispatcher_grant(text, text) TO
 
 DROP TRIGGER digital_me_codex_claim_fence ON public.glorifier_autopilot_missions;
 DROP FUNCTION public.digital_me_fence_codex_claim();
+DROP POLICY digital_me_codex_admission_insert ON public.glorifier_autopilot_missions;
 DROP POLICY digital_me_codex_claim_scope ON public.glorifier_autopilot_missions;
 DROP POLICY digital_me_codex_advisory_read ON public.glorifier_autopilot_missions;
-DROP FUNCTION public.digital_me_is_codex_mission(text,text,text,text,integer,jsonb);
+DROP FUNCTION public.digital_me_is_codex_mission(text,text,text,text,bigint,jsonb);
 ALTER TABLE public.digital_me_standing_repair_policy DROP COLUMN codex_scope;
 COMMIT;
