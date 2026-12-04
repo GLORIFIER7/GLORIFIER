@@ -5,6 +5,7 @@
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { expiryState, workflowEvidenceBinding } from '../digital-me/src/deepsource-finding-sync.js';
 
 const REPOSITORY = 'GLORIFIER7/GLORIFIER';
 const MAX_RUNS = 50;
@@ -37,7 +38,54 @@ function sortNewest(a, b) {
   return right - left || (b.databaseId - a.databaseId);
 }
 
-export function buildRepairIntake({ repository, observedAt, runs, pulls }) {
+// Project only fixed, allowlisted credential states from the trusted collector
+// in this workflow run. Provider strings and secret values never enter GEAS.
+function credentialObservations(report, { mainSha, actionRunId, actionRunAttempt, observedAt }) {
+  if (report === undefined) return [];
+  if (!/^[a-f0-9]{40}$/.test(mainSha ?? '') || !/^[1-9][0-9]{0,19}$/.test(actionRunId ?? '') ||
+    report?.schemaVersion !== 'glorifier-deepsource-finding-index/v2' ||
+    report.repository !== REPOSITORY || report.executionAuthorized !== false ||
+    report.approvalAuthorized !== false || report.mergeAuthorized !== false ||
+    typeof actionRunAttempt !== 'string' || !/^[1-9][0-9]{0,5}$/.test(actionRunAttempt) ||
+    report.runId !== actionRunId || report.runAttempt !== actionRunAttempt ||
+    report.sourceSha !== mainSha) throw new Error('DeepSource evidence scope denied');
+  const lag = Date.parse(observedAt) - Date.parse(report.observedAt);
+  if (!Number.isFinite(lag) || lag < 0 || lag > 15 * 60_000) throw new Error('DeepSource evidence outside current run window');
+  const seen = Date.parse(report.observedAt);
+  const expiry = report.credentialExpiry;
+  const expiredOrInvalid = ['expired', 'invalid'].includes(expiry);
+  const validMetadata = ['invalid', 'unknown'].includes(expiry) ? report.expiresAt === null
+    : typeof report.expiresAt === 'string' && expiryState(report.expiresAt, seen) === expiry;
+  const state = report.state;
+  const access = report.credentialAccess;
+  if (new Date(seen).toISOString() !== report.observedAt || !validMetadata ||
+    !['observed', 'incomplete', 'not-configured', 'unavailable'].includes(state) ||
+    !['not-checked', 'rejected', 'repository-confirmed'].includes(access) ||
+    typeof report.complete !== 'boolean' || report.complete !== (state === 'observed') ||
+    !Array.isArray(report.targets) || report.targets.length > 12 || report.inspectedTargets !== report.targets.length ||
+    (report.credentialGeneration !== null && (typeof report.credentialGeneration !== 'string' ||
+      !/^epoch-[0-9]{1,12}$/.test(report.credentialGeneration))) ||
+    (['observed', 'incomplete'].includes(state) && (access !== 'repository-confirmed' || expiredOrInvalid)) ||
+    (state === 'not-configured' && (report.targets.length || access !== 'not-checked')) ||
+    (expiredOrInvalid && (report.targets.length || (expiry === 'invalid' && access !== 'not-checked'))) ||
+    (access === 'rejected' && (state !== 'unavailable' || report.targets.length))) {
+    throw new Error('DeepSource evidence credential state denied');
+  }
+  const incident = report.credentialGeneration ?? (report.expiresAt ?? 'unidentified');
+  const codes = [];
+  if (expiry === 'unknown') codes.push(['expiry-unknown', 'medium', 'DeepSource credential expiry metadata is missing; verify it at the provider.']);
+  if (report.credentialExpiry === 'expiring-soon') codes.push(['expiry-warning', 'medium', 'DeepSource credential expiry is within seven days. Verify planned rotation.']);
+  if (report.credentialExpiry === 'expired') codes.push(['expired', 'high', 'Declared DeepSource credential expiry has passed; direct collection was skipped.']);
+  if (report.credentialExpiry === 'invalid') codes.push(['expiry-metadata-invalid', 'medium', 'DeepSource credential expiration metadata is invalid; direct collection was skipped.']);
+  if (report.state === 'unavailable' && report.credentialAccess === 'rejected' && report.complete === false) codes.push(['access-rejected', 'high', 'DeepSource rejected credential access; no clean analysis is implied.']);
+  return codes.map(([code, severity, summary]) => ({
+    source: 'security', sourceEventId: `deepsource-credential:${incident}:${code}`,
+    severity, summary, observedAt: report.observedAt,
+    evidenceRefs: [`https://github.com/${REPOSITORY}/actions/runs/${actionRunId}/attempts/${actionRunAttempt}`],
+  }));
+}
+
+export function buildRepairIntake({ repository, observedAt, runs, pulls, deepSource, mainSha, actionRunId, actionRunAttempt }) {
   if (repository !== REPOSITORY) throw new Error('repository is not authorized for this intake');
   if (typeof observedAt !== 'string' || !Number.isFinite(Date.parse(observedAt))
     || new Date(observedAt).toISOString() !== observedAt) {
@@ -136,6 +184,8 @@ export function buildRepairIntake({ repository, observedAt, runs, pulls }) {
     }];
   });
 
+  autopilotObservationProposals.unshift(...credentialObservations(deepSource, { mainSha, actionRunId, actionRunAttempt, observedAt }));
+
   return {
     schemaVersion: 'glorifier-repair-intake/v1',
     repository: REPOSITORY,
@@ -194,16 +244,21 @@ export function renderRepairIntakeMarkdown(report) {
 }
 
 async function main() {
-  if (process.argv.length !== 6) {
-    throw new Error('usage: node scripts/governed-repair-intake.mjs <runs.json> <pulls.json> <report.json> <report.md>');
+  if (![6, 7].includes(process.argv.length)) {
+    throw new Error('usage: node scripts/governed-repair-intake.mjs <runs.json> <pulls.json> <report.json> <report.md> [deepsource.json]');
   }
-  const [runsFile, pullsFile, jsonFile, markdownFile] = process.argv.slice(2);
+  const [runsFile, pullsFile, jsonFile, markdownFile, deepSourceFile] = process.argv.slice(2);
   const [runs, pulls] = await Promise.all([runsFile, pullsFile].map(async path => JSON.parse(await readFile(path, 'utf8'))));
+  const binding = deepSourceFile ? workflowEvidenceBinding(process.env) : null;
   const report = buildRepairIntake({
     repository: process.env.GITHUB_REPOSITORY,
     observedAt: new Date().toISOString(),
     runs,
     pulls,
+    deepSource: deepSourceFile ? JSON.parse(await readFile(deepSourceFile, 'utf8')) : undefined,
+    mainSha: binding?.sourceSha,
+    actionRunId: binding?.runId,
+    actionRunAttempt: binding?.runAttempt,
   });
   await writeFile(jsonFile, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
   await writeFile(markdownFile, renderRepairIntakeMarkdown(report), { mode: 0o600 });

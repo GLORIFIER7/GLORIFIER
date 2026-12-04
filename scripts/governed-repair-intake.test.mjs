@@ -150,3 +150,66 @@ test('grants checks:read to the read-only GitHub repair intake snapshot', () => 
   assert.ok(workflow.includes('  checks: read'));
   assert.doesNotMatch(workflow, /^  checks: write$/m);
 });
+
+const credentialEvent = {
+  schemaVersion: 'glorifier-deepsource-finding-index/v2',
+  repository: sample.repository, sourceSha: 'a'.repeat(40), observedAt,
+  runId: '12345', runAttempt: '1', expiresAt: '2026-11-24T06:00:00Z',
+  credentialGeneration: 'epoch-1', targets: [], inspectedTargets: 0,
+  executionAuthorized: false, approvalAuthorized: false, mergeAuthorized: false,
+  credentialExpiry: 'expiring-soon', credentialAccess: 'rejected', state: 'unavailable', complete: false,
+  raw: 'not for GEAS',
+};
+
+test('puts DeepSource warning and rejection in the existing GEAS observation queue without authority', () => {
+  const report = buildRepairIntake({ ...sample, mainSha: credentialEvent.sourceSha, actionRunId: '12345', actionRunAttempt: '1', deepSource: credentialEvent });
+  assert.deepEqual(report.autopilotObservationProposals.slice(0, 2).map(v => v.sourceEventId),
+    ['deepsource-credential:epoch-1:expiry-warning', 'deepsource-credential:epoch-1:access-rejected']);
+  assert.deepEqual(report.autopilotObservationProposals[0].evidenceRefs,
+    ['https://github.com/GLORIFIER7/GLORIFIER/actions/runs/12345/attempts/1']);
+  assert.equal(report.controls.geasAuthorizedExecution, false);
+  assert.equal(report.controls.autopilotMissionCreated, false);
+  assert.doesNotMatch(JSON.stringify(report), /not for GEAS/);
+});
+
+test('refuses stale, cross-release, or authority-bearing DeepSource evidence', () => {
+  for (const patch of [{ sourceSha: 'b'.repeat(40) }, { executionAuthorized: true },
+    { observedAt: '2026-11-20T06:00:00.000Z' }, { repository: 'other/repo' }]) {
+    assert.throws(() => buildRepairIntake({ ...sample, mainSha: credentialEvent.sourceSha, actionRunId: '12345', actionRunAttempt: '1',
+      deepSource: { ...credentialEvent, ...patch } }), /DeepSource evidence/);
+  }
+});
+
+test('rejects fresh evidence from another workflow run or run attempt', () => {
+  for (const patch of [{ runId: '12346' }, { runAttempt: '2' }]) {
+    assert.throws(() => buildRepairIntake({ ...sample, mainSha: credentialEvent.sourceSha,
+      actionRunId: '12345', actionRunAttempt: '1', deepSource: { ...credentialEvent, ...patch } }), /scope denied/);
+  }
+});
+
+test('unknown expiry emits one bounded incident with stable identity across runs and attempts', () => {
+  const records = [];
+  for (const [runId, runAttempt, generation] of [['12345', '1', 'epoch-1'], ['12345', '2', 'epoch-1'],
+    ['12346', '1', 'epoch-1'], ['12347', '1', 'epoch-2']]) {
+    const deepSource = { ...credentialEvent, runId, runAttempt, credentialGeneration: generation,
+      credentialExpiry: 'unknown', expiresAt: null, credentialAccess: 'not-checked', state: 'not-configured' };
+    const q = buildRepairIntake({ ...sample, runs: [], pulls: [], mainSha: deepSource.sourceSha,
+      actionRunId: runId, actionRunAttempt: runAttempt, deepSource });
+    assert.equal(q.autopilotObservationProposals.length, 1);
+    records.push(q.autopilotObservationProposals[0]);
+  }
+  assert.equal(records[0].sourceEventId, 'deepsource-credential:epoch-1:expiry-unknown');
+  assert.equal(records[0].sourceEventId, records[1].sourceEventId);
+  assert.equal(records[0].sourceEventId, records[2].sourceEventId);
+  assert.notEqual(records[0].evidenceRefs[0], records[1].evidenceRefs[0]);
+  assert.notEqual(records[0].sourceEventId, records[3].sourceEventId);
+});
+
+test('malformed or contradictory credential evidence is not accepted', () => {
+  for (const patch of [{ credentialExpiry: 'nonsense' }, { expiresAt: '' }, { credentialExpiry: 'unknown' },
+    { credentialAccess: 'maybe' }, { complete: true }, { state: 'observed' }, { inspectedTargets: 1 },
+    { credentialGeneration: 'arbitrary-provider-string' }, { state: 'not-configured' }]) {
+    assert.throws(() => buildRepairIntake({ ...sample, mainSha: credentialEvent.sourceSha,
+      actionRunId: '12345', actionRunAttempt: '1', deepSource: { ...credentialEvent, ...patch } }), /credential state denied/);
+  }
+});
