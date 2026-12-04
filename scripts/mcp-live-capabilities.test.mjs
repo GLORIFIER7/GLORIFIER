@@ -12,6 +12,8 @@ const tone = 'glorifier://mcp/media/reference-tone.wav';
 const name = 'github_get_repository';
 const schema = `glorifier://mcp/tools/${name}`;
 const tools = [name, 'github_list_open_pull_requests', 'github_list_workflow_runs', 'github_read_file'].map(name => ({ name, annotations: { readOnlyHint: true, destructiveHint: false } }));
+const guideName = 'github_read_file';
+const guideSchema = `glorifier://mcp/tools/${guideName}`;
 const scopeText = 'Stateless, read-only access to the public GLORIFIER7/GLORIFIER repository.';
 const media = [{ type: 'image', mimeType: 'image/png', data: png }, { type: 'audio', mimeType: 'audio/wav', data: wav }];
 function boundary(options = {}) {
@@ -32,8 +34,40 @@ function boundary(options = {}) {
         const contents = { [schema]: { mimeType: 'application/json', text: JSON.stringify(tools[0]) }, [scope]: { mimeType: 'text/plain', text: scopeText }, [icon]: { mimeType: 'image/png', blob: options.badPng ? 'AAAA' : png }, [tone]: { mimeType: 'audio/wav', blob: wav } };
         result.contents = [{ uri: params.uri, ...contents[params.uri] }]; break;
       }
-      case 'prompts/list': result.prompts = ['glorifier_access_scope', 'glorifier_tool_guide', 'glorifier_public_media_guide'].map(name => ({ name })); break;
-      case 'prompts/get': result.messages = (params.name === 'glorifier_public_media_guide' ? media : [{ type: 'resource', resource: { uri: schema } }]).map(content => ({ role: 'user', content })); break;
+      case 'prompts/list':
+        result.prompts = ['glorifier_access_scope', 'glorifier_tool_guide', 'glorifier_public_media_guide'].map(name => ({
+          name, ...(name === 'glorifier_tool_guide' ? { arguments: [{ name: 'name', required: false }] } : {}),
+        }));
+        break;
+      case 'prompts/get': {
+        if (params.name === 'glorifier_public_media_guide') {
+          result.messages = media.map(content => ({ role: 'user', content }));
+          break;
+        }
+        const response = params.inputResponses?.tool_selection;
+        if (!params.arguments) assert.deepEqual(params._meta['io.modelcontextprotocol/clientCapabilities'], { elicitation: { form: {} } });
+        if (response?.action === 'decline' || response?.action === 'cancel') {
+          result.messages = [{ role: 'user', content: { type: 'text', text: 'No tool was executed.' } }];
+        } else if (params.arguments || response?.action === 'accept' || options.skipsElicitation ||
+            (options.skipsRetry && params.inputResponses)) {
+          const selected = params.arguments?.name ?? response?.content?.name;
+          const tool = tools.find(tool => tool.name === selected);
+          const uri = selected === name ? schema : guideSchema;
+          result.messages = [{ role: 'user', content: { type: 'resource', resource: {
+            uri: options.wrongSelectedGuide && response ? schema : uri,
+            mimeType: 'application/json', text: JSON.stringify(tool),
+          } } }];
+        } else {
+          result.resultType = 'input_required';
+          result.inputRequests = { tool_selection: { method: 'elicitation/create', params: {
+            mode: 'form', message: 'Choose a tool.',
+            requestedSchema: { type: 'object', required: ['name'], properties: {
+              name: { type: 'string', enum: tools.map(tool => tool.name) },
+            } },
+          } } };
+        }
+        break;
+      }
       case 'completion/complete': result.completion = { values: [name] }; break;
       case 'tools/call': {
         result.content = [{ type: 'text', text: JSON.stringify({ full_name: 'GLORIFIER7/GLORIFIER' }) }, ...media, { type: 'resource', resource: { uri: scope, text: scopeText } }];
@@ -50,10 +84,11 @@ function boundary(options = {}) {
   };
 }
 
-test('all six scoped capability checks pass on a valid controlled HTTP boundary', async () => {
+test('all seven scoped capability checks pass on a valid controlled HTTP boundary', async () => {
   const result = await verifyLiveCapabilities({ fetchImpl: boundary() });
-  assert.equal(result.passed, 6);
+  assert.equal(result.passed, 7);
   assert.equal(result.failed, 0);
+  assert.equal(result.checks.find(check => check.name === 'prompt_input_roundtrip')?.passed, true);
   assert.equal(result.classification, 'SCOPED_PRODUCT_CAPABILITY_CHECKS_NOT_OFFICIAL_CONFORMANCE');
 });
 for (const [option, check] of [['badPng', 'binary_png_resource'], ['wrongToken', 'mixed_media_and_request_scoped_sse_progress'], ['noSse', 'mixed_media_and_request_scoped_sse_progress'], ['duplicateFinal', 'mixed_media_and_request_scoped_sse_progress']]) {
@@ -69,7 +104,7 @@ test('rejects a nonallowlisted target before making a request', async () => {
 test('redirects and HTTP errors cannot produce passing capability evidence', async () => {
   const result = await verifyLiveCapabilities({ fetchImpl: async () => new Response(null, { status: 301, headers: { Location: 'https://example.com' } }) });
   assert.equal(result.passed, 0);
-  assert.equal(result.failed, 6);
+  assert.equal(result.failed, 7);
 });
 
 test('failure evidence distinguishes assertion, HTTP, transport, timeout and invalid result without leaking input', async () => {
@@ -110,7 +145,7 @@ for (const [label, makeError, reason] of [
       }, { highWaterMark: 0 }), { headers: { 'content-type': 'application/json' } });
     };
     const evidence = await verifyLiveCapabilities({ fetchImpl });
-    assert.equal(evidence.failed, 6);
+    assert.equal(evidence.failed, 7);
     assert(evidence.checks.every(check => check.failureReason === reason));
     assert(!JSON.stringify(evidence).includes('PRIVATE'));
   });
@@ -124,7 +159,21 @@ test('invalid UTF-8 and invalid JSON remain malformed response failures', async 
         headers: { 'content-type': streaming ? 'text/event-stream' : 'application/json' },
       });
     } });
-    assert.equal(evidence.failed, 6);
+    assert.equal(evidence.failed, 7);
     assert(evidence.checks.every(check => check.failureReason === 'malformed_response'));
   }
 });
+
+for (const option of ['skipsElicitation', 'skipsRetry', 'wrongSelectedGuide']) {
+  test(`reports a failed prompt round-trip for ${option} without calling a tool`, async () => {
+    let toolCalls = 0;
+    const mock = boundary({ [option]: true });
+    const result = await verifyLiveCapabilities({ fetchImpl: (url, init) => {
+      if (JSON.parse(init.body).method === 'tools/call') toolCalls++;
+      return mock(url, init);
+    } });
+    assert.equal(result.checks.find(check => check.name === 'prompt_input_roundtrip')?.passed, false);
+    assert.equal(result.failed, 1);
+    assert.equal(toolCalls, 1, 'only the existing multimedia check calls a tool');
+  });
+}
