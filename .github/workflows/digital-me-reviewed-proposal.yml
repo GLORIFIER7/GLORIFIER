@@ -87,7 +87,7 @@ jobs:
            base:'3fb7a06d318c42485f66c6ba0d314c22d360795a',
            expiresAt:'2026-12-07T16:10:00.000Z',
            files:Object.freeze([
-            Object.freeze({path:'database/migrations/20261204_001_digital_me_codex_standing_scope.sql',before:'bb819180d6ba6ef17bac27fea1458108fb9df6fa',sha256:'edccf669ea8eff039202ab0435b3052f8920f374974604ad139cfc01c93f18c4'}),
+            Object.freeze({path:'database/migrations/20261204_001_digital_me_codex_standing_scope.sql',before:'bb819180d6ba6ef17bac27fea1458108fb9df6fa',sha256:'b02d99f91e77d1f8ef60fd43c1b1dab60b7721d3257745b5029c33f075560115'}),
             Object.freeze({path:'docs/operations/20261204_001_digital_me_codex_standing_scope.rollback.sql',before:'4e793d62157a9937e189e418442fde1b3cfe1731',sha256:'b0d0bbbd583abc428c86568f400d4637c7fd78b358a676f3c2c650810f5a8d94'}),
            ]),
           });
