@@ -64,10 +64,23 @@ test('execution and historical reconciliation select only the source-reviewed re
   assert.ok(entry.includes('inspectDispatcherRecipes(root,base)'));
 });
 test('advisory grant inventory supplies PostgreSQL with a complete mission-ID pattern', () => {
-  const start = entry.indexOf('const grantPlan=await planDispatcherGrant');
+  const start = entry.indexOf('const blockedForReview=async(agentOnly)');
   const end = entry.indexOf('return rows.map(row=>row.payload)', start);
   assert.ok(start >= 0 && end > start);
   const query = entry.slice(start, end);
   assert.match(query, /id ~ '\^mission-coding-\[a-f0-9\]\{64\}\$'\s+AND status='blocked'/);
   assert.doesNotMatch(query, /process\.exitCode|await main\(/);
+});
+
+test('agent PRs stay in the advisory inventory; claim, quarantine and reconciliation scopes are unchanged', () => {
+  const start = entry.indexOf('const blockedForReview=async(agentOnly)');
+  const preflight = entry.slice(0, start);
+  const advisory = entry.slice(start);
+  assert.ok(start > 0);
+  assert.doesNotMatch(preflight, /GitHub proposal #/);
+  assert.ok(advisory.includes("payload->>'title' ~ '^GitHub proposal #[1-9][0-9]{0,15}$'"));
+  assert.ok(advisory.includes('AND public.read_digital_me_dispatcher_grant(id,$2) IS NULL'));
+  assert.ok(advisory.includes('readAgentBlocked:()=>blockedForReview(true)'));
+  assert.ok(advisory.includes('verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api)'));
+  assert.doesNotMatch(advisory, /(?:INSERT INTO|UPDATE public\.|withDispatcherApp\()/);
 });
