@@ -120,7 +120,8 @@ async function main(env){
   const blockedForReview=async(agentOnly)=>{
     const {rows}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
       WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
-        AND ((NOT $3::boolean AND payload->>'title'='GitHub fix #471') OR payload->>'title' ~ '^GitHub proposal #[1-9][0-9]{0,15}$')
+        AND (CASE WHEN $3::boolean THEN payload->>'title' ~ '^GitHub proposal #[1-9][0-9]{0,15}$'
+          ELSE payload->>'title'='GitHub fix #471' END)
         AND lease_owner IS NULL AND lease_expires_at IS NULL
         AND payload->'dispatcher' IS NULL AND public.read_digital_me_dispatcher_grant(id,$2) IS NULL
       ORDER BY created_at,id LIMIT 101`,[owner,base,agentOnly]);

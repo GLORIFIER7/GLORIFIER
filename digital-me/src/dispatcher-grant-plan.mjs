@@ -70,10 +70,15 @@ export async function planDispatcherGrant({base, recipeInventory, eligibleMissio
   const needed = recipeInventory.filter(row => row.state === 'repair-required');
   if (needed.length > 1) return report('RECIPE_SELECTION_REQUIRED');
   if (!needed.length && typeof readAgentBlocked !== 'function') return report('NO_REPAIR_REQUIRED');
-  const rows = await inventoryOf(needed.length ? readBlocked : readAgentBlocked);
-  if (!rows) return report('MISSION_INVENTORY_UNCERTAIN');
-  const mission = needed.length && rows.find(row => reviewCandidate(row,base)?.kind === 'owner');
-  if (mission) return report('OWNER_GRANT_REQUIRED',{missionId:mission.id,base,recipeId:needed[0].recipeId,maximumCostMicrousd:0});
+  if (needed.length) {
+    const owners = await inventoryOf(readBlocked);
+    if (!owners) return report('MISSION_INVENTORY_UNCERTAIN');
+    const mission = owners.find(row => reviewCandidate(row,base)?.kind === 'owner');
+    if (mission) return report('OWNER_GRANT_REQUIRED',{missionId:mission.id,base,recipeId:needed[0].recipeId,maximumCostMicrousd:0});
+  }
+  if (typeof readAgentBlocked !== 'function') return report('NO_CURRENT_MISSION');
+  const rows = await inventoryOf(readAgentBlocked);
+  if (!rows) return report('AGENT_EVIDENCE_UNCERTAIN');
   const agents = rows.map(row => ({row, candidate:reviewCandidate(row,base)}))
     .filter(({candidate}) => candidate?.kind === 'agent');
   if (!agents.length) return report(needed.length ? 'NO_CURRENT_MISSION' : 'NO_REPAIR_REQUIRED');
