@@ -99,7 +99,7 @@ test('DeepSource replay-safe queue deduplicates the same credential incident acr
   const repository = 'GLORIFIER7/GLORIFIER';
   const sourceSha = 'a'.repeat(40);
   const observedAt = '2026-12-04T06:00:00.000Z';
-  async function observe(runId: string, runAttempt: string, credentialGeneration: string) {
+  function observe(runId: string, runAttempt: string, credentialGeneration: string) {
     const result = projection.buildRepairIntake({
       repository, observedAt, runs: [], pulls: [], mainSha: sourceSha, actionRunId: runId, actionRunAttempt: runAttempt,
       deepSource: {
