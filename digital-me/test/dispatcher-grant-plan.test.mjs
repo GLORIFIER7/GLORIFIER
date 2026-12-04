@@ -64,7 +64,8 @@ const mockApi = ({comment,pr}) => async path => {
 test('live-readback Codex proposal is bound to exact head and reported for scope review without a recipe or authority',async()=>{
   const proposal=agent();
   const out=await planDispatcherGrant(fixture({
-    readBlocked:async()=>[proposal],verifyAgent:c=>verifyAgentGrantCandidate(c,mockApi(agentFixture())),
+    readAgentBlocked:async()=>[proposal],verifyAgent:c=>verifyAgentGrantCandidate(c,mockApi(agentFixture())),
+    readBlocked:async()=>[],
   }));
   assert.deepEqual(out,{status:'AGENT_SCOPE_REVIEW_REQUIRED',missionId:proposal.id,base,proposal:prNumber,
     proposalHead:head,commentId:222,submitter,maximumCostMicrousd:0,executionAuthorized:false,publicationAuthorized:false});
@@ -75,7 +76,7 @@ test('wrong identity, main-equal head, stale base, wrong idempotency or pre-auth
   const candidates=[agent(222,{submitter:'github:321'}),agent(223,{sourceSnapshotSha:head}),
     agent(224,{target:{kind:'pull_request',number:prNumber,headSha:base}}),
     {...agent(225),idempotencyKey:'wrong'},agent(226,{executionAuthorized:true})];
-  const out=await planDispatcherGrant(fixture({readBlocked:async()=>candidates,verifyAgent:async()=>{reads++;return true;}}));
+  const out=await planDispatcherGrant(fixture({readBlocked:async()=>[],readAgentBlocked:async()=>candidates,verifyAgent:async()=>{reads++;return true;}}));
   assert.equal(out.status,'NO_CURRENT_MISSION');
   assert.equal(reads,0);
 });
@@ -91,17 +92,17 @@ test('changed comment, changed SHA, fork, wrong PR author and closed PR fail clo
     f=>{f.pr.state='closed';},
   ]){
     const f=agentFixture();change(f);
-    const out=await planDispatcherGrant(fixture({readBlocked:async()=>[agent()],verifyAgent:c=>verifyAgentGrantCandidate(c,mockApi(f))}));
+    const out=await planDispatcherGrant(fixture({readBlocked:async()=>[],readAgentBlocked:async()=>[agent()],verifyAgent:c=>verifyAgentGrantCandidate(c,mockApi(f))}));
     assert.deepEqual(out,{status:'AGENT_EVIDENCE_UNCERTAIN',executionAuthorized:false,publicationAuthorized:false});
   }
 });
 
 test('multiple proposals, missing verifier or GitHub errors cannot become authority',async()=>{
   for(const deps of [
-    {readBlocked:async()=>[agent(),agent(224)],verifyAgent:async()=>true},
-    {readBlocked:async()=>[agent()]},
-    {readBlocked:async()=>[agent()],verifyAgent:async()=>{throw Error('unavailable');}},
-  ]) assert.equal((await planDispatcherGrant(fixture(deps))).status,'AGENT_EVIDENCE_UNCERTAIN');
+    {readAgentBlocked:async()=>[agent(),agent(224)],verifyAgent:async()=>true},
+    {readAgentBlocked:async()=>[agent()]},
+    {readAgentBlocked:async()=>[agent()],verifyAgent:async()=>{throw Error('unavailable');}},
+  ]) assert.equal((await planDispatcherGrant(fixture({readBlocked:async()=>[],...deps}))).status,'AGENT_EVIDENCE_UNCERTAIN');
 });
 
 test('schema-2 review still runs when legacy recipes are already applied, without reading owner missions',async()=>{
@@ -117,4 +118,15 @@ test('schema-2 review still runs when legacy recipes are already applied, withou
   assert.equal(result.status,'AGENT_SCOPE_REVIEW_REQUIRED');
   assert.equal(result.publicationAuthorized,false);
   assert.equal(result.executionAuthorized,false);
+});
+
+test('an overflowing agent inventory cannot starve a current owner repair',async()=>{
+  const ownerMission=row(321);let agentReads=0;
+  const result=await planDispatcherGrant(fixture({
+    readBlocked:async()=>[ownerMission],
+    readAgentBlocked:async()=>{agentReads++;return Array.from({length:101},(_,i)=>agent(i+222));},
+  }));
+  assert.equal(result.status,'OWNER_GRANT_REQUIRED');
+  assert.equal(result.missionId,ownerMission.id);
+  assert.equal(agentReads,0);
 });
