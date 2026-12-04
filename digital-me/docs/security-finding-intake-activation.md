@@ -1,8 +1,16 @@
 # Security findings synchronization — owner workflow activation
 
-The reviewed proposal publisher intentionally rejects workflow paths. This document is inert, not a deployed workflow. After the source PR is independently reviewed, signed and merged, the owner may propose the exact workflow below through the existing owner-signed workflow review route. Never widen the publisher path policy. Keep required checks and independent approval. Do not execute candidate code with secrets. The workflow runs only on trusted main; the DeepSource token is scoped to its collection step. The collectors do not authorize repair, approve PRs or merge. Live API schema compatibility and authentication require evidence; unavailable or incomplete results are not clean findings. No paid services are authorized.
+The reviewed proposal publisher intentionally rejects workflow paths. This document is inert, not a deployed workflow. After the source PR is independently reviewed, signed and merged, the owner may propose the exact workflow below through the existing owner-signed workflow review route. Never widen the publisher path policy. Keep required checks and independent approval. Do not execute candidate code with secrets. The workflow runs only on trusted main; the DeepSource token is scoped to its collection step. The collectors do not authorize repair, approve PRs or merge. Live API schema compatibility and authentication require evidence; unavailable or incomplete results are not clean findings. No paid services are authorized. The repair artifact carries normalized GEAS observation proposals with incident IDs scoped to the credential generation. These are not persisted mission records until the authorized existing observation-ingestion path accepts them; no workflow credential for that path is added by this proposal.
+
+### Credential verification and rotation
+
+Set the expiry variable only when DeepSource or approved provider records expose an exact UTC timestamp; the UI date alone is not an exact timestamp. Leave it unset otherwise so GEAS receives a bounded unknown-expiry observation. For incident deduplication, use a non-secret sequential marker such as `epoch-1` and advance it once after a verified credential replacement; never derive a marker from a token. Without a marker the collector uses the verified expiry or one conservative unlabelled incident per condition.
+
+An authorized owner creates a replacement with only necessary access, records non-secret expiry metadata, and updates the existing Actions secret without revealing it to logs or chat. Use a previously reviewed trusted-main run to prove repository identity and exact-head analysis retrieval before retiring the old token. Check provider last-use metadata and reconcile the signed run's read-only artifact with the existing GEAS observation interface. Do not assume “Never used” proves invalidity or that this is the same token held in GitHub. If the trusted check fails, do not revoke the previous credential; use the authorized rollback path. DeepSource does not expose an automatic renewal mechanism in this setup.
 
 Replace `.github/workflows/governed-repair-intake.yml` only after the source files exist on signed main and the workflow is independently reviewed. Preserve the original schedule, pinned actions and read-only permissions. The scheduled intake remains unchanged until that owner-signed change is merged.
+
+For expiry monitoring, set the optional GitHub repository variable `DEEPSOURCE_TOKEN_EXPIRES_AT` to the actual PAT expiration in UTC (for example, `2026-12-31T00:00:00Z`) from DeepSource **User Settings → Tokens**. Update it when an authorized owner rotates the PAT; do not infer it from a 30-day default or export the token. The collector reports unknown metadata, warns within seven days, skips API access on expired or invalid metadata, and marks HTTP 401/403 as rejected without exposing the response. Rejection does not, by itself, prove expiration. DeepSource documents periodic rotation, not unattended renewal in this setup.
 
 ```yaml
 name: GLORIFIER Governed Repair Intake
@@ -35,6 +43,19 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Gate provider access on current GitHub-verified main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = GLORIFIER7/GLORIFIER
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/commits/main" |
+            jq -e --arg sha "$GITHUB_SHA" '.sha == $sha and .commit.verification.verified == true and .commit.verification.reason == "valid"' >/dev/null
 
       - name: Set up Node.js for dependency-free triage
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -70,6 +91,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }} # Read-only; confirms the current PR head around DeepSource collection.
           DEEPSOURCE_API_TOKEN: ${{ secrets.DEEPSOURCE_API_TOKEN }}
+          DEEPSOURCE_TOKEN_EXPIRES_AT: ${{ vars.DEEPSOURCE_TOKEN_EXPIRES_AT }}
+          DEEPSOURCE_CREDENTIAL_GENERATION: ${{ vars.DEEPSOURCE_CREDENTIAL_GENERATION }}
         shell: bash
         run: |
           set -euo pipefail
@@ -88,7 +111,8 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/governed-repair-intake.mjs \
-            "$RUNS_JSON" "$PULLS_JSON" "$REPORT_JSON" "$REPORT_MD"
+            "$RUNS_JSON" "$PULLS_JSON" "$REPORT_JSON" "$REPORT_MD" \
+            "$RUNNER_TEMP/glorifier-deepsource-finding-index.json"
           cat "$REPORT_MD" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Preserve bounded read-only evidence
