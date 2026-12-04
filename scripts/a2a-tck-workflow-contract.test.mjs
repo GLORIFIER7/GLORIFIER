@@ -19,10 +19,10 @@ test('A2A TCK pins upstream and runs the advertised JSON-RPC binding without mod
   assert.match(workflow, /a2aproject\/a2a-tck/);
   // Official upstream #276 corrects the unsupported-media expected error.
   const expected = '5e6f37c2d38eb3d7684686243c34d365c83df49b';
-  const checkout = workflow.match(/^ +ref: ([0-9a-f]{40})$/m);
-  const runtime = workflow.match(/git rev-parse HEAD\)" = ([0-9a-f]{40})/);
-  assert.equal(checkout?.[1], expected, 'upstream checkout must use the reviewed commit');
-  assert.equal(runtime?.[1], expected, 'runner must verify the same reviewed commit');
+  const checkouts = [...workflow.matchAll(/^ +ref: ([0-9a-f]{40})$/gm)].map(m => m[1]);
+  const runtimes = [...workflow.matchAll(/git rev-parse HEAD\)" = ([0-9a-f]{40})/g)].map(m => m[1]);
+  assert.deepEqual(checkouts, [expected], 'exactly one upstream checkout pin must use the reviewed commit');
+  assert.deepEqual(runtimes, [expected], 'exactly one runtime check must verify the same reviewed commit');
   assert.match(workflow, /python-version: ['"]?3\.15/);
   assert.match(workflow, /astral-sh\/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d/);
   assert.match(workflow, /--transport jsonrpc/);
