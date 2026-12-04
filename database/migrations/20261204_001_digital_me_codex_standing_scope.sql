@@ -21,9 +21,9 @@ CHECK (codex_scope IS NULL OR (
   AND codex_scope->>'missionId' = 'mission-coding-' ||
       encode(sha256(convert_to('github:GLORIFIER7/GLORIFIER:comment:' || (codex_scope->>'commentId'), 'UTF8')), 'hex')
   AND codex_scope->'submitter' = '"github:199175422"'::jsonb
-  AND codex_scope->'recipeId' = '"admission-sqlstate-classification"'::jsonb
+  AND codex_scope->'recipeId' = '"scheduler-evidence-exact-name"'::jsonb
   AND coalesce(codex_scope->>'candidateDigest' ~ '^[0-9a-f]{64}$',false)
-  AND codex_scope->'paths' = '["digital-me/src/coding-admission-actions.mjs","digital-me/test/coding-admission-actions.test.mjs"]'::jsonb
+  AND codex_scope->'paths' = '["scripts/governed-repair-intake.mjs","scripts/governed-repair-intake.test.mjs"]'::jsonb
   AND codex_scope->'maximumCostMicrousd' = '0'::jsonb
   AND expires_at <= starts_at + interval '7 days'
 ) IS TRUE);
@@ -63,7 +63,7 @@ AS $$
     'contextId', m.id,
     'base', target_base,
     'recipeId', CASE WHEN p.codex_scope IS NULL THEN 'dispatcher-receipt-limit'
-                     ELSE 'admission-sqlstate-classification' END,
+                     ELSE 'scheduler-evidence-exact-name' END,
     'delegator', 'github:32674233',
     'principal', 'digital-me',
     'capabilities', jsonb_build_array('digital-me.prepare-repair', 'digital-me.publish-draft'),
@@ -129,7 +129,7 @@ GRANT EXECUTE ON FUNCTION public.read_digital_me_dispatcher_grant(text, text) TO
 -- enforced by the invoker-scoped trigger below.
 CREATE FUNCTION public.digital_me_is_codex_mission(
   mission_id text, requester_id text, mission_key text, mission_status text,
-  mission_version integer, mission_payload jsonb
+  mission_version bigint, mission_payload jsonb
 ) RETURNS boolean
 LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog
 AS $$
@@ -158,8 +158,20 @@ AS $$
     AND objective @> '{"schemaVersion":2,"submitter":"github:199175422","repository":"GLORIFIER7/GLORIFIER","intent":"fix","executionAuthorized":false,"target":{"kind":"pull_request"}}'::jsonb,
     false) FROM decoded;
 $$;
-REVOKE ALL ON FUNCTION public.digital_me_is_codex_mission(text,text,text,text,integer,jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.digital_me_is_codex_mission(text,text,text,text,integer,jsonb) TO digital_me_dispatcher;
+REVOKE ALL ON FUNCTION public.digital_me_is_codex_mission(text,text,text,text,bigint,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.digital_me_is_codex_mission(text,text,text,text,bigint,jsonb) TO digital_me_dispatcher;
+
+-- Separate opt-in inbox: the restricted admission identity can record a
+-- blocked, unauthorised observation, never issue a grant or claim a lease.
+GRANT EXECUTE ON FUNCTION public.digital_me_is_codex_mission(text,text,text,text,bigint,jsonb) TO digital_me_admission;
+CREATE POLICY digital_me_codex_admission_insert ON public.glorifier_autopilot_missions
+FOR INSERT TO digital_me_admission WITH CHECK (
+  public.digital_me_is_codex_mission(id,requester,idempotency_key,status,version,payload)
+  AND status = 'blocked' AND version = 1
+  AND next_run_at IS NULL AND lease_owner IS NULL AND lease_expires_at IS NULL
+  AND payload @> '{"steps":[],"evidenceRefs":[],"verificationState":"not-started"}'::jsonb
+  AND NOT (payload ?| ARRAY['dispatcher','leaseOwner','leaseExpiresAt','nextRunAt','approval','executionAuthorized','publicationAuthorized'])
+);
 
 CREATE POLICY digital_me_codex_advisory_read ON public.glorifier_autopilot_missions
 FOR SELECT TO digital_me_dispatcher
@@ -181,10 +193,25 @@ DECLARE
   grant_evidence jsonb;
   checked_at timestamptz := statement_timestamp();
 BEGIN
-  -- The schema owner remains the independent authority. This trigger fences
-  -- the restricted dispatcher role and roles that inherit it.
-  IF NOT pg_has_role(current_user, 'digital_me_dispatcher', 'USAGE')
-    OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolsuper) THEN RETURN NEW;
+  -- Never let the generic worker role update Codex evidence. The table
+  -- owner is the independent administrative authority; other writers must
+  -- be the restricted dispatcher and obey the transitions below.
+  IF current_user = pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid = TG_RELID))
+    THEN RETURN NEW; END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.requester = 'github:32674233'
+      AND coalesce(NEW.payload->>'title','') ~ '^GitHub proposal #[1-9][0-9]{0,14}$'
+      AND NOT pg_has_role(current_user, 'digital_me_admission', 'USAGE') THEN
+      RAISE insufficient_privilege USING MESSAGE='Only the restricted admission identity may insert Codex missions';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NOT pg_has_role(current_user, 'digital_me_dispatcher', 'USAGE') THEN
+    IF (OLD.requester = 'github:32674233' AND coalesce(OLD.payload->>'title','') ~ '^GitHub proposal #[1-9][0-9]{0,14}$')
+      OR (NEW.requester = 'github:32674233' AND coalesce(NEW.payload->>'title','') ~ '^GitHub proposal #[1-9][0-9]{0,14}$') THEN
+      RAISE insufficient_privilege USING MESSAGE='Only the restricted dispatcher may update Codex claims';
+    END IF;
+    RETURN NEW;
   END IF;
   old_is_codex := public.digital_me_is_codex_mission(OLD.id,OLD.requester,OLD.idempotency_key,OLD.status,OLD.version,OLD.payload);
   new_is_codex := public.digital_me_is_codex_mission(NEW.id,NEW.requester,NEW.idempotency_key,NEW.status,NEW.version,NEW.payload);
@@ -193,11 +220,18 @@ BEGIN
     OR NEW.requester IS DISTINCT FROM OLD.requester OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
     OR NEW.created_at IS DISTINCT FROM OLD.created_at OR NEW.version <> OLD.version + 1
     OR NEW.payload->'objective' IS DISTINCT FROM OLD.payload->'objective'
-    OR NEW.payload->'title' IS DISTINCT FROM OLD.payload->'title' THEN
+    OR NEW.payload->'title' IS DISTINCT FROM OLD.payload->'title'
+    OR NEW.payload - ARRAY['status','version','dispatcher','leaseOwner','leaseExpiresAt','updatedAt','evidenceRefs','verificationState']
+       IS DISTINCT FROM OLD.payload - ARRAY['status','version','dispatcher','leaseOwner','leaseExpiresAt','updatedAt','evidenceRefs','verificationState']
+    OR NEW.next_run_at IS DISTINCT FROM OLD.next_run_at THEN
     RAISE insufficient_privilege USING MESSAGE='Codex mission binding is immutable';
   END IF;
 
   IF NEW.status = 'executing' THEN
+    IF NEW.payload->'evidenceRefs' IS DISTINCT FROM OLD.payload->'evidenceRefs'
+      OR NEW.payload->'verificationState' IS DISTINCT FROM OLD.payload->'verificationState' THEN
+      RAISE insufficient_privilege USING MESSAGE='Codex claim cannot change verification evidence';
+    END IF;
     grant_evidence := public.read_digital_me_dispatcher_grant(OLD.id,next_state->>'base');
     IF NOT coalesce(grant_evidence->>'contextId' = OLD.id
       AND grant_evidence->>'principal' = 'digital-me' AND grant_evidence->>'delegator' = OLD.requester
@@ -227,21 +261,29 @@ BEGIN
         = next_state - ARRAY['phase','provenance','pr','head','mergeSha'] THEN
     -- Revocation never prevents quarantine, and quarantine never permits replay.
     IF OLD.status = 'executing' AND NEW.status = 'reconciliation-required'
-      AND next_state->>'phase' = 'quarantined' THEN RETURN NEW; END IF;
+      AND next_state->>'phase' = 'quarantined'
+      AND NEW.payload->'evidenceRefs' IS NOT DISTINCT FROM OLD.payload->'evidenceRefs'
+      AND NEW.payload->>'verificationState' = 'reconciliation-required' THEN RETURN NEW; END IF;
+    -- These URLs are pointers to a candidate; they are not merge evidence.
     IF OLD.status = 'executing' AND old_state->>'phase' = 'publishing'
       AND NEW.status = 'blocked' AND next_state->>'phase' = 'awaiting-review'
-      AND next_state->>'head' ~ '^[0-9a-f]{40}$' AND next_state->>'pr' ~ '^[1-9][0-9]{0,14}$' THEN RETURN NEW; END IF;
-    IF OLD.status = 'blocked' AND old_state->>'phase' = 'awaiting-review'
-      AND NEW.status = 'completed' AND next_state->>'phase' = 'merged-reconciled'
-      AND old_state->'pr' = next_state->'pr' AND old_state->'head' = next_state->'head'
-      AND next_state->>'mergeSha' ~ '^[0-9a-f]{40}$' THEN RETURN NEW; END IF;
+      AND next_state->>'head' ~ '^[0-9a-f]{40}$' AND next_state->>'pr' ~ '^[1-9][0-9]{0,14}$'
+      AND NOT (next_state ? 'mergeSha')
+      AND NEW.payload->>'verificationState' = 'pending-external-evidence'
+      AND (NEW.payload->'evidenceRefs') - ARRAY[
+          'https://github.com/GLORIFIER7/GLORIFIER/pull/' || (next_state->>'pr'),
+          'https://github.com/GLORIFIER7/GLORIFIER/commit/' || (next_state->>'head')
+      ] = coalesce(OLD.payload->'evidenceRefs','[]'::jsonb) THEN RETURN NEW; END IF;
+    -- A Git SHA asserted by the dispatcher cannot prove independent review.
+    -- Leave terminal acceptance to independently verified administration.
+
   END IF;
   RAISE insufficient_privilege USING MESSAGE='Codex claim or recovery transition is not allowed';
 END;
 $$;
 REVOKE ALL ON FUNCTION public.digital_me_fence_codex_claim() FROM PUBLIC;
 CREATE TRIGGER digital_me_codex_claim_fence
-BEFORE UPDATE ON public.glorifier_autopilot_missions
+BEFORE INSERT OR UPDATE ON public.glorifier_autopilot_missions
 FOR EACH ROW EXECUTE FUNCTION public.digital_me_fence_codex_claim();
 
 COMMIT;
