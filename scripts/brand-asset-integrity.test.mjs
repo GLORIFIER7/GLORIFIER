@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 const expectedSha256 = "6d76341a1a892d05d7c4162176e69e3741f0eda1ae4765fd8ceb8b345e85b790";
 const canonicalCid = "bafkreidnoy2bugujfuc5prawef3onhrxihyo3inoi5s73dhlrm2f5bnxsa";
@@ -79,4 +80,69 @@ test("brand policy records the NFT-matched asset and historical hash distinction
   assert.match(policy, new RegExp(canonicalCid));
   assert.match(policy, /ERC-721/);
   assert.match(policy, /0a0d5b0e485dbd4a5ed7383a7bfd288c893b22d8834680b641475c33dd9c8513/);
+});
+
+test("local brand image links in the master emblem document resolve", async () => {
+  const doc = new URL("../docs/assets/master-emblem.md", import.meta.url);
+  const text = await readFile(doc, "utf8");
+  const links = [...text.matchAll(/\]\((\.\.?\/[^)]+\.(?:png|jpe?g))(?:[?#][^)]*)?\)/gi)];
+  assert.ok(links.length >= 2, "expected both master-emblem artwork links");
+  for (const [, path] of links) {
+    const target = new URL(path, doc);
+    assert.ok((await stat(target)).isFile(), `Missing local image: ${fileURLToPath(target)}`);
+  }
+});
+
+function canonicalInventoryItems(inventory) {
+  assert.ok(inventory && typeof inventory === "object" && !Array.isArray(inventory),
+    "NFT image inventory must be an object");
+  const fields = ["assets", "other_image_assets"];
+  return fields.flatMap((field) => {
+    const items = inventory[field];
+    assert.ok(Array.isArray(items), `NFT image inventory ${field} must be an array`);
+    assert.ok(items.length > 0, `NFT image inventory ${field} must not be empty`);
+    for (const [index, item] of items.entries()) {
+      const entry = `NFT image inventory ${field}[${index}]`;
+      assert.ok(typeof item?.canonical_path === "string" && item.canonical_path.trim(),
+        `${entry} must have a non-empty canonical_path`);
+      assert.ok(Number.isSafeInteger(item.size_bytes) && item.size_bytes > 0,
+        `${entry} must have a positive integer size_bytes`);
+    }
+    return items;
+  });
+}
+
+test("malformed NFT inventory cannot silently skip canonical image checks", () => {
+  const valid = [{ canonical_path: "image.png", size_bytes: 42 }];
+  const baseline = { assets: valid, other_image_assets: valid };
+  for (const field of ["assets", "other_image_assets"]) {
+    for (const invalid of [undefined, null, {}, "image.png"]) {
+      // JSON serialization omits the undefined field, as in a missing JSON key.
+      const inventory = JSON.parse(JSON.stringify({ ...baseline, [field]: invalid }));
+      assert.throws(() => canonicalInventoryItems(inventory),
+        { name: "AssertionError", message: `NFT image inventory ${field} must be an array` });
+    }
+    assert.throws(() => canonicalInventoryItems({ ...baseline, [field]: [] }),
+      { name: "AssertionError", message: `NFT image inventory ${field} must not be empty` });
+  }
+  assert.throws(() => canonicalInventoryItems(null), /inventory must be an object/);
+  assert.throws(() => canonicalInventoryItems({ ...baseline, assets: [null] }),
+    /assets\[0\] must have a non-empty canonical_path/);
+  assert.throws(() => canonicalInventoryItems({
+    ...baseline, other_image_assets: [{ canonical_path: "image.png", size_bytes: "42" }],
+  }), /other_image_assets\[0\] must have a positive integer size_bytes/);
+  assert.deepEqual(canonicalInventoryItems(baseline), [...valid, ...valid]);
+});
+
+test("historical NFT inventory canonical images still resolve in the checkout", async () => {
+  const inventory = JSON.parse(await read("../nft/image-inventory-2026-11-03.json", "utf8"));
+  const root = new URL("../", import.meta.url);
+  // Aliases describe the frozen observation, not paths required on current main.
+  for (const item of canonicalInventoryItems(inventory)) {
+    const path = item.canonical_path;
+    const target = new URL(path.split("/").map(encodeURIComponent).join("/"), root);
+    const info = await stat(target);
+    assert.ok(info.isFile(), `Not a canonical image file: ${path}`);
+    assert.equal(info.size, item.size_bytes, `Canonical image size changed: ${path}`);
+  }
 });

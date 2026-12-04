@@ -9,11 +9,13 @@ import {createPublicationFence} from './dispatcher-publication-fence.mjs';
 import {createReceiptPublisher} from './dispatcher-receipt-publisher.mjs';
 import {withDispatcherApp} from './dispatcher-app-transport.mjs';
 import {dispatchTick} from './mission-dispatcher.mjs';
-import {prepareDispatcherCandidate,verifyDispatcherCandidate,inspectDispatcherRecipes} from './dispatcher-repair-recipes.mjs';
+import {prepareDispatcherCandidate,verifyDispatcherCandidate,inspectDispatcherRecipes,verifyReconciledRuntime} from './dispatcher-repair-recipes.mjs';
 import {reviewedDispatcherRecipeIds} from './dispatcher-recipe-catalog.mjs';
-import {planDispatcherGrant} from './dispatcher-grant-plan.mjs';
+import {planDispatcherGrant,verifyAgentGrantCandidate} from './dispatcher-grant-plan.mjs';
 import {createGithubEvidence,githubReadApi} from './dispatcher-github-evidence.mjs';
 import {reconcileMergedMissions} from './dispatcher-merge-reconciliation.mjs';
+import {reconstructReviewedProposal} from './dispatcher-reviewed-reconstruction.mjs';
+import {pickReviewRemediation} from './dispatcher-review-remediation.mjs';
 import {createAttestedReadApi} from './dispatcher-ruleset-attestation.mjs';
 import {WorkerAutopilotMissionStore} from '../../src/lib/autopilot-worker-store.ts';
 import {createDispatcherAuthorization} from '../../src/lib/governance/digital-me-dispatcher-authority.ts';
@@ -87,30 +89,48 @@ async function main(env){
       AND (payload->'dispatcher'->>'recipeId') = ANY($2::text[])
     ORDER BY created_at,id LIMIT 101`,[owner,reviewedDispatcherRecipeIds]);
   requireThat(awaiting.length<=100);
-  const reconciliation=await reconcileMergedMissions({rows:awaiting.map(r=>r.payload),store,now:Date.now(),sourceSha:base,workerId,readMerge:evidence.readMergedReceipt});
+  const withCheckout=checkoutSession(base);
+  const runtimeProofs=new Map();
+  const verifyRuntime=async({sourceSha,recipeId})=>{
+    if(sourceSha!==base)return false;
+    if(!runtimeProofs.has(recipeId))runtimeProofs.set(recipeId,withCheckout(path=>verifyReconciledRuntime(path,{sourceSha,recipeId})));
+    return (await runtimeProofs.get(recipeId))===true&&(await evidence.readMain()).sha===sourceSha;
+  };
+  const reconciliation=await reconcileMergedMissions({rows:awaiting.map(r=>r.payload),store,now:Date.now(),sourceSha:base,workerId,readMerge:evidence.readMergedReceipt,verifyRuntime});
+  const reviewRemediation=await pickReviewRemediation({awaiting:awaiting.map(row=>row.payload),
+    eligible:eligible.map(row=>row.payload),base,api,readMain:evidence.readMain,getAuthorization});
+  if(reviewRemediation){
+    const index=eligible.findIndex(row=>row.payload.id===reviewRemediation.missionId);
+    if(index>0)eligible.unshift(...eligible.splice(index,1));
+  }
   const assertFence=createPublicationFence({store,getAuthorization,readMain:evidence.readMain});
   const result=await runSchedulerTick({enabled:true,sourceSha:base,workerId,now:Date.now,store,readMain:evidence.readMain,getAuthorization,dispatchTick,
     recoverExpired:async()=>{const now=Date.now();const {rows}=await read(`SELECT payload FROM public.glorifier_autopilot_missions WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND payload->>'title'='GitHub fix #471' AND status='executing' AND lease_expires_at <= $2::timestamptz ORDER BY lease_expires_at,id LIMIT 101`,[owner,new Date(now).toISOString()]);return quarantineExpired({rows:rows.map(r=>r.payload),store,now});},
-    withCheckout:checkoutSession(base),prepare:prepareDispatcherCandidate,verify:verifyDispatcherCandidate,
+    withCheckout,prepare:prepareDispatcherCandidate,verify:verifyDispatcherCandidate,
     publish:async(candidate,fence)=>{manifest=candidate;await assertFence(fence);return withDispatcherApp(pem,api=>createReceiptPublisher({api,assertFence})(candidate,fence));},
     readPublication:async(fence,written)=>{const deadline=Math.min(Date.now()+90000,Date.parse(fence.leaseExpiresAt)-20000);while(Date.now()<deadline){await assertFence(fence);try{return await evidence.readPublication(fence,written);}catch{const left=deadline-Date.now();if(left<=0)break;await pause(Math.min(5000,left));}}throw Error('DISPATCHER_PUBLICATION_RECONCILIATION_REQUIRED');}
   });
+  const reconstruction=result.outcome?.status==='IDLE'
+    ? await reconstructReviewedProposal({cwd:root,sourceSha:base,api,readMain:evidence.readMain})
+      .catch(()=>({status:'RECONSTRUCTION_INVENTORY_DENIED',publicationAuthorized:false}))
+    : {status:'DEFERRED_DURING_MISSION_TICK',publicationAuthorized:false};
   const recipeInventory=inspectDispatcherRecipes(root,base);
   // Planning is advisory. Only the existing independently issued grant can authorize a claim.
-  // Skip the extra inventory query when a reviewed repair is not needed or an eligible grant exists.
-  const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,readBlocked:async()=>{
+  // Check only agent proposals when every legacy repair recipe is already applied.
+  const blockedForReview=async(agentOnly)=>{
     const {rows}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
-      WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}
-  if(result.outcome?.failed!==false)process.exitCode=1;
-}
-try{await main(process.env);}catch{console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false}));process.exitCode=1;}
- AND status='blocked'
-        AND payload->>'title'='GitHub fix #471' AND lease_owner IS NULL AND lease_expires_at IS NULL
+      WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
+        AND (CASE WHEN $3::boolean THEN payload->>'title' ~ '^GitHub proposal #[1-9][0-9]{0,15}$'
+          ELSE payload->>'title'='GitHub fix #471' END)
+        AND lease_owner IS NULL AND lease_expires_at IS NULL
         AND payload->'dispatcher' IS NULL AND public.read_digital_me_dispatcher_grant(id,$2) IS NULL
-      ORDER BY created_at,id LIMIT 101`,[owner,base]);
+      ORDER BY created_at,id LIMIT 101`,[owner,base,agentOnly]);
     return rows.map(row=>row.payload);
-  }});
-  console.log(JSON.stringify({sourceSha:base,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result}));
+  };
+  const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,
+    verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api),
+    readBlocked:()=>blockedForReview(false),readAgentBlocked:()=>blockedForReview(true)});
+  console.log(JSON.stringify({sourceSha:base,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation}));
   if(result.outcome?.failed!==false)process.exitCode=1;
 }
 try{await main(process.env);}catch{console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false}));process.exitCode=1;}
