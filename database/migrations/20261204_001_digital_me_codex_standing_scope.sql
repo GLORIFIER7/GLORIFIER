@@ -164,6 +164,7 @@ GRANT EXECUTE ON FUNCTION public.digital_me_is_codex_mission(text,text,text,text
 -- Separate opt-in inbox: the restricted admission identity can record a
 -- blocked, unauthorised observation, never issue a grant or claim a lease.
 GRANT EXECUTE ON FUNCTION public.digital_me_is_codex_mission(text,text,text,text,bigint,jsonb) TO digital_me_admission;
+GRANT INSERT, SELECT ON public.glorifier_autopilot_missions TO digital_me_admission;
 CREATE POLICY digital_me_codex_admission_insert ON public.glorifier_autopilot_missions
 FOR INSERT TO digital_me_admission WITH CHECK (
   public.digital_me_is_codex_mission(id,requester,idempotency_key,status,version,payload)
@@ -172,6 +173,12 @@ FOR INSERT TO digital_me_admission WITH CHECK (
   AND payload @> '{"steps":[],"evidenceRefs":[],"verificationState":"not-started"}'::jsonb
   AND NOT (payload ?| ARRAY['dispatcher','leaseOwner','leaseExpiresAt','nextRunAt','approval','executionAuthorized','publicationAuthorized'])
 );
+
+-- Readback for INSERT ... RETURNING and the duplicate-comment conflict read.
+-- Limited to Codex proposal missions; no UPDATE or DELETE is granted.
+CREATE POLICY digital_me_codex_admission_read ON public.glorifier_autopilot_missions
+FOR SELECT TO digital_me_admission
+USING (public.digital_me_is_codex_mission(id,requester,idempotency_key,status,version,payload));
 
 CREATE POLICY digital_me_codex_advisory_read ON public.glorifier_autopilot_missions
 FOR SELECT TO digital_me_dispatcher
