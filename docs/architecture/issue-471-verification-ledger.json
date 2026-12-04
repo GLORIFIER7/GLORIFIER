@@ -952,7 +952,8 @@
       "evidence": [
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46810198606/job/143218215804",
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46820179257/job/143251663447",
-        "https://a2a-protocol.org/v1.0.1/specification/"
+        "https://a2a-protocol.org/v1.0.1/specification/",
+        "https://github.com/a2aproject/a2a-tck/pull/276"
       ],
       "tests": {
         "passed": 51,
@@ -968,19 +969,21 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": null,
-      "next_executable_action": "Reconcile benign protocol failures against the pinned spec offline; do not special-case fixture IDs or weaken protections.",
+      "remaining_blocker": "Refreshed runner not yet live-tested. Remaining upstream fixture dependencies and exact-release budget/governance checks.",
+      "next_executable_action": "Review immutable upstream #276, then rerun the unchanged suite only with exact-release staging approval and confirmed zero-cost capacity. #276 corrects CORE-SEND-003 expected-error classification; the other historical failures remain open.",
       "scope": "evidence readback"
     },
     {
       "id": "mcp-2025-11-25",
       "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "Frozen legacy negotiation, lifecycle and supported-capability acceptance",
-      "observation": "Legacy tools/list scenario passed 3/3; not the complete frozen requirement set.",
+      "observation": "Legacy tools/list scenario passed 3/3; not the complete frozen requirement set. A separate exact-main loopback run with the pinned runner passed initialize 2/2, ping 2/2, and tools/list 3/3; it is not release evidence.",
       "commit_sha": "95ee82cfe57f47d1bad1a94f8a3ddc246e049866",
       "evidence": [
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46338296918/job/141583658844",
-        "https://modelcontextprotocol.io/specification/2025-11-25"
+        "https://modelcontextprotocol.io/specification/2025-11-25",
+        "https://github.com/modelcontextprotocol/conformance/blob/96a6f9478b7f2e125cf0360a213383cf57533893/requirements/2025-11-25.yaml",
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/471#issuecomment-7407601967"
       ],
       "tests": {
         "legacy_tools_list_passed": 3
@@ -1001,14 +1004,15 @@
       "id": "mcp-2026-07-28",
       "status": "FAILED",
       "acceptance_criterion": "Full frozen modern server suite and independent external-client evidence",
-      "observation": "The last official modern server requirements run failed (99 raw passes, 63 raw failures). Signed PRs #1264 and #1265 add scoped prompt-flow diagnostics; credential-free local tests on current main passed, but the newer diagnostic has not been run by the external workflow.",
+      "observation": "The last official modern server requirements run failed (99 raw passes, 63 raw failures). Signed PRs #1264 and #1265 add scoped prompt-flow diagnostics; credential-free local tests on current main passed, but the newer diagnostic has not been run by the external workflow. The same pinned runner passed exact-main loopback tools/list 4/4, prompts/list 2/2 and resources/list 2/2; no external acceptance change.",
       "commit_sha": "95ee82cfe57f47d1bad1a94f8a3ddc246e049866",
       "evidence": [
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46338296918/job/141583658844",
         "https://blog.modelcontextprotocol.io/posts/2026-07-28/",
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1264",
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1265",
-        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47245759352"
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47245759352",
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/471#issuecomment-7407601967"
       ],
       "tests": {
         "raw_passed": 99,
@@ -1029,12 +1033,14 @@
     },
     {
       "id": "a2a-cryptographic-identity",
-      "status": "IMPLEMENTED BUT NOT VERIFIED",
+      "status": "BLOCKED",
       "acceptance_criterion": "Independently verify trusted signed Agent Card, expiry/revocation and credential/authority separation",
-      "observation": "A2A client authentication and GitHub commit signatures are not Agent Card signature proof.",
-      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "observation": "The exact-main staging Agent Card builder does not emit the signatures field. The observed authenticated staging probe verifies discovery and bearer access, not a trusted signed Agent Card.",
+      "commit_sha": "41f5f388f7968890c64a67eb1ebff5da7a5bb8e9",
       "evidence": [
-        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/interoperability-gap-register.md"
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/interoperability-gap-register.md",
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/41f5f388f7968890c64a67eb1ebff5da7a5bb8e9/src/lib/a2a-v1.ts",
+        "https://a2a-protocol.org/v1.0.1/specification/"
       ],
       "tests": null,
       "runtime": null,
@@ -1045,7 +1051,7 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "No independent target-bound trusted-card verification evidence",
+      "remaining_blocker": "No verified existing Agent Card signing identity, trusted key distribution, or exact-release signed card. Do not repurpose the GitHub commit signer.",
       "next_executable_action": "Identify the existing trusted key and approved staging verification surface without reading key material.",
       "scope": "evidence readback"
     },
@@ -1053,14 +1059,14 @@
       "id": "machine-auth-and-communication",
       "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "Exchange authenticated A2A tasks/receipts across principals and designated services",
-      "observation": "Two staging machine principals exchanged scoped task/receipt traffic; broader GLORIFIER/NEURAL end-to-end execution not demonstrated.",
+      "observation": "Two staging principals exchanged scoped task/receipt traffic in an independent 59-request, 12-durable-receipt regression. Control-plane readback still shows staging v11 only; this is not a GLORIFIER-to-NEURAL execution proof.",
       "commit_sha": "089c4f8c51f47b6c5b5addaee05926096ddd6d16",
       "evidence": [
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46809728574/job/143216613926",
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46820179257/job/143251663447"
       ],
       "tests": null,
-      "runtime": "Staging v11; no provider execution",
+      "runtime": "Cloudflare staging v11 / 3fd79a74-96ff-47ae-a2dc-50aa5cb3fbe4; no provider execution",
       "signature": null,
       "independent_approval_url": null,
       "additional_expenditure": {
