@@ -1146,14 +1146,16 @@
       "id": "native-digital-me-repair",
       "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "Native scheduled repair through signing, independent approval, protected merge and reconciliation",
-      "observation": "Latest scheduled tick was IDLE with zero eligible missions; execution and publication authorization were false. The Neon organization plan and project were confirmed, but the connected service could not authenticate as the dedicated grant-reader role for the read-only catalog check.",
-      "commit_sha": "a615c1fbe4e54496fbf415ec83aa0239b302f306",
+      "observation": "The latest inspected scheduled tick was IDLE with zero eligible missions and no execution or publication authorization. A later protected preflight authenticated the dispatcher over verified TLS and found zero current-main missions and zero matching grants. The standing-policy schema was then applied and read back on authorized Neon; the table has zero policy rows. The existing explicit grant table contains one row, not evidence of a current matching grant.",
+      "commit_sha": "899e0c1e6295d0e471843593376048418c403214",
       "evidence": [
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1129",
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1246",
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46933946098/job/143650303869",
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47061029922/job/144096270483",
-        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47187801717/job/144544704044"
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47187801717/job/144544704044",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47250813611/job/144765760556",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1266"
       ],
       "tests": null,
       "runtime": null,
@@ -1164,9 +1166,9 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "The dedicated read-only grant-reader authentication is unavailable for migration readback; no active policy or eligible exact-head GEAS grant was established.",
-      "next_executable_action": "Use the existing governed grant-reader authentication to verify the migration and a genuine exact-head mission. Do not substitute a privileged account or change credentials.",
-      "scope": "evidence readback"
+      "remaining_blocker": "No active standing policy or eligible repair with an exact GEAS grant has been verified. The unattended signed lifecycle remains undemonstrated.",
+      "next_executable_action": "Identify a genuine pending repair covered by a reviewed recipe and verify an exact GEAS grant. Require independent approval and protected merge, then record post-merge evidence. Do not activate a policy merely to replay an already-applied recipe.",
+      "scope": "schema readback and scoped dispatcher preflight only; not unattended lifecycle verification"
     },
     {
       "id": "kubernetes-gpu",
