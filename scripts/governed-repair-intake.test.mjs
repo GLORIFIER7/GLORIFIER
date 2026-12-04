@@ -213,3 +213,14 @@ test('malformed or contradictory credential evidence is not accepted', () => {
       actionRunId: '12345', actionRunAttempt: '1', deepSource: { ...credentialEvent, ...patch } }), /credential state denied/);
   }
 });
+
+test('DeepSource input requires a valid explicit trusted binding; legacy input remains supported', () => {
+  const binding = { mainSha: credentialEvent.sourceSha, actionRunId: '12345', actionRunAttempt: '1' };
+  const expression = /DeepSource evidence requires a valid trusted workflow binding/;
+  assert.doesNotThrow(() => buildRepairIntake(sample));
+  for (const patch of [{ mainSha: undefined }, { actionRunId: undefined }, { actionRunAttempt: undefined },
+    { mainSha: ['a'.repeat(40)] }, { actionRunId: 12345 }, { actionRunAttempt: 1 }, { actionRunAttempt: '01' }]) {
+    assert.throws(() => buildRepairIntake({ ...sample, ...binding, ...patch, deepSource: credentialEvent }), expression);
+  }
+  assert.throws(() => buildRepairIntake({ ...sample, deepSource: null }), expression);
+});

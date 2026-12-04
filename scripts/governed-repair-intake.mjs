@@ -42,11 +42,16 @@ function sortNewest(a, b) {
 // in this workflow run. Provider strings and secret values never enter GEAS.
 function credentialObservations(report, { mainSha, actionRunId, actionRunAttempt, observedAt }) {
   if (report === undefined) return [];
-  if (!/^[a-f0-9]{40}$/.test(mainSha ?? '') || !/^[1-9][0-9]{0,19}$/.test(actionRunId ?? '') ||
-    report?.schemaVersion !== 'glorifier-deepsource-finding-index/v2' ||
+  // Optional legacy mode never validates or accepts DeepSource evidence. As
+  // soon as a caller supplies a report, all trusted binding fields are required.
+  if (typeof mainSha !== 'string' || !/^[a-f0-9]{40}$/.test(mainSha) ||
+    typeof actionRunId !== 'string' || !/^[1-9][0-9]{0,19}$/.test(actionRunId) ||
+    typeof actionRunAttempt !== 'string' || !/^[1-9][0-9]{0,5}$/.test(actionRunAttempt)) {
+    throw new Error('DeepSource evidence requires a valid trusted workflow binding');
+  }
+  if (report?.schemaVersion !== 'glorifier-deepsource-finding-index/v2' ||
     report.repository !== REPOSITORY || report.executionAuthorized !== false ||
     report.approvalAuthorized !== false || report.mergeAuthorized !== false ||
-    typeof actionRunAttempt !== 'string' || !/^[1-9][0-9]{0,5}$/.test(actionRunAttempt) ||
     report.runId !== actionRunId || report.runAttempt !== actionRunAttempt ||
     report.sourceSha !== mainSha) throw new Error('DeepSource evidence scope denied');
   const lag = Date.parse(observedAt) - Date.parse(report.observedAt);
