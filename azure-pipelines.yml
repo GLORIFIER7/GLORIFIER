@@ -1,0 +1,33 @@
+# Manual build validation only. No Azure service connection, artifact upload,
+# or deployment. GitHub's required checks and independent review still apply.
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+jobs:
+- job: Validate
+  displayName: Validate the GLORIFIER build
+  timeoutInMinutes: 15
+  steps:
+  - checkout: self
+    clean: true
+    persistCredentials: false
+
+  - task: NodeTool@0
+    displayName: Install repository-pinned Node.js
+    inputs:
+      versionSource: fromFile
+      versionFilePath: .node-version
+      checkLatest: false
+
+  - bash: |
+      set -euo pipefail
+      npm ci --ignore-scripts --no-audit --no-fund
+      npm run lint
+      npm run test:package-manifest-integrity
+      node --import tsx src/lib/auth/backend-auth.test.ts
+      node --import tsx src/lib/auth/protected-api-paths.test.ts
+      npm run build
+    displayName: Install, validate, and build without deployment
