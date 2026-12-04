@@ -45,7 +45,13 @@ function boundary(options = {}) {
           break;
         }
         const response = params.inputResponses?.tool_selection;
-        if (!params.arguments) assert.deepEqual(params._meta['io.modelcontextprotocol/clientCapabilities'], { elicitation: { form: {} } });
+        const caps = params._meta['io.modelcontextprotocol/clientCapabilities'];
+        if (!params.arguments && !caps.elicitation?.form && !options.acceptsMissingCapability) {
+          return Response.json({
+            jsonrpc: '2.0', id, error: { code: options.wrongCapabilityError ? -32602 : -32021,
+              message: 'PRIVATE server detail', data: { requiredCapabilities: { elicitation: { form: {} } } } },
+          }, { status: 400 });
+        }
         if (response?.action === 'decline' || response?.action === 'cancel') {
           result.messages = [{ role: 'user', content: { type: 'text', text: 'No tool was executed.' } }];
         } else if (params.arguments || response?.action === 'accept' || options.skipsElicitation ||
@@ -53,7 +59,7 @@ function boundary(options = {}) {
           const selected = params.arguments?.name ?? response?.content?.name;
           const tool = tools.find(tool => tool.name === selected);
           const uri = selected === name ? schema : guideSchema;
-          result.messages = [{ role: 'user', content: { type: 'resource', resource: {
+          result.messages = options.missingGuideResource && response ? [] : [{ role: 'user', content: { type: 'resource', resource: {
             uri: options.wrongSelectedGuide && response ? schema : uri,
             mimeType: 'application/json', text: JSON.stringify(tool),
           } } }];
@@ -164,7 +170,7 @@ test('invalid UTF-8 and invalid JSON remain malformed response failures', async 
   }
 });
 
-for (const option of ['skipsElicitation', 'skipsRetry', 'wrongSelectedGuide']) {
+for (const option of ['skipsElicitation', 'skipsRetry', 'wrongSelectedGuide', 'acceptsMissingCapability', 'wrongCapabilityError', 'missingGuideResource']) {
   test(`reports a failed prompt round-trip for ${option} without calling a tool`, async () => {
     let toolCalls = 0;
     const mock = boundary({ [option]: true });
@@ -174,6 +180,9 @@ for (const option of ['skipsElicitation', 'skipsRetry', 'wrongSelectedGuide']) {
     } });
     assert.equal(result.checks.find(check => check.name === 'prompt_input_roundtrip')?.passed, false);
     assert.equal(result.failed, 1);
+    assert.equal(result.checks.find(check => check.name === 'prompt_input_roundtrip')?.failureReason,
+      option === 'acceptsMissingCapability' ? 'http_200' : 'assertion_failed');
+    assert(!JSON.stringify(result).includes('PRIVATE server detail'));
     assert.equal(toolCalls, 1, 'only the existing multimedia check calls a tool');
   });
 }
