@@ -11,7 +11,7 @@ import {withDispatcherApp} from './dispatcher-app-transport.mjs';
 import {dispatchTick} from './mission-dispatcher.mjs';
 import {prepareDispatcherCandidate,verifyDispatcherCandidate,inspectDispatcherRecipes,verifyReconciledRuntime} from './dispatcher-repair-recipes.mjs';
 import {reviewedDispatcherRecipeIds} from './dispatcher-recipe-catalog.mjs';
-import {planDispatcherGrant} from './dispatcher-grant-plan.mjs';
+import {planDispatcherGrant,verifyAgentGrantCandidate} from './dispatcher-grant-plan.mjs';
 import {createGithubEvidence,githubReadApi} from './dispatcher-github-evidence.mjs';
 import {reconcileMergedMissions} from './dispatcher-merge-reconciliation.mjs';
 import {reconstructReviewedProposal} from './dispatcher-reviewed-reconstruction.mjs';
@@ -116,15 +116,19 @@ async function main(env){
     : {status:'DEFERRED_DURING_MISSION_TICK',publicationAuthorized:false};
   const recipeInventory=inspectDispatcherRecipes(root,base);
   // Planning is advisory. Only the existing independently issued grant can authorize a claim.
-  // Skip the extra inventory query when a reviewed repair is not needed or an eligible grant exists.
-  const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,readBlocked:async()=>{
+  // Check only agent proposals when every legacy repair recipe is already applied.
+  const blockedForReview=async(agentOnly)=>{
     const {rows}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
       WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
-        AND payload->>'title'='GitHub fix #471' AND lease_owner IS NULL AND lease_expires_at IS NULL
+        AND ((NOT $3::boolean AND payload->>'title'='GitHub fix #471') OR payload->>'title' ~ '^GitHub proposal #[1-9][0-9]{0,15}$')
+        AND lease_owner IS NULL AND lease_expires_at IS NULL
         AND payload->'dispatcher' IS NULL AND public.read_digital_me_dispatcher_grant(id,$2) IS NULL
-      ORDER BY created_at,id LIMIT 101`,[owner,base]);
+      ORDER BY created_at,id LIMIT 101`,[owner,base,agentOnly]);
     return rows.map(row=>row.payload);
-  }});
+  };
+  const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,
+    verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api),
+    readBlocked:()=>blockedForReview(false),readAgentBlocked:()=>blockedForReview(true)});
   console.log(JSON.stringify({sourceSha:base,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation}));
   if(result.outcome?.failed!==false)process.exitCode=1;
 }
