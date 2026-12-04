@@ -24,6 +24,11 @@ Only the 14 JPEG aliases below are removed. Each is byte-identical to its retain
 | `assets/artwork/GLORIFIER.jpeg` | `assets/GLORIFIER.jpeg` | 1293972 |
 | `assets/artwork/GLORIFIER.jpg` | `GLORIFIER.jpg` | 786197 |
 
+The differently named root pair was independently checked during review: both
+`1793208607629.jpg` and `1793208362452.jpg` resolve to Git blob
+`247e7ae4a15b0a5f1826a6f1a4ad1d610062e143` at the signed baseline above.
+The review tree retains that exact blob at `1793208362452.jpg`; no unique image is removed.
+
 The resulting checkout has 86 image paths and 75,367,719 image bytes, saving 13,035,720 bytes (12.43 MiB). All 84 distinct image blobs remain. This does not shrink Git history or imply a smaller frontend bundle.
 
 ## What stays
