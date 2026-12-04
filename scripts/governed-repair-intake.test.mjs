@@ -192,7 +192,7 @@ test('unknown expiry emits one bounded incident with stable identity across runs
   for (const [runId, runAttempt, generation] of [['12345', '1', 'epoch-1'], ['12345', '2', 'epoch-1'],
     ['12346', '1', 'epoch-1'], ['12347', '1', 'epoch-2']]) {
     const deepSource = { ...credentialEvent, runId, runAttempt, credentialGeneration: generation,
-      credentialExpiry: 'unknown', expiresAt: null, credentialAccess: 'not-checked', state: 'not-configured' };
+      credentialExpiry: 'unknown', expiresAt: null, credentialAccess: 'repository-confirmed', state: 'incomplete' };
     const q = buildRepairIntake({ ...sample, runs: [], pulls: [], mainSha: deepSource.sourceSha,
       actionRunId: runId, actionRunAttempt: runAttempt, deepSource });
     assert.equal(q.autopilotObservationProposals.length, 1);
@@ -223,4 +223,21 @@ test('DeepSource input requires a valid explicit trusted binding; legacy input r
     assert.throws(() => buildRepairIntake({ ...sample, ...binding, ...patch, deepSource: credentialEvent }), expression);
   }
   assert.throws(() => buildRepairIntake({ ...sample, deepSource: null }), expression);
+});
+
+test('missing DeepSource credential emits one distinct incident, irrespective of expiry metadata', () => {
+  const observedAt = credentialEvent.observedAt;
+  for (const [credentialExpiry, expiresAt] of [
+    ['unknown', null], ['invalid', null], ['expiring-soon', '2026-11-24T06:00:00Z'],
+    ['expired', '2026-11-21T05:59:59Z'], ['not-due', '2026-12-12T06:00:00Z'],
+  ]) {
+    const deepSource = { ...credentialEvent, state: 'not-configured', credentialAccess: 'not-checked',
+      credentialExpiry, expiresAt };
+    const q = buildRepairIntake({ ...sample, observedAt, runs: [], pulls: [], mainSha: deepSource.sourceSha,
+      actionRunId: deepSource.runId, actionRunAttempt: deepSource.runAttempt, deepSource });
+    assert.deepEqual(q.autopilotObservationProposals.map(v => v.sourceEventId),
+      ['deepsource-credential:epoch-1:missing-credential'], credentialExpiry);
+    assert.equal(q.autopilotObservationProposals[0].severity, 'high');
+    assert.equal(q.controls.geasAuthorizedExecution, false);
+  }
 });

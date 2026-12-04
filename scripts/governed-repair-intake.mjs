@@ -78,11 +78,15 @@ function credentialObservations(report, { mainSha, actionRunId, actionRunAttempt
   }
   const incident = report.credentialGeneration ?? (report.expiresAt ?? 'unidentified');
   const codes = [];
-  if (expiry === 'unknown') codes.push(['expiry-unknown', 'medium', 'DeepSource credential expiry metadata is missing; verify it at the provider.']);
-  if (report.credentialExpiry === 'expiring-soon') codes.push(['expiry-warning', 'medium', 'DeepSource credential expiry is within seven days. Verify planned rotation.']);
-  if (report.credentialExpiry === 'expired') codes.push(['expired', 'high', 'Declared DeepSource credential expiry has passed; direct collection was skipped.']);
-  if (report.credentialExpiry === 'invalid') codes.push(['expiry-metadata-invalid', 'medium', 'DeepSource credential expiration metadata is invalid; direct collection was skipped.']);
-  if (report.state === 'unavailable' && report.credentialAccess === 'rejected' && report.complete === false) codes.push(['access-rejected', 'high', 'DeepSource rejected credential access; no clean analysis is implied.']);
+  if (state === 'not-configured') {
+    codes.push(['missing-credential', 'high', 'DeepSource credentials are not configured in the trusted workflow; direct collection was skipped.']);
+  } else {
+    if (expiry === 'unknown') codes.push(['expiry-unknown', 'medium', 'DeepSource credential expiry metadata is missing; verify it at the provider.']);
+    if (report.credentialExpiry === 'expiring-soon') codes.push(['expiry-warning', 'medium', 'DeepSource credential expiry is within seven days. Verify planned rotation.']);
+    if (report.credentialExpiry === 'expired') codes.push(['expired', 'high', 'Declared DeepSource credential expiry has passed; direct collection was skipped.']);
+    if (report.credentialExpiry === 'invalid') codes.push(['expiry-metadata-invalid', 'medium', 'DeepSource credential expiration metadata is invalid; direct collection was skipped.']);
+    if (report.state === 'unavailable' && report.credentialAccess === 'rejected' && report.complete === false) codes.push(['access-rejected', 'high', 'DeepSource rejected credential access; no clean analysis is implied.']);
+  }
   return codes.map(([code, severity, summary]) => ({
     source: 'security', sourceEventId: `deepsource-credential:${incident}:${code}`,
     severity, summary, observedAt: report.observedAt,
