@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { planDispatcherGrant, verifyAgentGrantCandidate } from '../src/dispatcher-grant-plan.mjs';
+import { reviewedDispatcherRecipeIds } from '../src/dispatcher-recipe-catalog.mjs';
 const base = 'a'.repeat(40), repo = 'GLORIFIER7/GLORIFIER', owner = 'github:32674233';
 const recipeId = 'dispatcher-receipt-limit';
-const inventory = [{recipeId:'admission-sqlstate-classification',state:'already-applied'},{recipeId,state:'repair-required'}];
+const agentRecipe = 'scheduler-evidence-exact-name';
+const inventory = reviewedDispatcherRecipeIds.map(id=>({recipeId:id,state:id==='admission-sqlstate-classification'?'already-applied':'repair-required'}));
 const row = (commentId=123, sourceSnapshotSha=base) => {
   const key = `github:${repo}:comment:${commentId}`;
   return {id:'mission-coding-'+createHash('sha256').update(key).digest('hex'), requester:owner, title:'GitHub fix #471', status:'blocked',version:1,steps:[],idempotencyKey:key,objective:JSON.stringify({schemaVersion:1,repository:repo,intent:'fix',executionAuthorized:false,target:{kind:'issue',number:471,headSha:null},commentId,sourceSnapshotSha})};
@@ -108,7 +110,7 @@ test('multiple proposals, missing verifier or GitHub errors cannot become author
 test('schema-2 review still runs when legacy recipes are already applied, without reading owner missions',async()=>{
   let ownerReads=0, agentReads=0;
   const result=await planDispatcherGrant(fixture({
-    recipeInventory:inventory.map(row=>({...row,state:'already-applied'})),
+    recipeInventory:inventory.map(row=>({...row,state:row.recipeId===agentRecipe?'repair-required':'already-applied'})),
     readBlocked:async()=>{ownerReads++;return [row()];},
     readAgentBlocked:async()=>{agentReads++;return [agent()];},
     verifyAgent:c=>verifyAgentGrantCandidate(c,mockApi(agentFixture())),
@@ -129,4 +131,47 @@ test('an overflowing agent inventory cannot starve a current owner repair',async
   assert.equal(result.status,'OWNER_GRANT_REQUIRED');
   assert.equal(result.missionId,ownerMission.id);
   assert.equal(agentReads,0);
+});
+
+test('an owner mission cannot starve the pilot or be recommended its Codex-only recipe',async(t)=>{
+  if (!reviewedDispatcherRecipeIds.includes(agentRecipe)) {t.skip('pilot recipe not registered');return;}
+  const ownerMission=row(321), proposal=agent();
+  const result=await planDispatcherGrant(fixture({
+    recipeInventory:inventory.map(row=>({...row,state:row.recipeId===agentRecipe?'repair-required':'already-applied'})),
+    readBlocked:async()=>{assert.fail('must not read owner missions for a Codex-only recipe');},
+    readAgentBlocked:async()=>[proposal],
+    verifyAgent:c=>verifyAgentGrantCandidate(c,mockApi(agentFixture())),
+  }));
+  assert.equal(result.status,'AGENT_SCOPE_REVIEW_REQUIRED');
+  assert.notEqual(result.missionId,ownerMission.id);
+  assert.equal(result.missionId,proposal.id);
+  assert.equal(result.executionAuthorized,false);
+  assert.equal(result.publicationAuthorized,false);
+});
+
+test('a drifted pilot is unavailable without blocking an independently eligible owner recipe',async(t)=>{
+  if (!reviewedDispatcherRecipeIds.includes(agentRecipe)) {t.skip('pilot recipe not registered');return;}
+  for(const state of ['unavailable','unrecognized-source']){
+    const readAgentBlocked=async()=>assert.fail('no Codex-only recipe is available');
+    const drifted=inventory.map(row=>row.recipeId===agentRecipe?{...row,state}:row);
+    const ownerPlan=await planDispatcherGrant(fixture({recipeInventory:drifted,readAgentBlocked}));
+    assert.equal(ownerPlan.status,'OWNER_GRANT_REQUIRED');
+    assert.equal(ownerPlan.recipeId,recipeId);
+    assert.equal((await planDispatcherGrant(fixture({
+      recipeInventory:drifted.map(row=>row.recipeId===agentRecipe?row:{...row,state:'already-applied'}),
+      readAgentBlocked,
+    }))).status,'AGENT_RECIPE_UNAVAILABLE');
+  }
+});
+
+test('the applied pilot and applied owner recipes leave planning idle without ledger reads',async(t)=>{
+  if (!reviewedDispatcherRecipeIds.includes(agentRecipe)) {t.skip('pilot recipe not registered');return;}
+  let reads=0;
+  const read=async()=>{reads++;return [];};
+  const result=await planDispatcherGrant(fixture({
+    recipeInventory:inventory.map(row=>({...row,state:'already-applied'})),
+    readBlocked:read,readAgentBlocked:read,
+  }));
+  assert.equal(result.status,'NO_REPAIR_REQUIRED');
+  assert.equal(reads,0);
 });
