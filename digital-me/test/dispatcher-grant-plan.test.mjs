@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { planDispatcherGrant, verifyAgentGrantCandidate } from '../src/dispatcher-grant-plan.mjs';
 const base = 'a'.repeat(40), repo = 'GLORIFIER7/GLORIFIER', owner = 'github:32674233';
 const recipeId = 'dispatcher-receipt-limit';
-const inventory = [{recipeId:'admission-sqlstate-classification',state:'already-applied'},{recipeId,state:'repair-required'}];
+const inventory = [{recipeId:'admission-sqlstate-classification',state:'already-applied'},{recipeId,state:'repair-required'},{recipeId:'scheduler-evidence-exact-name',state:'already-applied'}];
 const row = (commentId=123, sourceSnapshotSha=base) => {
   const key = `github:${repo}:comment:${commentId}`;
   return {id:'mission-coding-'+createHash('sha256').update(key).digest('hex'), requester:owner, title:'GitHub fix #471', status:'blocked',version:1,steps:[],idempotencyKey:key,objective:JSON.stringify({schemaVersion:1,repository:repo,intent:'fix',executionAuthorized:false,target:{kind:'issue',number:471,headSha:null},commentId,sourceSnapshotSha})};
