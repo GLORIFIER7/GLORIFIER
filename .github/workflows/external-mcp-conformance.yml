@@ -88,6 +88,21 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/mcp-conformance-results"
           node scripts/mcp-live-capabilities.mjs | tee "$GITHUB_WORKSPACE/mcp-conformance-results/scoped-live-capabilities.json"
 
+      - name: Test scoped MRTR probe and actual Worker route
+        id: scoped_mrtr_tests
+        if: always()
+        run: node --test scripts/mrtr-live-check.test.mjs scripts/mrtr-live-route.test.mjs
+
+      - name: Verify actual GLORIFIER MRTR prompt (not official conformance)
+        if: ${{ always() && steps.validate_target.outcome == 'success' && steps.scoped_mrtr_tests.outcome == 'success' && steps.validate_target.outputs.url == 'https://glorifier.pages.dev/mcp' }}
+        env:
+          MCP_MRTR_TARGET: ${{ steps.validate_target.outputs.url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/mcp-conformance-results"
+          node scripts/mrtr-live-check.mjs --live "$MCP_MRTR_TARGET" | tee "$GITHUB_WORKSPACE/mcp-conformance-results/scoped-live-mrtr.json"
+
       - name: Run official MCP legacy tools-list scenario (2025-11-25)
         id: official_mcp_legacy
         if: ${{ always() && steps.validate_target.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}
