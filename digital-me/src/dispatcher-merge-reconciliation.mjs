@@ -1,5 +1,6 @@
 // Reconcile only durable, previously verified publications. No grant or publisher
 // is used here: a completed historic repair is not a new execution request.
+import {readCodexMissionBinding,validCodexGrantBinding} from './dispatcher-codex-standing-scope.mjs';
 import {isReviewedDispatcherRecipe} from './dispatcher-recipe-catalog.mjs';
 const repo='GLORIFIER7/GLORIFIER',owner='github:32674233';
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
@@ -10,15 +11,19 @@ const requireThat=v=>{if(!v)deny();};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 function historicGrantMatches(row,p){
   const missionSuffix=row.id.slice(15);
-  if(p.grantId==='digital-me-grant-'+missionSuffix)return true;
+  if(p.grantId==='digital-me-grant-'+missionSuffix)return row.title==='GitHub fix #471'&&!p.codexScope;
   const standing=typeof p.grantId==='string'&&/^digital-me-standing-[a-f0-9]{32}-([a-f0-9]{64})$/.exec(p.grantId);
-  return p.recipeId==='dispatcher-receipt-limit'&&standing&&standing[1]===missionSuffix;
+  if(!standing||standing[1]!==missionSuffix)return false;
+  if (p.codexScope) return validCodexGrantBinding(p.codexScope,readCodexMissionBinding(row)) &&
+    p.recipeId===p.codexScope.recipeId&&p.base===p.codexScope.sourceSha&&
+    p.attempts===1&&p.digest===p.codexScope.candidateDigest;
+  return p.recipeId==='dispatcher-receipt-limit';
 }
 function validate(row){
   if(!row)throw Error('MERGE_RECONCILIATION_DENIED');
   const p=row.dispatcher;
   if(!p)throw Error('MERGE_RECONCILIATION_DENIED');
-  requireThat(/^mission-coding-[a-f0-9]{64}$/.test(row.id??'')&&row.requester===owner&&row.title==='GitHub fix #471'&&row.status==='blocked'&&positive(row.version)&&!row.leaseOwner&&!row.leaseExpiresAt&&p.phase==='awaiting-review'&&isReviewedDispatcherRecipe(p.recipeId)&&sha(p.base)&&sha(p.head)&&p.base!==p.head&&positive(p.pr)&&hash(p.digest)&&[1,2].includes(p.attempts)&&historicGrantMatches(row,p)&&Array.isArray(p.provenance)&&p.provenance.length<=5);
+  requireThat(/^mission-coding-[a-f0-9]{64}$/.test(row.id??'')&&row.requester===owner&&(row.title==='GitHub fix #471'||p.codexScope)&&row.status==='blocked'&&positive(row.version)&&!row.leaseOwner&&!row.leaseExpiresAt&&p.phase==='awaiting-review'&&isReviewedDispatcherRecipe(p.recipeId)&&sha(p.base)&&sha(p.head)&&p.base!==p.head&&positive(p.pr)&&hash(p.digest)&&[1,2].includes(p.attempts)&&historicGrantMatches(row,p)&&Array.isArray(p.provenance)&&p.provenance.length<=5);
   const match=e=>e?.schemaVersion===1&&e.missionId===row.id&&e.repository===repo&&e.base===p.base&&e.recipeId===p.recipeId&&e.grantId===p.grantId&&e.attempt===p.attempts&&e.maximumCostMicrousd===0&&e.candidateDigest===p.digest&&Number.isFinite(Date.parse(e.at));
   const last=p.provenance.at(-1),candidate=p.provenance.at(-2);
   requireThat(match(last)&&last.outcome==='SIGNED_DRAFT_VERIFIED'&&last.phase==='awaiting-review'&&last.head===p.head&&last.pr===p.pr&&last.signatureVerified===true&&last.ciJobsCreated===true&&match(candidate)&&candidate.outcome==='CANDIDATE_VERIFIED'&&candidate.phase==='publishing'&&['baselinePassed','redReproduced','greenPassed','independentVerifierPassed'].every(k=>candidate.candidateVerification?.[k]===true));
@@ -34,6 +39,9 @@ export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId
       const p=validate(observed),row=await store.get(observed.id);
       if(!row||row.version!==observed.version){pending++;continue;}
       requireThat(same(row.dispatcher,p)&&row.status===observed.status);validate(row);
+      // The scheduler's restricted dispatcher cannot attest independent
+      // completion. Preserve the awaiting-review state for the evidence owner.
+      if(p.codexScope){pending++;continue;}
       const proof=await readMerge({missionId:row.id,base:p.base,head:p.head,pr:p.pr,digest:p.digest,sourceSha,recipeId:p.recipeId});
       if(proof?.status!=='MERGED'||proof.recipeId!==p.recipeId||proof.pr!==p.pr||proof.head!==p.head||proof.base!==p.base||proof.digest!==p.digest||proof.mainSha!==sourceSha||!sha(proof.mergeSha)||proof.reviewerId!==32674233||proof.protectedSourceVerified!==true||!Array.isArray(proof.checkIds)||proof.checkIds.length!==6||!proof.checkIds.every(positive)||new Set(proof.checkIds).size!==6||!Number.isFinite(Date.parse(proof.mergedAt))||Date.parse(proof.mergedAt)<Date.parse(p.provenance.at(-1).at)||Date.parse(proof.mergedAt)>now){pending++;continue;}
       if(await verifyRuntime({sourceSha,recipeId:p.recipeId})!==true){pending++;continue;}
