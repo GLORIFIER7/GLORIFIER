@@ -35,3 +35,18 @@ test('rejects missing, ambiguous, oversized or inherited tool metadata', () => {
     assert.equal(assessReaDiscovery(ready, catalog).status, 'CATALOG_UNVERIFIED');
   }
 });
+
+test('one expected tool cannot validate an otherwise malformed catalog', () => {
+  const expected = tools.tools[0];
+  for (const malformed of [null, undefined, 'other', {}, [], { name: 42 }, { name: '' },
+    { name: '   ' }, Object.create({ name: 'other' })]) {
+    assert.equal(assessReaDiscovery(ready, { tools: [expected, malformed] }).status,
+      'CATALOG_UNVERIFIED');
+  }
+  const sparse = [expected];
+  sparse.length = 2;
+  assert.equal(assessReaDiscovery(ready, { tools: sparse }).status, 'CATALOG_UNVERIFIED');
+  const valid = assessReaDiscovery(ready, { tools: [{ name: 'other' }, expected] });
+  assert.equal(valid.status, 'CATALOG_OBSERVED');
+  assert.equal(valid.executionAuthorized, false);
+});
