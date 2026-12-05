@@ -96,7 +96,8 @@ async function verifyMrtr(targetUrl, fetchImpl, live) {
   function guide(result) {
     complete(result);
     const resource = result.messages.find(m => m.content?.type === 'resource')?.content.resource;
-    assert.equal(resource?.uri, `glorifier://mcp/tools/${TOOL}`);
+    assert(resource && typeof resource === 'object');
+    assert.equal(resource.uri, `glorifier://mcp/tools/${TOOL}`);
     assert.equal(resource.mimeType, 'application/json');
     const schema = JSON.parse(resource.text);
     assert.equal(schema.name, TOOL);

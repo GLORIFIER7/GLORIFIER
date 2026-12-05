@@ -48,7 +48,7 @@ function boundary(calls, options = {}) {
     if (answer && ['cancel', 'decline'].includes(answer.action)) return complete({ messages: [{ role: 'user', content: {
       type: 'text', text: options.wrongCancel ? 'Tool executed.' : 'No public tool was selected. No tool was executed.',
     } }] });
-    if (!direct && (!answer?.content || Object.keys(answer.content).length !== 1 || !names.includes(answer.content.name)) && !options.acceptInvalid) return error(-32602);
+    if (!direct && (!answer?.content || Object.keys(answer.content ?? {}).length !== 1 || !names.includes(answer.content.name)) && !options.acceptInvalid) return error(-32602);
     return complete({ messages: [{ role: 'user', content: { type: 'resource', resource: {
       uri: `glorifier://mcp/tools/${options.wrongTool ? 'github_get_repository' : tool}`, mimeType: 'application/json',
       text: JSON.stringify({ name: tool, annotations: { readOnlyHint: true, destructiveHint: false } }),
@@ -118,7 +118,7 @@ for (const bodyCase of ['drained', 'oversize', 'wrong media']) {
       const capability = params._meta['io.modelcontextprotocol/clientCapabilities'];
       const rejectsInput = params.requestState !== undefined ||
         (answer?.action === 'accept' && answer?.content?.name !== tool) ||
-        (answer?.action === 'accept' && Object.keys(answer.content).length !== 1);
+        (answer?.action === 'accept' && Object.keys(answer.content ?? {}).length !== 1);
       const status = rejectsInput || (method === 'prompts/get' && !params.arguments && !capability.elicitation?.form) ? 400 : 200;
       let cancels = 0;
       const body = new ReadableStream({
