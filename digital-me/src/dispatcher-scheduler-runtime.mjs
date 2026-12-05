@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {readCodexMissionBinding,validCodexGrantBinding} from './dispatcher-codex-standing-scope.mjs';
 import {isReviewedDispatcherRecipe} from './dispatcher-recipe-catalog.mjs';
 const repo='GLORIFIER7/GLORIFIER', owner='github:32674233';
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
@@ -36,7 +37,7 @@ export async function runSchedulerTick(d){
   let prepared, verified, publication;
   const requestOk=r=>mission(r?.missionId)&&r.base===d.sourceSha&&isReviewedDispatcherRecipe(r.recipeId);
   const candidateOk=(c,r)=>identity(c,r)&&c.status==='candidate-created'&&hash(c.digest)&&Array.isArray(c.changes)&&c.baselinePassed===true&&c.redReproduced===true&&c.greenPassed===true;
-  const result=await d.dispatchTick({enabled:true,workerId:d.workerId,store:d.store,now:d.now,readMain:d.readMain,
+  const result=await d.dispatchTick({enabled:true,workerId:d.workerId,store:d.store,now:d.now,readMain:d.readMain,verifyCodexAdmission:d.verifyCodexAdmission,
     getAuthorization:async r=>{const g=await d.getAuthorization(r);return isReviewedDispatcherRecipe(g?.recipeId)?g:null;},
     prepare:async r=>{
       if(publication)fail();
@@ -69,7 +70,7 @@ export async function quarantineExpired({rows,store,now}){
   if(!Number.isSafeInteger(now)||!Array.isArray(rows)||rows.length>100)throw Error('SCHEDULER_RECOVERY_INCOMPLETE');
   for(const row of rows){
     const p=row?.dispatcher;
-    if(!mission(row?.id)||row.requester!==owner||row.title!=='GitHub fix #471'||row.status!=='executing'||
+    if(!mission(row?.id)||row.requester!==owner||(row.title!=='GitHub fix #471'&&!validCodexGrantBinding(p?.codexScope,readCodexMissionBinding(row)))||row.status!=='executing'||
        !Number.isSafeInteger(row.version)||!row.leaseOwner||!Number.isFinite(Date.parse(row.leaseExpiresAt))||Date.parse(row.leaseExpiresAt)>now||
        !['preparing','publishing'].includes(p?.phase)||!sha(p.base)||![1,2].includes(p.attempts))throw Error('SCHEDULER_RECOVERY_INCOMPLETE');
     // Unknown recipes are quarantined as data, never authorized or replayed.
