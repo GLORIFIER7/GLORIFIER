@@ -184,7 +184,7 @@
     "esbuild": "^0.28.2",
     "tailwindcss": "^4.3.4",
     "typescript": "^7.0.2",
-    "@capacitor/cli": "^8.6.3",
+    "@capacitor/cli": "^9.0.0",
     "cross-env": "^10.1.0",
     "playwright": "^1.65.1",
     "@playwright/test": "^1.65.0",
