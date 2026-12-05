@@ -348,6 +348,8 @@ test('page inventory returns metadata only and hydrates at most one authorized p
   for(const index of [0,2]){
     assert.equal(reads[index].args[1],513);
     assert.equal(Object.hasOwn(reads[index].rows[0],'task_json'),false);
+    assert.ok(reads[index].q.includes('SELECT id,list_metadata FROM tasks'));
+    assert.ok(!reads[index].q.includes('json_extract'));
   }
   for(const index of [1,3]){
     assert.equal(reads[index].args[0],'staging-a');
@@ -366,4 +368,51 @@ test('an incomplete page hydration fails closed and does not commit a cursor',t=
   assert.throws(()=>makeTaskDependencies(incomplete,'staging-a').listTasks({pageSize:1}),
     {message:'Staging page hydration was incomplete'});
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM page_cursors').get().n,0);
+});
+
+
+test('an in-place upgrade backfills only owned legacy metadata and honors an old writer after rollback',t=>{
+  const {db,storage}=dbFixture();t.after(()=>db.close());
+  db.exec(`CREATE TABLE tasks (
+    id TEXT PRIMARY KEY, requester TEXT NOT NULL, replay_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL, task_json TEXT NOT NULL, UNIQUE(requester,replay_key))`);
+  const archived=(id,requesterAgentId)=>({id,requesterAgentId,capability:'a2a-message-intake',objective:'archived task',
+    status:'queued',updatedAt:'2026-12-02T00:00:00.000Z',parentTaskId:null});
+  const legacy=archived('owned','staging-a'), foreign=archived('foreign','staging-b');
+  const insert=db.prepare('INSERT INTO tasks (id,requester,replay_key,fingerprint,task_json) VALUES (?,?,?,?,?)');
+  insert.run(legacy.id,legacy.requesterAgentId,'key-owned','legacy',JSON.stringify(legacy));
+  insert.run(foreign.id,foreign.requesterAgentId,'key-foreign','legacy',JSON.stringify(foreign));
+  initStore(storage);initStore(storage);
+  const a=makeTaskDependencies(storage,'staging-a'), b=makeTaskDependencies(storage,'staging-b');
+  assert.deepEqual(a.listTasks({pageSize:1,statuses:['queued']}).tasks,[legacy]);
+  const row=id=>db.prepare('SELECT task_json,list_metadata FROM tasks WHERE id=?').get(id);
+  assert.equal(row(legacy.id).task_json,JSON.stringify(legacy));
+  assert.equal(typeof row(legacy.id).list_metadata,'string');
+  assert.equal(row(foreign.id).list_metadata,null);
+  const statusWrite={...legacy,status:'canceled',updatedAt:'2026-12-03T00:00:00.000Z'};
+  db.prepare('UPDATE tasks SET task_json=? WHERE id=? AND requester=?').run(JSON.stringify(statusWrite),legacy.id,'staging-a');
+  assert.equal(row(legacy.id).list_metadata,null);
+  assert.equal(a.listTasks({pageSize:1,statuses:['queued']}).totalSize,0);
+  assert.deepEqual(a.listTasks({pageSize:1,statuses:['canceled'],statusTimestampAfter:statusWrite.updatedAt}).tasks,[statusWrite]);
+  assert.deepEqual(b.listTasks({pageSize:1}).tasks,[foreign]);
+});
+
+test('the largest admitted queued record still supports both local status transitions',t=>{
+  const {a,db}=fixture();t.after(()=>db.close());
+  const payload=(key,objective)=>({requesterAgentId:'staging-a',capability:'a2a-message-intake',idempotencyKey:key,objective});
+  const small=a.createTask(payload('measure','x'));
+  const fixedBytes=Buffer.byteLength(JSON.stringify(small))-1;
+  const allowable=65536-fixedBytes-('canceled'.length-'queued'.length);
+  const objective='é'.repeat(Math.floor(allowable/2))+'x'.repeat(allowable%2);
+  const recordBytes=id=>db.prepare('SELECT length(CAST(task_json AS BLOB)) AS dataBytes FROM tasks WHERE id=?').get(id).dataBytes;
+  assert.throws(()=>a.createTask(payload('too-long',objective+'x')),{message:'Staging task too large'});
+  assert.equal(a.getTaskForIdempotencyKey('too-long','staging-a'),null);
+  const first=a.createTask(payload('cancel',objective));
+  assert.equal(recordBytes(first.id),65534);
+  assert.equal(a.cancelTask(first.id,'staging-a').status,'canceled');
+  assert.equal(recordBytes(first.id),65536);
+  const second=a.createTask(payload('block',objective));
+  assert.equal(a.createTask(payload('block',objective),{blocking:true}).status,'blocked');
+  assert.equal(recordBytes(second.id),65535);
+  assert.deepEqual(a.listTasks({pageSize:10,statuses:['blocked']}).tasks.map(task=>task.id),[second.id]);
 });

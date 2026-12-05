@@ -9,6 +9,10 @@ const ARTIFACT_PATH = RPC+'/artifacts/';
 const artifactIdFromPath = path => path.startsWith(ARTIFACT_PATH)&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(path.slice(ARTIFACT_PATH.length))?path.slice(ARTIFACT_PATH.length):null;
 const MAX_BYTES = 65536;
 const MAX_STAGING_TASKS = 512;
+const METADATA_BACKFILL_BATCH = 16;
+// A queued task can transition to "blocked" or "canceled". UTC timestamps
+// have the same width in those transitions; reserve the longer status now.
+const QUEUED_TRANSITION_HEADROOM = 'canceled'.length - 'queued'.length;
 // Two fixed staging principals; the optional verifier never shares the TCK credential.
 const REQUESTER = 'a2a-staging-tck';
 const VERIFIER = 'a2a-staging-verifier';
@@ -22,13 +26,15 @@ const bytes = value => new TextEncoder().encode(value);
 const compareKeys = (a,b) => a<b ? -1 : a>b ? 1 : 0;
 const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v==='object' ? Object.fromEntries(Object.keys(v).sort(compareKeys).map(k=>[k,stable(v[k])])) : v;
 const fingerprint = input => JSON.stringify(stable(input));
-const serializeBounded = (value,message) => {
+const serializeBounded = (value,message,headroom=0) => {
   const serialized=JSON.stringify(value);
-  if(bytes(serialized).length>MAX_BYTES)throw Error(message);
+  if(bytes(serialized).length+headroom>MAX_BYTES)throw Error(message);
   return serialized;
 };
 const rows = (storage,query,...args) => storage.sql.exec(query,...args).toArray();
 const decode = row => row ? JSON.parse(row.task_json) : null;
+// Keep the projection small and independent of the task's artifact document.
+const listMetadata = task => JSON.stringify([task.parentTaskId??null,task.status,task.updatedAt]);
 
 // Explicit, deterministic local rendering. No external URL fetching, inference or authority.
 function renderArtifact(parts) {
@@ -77,8 +83,16 @@ function addRenderedArtifacts(response,payload,deps){
 export function initStore(storage) {
   rows(storage,`CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY, requester TEXT NOT NULL, replay_key TEXT NOT NULL,
-    fingerprint TEXT NOT NULL, task_json TEXT NOT NULL,
+    fingerprint TEXT NOT NULL, task_json TEXT NOT NULL, list_metadata TEXT,
     UNIQUE(requester,replay_key))`);
+  if(!rows(storage,'PRAGMA table_info(tasks)').some(column=>column.name==='list_metadata')){
+    rows(storage,'ALTER TABLE tasks ADD COLUMN list_metadata TEXT');
+  }
+  // Earlier releases write task_json only. A downgrade/upgrade must not
+  // leave a stale projection or require destructive migration of old rows.
+  rows(storage,`CREATE TRIGGER IF NOT EXISTS tasks_invalidate_list_metadata
+    AFTER UPDATE OF task_json ON tasks WHEN NEW.list_metadata IS OLD.list_metadata
+    BEGIN UPDATE tasks SET list_metadata=NULL WHERE id=NEW.id AND requester=NEW.requester; END`);
   rows(storage,`CREATE TABLE IF NOT EXISTS direct_messages (
     requester TEXT NOT NULL, replay_key TEXT NOT NULL,
     fingerprint TEXT NOT NULL, message_json TEXT NOT NULL,
@@ -95,6 +109,8 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
   const invalidCursor = () => namedError('A2AInvalidPageTokenError','Invalid staging page token');
   const directReplay = key => rows(storage,'SELECT * FROM direct_messages WHERE requester=? AND replay_key=?',requesterAgentId,key)[0];
   const conflict = () => namedError('A2AIdempotencyConflictError','Replay payload differs');
+  const saveTransition = task => rows(storage,'UPDATE tasks SET task_json=?,list_metadata=? WHERE id=? AND requester=?',
+    serializeBounded(task,'Staging task too large'),listMetadata(task),task.id,requesterAgentId);
   const checkQuota = () => {
     const tasks=rows(storage,'SELECT COUNT(*) AS n FROM tasks WHERE requester=?',requesterAgentId)[0].n;
     const messages=rows(storage,'SELECT COUNT(*) AS n FROM direct_messages WHERE requester=?',requesterAgentId)[0].n;
@@ -147,14 +163,16 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
           // never re-executes or changes a completed, canceled or rejected task.
           if(!blocking||task.status!=='queued')return task;
           const rejected={...task,status:'blocked',updatedAt:new Date().toISOString()};
-          rows(storage,'UPDATE tasks SET task_json=? WHERE id=? AND requester=?',serializeBounded(rejected,'Staging task too large'),task.id,requesterAgentId);
+          saveTransition(rejected);
           return rejected;
         }
         if(input.parentTaskId){const parent=decode(find(input.parentTaskId));if(!parent || parent.parentTaskId)throw Error('Unknown staging context');}
         checkQuota();
         const rendered=renderArtifact(input.input?.parts);
         const task={id:crypto.randomUUID(),requesterAgentId,capability:input.capability,objective:input.objective,status:rendered?'completed':blocking?'blocked':'queued',updatedAt:new Date().toISOString(),parentTaskId:input.parentTaskId??null,...(rendered?{result:{stagingArtifact:rendered}}:{})};
-        rows(storage,'INSERT INTO tasks (id,requester,replay_key,fingerprint,task_json) VALUES (?,?,?,?,?)',task.id,requesterAgentId,input.idempotencyKey,fp,serializeBounded(task,'Staging task too large'));
+        const headroom=task.status==='queued'?QUEUED_TRANSITION_HEADROOM:0;
+        rows(storage,'INSERT INTO tasks (id,requester,replay_key,fingerprint,task_json,list_metadata) VALUES (?,?,?,?,?,?)',
+          task.id,requesterAgentId,input.idempotencyKey,fp,serializeBounded(task,'Staging task too large',headroom),listMetadata(task));
         return task;
       });
     },
@@ -165,7 +183,7 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
       return storage.transactionSync(()=>{
         const task=decode(find(id));if(!task || task.status!=='queued')return task;
         const canceled={...task,status:'canceled',updatedAt:new Date().toISOString()};
-        rows(storage,'UPDATE tasks SET task_json=? WHERE id=? AND requester=?',serializeBounded(canceled,'Staging task too large'),id,requesterAgentId);return canceled;
+        saveTransition(canceled);return canceled;
       });
     },
     listTasks(input){
@@ -181,13 +199,29 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
           if(!saved||saved.scope!==scope||saved.expires_at<=now)throw invalidCursor();
           ids=JSON.parse(saved.ids_json);position=saved.position;expiresAt=saved.expires_at;
         }
-        // Read only small metadata for one requester's quota-bounded inventory.
-        // Detect an over-quota historical store rather than silently truncating it.
-        const inventory=rows(storage,`SELECT id,json_extract(task_json,'$.parentTaskId') AS parentTaskId,
-          json_extract(task_json,'$.status') AS status,json_extract(task_json,'$.updatedAt') AS updatedAt
-          FROM tasks WHERE requester=? LIMIT ?`,requesterAgentId,MAX_STAGING_TASKS+1);
+        // Normal pages read only a compact scalar projection for one bounded
+        // requester inventory. SQLite never parses full artifact documents.
+        const inventory=rows(storage,'SELECT id,list_metadata FROM tasks WHERE requester=? LIMIT ?',requesterAgentId,MAX_STAGING_TASKS+1);
         if(inventory.length>MAX_STAGING_TASKS)throw Error('Staging inventory exceeds storage limit');
-        const tasks=inventory.filter(t=>(!contextId || (t.parentTaskId||t.id)===contextId)&&(!statuses||statuses.includes(t.status))&&(!statusTimestampAfter||Date.parse(t.updatedAt)>=Date.parse(statusTimestampAfter)));
+        // Backfill only missing legacy projections, in bounded batches inside
+        // the same transaction. Keep the original task and cursor bytes intact.
+        const missing=inventory.filter(row=>row.list_metadata===null);
+        for(let i=0;i<missing.length;i+=METADATA_BACKFILL_BATCH){
+          const batch=missing.slice(i,i+METADATA_BACKFILL_BATCH);
+          const legacy=rows(storage,`SELECT id,task_json FROM tasks WHERE requester=? AND list_metadata IS NULL
+            AND id IN (SELECT value FROM json_each(?)) LIMIT ?`,requesterAgentId,JSON.stringify(batch.map(row=>row.id)),batch.length);
+          const map=new Map(legacy.map(row=>[row.id,listMetadata(decode(row))]));
+          for(const row of batch){
+            const metadata=map.get(row.id);
+            if(metadata===undefined)throw Error('Staging metadata backfill was incomplete');
+            rows(storage,'UPDATE tasks SET list_metadata=? WHERE id=? AND requester=? AND list_metadata IS NULL',metadata,row.id,requesterAgentId);
+            row.list_metadata=metadata;
+          }
+        }
+        const tasks=inventory.map(row=>{
+          const [parentTaskId,status,updatedAt]=JSON.parse(row.list_metadata);
+          return {id:row.id,parentTaskId,status,updatedAt};
+        }).filter(t=>(!contextId || (t.parentTaskId||t.id)===contextId)&&(!statuses||statuses.includes(t.status))&&(!statusTimestampAfter||Date.parse(t.updatedAt)>=Date.parse(statusTimestampAfter)));
         const matches=new Set(tasks.map(t=>t.id));
         if(!pageToken){
           tasks.sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt)||(a.id>b.id?-1:a.id<b.id?1:0));
