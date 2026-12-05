@@ -86,9 +86,11 @@ async function main(env){
   let manifest;
   const evidence=createGithubEvidence({api,resolveManifest:async fence=>{requireThat(manifest?.missionId===fence.missionId&&manifest.base===fence.base&&manifest.recipeId===fence.recipeId&&manifest.digest===fence.digest);return manifest;}});
   // Historical merge reconciliation is independent of current execution grants.
+  // Codex receipts belong to the independent verifier, not this bounded legacy queue.
   const {rows:awaiting}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
     WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
-      AND (payload->>'title'='GitHub fix #471' OR payload->'dispatcher' ? 'codexScope')
+      AND payload->>'title'='GitHub fix #471'
+      AND NOT (payload->'dispatcher' ? 'codexScope')
       AND lease_owner IS NULL AND lease_expires_at IS NULL
       AND payload->'dispatcher'->>'phase'='awaiting-review'
       AND (payload->'dispatcher'->>'recipeId') = ANY($2::text[])
