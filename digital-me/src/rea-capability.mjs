@@ -14,9 +14,13 @@ export function assessReaDiscovery(observations, catalog) {
     own(observations, 'packageVersion') !== REA.packageVersion ||
     own(observations, 'sourceSha') !== REA.sourceSha) return result('DISABLED');
   const tools = own(catalog, 'tools');
-  if (!Array.isArray(tools) || tools.length > 1024 ||
-    tools.filter(tool => own(tool, 'name') === REA.tool).length !== 1) {
-    return result('CATALOG_UNVERIFIED');
+  if (!Array.isArray(tools) || tools.length > 1024) return result('CATALOG_UNVERIFIED');
+  let matches = 0;
+  for (let i = 0; i < tools.length; i++) {
+    // Indexed validation rejects sparse entries; filter/every would skip them.
+    const name = Object.hasOwn(tools, i) ? own(tools[i], 'name') : undefined;
+    if (typeof name !== 'string' || !name.trim()) return result('CATALOG_UNVERIFIED');
+    if (name === REA.tool) matches++;
   }
-  return result('CATALOG_OBSERVED');
+  return result(matches === 1 ? 'CATALOG_OBSERVED' : 'CATALOG_UNVERIFIED');
 }
