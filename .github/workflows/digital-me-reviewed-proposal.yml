@@ -82,6 +82,29 @@ jobs:
           // Explicit review scope extension; package.json has a separate exact-content restriction.
           const EXACT_REVIEWED_PATHS=new Set(['server.ts','package.json','docs/architecture/interoperability-gap-register.md','functions/_shared/proxy.mjs','public/_routes.json','scripts/cloudflare-pages-proxy.test.mjs']);
           const safe=p=>p.length<=180&&p.split('/').every(x=>/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(x))&&(EXACT_REVIEWED_PATHS.has(p)||/^(src|tests|digital-me\/(src|test))\/.+\.(mjs|js|jsx|ts|tsx|py)$/.test(p)||/^digital-me\/docs\/.+\.md$/.test(p));
+          // Expiring, one-publication exception. Never add SQL to the general safe path list.
+          const SQL_BOOTSTRAP=Object.freeze({
+           base:'3fb7a06d318c42485f66c6ba0d314c22d360795a',
+           expiresAt:'2026-12-07T16:10:00.000Z',
+           files:Object.freeze([
+            Object.freeze({path:'database/migrations/20261204_001_digital_me_codex_standing_scope.sql',before:'bb819180d6ba6ef17bac27fea1458108fb9df6fa',sha256:'b02d99f91e77d1f8ef60fd43c1b1dab60b7721d3257745b5029c33f075560115'}),
+            Object.freeze({path:'docs/operations/20261204_001_digital_me_codex_standing_scope.rollback.sql',before:'4e793d62157a9937e189e418442fde1b3cfe1731',sha256:'b0d0bbbd583abc428c86568f400d4637c7fd78b358a676f3c2c650810f5a8d94'}),
+           ]),
+          });
+          const bootstrapPaths=SQL_BOOTSTRAP.files.map(f=>f.path);
+          const isBootstrap=(base,paths)=>base===SQL_BOOTSTRAP.base&&eq(paths,bootstrapPaths);
+          export function bootstrapAlive(bootstrap,now=Date.now()){
+           return eq(bootstrap,SQL_BOOTSTRAP)&&Number.isSafeInteger(now)&&now>=0&&now<Date.parse(SQL_BOOTSTRAP.expiresAt);
+          }
+          function checkBootstrapClock(c){if(c.sqlBootstrap)ok(bootstrapAlive(c.sqlBootstrap),'SQL_BOOTSTRAP_EXPIRED');}
+          export function checkBootstrapManifest(c,files){
+           if(!c.sqlBootstrap)return;
+           checkBootstrapClock(c);
+           ok(isBootstrap(c.base,c.paths)&&Array.isArray(files)&&files.length===2&&files.every((f,i)=>
+            f.path===SQL_BOOTSTRAP.files[i].path&&f.status==='modified'&&f.before===SQL_BOOTSTRAP.files[i].before&&
+            createHash('sha256').update(Buffer.from(f.contents,'base64')).digest('hex')===SQL_BOOTSTRAP.files[i].sha256),
+           'SQL_BOOTSTRAP_BYTES_DENIED');
+          }
           function ownerDispatch(e){
            const required={GITHUB_REPOSITORY:REPO,GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_ACTOR_ID:'32674233',GITHUB_ACTOR:'GLORIFIER7',GITHUB_TRIGGERING_ACTOR:'GLORIFIER7',GITHUB_RUN_ATTEMPT:'1',CONFIRM:'true'};
            ok(Object.entries(required).every(([k,v])=>e[k]===v),'OWNER_DISPATCH_REQUIRED');
@@ -95,8 +118,12 @@ jobs:
            const a2a1166=pr===1166&&base==='f29bdc736a29e0f267ec13789527fa27b07c93c0'&&head==='107e724f9b9f026c061fefdd203e0e09292ce589'&&review==='e8de222aa9d5b60fc2b3be2a3d0d96de7397fcecd86527f811f1cf7b7ee9626a'&&eq(paths,['scripts/glorifier_a2a_access.py','scripts/test_glorifier_a2a_access.py','src/staging/a2a-staging-core.mjs','src/staging/a2a-staging-worker.mjs','src/staging/a2a-staging.test.mjs']);
            // Owner-reviewed, immutable scope for dependency regression test PR 1209 only.
            const security1209=pr===1209&&base==='268f78f63d9cddc8363534790f0b9c91c1315dda'&&head==='7760f96c0b5468106974cb09804fcf595e6d1357'&&review==='1fce316f4de8e51199a4945836545ef7f57fb6b351a588b86be1462debce4349'&&eq(paths,['scripts/package-manifest-integrity.test.mjs']);
-           ok(paths.length<=20&&(paths.every(safe)||a2a1166||security1209)&&new Set(paths).size===paths.length,'PATH_NOT_ALLOWED');
-           return {main,base,head,review,pr,paths,branch:'digital-me/proposal-'+digest({base,head,review})};
+           const sqlBootstrap=isBootstrap(base,paths)?SQL_BOOTSTRAP:null;
+           ok(paths.length<=20&&(paths.every(safe)||a2a1166||security1209||sqlBootstrap)&&new Set(paths).size===paths.length,'PATH_NOT_ALLOWED');
+           const cfg={main,base,head,review,pr,paths,...(sqlBootstrap?{sqlBootstrap}:{}),
+            branch:'digital-me/proposal-'+digest(sqlBootstrap?{base,files:sqlBootstrap.files}:{base,head,review})};
+           checkBootstrapClock(cfg);
+           return cfg;
           }
           async function mainCheck(c,api){ok(verified(await api(R+'/commits/main'),c.main),'MAIN_STALE_OR_UNSIGNED');}
           async function proposalCheck(c,api){const p=await api(R+'/pulls/'+c.pr);ok(p?.number===c.pr&&p.state==='open'&&p.head?.sha===c.head&&p.head?.repo?.full_name===REPO&&p.base?.repo?.full_name===REPO&&p.base.ref==='main','PROPOSAL_CHANGED');return p;}
@@ -122,6 +149,7 @@ jobs:
            ok(Buffer.from(old.replace(anchor,anchor+addition),'utf8').equals(after),'PACKAGE_MANIFEST_CHANGE_DENIED');
           }
           async function readManifest(c,api){
+           checkBootstrapClock(c);
            await mainCheck(c,api);await proposalCheck(c,api);ok(verified(await api(R+'/commits/'+c.base),c.base),'PROPOSAL_BASE_UNSIGNED');
            if(c.main!==c.base){const a=await api(R+'/compare/'+c.base+'...'+c.main+'?per_page=1');ok(a?.status==='ahead'&&a.behind_by===0&&a.base_commit?.sha===c.base&&a.merge_base_commit?.sha===c.base,'BASE_NOT_ANCESTOR');}
            const x=await api(R+'/compare/'+c.base+'...'+c.head+'?per_page=100');
@@ -129,6 +157,7 @@ jobs:
            ok(Array.isArray(x.files)&&x.files.length===c.paths.length&&eq(x.files.map(f=>f.filename).sort(),c.paths)&&x.files.every(f=>['added','modified'].includes(f.status)&&sha(f.sha)),'UNEXPECTED_DIFF');
            const files=[];for(const path of c.paths){const f=x.files.find(v=>v.filename===path),before=await entry(api,c.base,path),after=await entry(api,c.head,path),current=await entry(api,c.main,path);ok(before===current&&after===f.sha&&before!==after&&((f.status==='added'&&before===null)||(f.status==='modified'&&sha(before))),'PATH_CHANGED_OR_INVALID');files.push({path,before,after,status:f.status,contents:await contents(api,c.head,path,after)});}
            const manifest=files.find(f=>f.path==='package.json');if(manifest){ok(manifest.status==='modified'&&sha(manifest.before)&&c.paths.includes('src/lib/a2a-machine-auth.test.ts'),'PACKAGE_TEST_COMPANION_REQUIRED');assertPackageChange(Buffer.from(await contents(api,c.base,manifest.path,manifest.before),'base64'),Buffer.from(manifest.contents,'base64'));}
+           checkBootstrapManifest(c,files);
            const review=digest({base:c.base,head:c.head,files:files.map(({path,before,after,status})=>({path,before,after,status}))});
            await mainCheck(c,api);await proposalCheck(c,api);
            return {review,files};
@@ -154,13 +183,14 @@ jobs:
            const comparison=await api(R+'/compare/'+base+'...'+head+'?per_page=100');
            ok(Array.isArray(comparison?.files)&&comparison.files.length>0&&comparison.files.length<=20,'UNEXPECTED_DIFF');
            const paths=comparison.files.map(f=>f?.filename).sort();
-           ok(new Set(paths).size===paths.length&&paths.every(p=>typeof p==='string'&&p!=='package.json'&&safe(p)),'PATH_NOT_ALLOWED');
-           const {review,files}=await readManifest({...target,base,paths},api);
+           const sqlBootstrap=isBootstrap(base,paths)?SQL_BOOTSTRAP:null;
+           ok(new Set(paths).size===paths.length&&(paths.every(p=>typeof p==='string'&&p!=='package.json'&&safe(p))||sqlBootstrap),'PATH_NOT_ALLOWED');
+           const {review,files}=await readManifest({...target,base,paths,...(sqlBootstrap?{sqlBootstrap}:{})},api);
            const cfg=config({...e,EXPECTED_MAIN:main,PROPOSAL_BASE:base,PATHS:paths.join(','),REVIEW_DIGEST:review});
            return {cfg,files};
           }
           function publicationScope(c){
-           const scope={schemaVersion:1,repository:REPO,proposal:c.pr,base:c.base,head:c.head,paths:c.paths,digest:c.review};
+           const scope={schemaVersion:1,repository:REPO,proposal:c.pr,base:c.base,head:c.head,paths:c.paths,digest:c.review,...(c.sqlBootstrap?{sqlBootstrap:c.sqlBootstrap}:{})};
            return c.supersedes?{...scope,supersedes:c.supersedes}:scope;
           }
           const evidencePath=c=>'.github/digital-me-authorizations/'+c.pr+'-'+c.head+(c.supersedes?'-supersedes-'+c.supersedes:'')+'.json';
@@ -238,6 +268,7 @@ jobs:
            throw Error('EVIDENCE_RECOVERY_LIMIT');
           }
           export async function submitPublicationEvidence(c,api){
+           checkBootstrapClock(c);
            const path=evidencePath(c);
            const payload=Buffer.from(JSON.stringify(publicationScope(c),null,2)+'\n');
            const expected=blob(payload);
@@ -265,7 +296,7 @@ jobs:
            ok(Array.isArray(refs),'EVIDENCE_BRANCH_RECONCILE');
            const matches=refs.filter(r=>r?.ref===ref);
            ok(matches.length<=1&&matches.every(r=>r.object?.type==='commit'&&sha(r.object.sha)),'EVIDENCE_BRANCH_RECONCILE');
-           const guard=async()=>{await mainCheck(c,api);await proposalCheck(c,api);};
+           const guard=async()=>{await mainCheck(c,api);await proposalCheck(c,api);checkBootstrapClock(c);};
            await guard();
            let head=matches[0]?.object.sha;
            if(!head){
@@ -295,7 +326,7 @@ jobs:
           }
           export async function publish(c,m,api,assertAuthorization){
            ok(typeof assertAuthorization==='function','AUTHORIZATION_FENCE_REQUIRED');
-           const guard=async()=>{await mainCheck(c,api);await proposalCheck(c,api);await assertAuthorization();};
+           const guard=async()=>{await mainCheck(c,api);await proposalCheck(c,api);await assertAuthorization();checkBootstrapClock(c);};
            ok(eq(m,await inspect(c,api)),'MANIFEST_CHANGED');
            const history=await api(R+'/pulls?state=all&head='+encodeURIComponent('GLORIFIER7:'+c.branch)+'&per_page=1');ok(Array.isArray(history)&&history.length===0,'DUPLICATE_PUBLICATION');
            const refs=await api(R+'/git/matching-refs/heads/'+c.branch);ok(Array.isArray(refs)&&!refs.some(r=>r.ref==='refs/heads/'+c.branch),'ORPHAN_BRANCH_RECONCILE');
@@ -508,6 +539,25 @@ jobs:
            assert.deepEqual(config(exact).paths,[path]);
            for(const patch of [{PROPOSAL_PR:'1210'},{PROPOSAL_BASE:'a'.repeat(40)},{PROPOSAL_HEAD:'c'.repeat(40)},{REVIEW_DIGEST:'0'.repeat(64)},{PATHS:path+',package-lock.json'},{PATHS:path+',.github/workflows/ci.yml'},{PATHS:path+','+path},{GITHUB_ACTOR_ID:'1'},{CONFIRM:'false'}])assert.throws(()=>config({...exact,...patch}));
            assert.throws(()=>config({...env,PATHS:path}));
+          });
+          test('SQL bootstrap is limited to the pinned source and pair, expires and cannot use another branch', t=>{
+           const paths=['database/migrations/20261204_001_digital_me_codex_standing_scope.sql','docs/operations/20261204_001_digital_me_codex_standing_scope.rollback.sql'];
+           const exact={...env,PROPOSAL_BASE:'3fb7a06d318c42485f66c6ba0d314c22d360795a',PATHS:paths.join(',')};
+           const expiry=Date.parse('2026-12-07T16:10:00.000Z');
+           t.mock.method(Date,'now',()=>expiry-1);
+           const c=config(exact);
+           assert.equal(c.sqlBootstrap.expiresAt,'2026-12-07T16:10:00.000Z');
+           assert.equal(config({...exact,PROPOSAL_PR:'3333',PROPOSAL_HEAD:'a'.repeat(40),REVIEW_DIGEST:'0'.repeat(64)}).branch,c.branch);
+           assert.throws(()=>publisher.checkBootstrapManifest(c,paths.map(path=>({path,before:null,status:'added',contents:'YQ=='}))),/SQL_BOOTSTRAP_BYTES_DENIED/);
+           for(const drift of [{PROPOSAL_BASE:base},{PROPOSAL_BASE:'480f68b606bcd0082664a04207dd365b9f82a4a1'},{PATHS:paths[0]},{PATHS:paths.concat('src/extra.ts').join(',')},
+             {PATHS:paths.concat(paths[0]).join(',')},{PATHS:'database/migrations/unreviewed.sql'},{CONFIRM:'false'}])
+            assert.throws(()=>config({...exact,...drift}));
+           assert.equal(publisher.bootstrapAlive(c.sqlBootstrap,expiry-1),true);
+           assert.equal(publisher.bootstrapAlive(c.sqlBootstrap,expiry),false);
+           assert.equal(publisher.bootstrapAlive({...c.sqlBootstrap,expiresAt:'2099-01-01T00:00:00.000Z'},expiry-1),false);
+           t.mock.restoreAll();t.mock.method(Date,'now',()=>expiry);
+           assert.throws(()=>config(exact),/SQL_BOOTSTRAP_EXPIRED/);
+           assert.equal(config(env).sqlBootstrap,undefined);
           });
           PUBLISHER_TEST
           node --test publisher.test.mjs
