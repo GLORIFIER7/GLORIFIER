@@ -26,14 +26,8 @@ const OPENAPI_SPEC_URL = new URL(
 
 const ADAPTER_PREFIX = '/api/neural';
 
-/** Path-item keys that are not HTTP operations. */
-const NON_OPERATION_KEYS = new Set([
-  '$ref',
-  'description',
-  'parameters',
-  'servers',
-  'summary',
-]);
+/** Fixed OpenAPI 3.1 Path Item Object operation fields (not metadata or x-* extensions). */
+const OPERATION_KEYS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
 
 const spec = JSON.parse(readFileSync(fileURLToPath(OPENAPI_SPEC_URL), 'utf8')) as {
   openapi?: string;
@@ -46,9 +40,20 @@ const documentedPaths: string[] = Object.keys(spec.paths ?? {}).sort();
 
 const documentedMethods = (pathItem: OpenApiPathItem): string[] =>
   Object.keys(pathItem)
-    .filter((key) => !NON_OPERATION_KEYS.has(key))
+    .filter((key) => OPERATION_KEYS.has(key))
     .map((key) => key.toUpperCase())
     .sort();
+
+const assertMethodParity = (path: string, pathItem: OpenApiPathItem, methods: readonly string[]): void => {
+  const contractMethods = documentedMethods(pathItem);
+  // Worker dispatch checks route.methods.includes(request.method), without normalizing the table.
+  const workerMethods = [...methods].sort();
+  assert.deepEqual(
+    contractMethods,
+    workerMethods,
+    `${path} documents ${contractMethods.join('/') || 'no methods'} but the worker accepts ${workerMethods.join('/') || 'no methods'}`,
+  );
+};
 
 const adapterPaths: string[] = Object.keys(NEURAL_ADAPTER_ROUTE_TABLE).sort();
 
@@ -86,16 +91,23 @@ test('every worker adapter route is documented in the contract', () => {
 test('documented methods match the methods the worker actually accepts', () => {
   for (const path of documentedPaths) {
     const pathItem = spec.paths?.[path] ?? {};
-    const contractMethods = documentedMethods(pathItem);
-    const workerMethods = [...(NEURAL_ADAPTER_ROUTE_TABLE[path]?.methods ?? [])]
-      .map((method) => method.toUpperCase())
-      .sort();
-    assert.deepEqual(
-      contractMethods,
-      workerMethods,
-      `${path} documents ${contractMethods.join('/') || 'no methods'} but the worker accepts ${workerMethods.join('/') || 'no methods'}`,
-    );
+    assertMethodParity(path, pathItem, NEURAL_ADAPTER_ROUTE_TABLE[path]?.methods ?? []);
   }
+});
+
+test('the drift gate rejects lowercase worker methods that dispatch would reject', () => {
+  assert.throws(
+    () => assertMethodParity('/api/neural/example', { post: {} }, ['post']),
+    /documents POST but the worker accepts post/,
+  );
+});
+
+test('the drift gate ignores legal path-item metadata and extensions', () => {
+  assertMethodParity(
+    '/api/neural/example',
+    { get: {}, options: {}, description: 'Example', parameters: [], 'x-route-owner': 'Neural' },
+    ['OPTIONS', 'GET'],
+  );
 });
 
 test('every documented operation is complete', () => {
