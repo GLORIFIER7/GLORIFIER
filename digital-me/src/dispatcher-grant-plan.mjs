@@ -6,6 +6,10 @@ const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const id = value => typeof value === 'string' && /^mission-coding-[a-f0-9]{64}$/.test(value);
 const report = (status, details = {}) => ({status, ...details, executionAuthorized:false, publicationAuthorized:false});
 const states = new Set(['already-applied','repair-required']);
+const inventoryStates = new Set([...states,'unavailable','unrecognized-source']);
+// Recipe registration is separate from granting authority for any mission.
+// This one recipe requires a schema-2 Codex scope, never a schema-1 owner grant.
+const isCodexOnlyRecipe = id => id === 'scheduler-evidence-exact-name';
 
 // Advisory only. The dispatcher may not issue, renew, revoke or persist grants.
 // Restrict requests to fresh, unclaimed missions bound to the current signed source.
@@ -66,8 +70,10 @@ export async function planDispatcherGrant({base, recipeInventory, eligibleMissio
   if (!sha(base) || !Number.isSafeInteger(eligibleMissions) || eligibleMissions < 0 || eligibleMissions > 100 || typeof readBlocked !== 'function') return report('INPUT_DENIED');
   if (eligibleMissions > 0) return report('AUTHORIZED_WORK_PRESENT');
   if (!Array.isArray(recipeInventory) || recipeInventory.length !== reviewedDispatcherRecipeIds.length ||
-      !reviewedDispatcherRecipeIds.every(recipeId => recipeInventory.filter(row => row?.recipeId === recipeId && states.has(row.state)).length === 1)) return report('RECIPE_INVENTORY_UNCERTAIN');
-  const needed = recipeInventory.filter(row => row.state === 'repair-required');
+      !reviewedDispatcherRecipeIds.every(recipeId => recipeInventory.filter(row => row?.recipeId === recipeId && inventoryStates.has(row.state)).length === 1)) return report('RECIPE_INVENTORY_UNCERTAIN');
+  const ownersOnly = recipeInventory.filter(row => !isCodexOnlyRecipe(row.recipeId));
+  if (ownersOnly.some(row => !states.has(row.state))) return report('RECIPE_INVENTORY_UNCERTAIN');
+  const needed = ownersOnly.filter(row => row.state === 'repair-required');
   if (needed.length > 1) return report('RECIPE_SELECTION_REQUIRED');
   if (!needed.length && typeof readAgentBlocked !== 'function') return report('NO_REPAIR_REQUIRED');
   if (needed.length) {
@@ -77,6 +83,13 @@ export async function planDispatcherGrant({base, recipeInventory, eligibleMissio
     if (mission) return report('OWNER_GRANT_REQUIRED',{missionId:mission.id,base,recipeId:needed[0].recipeId,maximumCostMicrousd:0});
   }
   if (typeof readAgentBlocked !== 'function') return report('NO_CURRENT_MISSION');
+  const agentOnly = recipeInventory.filter(row => isCodexOnlyRecipe(row.recipeId));
+  // Drift on the bound pilot closes this lane but does not invalidate legacy recipes.
+  // Before registration, keep existing advisory scope review behavior.
+  if (agentOnly.length && !agentOnly.some(row => row.state === 'repair-required')) {
+    return report(agentOnly.every(row => row.state === 'already-applied')
+      ? (needed.length ? 'NO_CURRENT_MISSION' : 'NO_REPAIR_REQUIRED') : 'AGENT_RECIPE_UNAVAILABLE');
+  }
   const rows = await inventoryOf(readAgentBlocked);
   if (!rows) return report('AGENT_EVIDENCE_UNCERTAIN');
   const agents = rows.map(row => ({row, candidate:reviewCandidate(row,base)}))
