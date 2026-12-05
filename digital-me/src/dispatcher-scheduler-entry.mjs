@@ -77,7 +77,8 @@ async function main(env){
           AND public.read_digital_me_dispatcher_grant(id,$2) ? 'codexScope'))
       AND (public.read_digital_me_dispatcher_grant(id,$2)->>'recipeId') = ANY($3::text[])
     ORDER BY created_at,id LIMIT 101`,[owner,base,reviewedDispatcherRecipeIds]);
-  requireThat(eligible.length<=100);
+  // Bounded inventory: keep the oldest 100 eligible rows instead of aborting the tick.
+  eligible.splice(100);
   const store={get:id=>ledger.get(id),save:(...args)=>ledger.save(...args),listCodingDispatchPage:async(requester,limit,cursor)=>{
     requireThat(requester===owner&&limit===100);
     if(cursor===null)return eligible.map(row=>row.payload);
@@ -93,7 +94,15 @@ async function main(env){
       AND payload->'dispatcher'->>'phase'='awaiting-review'
       AND (payload->'dispatcher'->>'recipeId') = ANY($2::text[])
     ORDER BY created_at,id LIMIT 101`,[owner,reviewedDispatcherRecipeIds]);
-  requireThat(awaiting.length<=100);
+  // Codex proposals stay pending for the independent evidence owner, so they are
+  // excluded in SQL from the reconciliation inventory and cannot crowd out legacy rows.
+  const {rows:reconcilable}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
+    WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
+      AND payload->>'title'='GitHub fix #471' AND NOT (payload->'dispatcher' ? 'codexScope')
+      AND lease_owner IS NULL AND lease_expires_at IS NULL
+      AND payload->'dispatcher'->>'phase'='awaiting-review'
+      AND (payload->'dispatcher'->>'recipeId') = ANY($2::text[])
+    ORDER BY created_at,id LIMIT 100`,[owner,reviewedDispatcherRecipeIds]);
   const withCheckout=checkoutSession(base);
   const runtimeProofs=new Map();
   const verifyRuntime=async({sourceSha,recipeId})=>{
@@ -101,7 +110,7 @@ async function main(env){
     if(!runtimeProofs.has(recipeId))runtimeProofs.set(recipeId,withCheckout(path=>verifyReconciledRuntime(path,{sourceSha,recipeId})));
     return (await runtimeProofs.get(recipeId))===true&&(await evidence.readMain()).sha===sourceSha;
   };
-  const reconciliation=await reconcileMergedMissions({rows:awaiting.map(r=>r.payload),store,now:Date.now(),sourceSha:base,workerId,readMerge:evidence.readMergedReceipt,verifyRuntime});
+  const reconciliation=await reconcileMergedMissions({rows:reconcilable.map(r=>r.payload),store,now:Date.now(),sourceSha:base,workerId,readMerge:evidence.readMergedReceipt,verifyRuntime});
   const reviewRemediation=await pickReviewRemediation({awaiting:awaiting.map(row=>row.payload),
     eligible:eligible.map(row=>row.payload),base,api,readMain:evidence.readMain,getAuthorization});
   if(reviewRemediation){
@@ -113,7 +122,7 @@ async function main(env){
   const assertFence=createPublicationFence({store,getAuthorization,readMain:evidence.readMain,
     verifyCodexPublication:scope=>verifyCodexStandingProposal(scope,manifest,api)});
   const result=await runSchedulerTick({enabled:true,sourceSha:base,workerId,now:Date.now,store,readMain:evidence.readMain,getAuthorization,dispatchTick,verifyCodexAdmission,
-    recoverExpired:async()=>{const now=Date.now();const {rows}=await read(`SELECT payload FROM public.glorifier_autopilot_missions WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND (payload->>'title'='GitHub fix #471' OR payload->'dispatcher' ? 'codexScope') AND status='executing' AND lease_expires_at <= $2::timestamptz ORDER BY lease_expires_at,id LIMIT 101`,[owner,new Date(now).toISOString()]);return quarantineExpired({rows:rows.map(r=>r.payload),store,now});},
+    recoverExpired:async()=>{const now=Date.now();const {rows}=await read(`SELECT payload FROM public.glorifier_autopilot_missions WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND (payload->>'title'='GitHub fix #471' OR payload->'dispatcher' ? 'codexScope') AND status='executing' AND lease_expires_at <= $2::timestamptz ORDER BY lease_expires_at,id LIMIT 101`,[owner,new Date(now).toISOString()]);return quarantineExpired({rows:rows.slice(0,100).map(r=>r.payload),store,now});},
     withCheckout,prepare:prepareDispatcherCandidate,
     verify:async(path,request,candidate)=>await verifyDispatcherCandidate(path,request,candidate) &&
       (!request.codexScope || await verifyCodexStandingProposal(request.codexScope,candidate,api)),
@@ -136,6 +145,15 @@ async function main(env){
         AND payload->'dispatcher' IS NULL AND public.read_digital_me_dispatcher_grant(id,$2) IS NULL
       ORDER BY created_at,id LIMIT 101`,[owner,base,agentOnly]);
     return rows.map(row=>row.payload);
+  };
+  const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,
+    verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api),
+    readBlocked:()=>blockedForReview(false),readAgentBlocked:()=>blockedForReview(true)});
+  console.log(JSON.stringify({sourceSha:base,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation}));
+  if(result.outcome?.failed!==false)process.exitCode=1;
+}
+try{await main(process.env);}catch{console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false}));process.exitCode=1;}
+ap(row=>row.payload);
   };
   const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,
     verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api),
