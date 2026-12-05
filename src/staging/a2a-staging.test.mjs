@@ -316,3 +316,42 @@ test('snapshot cursor retention is bounded per requester and expiration is enfor
   db.prepare('UPDATE page_cursors SET expires_at=0 WHERE token=?').run(token);
   assert.throws(()=>a.listTasks({pageSize:1,pageToken:token}),{name:'A2AInvalidPageTokenError'});
 });
+
+test('final serialized UTF-8 artifact record accepts the exact limit and rejects overflow atomically',t=>{
+  const {a,db}=fixture();t.after(()=>db.close());
+  const base={...input('material',''),input:{messageId:'material',parts:[{data:{operation:artifactOperation,format:'raw',value:'a'.repeat(16000)}}]}};
+  const sample=a.createTask({...base,objective:'sample'});
+  const objectiveBytes=65536-(Buffer.byteLength(JSON.stringify(sample))-Buffer.byteLength('sample'));
+  const exact='é'.repeat(Math.floor(objectiveBytes/2))+'x'.repeat(objectiveBytes%2);
+  assert.throws(()=>a.createTask({...base,idempotencyKey:'other',objective:exact+'é'}),{message:'Staging task too large'});
+  assert.equal(a.getTaskForIdempotencyKey('other','staging-a'),null);
+  const accepted=a.createTask({...base,idempotencyKey:'other',objective:exact});
+  const {length}=db.prepare('SELECT length(CAST(task_json AS BLOB)) AS length FROM tasks WHERE id=?').get(accepted.id);
+  assert.equal(length,65536);
+});
+
+test('page inventory returns metadata only and hydrates at most one authorized page',t=>{
+  const {a,b,db,storage}=fixture();t.after(()=>db.close());
+  for(let i=0;i<105;i++)a.createTask(input('large-page-'+i));
+  b.createTask(input('foreign-page','other','staging-b'));
+  const reads=[];
+  const traced={...storage,sql:{exec(q,...args){
+    const result=storage.sql.exec(q,...args);
+    return {toArray(){const resultRows=result.toArray();if(q.includes('FROM tasks WHERE requester='))reads.push({q,args,rows:resultRows});return resultRows;}};
+  }}};
+  const paged=makeTaskDependencies(traced,'staging-a');
+  const first=paged.listTasks({pageSize:100});
+  const second=paged.listTasks({pageSize:100,pageToken:first.nextPageToken});
+  assert.deepEqual([first.totalSize,second.totalSize],[105,105]);
+  assert.equal(new Set([...first.tasks,...second.tasks].map(task=>task.id)).size,105);
+  assert.deepEqual(reads.map(({rows})=>rows.length),[105,100,105,5]);
+  for(const index of [0,2]){
+    assert.equal(reads[index].args[1],513);
+    assert.equal(Object.hasOwn(reads[index].rows[0],'task_json'),false);
+  }
+  for(const index of [1,3]){
+    assert.equal(reads[index].args[0],'staging-a');
+    assert.equal(reads[index].args[2],100);
+    assert.ok(reads[index].rows.every(row=>JSON.parse(row.task_json).requesterAgentId==='staging-a'));
+  }
+});

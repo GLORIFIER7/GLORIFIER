@@ -8,6 +8,7 @@ const CARD = '/.well-known/agent-card.json';
 const ARTIFACT_PATH = RPC+'/artifacts/';
 const artifactIdFromPath = path => path.startsWith(ARTIFACT_PATH)&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(path.slice(ARTIFACT_PATH.length))?path.slice(ARTIFACT_PATH.length):null;
 const MAX_BYTES = 65536;
+const MAX_STAGING_TASKS = 512;
 // Two fixed staging principals; the optional verifier never shares the TCK credential.
 const REQUESTER = 'a2a-staging-tck';
 const VERIFIER = 'a2a-staging-verifier';
@@ -21,6 +22,11 @@ const bytes = value => new TextEncoder().encode(value);
 const compareKeys = (a,b) => a<b ? -1 : a>b ? 1 : 0;
 const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v==='object' ? Object.fromEntries(Object.keys(v).sort(compareKeys).map(k=>[k,stable(v[k])])) : v;
 const fingerprint = input => JSON.stringify(stable(input));
+const serializeBounded = (value,message) => {
+  const serialized=JSON.stringify(value);
+  if(bytes(serialized).length>MAX_BYTES)throw Error(message);
+  return serialized;
+};
 const rows = (storage,query,...args) => storage.sql.exec(query,...args).toArray();
 const decode = row => row ? JSON.parse(row.task_json) : null;
 
@@ -82,8 +88,8 @@ export function initStore(storage) {
     ids_json TEXT NOT NULL, position INTEGER NOT NULL, expires_at INTEGER NOT NULL)`);
 }
 
-export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
-  if (!requesterAgentId || !Number.isInteger(maxTasks) || maxTasks<1 || maxTasks>512) throw Error('Invalid staging storage scope');
+export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STAGING_TASKS) {
+  if (!requesterAgentId || !Number.isInteger(maxTasks) || maxTasks<1 || maxTasks>MAX_STAGING_TASKS) throw Error('Invalid staging storage scope');
   const find = id => rows(storage,'SELECT * FROM tasks WHERE id=? AND requester=?',id,requesterAgentId)[0];
   const replay = key => rows(storage,'SELECT * FROM tasks WHERE requester=? AND replay_key=?',requesterAgentId,key)[0];
   const invalidCursor = () => namedError('A2AInvalidPageTokenError','Invalid staging page token');
@@ -113,7 +119,7 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
         if(previous){if(previous.fingerprint!==fp)throw conflict();return JSON.parse(previous.message_json);}
         checkQuota();
         const message={messageId:crypto.randomUUID(),role:'ROLE_AGENT',parts:[part]};
-        rows(storage,'INSERT INTO direct_messages (requester,replay_key,fingerprint,message_json) VALUES (?,?,?,?)',requesterAgentId,input.idempotencyKey,fp,JSON.stringify(message));
+        rows(storage,'INSERT INTO direct_messages (requester,replay_key,fingerprint,message_json) VALUES (?,?,?,?)',requesterAgentId,input.idempotencyKey,fp,serializeBounded(message,'Staging message too large'));
         return message;
       });
     },
@@ -141,14 +147,14 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
           // never re-executes or changes a completed, canceled or rejected task.
           if(!blocking||task.status!=='queued')return task;
           const rejected={...task,status:'blocked',updatedAt:new Date().toISOString()};
-          rows(storage,'UPDATE tasks SET task_json=? WHERE id=? AND requester=?',JSON.stringify(rejected),task.id,requesterAgentId);
+          rows(storage,'UPDATE tasks SET task_json=? WHERE id=? AND requester=?',serializeBounded(rejected,'Staging task too large'),task.id,requesterAgentId);
           return rejected;
         }
         if(input.parentTaskId){const parent=decode(find(input.parentTaskId));if(!parent || parent.parentTaskId)throw Error('Unknown staging context');}
         checkQuota();
         const rendered=renderArtifact(input.input?.parts);
         const task={id:crypto.randomUUID(),requesterAgentId,capability:input.capability,objective:input.objective,status:rendered?'completed':blocking?'blocked':'queued',updatedAt:new Date().toISOString(),parentTaskId:input.parentTaskId??null,...(rendered?{result:{stagingArtifact:rendered}}:{})};
-        rows(storage,'INSERT INTO tasks (id,requester,replay_key,fingerprint,task_json) VALUES (?,?,?,?,?)',task.id,requesterAgentId,input.idempotencyKey,fp,JSON.stringify(task));
+        rows(storage,'INSERT INTO tasks (id,requester,replay_key,fingerprint,task_json) VALUES (?,?,?,?,?)',task.id,requesterAgentId,input.idempotencyKey,fp,serializeBounded(task,'Staging task too large'));
         return task;
       });
     },
@@ -159,7 +165,7 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
       return storage.transactionSync(()=>{
         const task=decode(find(id));if(!task || task.status!=='queued')return task;
         const canceled={...task,status:'canceled',updatedAt:new Date().toISOString()};
-        rows(storage,'UPDATE tasks SET task_json=? WHERE id=? AND requester=?',JSON.stringify(canceled),id,requesterAgentId);return canceled;
+        rows(storage,'UPDATE tasks SET task_json=? WHERE id=? AND requester=?',serializeBounded(canceled,'Staging task too large'),id,requesterAgentId);return canceled;
       });
     },
     listTasks(input){
@@ -168,20 +174,27 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
       const scope=JSON.stringify([requesterAgentId,contextId??null,statuses??null,statusTimestampAfter??null]);
       return storage.transactionSync(()=>{
         const now=Date.now();
-        const tasks=rows(storage,'SELECT task_json FROM tasks WHERE requester=?',requesterAgentId).map(decode).filter(t=>(!contextId || (t.parentTaskId||t.id)===contextId)&&(!statuses||statuses.includes(t.status))&&(!statusTimestampAfter||Date.parse(t.updatedAt)>=Date.parse(statusTimestampAfter)));
-        const byId=new Map(tasks.map(t=>[t.id,t]));
         let ids,position=0,expiresAt=now+600000;
         if(pageToken){
           if(typeof pageToken!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(pageToken))throw invalidCursor();
           const saved=rows(storage,'SELECT scope,ids_json,position,expires_at FROM page_cursors WHERE token=? AND requester=?',pageToken,requesterAgentId)[0];
           if(!saved||saved.scope!==scope||saved.expires_at<=now)throw invalidCursor();
           ids=JSON.parse(saved.ids_json);position=saved.position;expiresAt=saved.expires_at;
-        }else{
+        }
+        // Read only small metadata for one requester's quota-bounded inventory.
+        // Detect an over-quota historical store rather than silently truncating it.
+        const inventory=rows(storage,`SELECT id,json_extract(task_json,'$.parentTaskId') AS parentTaskId,
+          json_extract(task_json,'$.status') AS status,json_extract(task_json,'$.updatedAt') AS updatedAt
+          FROM tasks WHERE requester=? LIMIT ?`,requesterAgentId,MAX_STAGING_TASKS+1);
+        if(inventory.length>MAX_STAGING_TASKS)throw Error('Staging inventory exceeds storage limit');
+        const tasks=inventory.filter(t=>(!contextId || (t.parentTaskId||t.id)===contextId)&&(!statuses||statuses.includes(t.status))&&(!statusTimestampAfter||Date.parse(t.updatedAt)>=Date.parse(statusTimestampAfter)));
+        const matches=new Set(tasks.map(t=>t.id));
+        if(!pageToken){
           tasks.sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt)||(a.id>b.id?-1:a.id<b.id?1:0));
           ids=tasks.map(t=>t.id);
         }
         // Freeze membership/order, but read current authorized data and reapply filters.
-        const remaining=ids.slice(position).filter(id=>byId.has(id));
+        const remaining=ids.slice(position).filter(id=>matches.has(id));
         const selected=remaining.slice(0,pageSize);
         let nextPageToken='';
         if(remaining.length>selected.length){
@@ -191,7 +204,12 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=512) {
           // Retain at most 64 issued tokens per requester, with no extension of snapshot lifetime.
           rows(storage,'DELETE FROM page_cursors WHERE rowid IN (SELECT rowid FROM page_cursors WHERE requester=? ORDER BY rowid DESC LIMIT -1 OFFSET 64)',requesterAgentId);
         }
-        return {tasks:selected.map(id=>byId.get(id)),nextPageToken,pageSize,totalSize:ids.filter(id=>byId.has(id)).length};
+        // Bind the selected IDs as one JSON argument to stay within the SQL bind
+        // limit even for a maximum-sized page. Keep ownership on the hydration read.
+        const page=selected.length?rows(storage,`SELECT id,task_json FROM tasks WHERE requester=?
+          AND id IN (SELECT value FROM json_each(?)) LIMIT ?`,requesterAgentId,JSON.stringify(selected),pageSize):[];
+        const byId=new Map(page.map(row=>[row.id,decode(row)]));
+        return {tasks:selected.map(id=>byId.get(id)),nextPageToken,pageSize,totalSize:ids.filter(id=>matches.has(id)).length};
       });
     },
   };
