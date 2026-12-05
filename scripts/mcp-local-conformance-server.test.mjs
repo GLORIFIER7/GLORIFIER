@@ -60,16 +60,26 @@ test('the PR-controlled MCP conformance job does not receive a GitHub credential
   assert.doesNotMatch(job, /GITHUB_MCP_READ_TOKEN|github\.token|pull-requests:\s*read|actions:\s*read/);
 });
 
-test('all advertised MCP TCK scenarios run before the workflow reports aggregate failure', async () => {
+test('versioned loopback runs cover their scoped scenarios and preserve failures', async () => {
   const workflow = await readFile(new URL('../.github/workflows/interoperability-linux.yml', import.meta.url), 'utf8');
-  const start = workflow.indexOf('for scenario in tools-list tools-call-error dns-rebinding-protection http-header-validation; do');
-  const end = workflow.indexOf('- name: Capture local MCP harness diagnostics', start);
-  assert.ok(start >= 0 && end > start);
-  const loop = workflow.slice(start, end);
-  assert.match(loop, /if node dist\/index\.js server/);
-  assert.match(loop, /failures\+=\("\$scenario"\)/);
-  assert.match(loop, /MCP conformance scenarios failed/);
-  assert.match(loop, /exit 1/);
+  assert.match(workflow, /MCP_CONFORMANCE_URL: http:\/\/127\.0\.0\.1:8787\/mcp/);
+  const legacyStart = workflow.indexOf('for scenario in server-initialize ping tools-list; do');
+  const modernStart = workflow.indexOf('for scenario in tools-list tools-call-error dns-rebinding-protection http-header-validation prompts-list resources-list; do');
+  const end = workflow.indexOf('- name: Capture local MCP harness diagnostics', modernStart);
+  assert.ok(legacyStart >= 0 && modernStart > legacyStart && end > modernStart);
+  for (const [start, stop, version] of [
+    [legacyStart, modernStart, '2025-11-25'],
+    [modernStart, end, '2026-07-28'],
+  ]) {
+    const loop = workflow.slice(start, stop);
+    assert.match(loop, /if node dist\/index\.js server/);
+    assert.ok(loop.includes('--spec-version ' + version));
+    assert.ok(loop.includes('mcp-local-conformance-results/' + version));
+    assert.match(loop, /failures\+=\("\$scenario"\)/);
+    assert.match(loop, /MCP conformance scenarios failed/);
+    assert.match(loop, /exit 1/);
+    assert.doesNotMatch(loop, /--requirements|continue-on-error/);
+  }
 });
 
 test('GitHub MCP tool arguments have one shared validation boundary', async () => {
