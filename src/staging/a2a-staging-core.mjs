@@ -209,6 +209,7 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
         const page=selected.length?rows(storage,`SELECT id,task_json FROM tasks WHERE requester=?
           AND id IN (SELECT value FROM json_each(?)) LIMIT ?`,requesterAgentId,JSON.stringify(selected),pageSize):[];
         const byId=new Map(page.map(row=>[row.id,decode(row)]));
+        if(selected.some(id=>!byId.has(id)))throw Error('Staging page hydration was incomplete');
         return {tasks:selected.map(id=>byId.get(id)),nextPageToken,pageSize,totalSize:ids.filter(id=>matches.has(id)).length};
       });
     },

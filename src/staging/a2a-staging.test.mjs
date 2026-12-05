@@ -355,3 +355,15 @@ test('page inventory returns metadata only and hydrates at most one authorized p
     assert.ok(reads[index].rows.every(row=>JSON.parse(row.task_json).requesterAgentId==='staging-a'));
   }
 });
+
+test('an incomplete page hydration fails closed and does not commit a cursor',t=>{
+  const {a,db,storage}=fixture();t.after(()=>db.close());
+  a.createTask(input('hydrate-a'));a.createTask(input('hydrate-b'));
+  const incomplete={...storage,sql:{exec(q,...args){
+    if(q.includes('SELECT id,task_json FROM tasks WHERE requester='))return {toArray:()=>[]};
+    return storage.sql.exec(q,...args);
+  }}};
+  assert.throws(()=>makeTaskDependencies(incomplete,'staging-a').listTasks({pageSize:1}),
+    {message:'Staging page hydration was incomplete'});
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM page_cursors').get().n,0);
+});
