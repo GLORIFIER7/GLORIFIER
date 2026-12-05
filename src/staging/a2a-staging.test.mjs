@@ -316,3 +316,103 @@ test('snapshot cursor retention is bounded per requester and expiration is enfor
   db.prepare('UPDATE page_cursors SET expires_at=0 WHERE token=?').run(token);
   assert.throws(()=>a.listTasks({pageSize:1,pageToken:token}),{name:'A2AInvalidPageTokenError'});
 });
+
+test('final serialized UTF-8 artifact record accepts the exact limit and rejects overflow atomically',t=>{
+  const {a,db}=fixture();t.after(()=>db.close());
+  const base={...input('material',''),input:{messageId:'material',parts:[{data:{operation:artifactOperation,format:'raw',value:'a'.repeat(16000)}}]}};
+  const sample=a.createTask({...base,objective:'sample'});
+  const objectiveBytes=65536-(Buffer.byteLength(JSON.stringify(sample))-Buffer.byteLength('sample'));
+  const exact='é'.repeat(Math.floor(objectiveBytes/2))+'x'.repeat(objectiveBytes%2);
+  assert.throws(()=>a.createTask({...base,idempotencyKey:'other',objective:exact+'é'}),{message:'Staging task too large'});
+  assert.equal(a.getTaskForIdempotencyKey('other','staging-a'),null);
+  const accepted=a.createTask({...base,idempotencyKey:'other',objective:exact});
+  const {length}=db.prepare('SELECT length(CAST(task_json AS BLOB)) AS length FROM tasks WHERE id=?').get(accepted.id);
+  assert.equal(length,65536);
+});
+
+test('page inventory returns metadata only and hydrates at most one authorized page',t=>{
+  const {a,b,db,storage}=fixture();t.after(()=>db.close());
+  for(let i=0;i<105;i++)a.createTask(input('large-page-'+i));
+  b.createTask(input('foreign-page','other','staging-b'));
+  const reads=[];
+  const traced={...storage,sql:{exec(q,...args){
+    const result=storage.sql.exec(q,...args);
+    return {toArray(){const resultRows=result.toArray();if(q.includes('FROM tasks WHERE requester='))reads.push({q,args,rows:resultRows});return resultRows;}};
+  }}};
+  const paged=makeTaskDependencies(traced,'staging-a');
+  const first=paged.listTasks({pageSize:100});
+  const second=paged.listTasks({pageSize:100,pageToken:first.nextPageToken});
+  assert.deepEqual([first.totalSize,second.totalSize],[105,105]);
+  assert.equal(new Set([...first.tasks,...second.tasks].map(task=>task.id)).size,105);
+  assert.deepEqual(reads.map(({rows})=>rows.length),[105,100,105,5]);
+  for(const index of [0,2]){
+    assert.equal(reads[index].args[1],513);
+    assert.equal(Object.hasOwn(reads[index].rows[0],'task_json'),false);
+    assert.ok(reads[index].q.includes('SELECT id,list_metadata FROM tasks'));
+    assert.ok(!reads[index].q.includes('json_extract'));
+  }
+  for(const index of [1,3]){
+    assert.equal(reads[index].args[0],'staging-a');
+    assert.equal(reads[index].args[2],100);
+    assert.ok(reads[index].rows.every(row=>JSON.parse(row.task_json).requesterAgentId==='staging-a'));
+  }
+});
+
+test('an incomplete page hydration fails closed and does not commit a cursor',t=>{
+  const {a,db,storage}=fixture();t.after(()=>db.close());
+  a.createTask(input('hydrate-a'));a.createTask(input('hydrate-b'));
+  const incomplete={...storage,sql:{exec(q,...args){
+    if(q.includes('SELECT id,task_json FROM tasks WHERE requester='))return {toArray:()=>[]};
+    return storage.sql.exec(q,...args);
+  }}};
+  assert.throws(()=>makeTaskDependencies(incomplete,'staging-a').listTasks({pageSize:1}),
+    {message:'Staging page hydration was incomplete'});
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM page_cursors').get().n,0);
+});
+
+
+test('an in-place upgrade backfills only owned legacy metadata and honors an old writer after rollback',t=>{
+  const {db,storage}=dbFixture();t.after(()=>db.close());
+  db.exec(`CREATE TABLE tasks (
+    id TEXT PRIMARY KEY, requester TEXT NOT NULL, replay_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL, task_json TEXT NOT NULL, UNIQUE(requester,replay_key))`);
+  const archived=(id,requesterAgentId)=>({id,requesterAgentId,capability:'a2a-message-intake',objective:'archived task',
+    status:'queued',updatedAt:'2026-12-02T00:00:00.000Z',parentTaskId:null});
+  const legacy=archived('owned','staging-a'), foreign=archived('foreign','staging-b');
+  const insert=db.prepare('INSERT INTO tasks (id,requester,replay_key,fingerprint,task_json) VALUES (?,?,?,?,?)');
+  insert.run(legacy.id,legacy.requesterAgentId,'key-owned','legacy',JSON.stringify(legacy));
+  insert.run(foreign.id,foreign.requesterAgentId,'key-foreign','legacy',JSON.stringify(foreign));
+  initStore(storage);initStore(storage);
+  const a=makeTaskDependencies(storage,'staging-a'), b=makeTaskDependencies(storage,'staging-b');
+  assert.deepEqual(a.listTasks({pageSize:1,statuses:['queued']}).tasks,[legacy]);
+  const row=id=>db.prepare('SELECT task_json,list_metadata FROM tasks WHERE id=?').get(id);
+  assert.equal(row(legacy.id).task_json,JSON.stringify(legacy));
+  assert.equal(typeof row(legacy.id).list_metadata,'string');
+  assert.equal(row(foreign.id).list_metadata,null);
+  const statusWrite={...legacy,status:'canceled',updatedAt:'2026-12-03T00:00:00.000Z'};
+  db.prepare('UPDATE tasks SET task_json=? WHERE id=? AND requester=?').run(JSON.stringify(statusWrite),legacy.id,'staging-a');
+  assert.equal(row(legacy.id).list_metadata,null);
+  assert.equal(a.listTasks({pageSize:1,statuses:['queued']}).totalSize,0);
+  assert.deepEqual(a.listTasks({pageSize:1,statuses:['canceled'],statusTimestampAfter:statusWrite.updatedAt}).tasks,[statusWrite]);
+  assert.deepEqual(b.listTasks({pageSize:1}).tasks,[foreign]);
+});
+
+test('the largest admitted queued record still supports both local status transitions',t=>{
+  const {a,db}=fixture();t.after(()=>db.close());
+  const payload=(key,objective)=>({requesterAgentId:'staging-a',capability:'a2a-message-intake',idempotencyKey:key,objective});
+  const small=a.createTask(payload('measure','x'));
+  const fixedBytes=Buffer.byteLength(JSON.stringify(small))-1;
+  const allowable=65536-fixedBytes-('canceled'.length-'queued'.length);
+  const objective='é'.repeat(Math.floor(allowable/2))+'x'.repeat(allowable%2);
+  const recordBytes=id=>db.prepare('SELECT length(CAST(task_json AS BLOB)) AS dataBytes FROM tasks WHERE id=?').get(id).dataBytes;
+  assert.throws(()=>a.createTask(payload('too-long',objective+'x')),{message:'Staging task too large'});
+  assert.equal(a.getTaskForIdempotencyKey('too-long','staging-a'),null);
+  const first=a.createTask(payload('cancel',objective));
+  assert.equal(recordBytes(first.id),65534);
+  assert.equal(a.cancelTask(first.id,'staging-a').status,'canceled');
+  assert.equal(recordBytes(first.id),65536);
+  const second=a.createTask(payload('block',objective));
+  assert.equal(a.createTask(payload('block',objective),{blocking:true}).status,'blocked');
+  assert.equal(recordBytes(second.id),65535);
+  assert.deepEqual(a.listTasks({pageSize:10,statuses:['blocked']}).tasks.map(task=>task.id),[second.id]);
+});

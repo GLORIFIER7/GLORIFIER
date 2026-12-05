@@ -47,10 +47,33 @@ test('owner grant safely decodes the string objective, including explicit JSON n
   assert.match(grant,/objective->'target'->'headSha' = 'null'::jsonb/);
   assert.doesNotMatch(grant,/payload->'objective'->/);
 });
+function assertCodexExpiryRecovery(source) {
+  const tick = source.indexOf('const result=await runSchedulerTick({');
+  assert.ok(tick >= 0, 'missing scheduler tick');
+  const start = source.indexOf('\n    recoverExpired:async()=>{', tick);
+  assert.ok(start >= 0, 'missing expiry recovery callback');
+  const end = source.indexOf('\n    withCheckout,prepare:prepareDispatcherCandidate,', start);
+  assert.ok(end > start, 'missing expiry recovery boundary');
+  const recovery = source.slice(start, end);
+  assert.ok(recovery.includes("payload->'dispatcher' ? 'codexScope'") && recovery.includes("status='executing'"));
+}
+test('expiry recovery ignores an earlier unrelated checkout anchor', () => {
+  assertCodexExpiryRecovery('// withCheckout,prepare\n' + entry);
+  assert.throws(() => assertCodexExpiryRecovery(entry.replace('\n    recoverExpired:async()=>{', '\n    omitted:async()=>{')));
+  assert.throws(() => assertCodexExpiryRecovery(entry.replace('\n    withCheckout,prepare:prepareDispatcherCandidate,', '\n    omittedCheckout,')));
+  const missingScope = entry.replace(/(recoverExpired:async[^\n]+)payload->'dispatcher' \? 'codexScope'/, '$1FALSE');
+  assert.notEqual(missingScope, entry);
+  assert.throws(() => assertCodexExpiryRecovery(missingScope));
+});
 test('historic merge inventory is scoped and runs without a current grant before normal dispatch',()=>{
   const selection=entry.slice(entry.indexOf('const {rows:awaiting}='),entry.indexOf('const reconciliation='));
   assert.ok(selection.includes("status='blocked'")&&selection.includes("payload->'dispatcher'->>'phase'='awaiting-review'")&&selection.includes('requester=$1')&&selection.includes('lease_owner IS NULL')&&selection.includes('lease_expires_at IS NULL')&&selection.includes('LIMIT 101'));
   assert.doesNotMatch(selection,/read_digital_me_dispatcher_grant|base_sha/);
+  const legacyFence = selection.indexOf("AND NOT (payload->'dispatcher' ? 'codexScope')");
+  assert.ok(legacyFence >= 0 && legacyFence < selection.indexOf('LIMIT 101'));
+  assert.ok(selection.includes("AND payload->>'title'='GitHub fix #471'"));
+  assert.doesNotMatch(selection,/OR payload->'dispatcher' \? 'codexScope'/);
+  assertCodexExpiryRecovery(entry);
   assert.ok(entry.indexOf('const reconciliation=await reconcileMergedMissions')<entry.indexOf('const result=await runSchedulerTick'));
   assert.ok(entry.includes('readMerge:evidence.readMergedReceipt')&&entry.includes('eligibleMissions:eligible.length,reconciliation,...result'));
 });
