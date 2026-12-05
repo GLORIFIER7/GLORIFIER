@@ -1,5 +1,17 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import test from 'node:test';
+import {isReviewedDispatcherRecipe} from '../src/dispatcher-recipe-catalog.mjs';
+import {deriveRepair,readRepairFiles,repairStatus,recipeId,recipePaths,verifyCandidate} from '../src/dispatcher-scheduler-evidence-recipe.mjs';
+
+test('the exact-name recipe proves baseline, red and green without changing either source file', async ()=>{
+  const cwd=fileURLToPath(new URL('../..',import.meta.url));
+  const base=execFileSync('git',['rev-parse','HEAD'],{cwd,encoding:'utf8'}).trim();
+  const files=readRepairFiles(cwd,base);
+  assert.equal(isReviewedDispatcherRecipe(recipeId),true);
+  assert.equal(repairStatus(files),'repair-required');
+  assert.throws(()=>deriveRepair([Buffer.concat([files[0],Buffer.from('\n')]),files[1]]),/REPAIR_RULE_DENIED/);
 import {cpSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
