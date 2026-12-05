@@ -1,4 +1,6 @@
 import {createHash} from 'node:crypto';
+import {recipeId as schedulerEvidenceId,recipePaths as schedulerEvidencePaths} from './dispatcher-scheduler-evidence-recipe.mjs';
+import {codexScopeMatchesCandidate} from './dispatcher-codex-standing-scope.mjs';
 import {execFileSync} from 'node:child_process';
 import {getDispatcherRepairRecipe} from './dispatcher-repair-recipes.mjs';
 const REPO='GLORIFIER7/GLORIFIER', ROOT='/repos/'+REPO, BOT='glorifier-digital-me[bot]';
@@ -36,7 +38,7 @@ function appSigned(commit,head){
  return authors.length===1&&authors[0].startsWith('author '+BOT+' <'+BOT_EMAIL+'> ')&&
    committers.length===1&&committers[0].startsWith('committer GitHub <noreply@github.com> ');
 }
-const pathOk=p=>typeof p==='string'&&p.length<=180&&/^(src|tests|digital-me\/(src|test))\//.test(p)&&p.split('/').every(x=>/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(x))&&/\.(mjs|js|ts|tsx|jsx|py)$/.test(p);
+const legacyPathOk=p=>typeof p==='string'&&p.length<=180&&/^(src|tests|digital-me\/(src|test))\//.test(p)&&p.split('/').every(x=>/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(x))&&/\.(mjs|js|ts|tsx|jsx|py)$/.test(p);
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 // GET only. Use a distinct scoped read credential in a trusted verification job.
 export function githubReadApi(token,fetcher=fetch){
@@ -55,6 +57,8 @@ export function githubReadApi(token,fetcher=fetch){
 }
 // The manifest must come from the independently verified immutable candidate,
 // never from the publication response, PR body, or arbitrary agent text.
+const pathOk=(path,recipeId)=>recipeId===schedulerEvidenceId?schedulerEvidencePaths.includes(path):legacyPathOk(path);
+
 export function createGithubEvidence({api,resolveManifest}={}){
  requireThat(typeof api==='function'&&typeof resolveManifest==='function');
  async function readMain(){
@@ -89,8 +93,9 @@ export function createGithubEvidence({api,resolveManifest}={}){
   requireThat((await readMain()).sha===base);
   const changes=(await resolveManifest(fence))?.changes;
   if (!Array.isArray(changes) || changes.length===0 || changes.length>20) throw denied();
+  if(fence.recipeId===schedulerEvidenceId)requireThat(codexScopeMatchesCandidate(fence.codexScope,{missionId,base,recipeId:fence.recipeId,digest:hash,changes}));
   for (const file of changes) {
-   if (!file || !pathOk(file.path) || !sha(file.before) || !sha(file.after) || file.before===file.after ||
+   if (!file || !pathOk(file.path,fence.recipeId) || !sha(file.before) || !sha(file.after) || file.before===file.after ||
        typeof file.contents!=='string' || file.contents.length>700000) throw denied();
    requireThat(Buffer.from(file.contents,'base64').toString('base64')===file.contents);
   }
@@ -189,7 +194,7 @@ export function createGithubEvidence({api,resolveManifest}={}){
    const source=[];
    const beforeBlobs=[];
    for(const path of recipe.recipePaths){
-    requireThat(pathOk(path));
+    requireThat(pathOk(path,recipeId));
     const f=await api(ROOT+'/contents/'+path+'?ref='+base);
     if(!f)throw denied();
     requireThat(f.type==='file'&&f.path===path&&f.encoding==='base64'&&sha(f.sha)&&typeof f.content==='string'&&f.content.length<=700000);

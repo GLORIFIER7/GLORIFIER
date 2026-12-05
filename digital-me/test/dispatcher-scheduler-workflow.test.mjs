@@ -72,12 +72,13 @@ test('advisory grant inventory supplies PostgreSQL with a complete mission-ID pa
   assert.doesNotMatch(query, /process\.exitCode|await main\(/);
 });
 
-test('agent PRs stay in the advisory inventory; claim, quarantine and reconciliation scopes are unchanged', () => {
+test('agent claims require explicit Codex scope; the advisory inventory never issues a grant', () => {
   const start = entry.indexOf('const blockedForReview=async(agentOnly)');
   const preflight = entry.slice(0, start);
   const advisory = entry.slice(start);
   assert.ok(start > 0);
-  assert.doesNotMatch(preflight, /GitHub proposal #/);
+  assert.ok(preflight.includes("public.read_digital_me_dispatcher_grant(id,$2) ? 'codexScope'"));
+  assert.ok(preflight.includes("verifyCodexPublication:scope=>verifyCodexStandingProposal(scope,manifest,api)"));
   assert.ok(advisory.includes("CASE WHEN $3::boolean THEN payload->>'title' ~ '^GitHub proposal #[1-9][0-9]{0,15}$'\n          ELSE payload->>'title'='GitHub fix #471' END"));
   assert.ok(advisory.includes('AND public.read_digital_me_dispatcher_grant(id,$2) IS NULL'));
   assert.ok(advisory.includes('readAgentBlocked:()=>blockedForReview(true)'));
