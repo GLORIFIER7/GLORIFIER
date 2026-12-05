@@ -219,37 +219,52 @@ jobs:
         # This deterministic route-level test verifies success/error handling without
         # forwarding credentials to PR-controlled code or claiming live API reachability.
         run: node --import tsx/esm --test scripts/mcp-read-tool-offline.test.mjs
-      - name: Run official legacy MCP 2025-11-25 tools-list scenario
+      - name: Run scoped official MCP 2025-11-25 loopback scenarios
         if: ${{ always() && steps.start_server.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}
         working-directory: .mcp-conformance
+        shell: bash
         run: |
-          node dist/index.js server \
-            --url "$MCP_CONFORMANCE_URL" \
-            --scenario tools-list \
-            --spec-version 2025-11-25 \
-            --timeout 30000 \
-            --output-dir "$GITHUB_WORKSPACE/mcp-local-conformance-results" \
-            --verbose
+          set -euo pipefail
+          failures=()
+          for scenario in server-initialize ping tools-list; do
+            echo "::group::Official MCP 2025-11-25 scenario: $scenario"
+            if node dist/index.js server \
+              --url "$MCP_CONFORMANCE_URL" \
+              --scenario "$scenario" \
+              --spec-version 2025-11-25 \
+              --timeout 30000 \
+              --output-dir "$GITHUB_WORKSPACE/mcp-local-conformance-results/2025-11-25" \
+              --verbose; then
+              echo "PASS: $scenario"
+            else
+              status=$?
+              echo "::error::Official MCP scenario '$scenario' failed with exit code $status."
+              failures+=("$scenario")
+            fi
+            echo "::endgroup::"
+          done
+          if ((${#failures[@]} > 0)); then
+            printf 'MCP conformance scenarios failed: %s\n' "${failures[*]}" >&2
+            exit 1
+          fi
       - name: Run official MCP 2026-07-28 advertised read-only scenarios
         if: ${{ always() && steps.start_server.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}
         working-directory: .mcp-conformance
         shell: bash
         run: |
           set -euo pipefail
-          # Exercise only the capabilities GLORIFIER advertises: tools discovery,
-          # read-only text results, tool errors, DNS-rebinding protection, and
-          # HTTP header validation. The full requirements pack also runs
-          # prompts/resources/completion/tasks/multimedia/elicitation fixtures
-          # that this server deliberately does not advertise.
+          # This is a scoped loopback check, not the frozen requirements pack.
+          # Include discovery of the bounded public resource and prompt catalogs;
+          # the named get/read fixtures and completion flows are separate coverage.
           failures=()
-          for scenario in tools-list tools-call-error dns-rebinding-protection http-header-validation; do
+          for scenario in tools-list tools-call-error dns-rebinding-protection http-header-validation prompts-list resources-list; do
             echo "::group::Official MCP scenario: $scenario"
             if node dist/index.js server \
               --url "$MCP_CONFORMANCE_URL" \
               --scenario "$scenario" \
               --spec-version 2026-07-28 \
               --timeout 30000 \
-              --output-dir "$GITHUB_WORKSPACE/mcp-local-conformance-results" \
+              --output-dir "$GITHUB_WORKSPACE/mcp-local-conformance-results/2026-07-28" \
               --verbose; then
               echo "PASS: $scenario"
             else
