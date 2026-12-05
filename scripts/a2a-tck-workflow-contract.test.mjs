@@ -36,7 +36,7 @@ test('A2A TCK pins upstream and runs the advertised JSON-RPC binding without mod
   assert.match(workflow, /a2aproject\/a2a-tck/);
   assertPinnedUpstreamRevision(workflow);
   assert.match(workflow, /python-version: ['"]?3\.15/);
-  assert.match(workflow, /astral-sh\/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d/);
+  assert.match(workflow, /astral-sh\/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951/);
   assert.match(workflow, /--transport jsonrpc/);
   assert.match(workflow, /run_tck\.py/);
   assert.match(workflow, /git rev-parse HEAD/);
