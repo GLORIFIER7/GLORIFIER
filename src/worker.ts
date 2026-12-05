@@ -743,13 +743,25 @@ const isJsonContentType = (value: string): boolean => {
     (mediaType.startsWith('application/') && mediaType.endsWith('+json'));
 };
 
+export type NeuralAdapterRoute = {
+  readonly upstreamPath: string;
+  readonly methods: readonly string[];
+};
+
+/**
+ * Single source of truth for the public Neural adapter boundary.
+ * The OpenAPI contract in docs/architecture/openapi/glorifier-neural-adapter.openapi.json
+ * must describe exactly these paths and methods; the drift test
+ * src/lib/governance/neural-openapi-adapter-drift.test.ts fails the build otherwise.
+ */
+export const NEURAL_ADAPTER_ROUTE_TABLE: Readonly<Record<string, NeuralAdapterRoute>> = {
+  '/api/neural/health': { upstreamPath: '/health', methods: ['GET', 'HEAD'] },
+  '/api/neural/ready': { upstreamPath: '/ready', methods: ['GET', 'HEAD'] },
+  '/api/neural/v1/tasks': { upstreamPath: '/v1/tasks', methods: ['POST'] },
+};
+
 const neuralRouteImplementation = async (request: Request, pathname: string, env: CloudflareEnv, correlationId: string): Promise<Response> => {
-  const mapping: Record<string, { upstreamPath: string; methods: readonly string[] }> = {
-    '/api/neural/health': { upstreamPath: '/health', methods: ['GET', 'HEAD'] },
-    '/api/neural/ready': { upstreamPath: '/ready', methods: ['GET', 'HEAD'] },
-    '/api/neural/v1/tasks': { upstreamPath: '/v1/tasks', methods: ['POST'] },
-  };
-  const route = mapping[pathname];
+  const route = NEURAL_ADAPTER_ROUTE_TABLE[pathname];
   if (!route) return Response.json({ ok: false, code: 'NEURAL_ROUTE_NOT_FOUND' }, { status: 404, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
   if (!route.methods.includes(request.method)) return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { Allow: route.methods.join(', '), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
   let internalServiceAuthenticated = false;
