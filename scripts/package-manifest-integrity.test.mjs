@@ -57,8 +57,8 @@ test("standalone build entry points run package integrity and relevant prebuild 
   );
   assert.equal(
     manifest.scripts?.["prebuild:frontend"],
-    "npm run test:sonarcloud-main-findings && " + sharedPrebuild + " && npm run test:service-worker-cache && npm run test:firebase-hosting-config && npm run test:picomatch-redos && npm run test:dependency-security-exceptions && npm run test:linear-string-normalization && npm run test:accessible-dialog",
-    "frontend builds must verify retired service-worker cache cleanup and Firebase Hosting configuration",
+    "npm run test:sonarcloud-main-findings && " + sharedPrebuild + " && npm run test:service-worker-cache && npm run test:firebase-hosting-config && npm run test:picomatch-redos && npm run test:dependency-security-exceptions && npm run test:linear-string-normalization && npm run test:accessible-dialog && npm run test:neural-openapi-drift",
+    "frontend builds must verify retired service-worker cache cleanup, Firebase Hosting configuration, and Neural adapter contract drift",
   );
   assert.equal(
     manifest.scripts?.["test:sonarcloud-main-findings"],
