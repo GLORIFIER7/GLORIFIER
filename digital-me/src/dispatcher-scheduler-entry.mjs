@@ -11,6 +11,7 @@ import {withDispatcherApp} from './dispatcher-app-transport.mjs';
 import {dispatchTick} from './mission-dispatcher.mjs';
 import {prepareDispatcherCandidate,verifyDispatcherCandidate,inspectDispatcherRecipes,verifyReconciledRuntime} from './dispatcher-repair-recipes.mjs';
 import {reviewedDispatcherRecipeIds} from './dispatcher-recipe-catalog.mjs';
+import {verifyCodexStandingProposal} from './dispatcher-codex-standing-scope.mjs';
 import {planDispatcherGrant,verifyAgentGrantCandidate} from './dispatcher-grant-plan.mjs';
 import {createGithubEvidence,githubReadApi} from './dispatcher-github-evidence.mjs';
 import {reconcileMergedMissions} from './dispatcher-merge-reconciliation.mjs';
@@ -69,8 +70,11 @@ async function main(env){
   // fails closed instead of silently starving newer eligible missions.
   const {rows:eligible}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
     WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
-      AND payload->>'title'='GitHub fix #471' AND lease_owner IS NULL AND lease_expires_at IS NULL
-      AND (payload->'dispatcher' IS NULL OR (payload->'dispatcher'->>'phase'='retryable' AND payload->'dispatcher'->>'attempts'='1'))
+      AND lease_owner IS NULL AND lease_expires_at IS NULL
+      AND ((payload->>'title'='GitHub fix #471' AND (payload->'dispatcher' IS NULL OR
+        (payload->'dispatcher'->>'phase'='retryable' AND payload->'dispatcher'->>'attempts'='1')))
+        OR (payload->>'title' ~ '^GitHub proposal #[1-9][0-9]{0,15}$' AND payload->'dispatcher' IS NULL
+          AND public.read_digital_me_dispatcher_grant(id,$2) ? 'codexScope'))
       AND (public.read_digital_me_dispatcher_grant(id,$2)->>'recipeId') = ANY($3::text[])
     ORDER BY created_at,id LIMIT 101`,[owner,base,reviewedDispatcherRecipeIds]);
   requireThat(eligible.length<=100);
@@ -84,7 +88,8 @@ async function main(env){
   // Historical merge reconciliation is independent of current execution grants.
   const {rows:awaiting}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
     WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
-      AND payload->>'title'='GitHub fix #471' AND lease_owner IS NULL AND lease_expires_at IS NULL
+      AND (payload->>'title'='GitHub fix #471' OR payload->'dispatcher' ? 'codexScope')
+      AND lease_owner IS NULL AND lease_expires_at IS NULL
       AND payload->'dispatcher'->>'phase'='awaiting-review'
       AND (payload->'dispatcher'->>'recipeId') = ANY($2::text[])
     ORDER BY created_at,id LIMIT 101`,[owner,reviewedDispatcherRecipeIds]);
@@ -103,10 +108,15 @@ async function main(env){
     const index=eligible.findIndex(row=>row.payload.id===reviewRemediation.missionId);
     if(index>0)eligible.unshift(...eligible.splice(index,1));
   }
-  const assertFence=createPublicationFence({store,getAuthorization,readMain:evidence.readMain});
-  const result=await runSchedulerTick({enabled:true,sourceSha:base,workerId,now:Date.now,store,readMain:evidence.readMain,getAuthorization,dispatchTick,
-    recoverExpired:async()=>{const now=Date.now();const {rows}=await read(`SELECT payload FROM public.glorifier_autopilot_missions WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND payload->>'title'='GitHub fix #471' AND status='executing' AND lease_expires_at <= $2::timestamptz ORDER BY lease_expires_at,id LIMIT 101`,[owner,new Date(now).toISOString()]);return quarantineExpired({rows:rows.map(r=>r.payload),store,now});},
-    withCheckout,prepare:prepareDispatcherCandidate,verify:verifyDispatcherCandidate,
+  const verifyCodexAdmission=scope=>verifyAgentGrantCandidate({proposal:scope.proposalNumber,proposalHead:scope.proposalHead,
+    commentId:scope.commentId,submitter:scope.submitter},api);
+  const assertFence=createPublicationFence({store,getAuthorization,readMain:evidence.readMain,
+    verifyCodexPublication:scope=>verifyCodexStandingProposal(scope,manifest,api)});
+  const result=await runSchedulerTick({enabled:true,sourceSha:base,workerId,now:Date.now,store,readMain:evidence.readMain,getAuthorization,dispatchTick,verifyCodexAdmission,
+    recoverExpired:async()=>{const now=Date.now();const {rows}=await read(`SELECT payload FROM public.glorifier_autopilot_missions WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND (payload->>'title'='GitHub fix #471' OR payload->'dispatcher' ? 'codexScope') AND status='executing' AND lease_expires_at <= $2::timestamptz ORDER BY lease_expires_at,id LIMIT 101`,[owner,new Date(now).toISOString()]);return quarantineExpired({rows:rows.map(r=>r.payload),store,now});},
+    withCheckout,prepare:prepareDispatcherCandidate,
+    verify:async(path,request,candidate)=>await verifyDispatcherCandidate(path,request,candidate) &&
+      (!request.codexScope || await verifyCodexStandingProposal(request.codexScope,candidate,api)),
     publish:async(candidate,fence)=>{manifest=candidate;await assertFence(fence);return withDispatcherApp(pem,api=>createReceiptPublisher({api,assertFence})(candidate,fence));},
     readPublication:async(fence,written)=>{const deadline=Math.min(Date.now()+90000,Date.parse(fence.leaseExpiresAt)-20000);while(Date.now()<deadline){await assertFence(fence);try{return await evidence.readPublication(fence,written);}catch{const left=deadline-Date.now();if(left<=0)break;await pause(Math.min(5000,left));}}throw Error('DISPATCHER_PUBLICATION_RECONCILIATION_REQUIRED');}
   });
