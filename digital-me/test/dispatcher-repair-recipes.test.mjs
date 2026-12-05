@@ -24,7 +24,7 @@ test('claimed test proof cannot authorize a candidate without an independently c
 });
 
 test('catalog resolves only reviewed recipe implementations and cannot be modified by callers',()=>{
-  assert.equal(reviewedDispatcherRecipeIds.length,2);
+  assert.equal(reviewedDispatcherRecipeIds.length,3);
   for(const id of reviewedDispatcherRecipeIds){const recipe=getDispatcherRepairRecipe(id);assert.equal(recipe.recipeId,id);assert.ok(Object.isFrozen(recipe));assert.ok(recipe.recipePaths.length>0);assert.equal(typeof recipe.deriveRepair,'function');}
   assert.equal(getDispatcherRepairRecipe('unreviewed'),null);
   assert.throws(()=>reviewedDispatcherRecipeIds.push('unreviewed'),TypeError);
