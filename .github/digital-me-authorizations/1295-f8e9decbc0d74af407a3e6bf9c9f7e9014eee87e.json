@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "repository": "GLORIFIER7/GLORIFIER",
+  "proposal": 1295,
+  "base": "b9fd94a638e8cee9833916e97b08bc96b69ddfa3",
+  "head": "f8e9decbc0d74af407a3e6bf9c9f7e9014eee87e",
+  "paths": [
+    "digital-me/src/dispatcher-codex-standing-scope.mjs",
+    "digital-me/src/dispatcher-github-evidence.mjs",
+    "digital-me/src/dispatcher-merge-reconciliation.mjs",
+    "digital-me/src/dispatcher-publication-fence.mjs",
+    "digital-me/src/dispatcher-receipt-recipe.mjs",
+    "digital-me/src/dispatcher-recipe-catalog.mjs",
+    "digital-me/src/dispatcher-repair-recipes.mjs",
+    "digital-me/src/dispatcher-scheduler-entry.mjs",
+    "digital-me/src/dispatcher-scheduler-evidence-recipe.mjs",
+    "digital-me/src/dispatcher-scheduler-runtime.mjs",
+    "digital-me/src/mission-dispatcher.mjs",
+    "digital-me/test/dispatcher-codex-standing-scope.test.mjs",
+    "digital-me/test/dispatcher-github-evidence.test.mjs",
+    "digital-me/test/dispatcher-receipt-recipe.test.mjs",
+    "digital-me/test/dispatcher-repair-recipes.test.mjs",
+    "digital-me/test/dispatcher-scheduler-evidence-recipe.test.mjs",
+    "digital-me/test/dispatcher-scheduler-workflow.test.mjs",
+    "src/lib/governance/digital-me-dispatcher-authority.test.ts",
+    "src/lib/governance/digital-me-dispatcher-authority.ts"
+  ],
+  "digest": "fc88f7cd794d3c428a795130cda94be54feac7f235de0fda3764f02b2227d806"
+}

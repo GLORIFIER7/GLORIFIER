@@ -9,6 +9,8 @@ import { recipePaths, repairStatus, deriveRepair, readRepairFiles, verifyCandida
 const GIT_EXECUTABLE = process.platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git';
 const gitEnv = {GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform === 'win32' ? 'NUL' : '/dev/null'};
 const companionTests = ['digital-me/test/mission-dispatcher.test.mjs', 'digital-me/test/mission-dispatcher-verification.test.mjs'];
+const auditedDependencies = ['dispatcher-codex-standing-scope.mjs','dispatcher-grant-plan.mjs',
+  'dispatcher-recipe-catalog.mjs','dispatcher-scheduler-evidence-recipe.mjs'].map(p=>'digital-me/src/'+p);
 const source = fileURLToPath(new URL('../../', import.meta.url));
 const files = () => recipePaths.map(p=>readFileSync(join(source,p)));
 function fixture(t, content, companionOverride){
@@ -17,7 +19,7 @@ function fixture(t, content, companionOverride){
   mkdirSync(join(root,'digital-me/src'),{recursive:true});
   mkdirSync(join(root,'digital-me/test'),{recursive:true});
   recipePaths.forEach((p,i)=>writeFileSync(join(root,p),content[i]));
-  companionTests.forEach(path=>writeFileSync(join(root,path),readFileSync(join(source,path))));
+  [...companionTests,...auditedDependencies].forEach(path=>writeFileSync(join(root,path),readFileSync(join(source,path))));
   if(companionOverride!==undefined)writeFileSync(join(root,companionTests[0]),companionOverride);
   const git=(...args)=>execFileSync(GIT_EXECUTABLE,args,{cwd:root,env:gitEnv}).toString().trim();
   git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','-qm','local test fixture');

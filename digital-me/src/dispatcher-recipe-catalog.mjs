@@ -3,5 +3,6 @@
 export const reviewedDispatcherRecipeIds=Object.freeze([
   'admission-sqlstate-classification',
   'dispatcher-receipt-limit',
+  'scheduler-evidence-exact-name',
 ]);
 export const isReviewedDispatcherRecipe=id=>reviewedDispatcherRecipeIds.includes(id);

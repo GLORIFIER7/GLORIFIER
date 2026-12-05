@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import {readCodexMissionBinding,validCodexGrantBinding,sameCodexGrant,codexScopeMatchesCandidate} from './dispatcher-codex-standing-scope.mjs';
 
 // Dispatcher core only. All adapters must be trusted, repository-owned code.
 // Do not expose this function as an agent-callable endpoint or enable it before
@@ -17,6 +18,8 @@ function admission(row,id) {
   if(!row||row.id!==id||row.requester!==REQUESTER||row.status!=='blocked'||
      !Number.isSafeInteger(row.version)||row.version<1||row.leaseOwner||row.leaseExpiresAt||
      !Array.isArray(row.steps)||row.steps.length!==0||typeof row.objective!=='string'||row.objective.length>4096) return null;
+  const codex=readCodexMissionBinding(row);
+  if(codex)return row.version===1&&!row.dispatcher?{base:codex.sourceSha,attempts:0,codex}:null;
   let o;try{o=JSON.parse(row.objective);}catch{return null;}
   if(o?.schemaVersion!==1||o.repository!==REPO||o.intent!=='fix'||o.executionAuthorized!==false||
      o.target?.kind!=='issue'||o.target.number!==471||o.target.headSha!==null||
@@ -33,22 +36,27 @@ function candidateValid(c,base,recipe){return c?.base===base&&c.recipeId===recip
 function publicationValid(p,w,id,base,digest){return p?.missionId===id&&p.base===base&&p.digest===digest&&p.head===w?.head&&p.pr===w?.pr&&sha(p.head)&&Number.isSafeInteger(p.pr)&&p.pr>0&&p.author===BOT&&p.verified===true&&p.reason==='valid'&&p.draft===true&&p.ciJobsCreated===true;}
 
 export async function dispatchMission(id,deps={}){
-  const {store,now,workerId,getAuthorization,readMain,prepare,verifyCandidate,publish,readPublication}=deps;
+  const {store,now,workerId,getAuthorization,readMain,prepare,verifyCandidate,publish,readPublication,verifyCodexAdmission}=deps;
   if(typeof id!=='string'||!/^mission-coding-[a-f0-9]{64}$/.test(id)||!identifier(workerId)||typeof store?.get!=='function'||typeof store?.save!=='function'||![now,getAuthorization,readMain,prepare,verifyCandidate,publish,readPublication].every(f=>typeof f==='function'))return result('DENIED');
   let row=await store.get(id), info=admission(row,id);
   if(!info)return result('NOT_ELIGIBLE');
-  const {base,attempts}=info;
+  const {base,attempts,codex}=info;
   let grant;
   try{grant=await getAuthorization({missionId:id,repository:REPO,base});
     const m=await readMain();if(!grantValid(grant,id,base,now())||m?.sha!==base||m.verified!==true||m.reason!=='valid')return result('DENIED',{preClaim:true});
+    if (codex ? !validCodexGrantBinding(grant.codexScope,codex) ||
+        typeof verifyCodexAdmission!=='function' || await verifyCodexAdmission(grant.codexScope)!==true
+      : Object.hasOwn(grant,'codexScope')) return result('DENIED',{preClaim:true});
   }catch{return result('DENIED');}
   // Snapshot trusted authorization fields; a mutated adapter result cannot change the binding.
   const recipeId=grant.recipeId,grantId=grant.grantId;
+  const codexScope=codex?Object.freeze({...grant.codexScope,paths:Object.freeze([...grant.codexScope.paths])}):undefined;
+  const boundedExpiry=(at,g)=>codex?Math.min(at+LEASE_MS,Date.parse(g.expiresAt)):at+LEASE_MS;
   const stamp=now();
-  let expires=stamp+LEASE_MS;
-  if(!Number.isSafeInteger(stamp)||stamp<0)return result('DENIED');
+  let expires=boundedExpiry(stamp,grant);
+  if(!Number.isSafeInteger(stamp)||stamp<0||expires<=stamp)return result('DENIED');
   const receipt=(phase,outcome,at,details={})=>({schemaVersion:1,missionId:id,repository:REPO,base,recipeId,grantId,workerId,attempt:attempts+1,maximumCostMicrousd:0,phase,outcome,at,...details});
-  const claim={...row,status:'executing',leaseOwner:workerId,leaseExpiresAt:iso(expires),updatedAt:iso(stamp),dispatcher:{phase:'preparing',attempts:attempts+1,recipeId,grantId,base,provenance:appendReceipt(row.dispatcher?.provenance,receipt('preparing','CLAIMED',iso(stamp)))}};
+  const claim={...row,status:'executing',leaseOwner:workerId,leaseExpiresAt:iso(expires),updatedAt:iso(stamp),dispatcher:{phase:'preparing',attempts:attempts+1,recipeId,grantId,base,...(codexScope?{codexScope}:{}),provenance:appendReceipt(row.dispatcher?.provenance,receipt('preparing','CLAIMED',iso(stamp)))}};
   row=await store.save(claim,row.version);
   if(!row)return result('NOT_ELIGIBLE');
   const own=async()=>{const r=await store.get(id);return r?.version===row.version&&r.status==='executing'&&r.leaseOwner===workerId&&r.leaseExpiresAt===iso(expires)&&now()<expires;};
@@ -67,8 +75,8 @@ export async function dispatchMission(id,deps={}){
     const saved=await store.save(next,row.version);if(saved)row=saved;return Boolean(saved);
   };
   const quarantine=async()=>{try{await transition('quarantined','reconciliation-required','RECONCILIATION_REQUIRED');}catch{/* persistent publishing marker must be reconciled */}return result('RECONCILIATION_REQUIRED');};
-  const stop=async(status)=>{try{if(!await own())return quarantine();return await transition('retryable','blocked',status)?result(status):result('RECONCILIATION_REQUIRED');}catch{return result('RECONCILIATION_REQUIRED');}};
-  const authorized=async()=>{const g=await getAuthorization({missionId:id,repository:REPO,base});const m=await readMain();return grantValid(g,id,base,now())&&g.recipeId===recipeId&&g.grantId===grantId&&m?.sha===base&&m.verified===true&&m.reason==='valid';};
+  const stop=async(status)=>{try{if(codex||!await own())return quarantine();return await transition('retryable','blocked',status)?result(status):result('RECONCILIATION_REQUIRED');}catch{return result('RECONCILIATION_REQUIRED');}};
+  const authorized=async()=>{const g=await getAuthorization({missionId:id,repository:REPO,base});const m=await readMain();return grantValid(g,id,base,now())&&g.recipeId===recipeId&&g.grantId===grantId&&(codex?sameCodexGrant(g.codexScope,codexScope):!Object.hasOwn(g,'codexScope'))&&m?.sha===base&&m.verified===true&&m.reason==='valid';};
   // Renew only during candidate work. Drain any renewal before changing phase
   // or handing the publisher a fence with a fixed version and expiry.
   let renewal, leaseLost=false;
@@ -77,7 +85,10 @@ export async function dispatchMission(id,deps={}){
     renewal=(async()=>{
       const at=now();
       if(at>=expires||!await own()){leaseLost=true;return;}
-      const nextExpiry=at+LEASE_MS;
+      const renewalGrant=codex?await getAuthorization({missionId:id,repository:REPO,base}):grant;
+      if(codex&&(!grantValid(renewalGrant,id,base,at)||renewalGrant.grantId!==grantId||
+         !sameCodexGrant(renewalGrant.codexScope,codexScope))){leaseLost=true;return;}
+      const nextExpiry=boundedExpiry(at,renewalGrant);
       const saved=await store.save({...row,updatedAt:iso(at),leaseExpiresAt:iso(nextExpiry)},row.version,{owner:workerId,expiresAt:iso(expires)});
       if(!saved){leaseLost=true;return;}
       row=saved;
@@ -88,10 +99,11 @@ export async function dispatchMission(id,deps={}){
   const drain=async()=>{clearInterval(heartbeat);await renewal;return !leaseLost&&await own();};
   let candidate;
   try{
-    candidate=await prepare({missionId:id,base,recipeId});
+    candidate=await prepare({missionId:id,base,recipeId,...(codexScope?{codexScope}:{})});
+    if(codex&&candidate?.status==='already-applied'){await drain();return quarantine();}
     if(candidate?.status==='already-applied'&&!await drain())return quarantine();
     if(candidate?.status==='already-applied')return await transition('already-applied','blocked','ALREADY_APPLIED')?result('ALREADY_APPLIED'):result('RECONCILIATION_REQUIRED');
-    if(!candidateValid(candidate,base,recipeId))return await drain()?stop('CANDIDATE_REJECTED'):quarantine();
+    if(!candidateValid(candidate,base,recipeId)||(codex&&!codexScopeMatchesCandidate(codexScope,candidate)))return await drain()?stop('CANDIDATE_REJECTED'):quarantine();
     if(leaseLost||now()>=expires){await drain();return quarantine();}
     // Immutable binding passed separately; verifier must reproduce and inspect the exact manifest.
     candidate=Object.freeze({...candidate});
@@ -107,7 +119,7 @@ export async function dispatchMission(id,deps={}){
     if(!await own()||!await authorized()||!await own())return quarantine();
     // Adapter MUST recheck this fence immediately before GitHub mutation and use a
     // deterministic branch, expectedHeadOid and exact digest. Uncertain writes quarantine.
-    const fence=Object.freeze({missionId:id,base,recipeId,grantId,workerId,version:row.version,leaseExpiresAt:iso(expires),digest:candidate.digest});
+    const fence=Object.freeze({missionId:id,base,recipeId,grantId,workerId,version:row.version,leaseExpiresAt:iso(expires),digest:candidate.digest,...(codexScope?{codexScope}:{})});
     const written=await publish(candidate,fence);
     const observed=await readPublication(fence,written);
     if(!await own()||!publicationValid(observed,written,id,base,candidate.digest))return quarantine();

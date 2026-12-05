@@ -169,3 +169,13 @@ test('a later revert, unexpectedly replaced file or truncated tree blocks curren
   await assert.rejects(f.read,{message:'DISPATCHER_GITHUB_EVIDENCE_DENIED'});
  }
 });
+
+test('scheduler-only paths require the exact scoped recipe and cannot enter generic publication',async()=>{
+ const paths=['scripts/governed-repair-intake.mjs','scripts/governed-repair-intake.test.mjs'];
+ for(const recipeId of [undefined,'dispatcher-receipt-limit','scheduler-evidence-exact-name']){
+  const f=fixture();
+  f.state.manifest.changes=paths.map(path=>({...changes[0],path}));
+  await assert.rejects(f.e.readPublication({...fence,recipeId,digest:hash(JSON.stringify(f.state.manifest.changes))},{pr:9,head}));
+  assert.equal(f.calls.includes(root+'/commits/'+head),false);
+ }
+});
