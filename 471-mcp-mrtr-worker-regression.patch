@@ -1,0 +1,72 @@
+diff --git a/src/worker.test.ts b/src/worker.test.ts
+--- a/src/worker.test.ts
++++ b/src/worker.test.ts
+@@ -773,6 +773,68 @@
+         for (const extra of [{ requestState: 'forged' }, { inputResponses: { tool_selection: { action: 'accept', content: { name: 'constructor' } } } }]) {
+           assert.equal((await guideRound(4, form, extra)).status, 400);
+         }
++        // Exercise the complete public MRTR contract using the existing Worker test harness.
++        // This remains an isolated route regression, not evidence of a deployed endpoint.
++        const catalogGuide = promptListBody.result.prompts.find(prompt => prompt.name === 'glorifier_tool_guide') as
++          { name: string; arguments?: Array<{ name: string; required: boolean }> } | undefined;
++        assert.equal(catalogGuide?.arguments?.find(argument => argument.name === 'name')?.required, false);
++        const selectionRequest = firstBody.result.inputRequests.tool_selection as {
++          method: string; params: { mode: string; requestedSchema: unknown };
++        };
++        assert.equal(selectionRequest.params.mode, 'form');
++        assert.deepEqual(selectionRequest.params.requestedSchema, {
++          type: 'object', properties: { name: { type: 'string', enum: [
++            'github_get_repository', 'github_list_open_pull_requests', 'github_list_workflow_runs', 'github_read_file',
++          ] } }, required: ['name'],
++        });
++        for (const [index, inputResponses] of [{}, { unrelated: { action: 'cancel' } }].entries()) {
++          const retry = await guideRound(10 + index, form, { inputResponses });
++          assert.equal(retry.status, 200);
++          const body = await retry.json() as { id: number; result: unknown };
++          assert.equal(body.id, 10 + index);
++          assert.deepEqual(body.result, firstBody.result);
++        }
++        const accepted = { inputResponses: { tool_selection: { action: 'accept', content: { name: 'github_read_file' } } } };
++        const replay = await guideRound(12, form, accepted);
++        assert.equal(replay.status, 200);
++        const replayBody = await replay.json() as { id: number; result: unknown };
++        assert.equal(replayBody.id, 12);
++        assert.deepEqual(replayBody.result, secondBody.result);
++        assert.deepEqual(secondBody.result.messages, guideBody.result.messages);
++        for (const [index, action] of ['decline', 'cancel'].entries()) {
++          const stopped = await guideRound(13 + index, form, { inputResponses: { tool_selection: { action } } });
++          assert.equal(stopped.status, 200);
++          const body = await stopped.json() as { id: number; result: {
++            resultType: string; messages: Array<{ content: { type: string; text: string } }>;
++          } };
++          assert.equal(body.id, 13 + index);
++          assert.equal(body.result.resultType, 'complete');
++          assert.equal(Object.hasOwn(body.result, 'inputRequests'), false);
++          assert.equal(Object.hasOwn(body.result, 'requestState'), false);
++          assert.equal(body.result.messages.length, 1);
++          assert.equal(body.result.messages[0].content.type, 'text');
++          assert.match(body.result.messages[0].content.text, /No tool was executed\./);
++        }
++        for (const [index, extra] of [
++          { inputResponses: null },
++          { inputResponses: { tool_selection: null } },
++          { inputResponses: { tool_selection: { action: 'accept', content: {} } } },
++          { inputResponses: { tool_selection: { action: 'accept', content: { name: 'github_read_file', extra: true } } } },
++          { ...accepted, requestState: 'forged' },
++        ].entries()) {
++          const invalid = await guideRound(20 + index, form, extra);
++          assert.equal(invalid.status, 400);
++          const body = await invalid.json() as { id: number; error: { code: number } };
++          assert.equal(body.id, 20 + index);
++          assert.equal(body.error.code, -32602);
++          assert.equal(Object.hasOwn(body, 'result'), false);
++        }
++        const missingCapability = await guideRound(30, {}, accepted);
++        assert.equal(missingCapability.status, 400);
++        const missingBody = await missingCapability.json() as { error: { code: number; data: unknown } };
++        assert.equal(missingBody.error.code, -32021);
++        assert.deepEqual(missingBody.error.data, { requiredCapabilities: form });
++        assert.equal(capturedRequest, null, 'MRTR prompt selection must not call an upstream service');
+         assert.equal((await contextCall('prompts/list', { cursor: 'bogus' })).status, 400);
+         assert.equal((await contextCall('prompts/get', { name: 'glorifier_access_scope' }, 'wrong')).status, 400);
+         assert.equal(mcpRateLimitKeys.length, 0);
