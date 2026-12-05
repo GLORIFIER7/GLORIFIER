@@ -154,3 +154,21 @@ test('PostgreSQL grant reader has lookup-only access and sees revocation immedia
     await db.end();
   }
 });
+
+test('accepts Codex standing scope only from the generation-bound zero-cost exact grant', async () => {
+  const generation = 'a'.repeat(32);
+  const codexScope = { missionId: request.missionId, sourceSha: request.base, proposalHead: 'c'.repeat(40),
+    submitter: 'github:199175422', recipeId: 'scheduler-evidence-exact-name',
+    candidateDigest: 'd'.repeat(64), paths: ['scripts/governed-repair-intake.mjs',
+      'scripts/governed-repair-intake.test.mjs'], maximumCostMicrousd: 0 };
+  const scoped = { ...grant, recipeId: codexScope.recipeId, standingGeneration: generation,
+    delegationId: `digital-me-standing-${generation}-${missionHash}`, codexScope };
+  assert.deepEqual((await fixture(scoped).getAuthorization(request))?.codexScope, codexScope);
+  for (const change of [{ submitter: 'github:199175423' }, { proposalHead: request.base },
+    { paths: ['package.json'] }, { maximumCostMicrousd: 1 }, { candidateDigest: 'bad' }]) {
+    assert.equal(await fixture({ ...scoped, codexScope: { ...codexScope, ...change } }).getAuthorization(request), null);
+  }
+  assert.equal(await fixture({ ...scoped, standingGeneration: undefined }).getAuthorization(request), null);
+  assert.equal(await fixture({ ...grant, recipeId: codexScope.recipeId }).getAuthorization(request), null);
+  assert.equal(await fixture({ ...scoped, recipeId: 'admission-sqlstate-classification' }).getAuthorization(request), null);
+});
