@@ -222,3 +222,23 @@ test('dispatcher readiness rejects other requesters and allowAll', async () => {
     assert.equal(fake.connected, 0);
   }
 });
+
+test('Worker Autopilot fenced save binds the claimed status and checks expiry in the UPDATE', async () => {
+  const fake = fakeFactory(() => ({ rows: [] }));
+  const store = new WorkerAutopilotMissionStore(binding, { requester: 'owner-uid' }, fake.factory as never);
+  const owner = 'worker-claim';
+  const expiresAt = '2026-11-15T10:10:00.000Z';
+  assert.equal(await store.save(sampleMission({status: 'blocked'}) as never, 2, {
+    owner, expiresAt, expectedStatus: 'planning',
+  }), null);
+  assert.equal(await store.save(sampleMission({status: 'blocked'}) as never, 2, { owner, expiresAt }), null);
+
+  const updates = fake.statements.filter(statement => statement.sql.includes('SET status = $3'));
+  assert.equal(updates.length, 2);
+  for (const [i, expected] of ['planning', 'executing'].entries()) {
+    const update = updates[i];
+    assert.match(update.sql, /WHERE id = \$1 AND requester = \$9 AND version = \$2/);
+    assert.match(update.sql, /status = \$12 AND lease_owner = \$10 AND lease_expires_at = \$11::timestamptz AND lease_expires_at > clock_timestamp\(\)/);
+    assert.deepEqual(update.values?.slice(8), ['owner-uid', owner, expiresAt, expected]);
+  }
+});

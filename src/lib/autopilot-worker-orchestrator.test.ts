@@ -320,3 +320,42 @@ test('Autopilot scheduler uses requester-scoped internal-service access, never c
     source: 'internal-service',
   });
 });
+
+test('an elapsed analysis result cannot publish after the planning lease ends', async () => {
+  const fixture = storeFixture();
+  let now = '2026-11-17T00:00:00.000Z';
+  const previousSave = fixture.store.save;
+  const fencedStore = {
+    ...fixture.store,
+    async save(next: AutopilotMission, version: number, fence?: {
+      owner: string; expiresAt: string; expectedStatus?: string;
+    }) {
+      if (!fence) return previousSave(next, version);
+      assert.equal(fence.owner, fixture.state.mission.leaseOwner);
+      assert.equal(fence.expectedStatus, 'planning');
+      assert.equal(fence.expiresAt, fixture.state.mission.leaseExpiresAt);
+      if (Date.parse(fence.expiresAt) <= Date.parse(now)) return null;
+      return previousSave(next, version);
+    },
+  };
+  const response = await runCloudflareAutopilotCycle(freeEnvironment as never, {
+    createStore: () => fencedStore as never,
+    now: () => now,
+    fetchNeural: async (request) => {
+      if (request.method === 'GET') return Response.json({
+        eligible: true, provider: 'cloudflare_workers_ai', model: freeEnvironment.GLORIFIER_WORKERS_AI_MODEL,
+        workersPlan: 'free', workersPlanVerified: true, freeOnly: true, inferenceEnabled: true,
+        externalDataEgress: false, paidInferenceAuthorized: false,
+      });
+      now = '2026-11-17T00:10:00.000Z';
+      return Response.json({
+        status: 'VERIFIED', provider: 'cloudflare_workers_ai', result: 'One elapsed bounded analysis.',
+        evidence: ['provider:cloudflare_workers_ai:response-received', 'execution:inference'],
+      });
+    },
+  });
+  assert.equal(response.status, 'blocked');
+  assert.equal(response.reason, 'mission-version-conflict');
+  assert.equal(fixture.state.saved.length, 0);
+  assert.equal(fixture.state.mission.status, 'planning');
+});

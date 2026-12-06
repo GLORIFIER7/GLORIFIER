@@ -8,6 +8,12 @@ export type WorkerAutopilotMissionAccess = {
   source?: 'owner' | 'internal-service';
 };
 
+export type WorkerAutopilotLeaseFence = {
+  owner: string;
+  expiresAt: string;
+  expectedStatus?: 'planning' | 'executing';
+};
+
 export type WorkerAutopilotPgClient = {
   connect(): Promise<unknown>;
   query(sql: string, values?: unknown[]): Promise<{
@@ -305,7 +311,7 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
     }, true);
   }
 
-  async save(mission: AutopilotMission, expectedVersion: number, leaseFence?: { owner: string; expiresAt: string }): Promise<AutopilotMission | null> {
+  async save(mission: AutopilotMission, expectedVersion: number, leaseFence?: WorkerAutopilotLeaseFence): Promise<AutopilotMission | null> {
     if (!this.allowAll && mission.requester !== this.requester) {
       throw new Error('Autopilot mission update does not match the verified requester context.');
     }
@@ -327,13 +333,13 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
              lease_expires_at = $7::timestamptz,
              updated_at = $8::timestamptz
          WHERE id = $1 AND requester = $9 AND version = $2
-           ${leaseFence ? "AND status = 'executing' AND lease_owner = $10 AND lease_expires_at = $11::timestamptz AND lease_expires_at > clock_timestamp()" : ''}
+           ${leaseFence ? "AND status = $12 AND lease_owner = $10 AND lease_expires_at = $11::timestamptz AND lease_expires_at > clock_timestamp()" : ''}
          RETURNING payload`,
         [
           mission.id, expectedVersion, next.status, payload,
           next.nextRunAt ?? null, next.leaseOwner ?? null, next.leaseExpiresAt ?? null,
           next.updatedAt, mission.requester,
-          ...(leaseFence ? [leaseFence.owner, leaseFence.expiresAt] : []),
+          ...(leaseFence ? [leaseFence.owner, leaseFence.expiresAt, leaseFence.expectedStatus ?? 'executing'] : []),
         ],
       );
       return result.rows[0]?.payload ? parseMission(result.rows[0].payload) : null;
