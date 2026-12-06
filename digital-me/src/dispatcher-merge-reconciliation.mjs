@@ -29,6 +29,34 @@ function validate(row){
   requireThat(match(last)&&last.outcome==='SIGNED_DRAFT_VERIFIED'&&last.phase==='awaiting-review'&&last.head===p.head&&last.pr===p.pr&&last.signatureVerified===true&&last.ciJobsCreated===true&&match(candidate)&&candidate.outcome==='CANDIDATE_VERIFIED'&&candidate.phase==='publishing'&&['baselinePassed','redReproduced','greenPassed','independentVerifierPassed'].every(k=>candidate.candidateVerification?.[k]===true));
   return p;
 }
+async function readVerifiedMerge(row,p,{now,sourceSha,readMerge,verifyRuntime}){
+  const proof=await readMerge({missionId:row.id,base:p.base,head:p.head,pr:p.pr,digest:p.digest,sourceSha,recipeId:p.recipeId});
+  if(proof?.status!=='MERGED'||proof.recipeId!==p.recipeId||proof.pr!==p.pr||proof.head!==p.head||proof.base!==p.base||proof.digest!==p.digest||proof.mainSha!==sourceSha||!sha(proof.mergeSha)||proof.reviewerId!==32674233||proof.protectedSourceVerified!==true||!Array.isArray(proof.checkIds)||proof.checkIds.length!==6||!proof.checkIds.every(positive)||new Set(proof.checkIds).size!==6||!Number.isFinite(Date.parse(proof.mergedAt))||Date.parse(proof.mergedAt)<Date.parse(p.provenance.at(-1).at)||Date.parse(proof.mergedAt)>now)return null;
+  const bounded=Object.freeze({mergeSha:proof.mergeSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,
+    checkIds:Object.freeze([...proof.checkIds])});
+  if(await verifyRuntime({sourceSha,recipeId:p.recipeId})!==true)return null;
+  return bounded;
+}
+
+// This builds a read-only compare-and-set intent; it is not an attestation or
+// a write capability. Callers must be the separately approved verifier, and
+// the database must independently enforce the role and every expected field.
+export async function preflightCodexMergeReceipt({observed,readMission,now,sourceSha,readMerge,verifyRuntime}){
+  requireThat(Number.isSafeInteger(now)&&now>0&&sha(sourceSha)&&typeof readMission==='function'&&typeof readMerge==='function'&&typeof verifyRuntime==='function');
+  try{
+    const snapshot=structuredClone(observed),p=validate(snapshot);
+    if(!p.codexScope)return null;
+    const matches=live=>live?.id===snapshot.id&&live.version===snapshot.version&&live.objective===snapshot.objective&&same(validate(live),p);
+    if(!matches(await readMission(snapshot.id)))return null;
+    const proof=await readVerifiedMerge(snapshot,p,{now,sourceSha,readMerge,verifyRuntime});
+    if(!proof||!matches(await readMission(snapshot.id)))return null;
+    return Object.freeze({schemaVersion:1,repository:repo,missionId:snapshot.id,expectedVersion:snapshot.version,
+      expectedStatus:'blocked',expectedPhase:'awaiting-review',recipeId:p.recipeId,grantId:p.grantId,
+      base:p.base,head:p.head,pr:p.pr,candidateDigest:p.digest,sourceSha,checkedAt:new Date(now).toISOString(),
+      mergeSha:proof.mergeSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,checkIds:proof.checkIds});
+  }catch{return null;}
+}
+
 export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId,readMerge,verifyRuntime}){
   requireThat(Array.isArray(rows)&&rows.length<=100&&Number.isSafeInteger(now)&&now>0&&sha(sourceSha)&&/^github-run-\d+$/.test(workerId)&&typeof store?.get==='function'&&typeof store?.save==='function'&&typeof readMerge==='function'&&typeof verifyRuntime==='function');
   let reconciled=0,pending=0,rejected=0;
@@ -42,9 +70,8 @@ export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId
       // The scheduler's restricted dispatcher cannot attest independent
       // completion. Preserve the awaiting-review state for the evidence owner.
       if(p.codexScope){pending++;continue;}
-      const proof=await readMerge({missionId:row.id,base:p.base,head:p.head,pr:p.pr,digest:p.digest,sourceSha,recipeId:p.recipeId});
-      if(proof?.status!=='MERGED'||proof.recipeId!==p.recipeId||proof.pr!==p.pr||proof.head!==p.head||proof.base!==p.base||proof.digest!==p.digest||proof.mainSha!==sourceSha||!sha(proof.mergeSha)||proof.reviewerId!==32674233||proof.protectedSourceVerified!==true||!Array.isArray(proof.checkIds)||proof.checkIds.length!==6||!proof.checkIds.every(positive)||new Set(proof.checkIds).size!==6||!Number.isFinite(Date.parse(proof.mergedAt))||Date.parse(proof.mergedAt)<Date.parse(p.provenance.at(-1).at)||Date.parse(proof.mergedAt)>now){pending++;continue;}
-      if(await verifyRuntime({sourceSha,recipeId:p.recipeId})!==true){pending++;continue;}
+      const proof=await readVerifiedMerge(row,p,{now,sourceSha,readMerge,verifyRuntime});
+      if(!proof){pending++;continue;}
       const at=new Date(now).toISOString(),event={schemaVersion:1,missionId:row.id,repository:repo,base:p.base,recipeId:p.recipeId,grantId:p.grantId,workerId,attempt:p.attempts,maximumCostMicrousd:0,phase:'merged-reconciled',outcome:'PROTECTED_MERGE_RECONCILED',at,candidateDigest:p.digest,pr:p.pr,head:p.head,mergeSha:proof.mergeSha,mainSha:sourceSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,checkIds:proof.checkIds,protectedSourceVerified:true,repairRuntimeVerified:true};
       const next={...row,status:'completed',verificationState:'pending-external-evidence',updatedAt:at,dispatcher:{...p,phase:'merged-reconciled',mergeSha:proof.mergeSha,provenance:[...p.provenance.slice(-4),event]},evidenceRefs:[...new Set([...(Array.isArray(row.evidenceRefs)?row.evidenceRefs:[]),'https://github.com/'+repo+'/pull/'+p.pr,'https://github.com/'+repo+'/commit/'+proof.mergeSha])]};
       delete next.lastError;delete next.nextRunAt;delete next.leaseOwner;delete next.leaseExpiresAt;
