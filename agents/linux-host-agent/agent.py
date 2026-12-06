@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -273,12 +274,7 @@ def main() -> int:
     def stopping() -> bool:
         return stop_requested
 
-    previous_handlers = {}
-    previous_handlers[signal.SIGALRM] = signal.signal(signal.SIGALRM, signal.SIG_DFL)
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        previous_handlers[sig] = signal.signal(sig, request_stop)
-
-    try:
+    def run_agent() -> int:
         while not stopping():
             try:
                 processed, succeeded = run_once(client, stopping)
@@ -303,6 +299,25 @@ def main() -> int:
                     break
                 time.sleep(min(0.25, remaining))
         return 0
+
+    stop_signals = (signal.SIGTERM, signal.SIGINT)
+    previous_handlers = {
+        signal.SIGALRM: signal.signal(signal.SIGALRM, signal.SIG_DFL),
+    }
+    for sig in stop_signals:
+        previous_handlers[sig] = signal.signal(sig, request_stop)
+
+    try:
+        # Keep the main thread available to arm the process deadline while the
+        # single agent worker can be blocked inside a native resolver call.
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            # The worker inherits a mask that routes stop signals to main.
+            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, stop_signals)
+            try:
+                result = worker.submit(run_agent)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            return result.result()
     finally:
         if stop_requested:
             # Interpreter teardown can flush buffered logs to a blocked pipe.
