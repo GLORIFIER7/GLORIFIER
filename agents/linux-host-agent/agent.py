@@ -306,6 +306,14 @@ def main() -> int:
         return 0
     finally:
         if stop_requested:
+            # Interpreter teardown can flush buffered logs to a blocked pipe.
+            # Drain them while the existing shutdown deadline is still armed.
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    if stream is not None and not stream.closed:
+                        stream.flush()
+                except OSError:
+                    pass
             signal.alarm(0)
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
