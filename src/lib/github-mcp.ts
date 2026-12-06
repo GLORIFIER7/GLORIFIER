@@ -814,11 +814,17 @@ const handleToolCall = async (
     id,
     result: modern ? modernCompleteResult(result) : result,
   });
-  if (typeof params.name !== 'string') {
-    return respondWithToolResult({
-      content: [{ type: 'text', text: 'Tool name is required.' }],
-      isError: true,
-    });
+  // A malformed CallToolRequest or an unknown tool is a protocol error.
+  // Validation and execution failures for a known tool remain tool results.
+  const badRequest = (message: string): Response => rpcError(id, -32602, message, modern ? 400 : 200);
+  if (typeof params.name !== 'string' || params.name.length === 0) {
+    return badRequest('Tool name is required.');
+  }
+  if (Object.hasOwn(params, 'arguments') && !isRecord(params.arguments)) {
+    return badRequest('Tool arguments must be an object.');
+  }
+  if (!AUTOPILOT_READ_TOOL_NAMES.has(params.name as GithubReadToolName)) {
+    return badRequest('Unknown tool.');
   }
   try {
     onProgress?.(0);
@@ -1098,6 +1104,10 @@ const validateModernRoutingHeaders = (
     : null;
   if (nameField) {
     const bodyName = params[nameField];
+    if (message.method === 'tools/call' &&
+        (typeof bodyName !== 'string' || bodyName.length === 0)) {
+      return rpcError(id, -32602, 'Tool name is required.', 400);
+    }
     const headerName = request.headers.get('Mcp-Name');
     const decodedHeaderName = headerName === null ? null : decodeMcpNameHeader(headerName);
     if (typeof bodyName !== 'string' || bodyName.length === 0 ||
@@ -1121,7 +1131,7 @@ const handleJsonRpc = (
   if (message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
     return rpcError(id, -32600, 'Invalid JSON-RPC request.');
   }
-  if (message.method.startsWith('notifications/')) return emptyNotificationResponse();
+  // JSON-RPC notifications are identified by the absence of an ID.
   if (!hasId) return emptyNotificationResponse();
 
   const protocolMode = resolveMcpProtocolMode(request, message, id);
