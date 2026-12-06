@@ -1,0 +1,36 @@
+// Called only by a separately controlled verifier, never by the dispatcher.
+// The narrowly privileged SQL functions own the transaction and enforce the login.
+import {preflightCodexMergeReceipt} from './dispatcher-merge-reconciliation.mjs';
+
+export async function verifyAndFinalizeCodexReceipt({client,missionId,now,sourceSha,readMerge,verifyRuntime}){
+  if(typeof missionId!=='string'||!/^mission-coding-[a-f0-9]{64}$/.test(missionId)||
+    typeof client?.query!=='function'||typeof sourceSha!=='string'||!(/^[a-f0-9]{40}$/).test(sourceSha)||
+    !Number.isSafeInteger(now)||now<=0||typeof readMerge!=='function'||typeof verifyRuntime!=='function')
+    throw Error('INDEPENDENT_CODEX_RECEIPT_INVALID');
+  const readMission=async id=>{
+    if(id!==missionId)throw Error('INDEPENDENT_CODEX_RECEIPT_SCOPE');
+    let result;
+    try{result=await client.query('SELECT public.read_digital_me_codex_review_mission($1::text) AS mission',[id]);}
+    catch{throw Error('INDEPENDENT_CODEX_RECEIPT_MISSION_READ_FAILED');}
+    const rows=result?.rows;
+    if(!Array.isArray(rows)||rows.length!==1)throw Error('INDEPENDENT_CODEX_RECEIPT_READ');
+    const mission=rows[0]?.mission;
+    if(mission!=null&&mission.id!==id)throw Error('INDEPENDENT_CODEX_RECEIPT_SCOPE');
+    return mission;
+  };
+  const observed=await readMission(missionId);
+  if(observed==null)return Object.freeze({status:'pending'});
+  const intent=await preflightCodexMergeReceipt({observed,readMission,now,sourceSha,readMerge,verifyRuntime});
+  if(!intent||!Number.isSafeInteger(intent.expectedVersion+1))return Object.freeze({status:'pending'});
+  // One statement: a transport interruption remains ambiguous and must not be
+  // reported as success. The DB function supports an exact replay, not a new write.
+  const {rows}=await client.query('SELECT public.finalize_digital_me_codex_merge_receipt($1::jsonb) AS receipt',[JSON.stringify(intent)]);
+  const receipt=Array.isArray(rows)&&rows.length===1?rows[0]?.receipt:null;
+  if(receipt?.status==='stale')return Object.freeze({status:'pending'});
+  if(!['recorded','already-recorded'].includes(receipt?.status)||receipt.missionId!==intent.missionId||
+    receipt.version!==intent.expectedVersion+1||receipt.pr!==intent.pr||receipt.head!==intent.head||
+    receipt.mergeSha!==intent.mergeSha||receipt.candidateDigest!==intent.candidateDigest)
+    throw Error('INDEPENDENT_CODEX_RECEIPT_UNCONFIRMED');
+  return Object.freeze({status:receipt.status,missionId:receipt.missionId,version:receipt.version,
+    pr:receipt.pr,head:receipt.head,mergeSha:receipt.mergeSha,candidateDigest:receipt.candidateDigest});
+}

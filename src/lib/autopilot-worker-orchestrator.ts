@@ -1,6 +1,7 @@
 import {
   WorkerAutopilotMissionStore,
   type WorkerAutopilotMissionAccess,
+  type WorkerAutopilotLeaseFence,
 } from './autopilot-worker-store';
 import type { WorkerNeonBinding } from './app-state-worker';
 import type { AutopilotMission, AutopilotMissionStore } from './autopilot-mission-control';
@@ -23,8 +24,8 @@ export type CloudflareAutopilotEnvironment = {
   GLORIFIER_PAID_INFERENCE_AUTHORIZED?: string;
 };
 
-type ElevatedAutopilotStore = AutopilotMissionStore & {
-  initialize(): Promise<void>;
+type ElevatedAutopilotStore = Omit<AutopilotMissionStore, 'save'> & {
+  save(mission: AutopilotMission, expectedVersion: number, leaseFence: WorkerAutopilotLeaseFence): Promise<AutopilotMission | null>;
 };
 
 export type CloudflareAutopilotCycleDependencies = {
@@ -220,8 +221,9 @@ async function probeNeuralFreeProvider(
 }
 
 async function saveTerminalMission(
-  store: AutopilotMissionStore,
+  store: ElevatedAutopilotStore,
   mission: AutopilotMission,
+  leaseFence: WorkerAutopilotLeaseFence,
   status: 'blocked' | 'failed' | 'reconciliation-required',
   reason: string,
   now: string,
@@ -237,7 +239,7 @@ async function saveTerminalMission(
     leaseExpiresAt: undefined,
     lastError: reason.slice(0, 1_000),
   };
-  const saved = await store.save(next, mission.version);
+  const saved = await store.save(next, mission.version, leaseFence);
   return saved !== null;
 }
 
@@ -284,23 +286,35 @@ export async function runCloudflareAutopilotCycle(
   try {
     await store.initialize();
     const recovered = await store.recoverExpired(observedAt);
+    const workerId = dependencies.workerId ?? WORKER_ID;
     const mission = await store.claimNext(
-      dependencies.workerId ?? WORKER_ID,
+      workerId,
       LEASE_MS,
       observedAt,
     );
     if (!mission) return { status: 'idle', recovered };
 
     if (
-      mission.leaseOwner !== (dependencies.workerId ?? WORKER_ID) ||
-      mission.status !== 'planning' ||
-      mission.steps.length > 0
+      mission.leaseOwner !== workerId ||
+      !mission.leaseExpiresAt ||
+      !Number.isFinite(Date.parse(mission.leaseExpiresAt)) ||
+      (mission.status !== 'planning' && mission.status !== 'executing')
     ) {
+      return { status: 'blocked', reason: 'mission-version-conflict', missionId: mission.id, recovered };
+    }
+
+    // Bind any publication or terminal transition to the row we actually
+    // claimed. The store checks expiry atomically with the database clock.
+    const leaseFence: WorkerAutopilotLeaseFence = {
+      owner: workerId, expiresAt: mission.leaseExpiresAt, expectedStatus: mission.status,
+    };
+    if (mission.status !== 'planning' || mission.steps.length > 0) {
       const saved = await saveTerminalMission(
         store,
         mission,
+        leaseFence,
         'reconciliation-required',
-        'Cloudflare read-only analysis does not resume missions with existing steps or a mismatched lease. Reconcile the prior execution before retrying.',
+        'Cloudflare read-only analysis does not resume missions with existing execution steps. Reconcile the prior execution before retrying.',
         now(),
       );
       return {
@@ -316,6 +330,7 @@ export async function runCloudflareAutopilotCycle(
       const saved = await saveTerminalMission(
         store,
         mission,
+        leaseFence,
         'blocked',
         'Mission content was withheld because it was oversized or matched a credential-like pattern.',
         now(),
@@ -355,6 +370,7 @@ export async function runCloudflareAutopilotCycle(
       const saved = await saveTerminalMission(
         store,
         mission,
+        leaseFence,
         'failed',
         'The NEURAL service binding failed during the single permitted analysis attempt. No automatic retry was scheduled.',
         now(),
@@ -371,6 +387,7 @@ export async function runCloudflareAutopilotCycle(
       const saved = await saveTerminalMission(
         store,
         mission,
+        leaseFence,
         'failed',
         'NEURAL rejected the single analysis attempt. The response was not retried and no paid fallback was attempted.',
         now(),
@@ -393,6 +410,7 @@ export async function runCloudflareAutopilotCycle(
       const saved = await saveTerminalMission(
         store,
         mission,
+        leaseFence,
         'failed',
         'NEURAL returned an invalid or oversized response. No automatic retry was scheduled.',
         now(),
@@ -418,6 +436,7 @@ export async function runCloudflareAutopilotCycle(
       const saved = await saveTerminalMission(
         store,
         mission,
+        leaseFence,
         'failed',
         'NEURAL did not return a bounded response from the exact attested free provider. No provider fallback was attempted.',
         now(),
@@ -454,7 +473,7 @@ export async function runCloudflareAutopilotCycle(
         completedAt,
       }],
     };
-    const saved = await store.save(next, mission.version);
+    const saved = await store.save(next, mission.version, leaseFence);
     if (!saved) {
       return {
         status: 'blocked',

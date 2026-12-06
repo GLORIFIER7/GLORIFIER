@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runCloudflareAutopilotCycle } from './autopilot-worker-orchestrator';
+import type { WorkerAutopilotLeaseFence } from './autopilot-worker-store';
 import type { AutopilotMission } from './autopilot-mission-control';
 
 const freeEnvironment = {
@@ -45,7 +46,11 @@ function storeFixture(mission: AutopilotMission = missionFixture()) {
       async create() { throw new Error('not used'); },
       async get() { return state.mission; },
       async list() { return []; },
-      async save(next: any, expectedVersion: number) {
+      async save(next: AutopilotMission, expectedVersion: number, fence: WorkerAutopilotLeaseFence) {
+        assert.deepEqual(fence, {
+          owner: state.mission.leaseOwner, expiresAt: state.mission.leaseExpiresAt,
+          expectedStatus: state.mission.status,
+        });
         state.saved.push({ mission: next, expectedVersion });
         state.mission = { ...next, version: expectedVersion + 1 };
         return state.mission;
@@ -319,4 +324,41 @@ test('Autopilot scheduler uses requester-scoped internal-service access, never c
     allowAll: false,
     source: 'internal-service',
   });
+});
+
+test('an elapsed analysis result cannot publish after the planning lease ends', async () => {
+  const fixture = storeFixture();
+  let now = '2026-11-17T00:00:00.000Z';
+  const previousSave = fixture.store.save;
+  const fencedStore = {
+    ...fixture.store,
+    async save(next: AutopilotMission, version: number, fence: WorkerAutopilotLeaseFence) {
+      assert.ok(fence);
+      assert.equal(fence.owner, fixture.state.mission.leaseOwner);
+      assert.equal(fence.expectedStatus, 'planning');
+      assert.equal(fence.expiresAt, fixture.state.mission.leaseExpiresAt);
+      if (Date.parse(fence.expiresAt) <= Date.parse(now)) return null;
+      return previousSave(next, version, fence);
+    },
+  };
+  const response = await runCloudflareAutopilotCycle(freeEnvironment as never, {
+    createStore: () => fencedStore as never,
+    now: () => now,
+    fetchNeural: async (request) => {
+      if (request.method === 'GET') return Response.json({
+        eligible: true, provider: 'cloudflare_workers_ai', model: freeEnvironment.GLORIFIER_WORKERS_AI_MODEL,
+        workersPlan: 'free', workersPlanVerified: true, freeOnly: true, inferenceEnabled: true,
+        externalDataEgress: false, paidInferenceAuthorized: false,
+      });
+      now = '2026-11-17T00:10:00.000Z';
+      return Response.json({
+        status: 'VERIFIED', provider: 'cloudflare_workers_ai', result: 'One elapsed bounded analysis.',
+        evidence: ['provider:cloudflare_workers_ai:response-received', 'execution:inference'],
+      });
+    },
+  });
+  assert.equal(response.status, 'blocked');
+  assert.equal(response.reason, 'mission-version-conflict');
+  assert.equal(fixture.state.saved.length, 0);
+  assert.equal(fixture.state.mission.status, 'planning');
 });
