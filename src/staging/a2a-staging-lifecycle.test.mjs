@@ -113,3 +113,34 @@ test('direct responses include a stable agent context without creating a task', 
   assert.equal(db.prepare('SELECT message_json FROM direct_messages WHERE replay_key=?').get('direct-context').message_json,legacyJson);
   assert.equal((await call('ListTasks',{})).result.totalSize,0);
 });
+
+test('context-only follow-ups start tasks in current and legacy direct contexts', async t => {
+  const {call,db,secondary}=fixture(t);
+  for(const form of ['current','legacy']){
+    const request=dataMessage('start-'+form,{operation:'glorifier.staging.respond-message',value:'Status summary'});
+    const issued=(await call('SendMessage',request)).result.message;
+    if(form==='legacy'){
+      const old={...issued};
+      delete old.contextId;
+      db.prepare('UPDATE direct_messages SET message_json=? WHERE replay_key=?').run(JSON.stringify(old),'start-'+form);
+    }
+    const {contextId}=(await call('SendMessage',request)).result.message;
+    assert.equal(contextId,form==='legacy'?issued.messageId:issued.contextId);
+    const follow=textMessage('follow-'+form,'Continue conversation',{returnImmediately:true});
+    follow.message.contextId=contextId;
+    assert.equal((await call('ListTasks',{contextId})).result.totalSize,0);
+    const result=await call('SendMessage',follow);
+    assert.ok(result.result?.task, JSON.stringify(result.error));
+    const task=result.result.task;
+    assert.equal(task.contextId,contextId);
+    assert.equal(task.status.state,'TASK_STATE_SUBMITTED');
+    assert.deepEqual((await call('SendMessage',follow)).result.task,task);
+    assert.equal((await call('GetTask',{id:task.id})).result.contextId,contextId);
+    assert.equal((await call('ListTasks',{contextId})).result.totalSize,1);
+    assert.equal((await call('SendMessage',follow,secondary)).error.code,-32001);
+    assert.equal((await call('SendMessage',{...follow,message:{...follow.message,taskId:contextId}})).error.code,-32001);
+    const taskFollow=textMessage('task-follow-'+form,'Continue specific task',{returnImmediately:true});
+    taskFollow.message.taskId=task.id;
+    assert.equal((await call('SendMessage',taskFollow)).result.task.contextId,contextId);
+  }
+});
