@@ -7,6 +7,24 @@ const matchesReceipt=(receipt,intent)=>receipt?.missionId===intent.missionId&&
   receipt.version===intent.expectedVersion+1&&receipt.pr===intent.pr&&receipt.head===intent.head&&
   receipt.mergeSha===intent.mergeSha&&receipt.candidateDigest===intent.candidateDigest;
 
+// Advisory operator signal only: no category proves commit state or permits a retry.
+// The caller may inject a separately controlled sink; the verifier never logs directly.
+function reportFinalizationFailure(report,error){
+  if(typeof report!=='function')return;
+  let category='unknown';
+  try{
+    // Never read an inherited code, invoke a getter, or coerce an untrusted value.
+    switch(Object.getOwnPropertyDescriptor(error,'code')?.value){
+      case '42501': category='permission-denied'; break;
+      case '22023': category='invalid-parameter'; break;
+      case 'P0001': category='database-rejection'; break;
+      case '08006': case 'ECONNRESET': case 'EPIPE': case 'ETIMEDOUT':
+        category='transport-interruption'; break;
+    }
+  }catch{/* Hostile objects and nonstandard errors remain unknown. */}
+  void Promise.resolve().then(()=>report(category)).catch(()=>{});
+}
+
 // Recovery requires the retained preflight intent. It never re-runs the write,
 // derives authority from the existing receipt, or indicates that retry is safe.
 export async function recoverCodexMergeReceipt({readbackClient,intent}){
@@ -29,7 +47,7 @@ export async function recoverCodexMergeReceipt({readbackClient,intent}){
 }
 
 export async function verifyAndFinalizeCodexReceipt({
-  client,missionId,now,sourceSha,readMerge,verifyRuntime,readbackClient,retainIntent,
+  client,missionId,now,sourceSha,readMerge,verifyRuntime,readbackClient,retainIntent,reportFinalizationDiagnostic,
 }){
   if(typeof missionId!=='string'||!/^mission-coding-[a-f0-9]{64}$/.test(missionId)||
     typeof client?.query!=='function'||typeof sourceSha!=='string'||!(/^[a-f0-9]{40}$/).test(sourceSha)||
@@ -62,7 +80,8 @@ export async function verifyAndFinalizeCodexReceipt({
   let rows;
   try{
     ({rows}=await client.query('SELECT public.finalize_digital_me_codex_merge_receipt($1::jsonb) AS receipt',[JSON.stringify(intent)]));
-  }catch{
+  }catch(error){
+    reportFinalizationFailure(reportFinalizationDiagnostic,error);
     if(recoveryEnabled)return recoverCodexMergeReceipt({readbackClient,intent});
     throw Error('INDEPENDENT_CODEX_RECEIPT_FINALIZE_UNCONFIRMED');
   }
