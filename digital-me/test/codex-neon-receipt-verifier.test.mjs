@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {verifyAndFinalizeCodexReceipt} from '../src/codex-neon-receipt-verifier.mjs';
+import {recoverCodexMergeReceipt,verifyAndFinalizeCodexReceipt} from '../src/codex-neon-receipt-verifier.mjs';
 import {recipeId,recipePaths} from '../src/dispatcher-scheduler-evidence-recipe.mjs';
 
 const repository='GLORIFIER7/GLORIFIER', base='a'.repeat(40), proposalHead='b'.repeat(40),
@@ -88,3 +88,177 @@ for(const [label,stage,mutate] of [
     assert.equal(t.writes(),0);
   });
 }
+
+const readQuery='SELECT public.read_digital_me_codex_merge_receipt($1::jsonb) AS receipt';
+const ack={status:'committed',missionId,version:version+1,pr,head,mergeSha,candidateDigest};
+test('a lost acknowledgment recovers the original committed receipt without another write',async()=>{
+  const t=verifierFixture();
+  let retained, committed, reads=0;
+  t.f.finish=intent=>{ committed=intent; throw Error('transport interrupted after commit'); };
+  t.f.retainIntent=async intent=>{retained=structuredClone(intent);return true;};
+  t.f.readbackClient={async query(sql,params){
+    assert.equal(sql,readQuery);assert.deepEqual(JSON.parse(params[0]),committed);
+    reads++;return {rows:[{receipt:ack}]};
+  }};
+  assert.deepEqual(await verifyAndFinalizeCodexReceipt(t.f),ack);
+  assert.deepEqual(await recoverCodexMergeReceipt({readbackClient:t.f.readbackClient,intent:retained}),ack);
+  assert.equal(reads,2);assert.equal(t.writes(),1);
+});
+test('ambiguous response, replica absence, and transport interruption never retry the finalizer',async()=>{
+  for(const [dbResponse,expected] of [
+    [()=>({rows:[{receipt:{status:'absent'}}]}),'indeterminate'],
+    [()=>({rows:[{receipt:{...ack,candidateDigest:'0'.repeat(64)}}]}),'indeterminate'],
+    [()=>({rows:[]}),'indeterminate'],
+    [()=>{throw Error('private connection detail');},'indeterminate'],
+  ]){
+    const t=verifierFixture();
+    t.f.finish=()=>{throw Error('write network interruption');};
+    t.f.retainIntent=async()=>true;
+    let reads=0;
+    t.f.readbackClient={async query(sql){assert.equal(sql,readQuery);reads++;return dbResponse();}};
+    assert.deepEqual(await verifyAndFinalizeCodexReceipt(t.f),{status:expected});
+    assert.equal(reads,1);assert.equal(t.writes(),1);
+  }
+});
+test('recovery configuration and intent retention fail before a receipt write',async()=>{
+  const t=verifierFixture();
+  await assert.rejects(verifyAndFinalizeCodexReceipt({...t.f,readbackClient:t.f.client,retainIntent:async()=>true}),/RECOVERY_CONFIGURATION/);
+  await assert.rejects(verifyAndFinalizeCodexReceipt({...t.f,readbackClient:{query:async()=>{}},retainIntent:async()=>false}),/INTENT_RETENTION_FAILED/);
+  assert.equal(t.writes(),0);
+});
+test('each incomplete recovery configuration fails before any database operation',async()=>{
+  for(const options of [
+    {readbackClient:{query:async()=>assert.fail('unexpected read')}},
+    {retainIntent:async()=>assert.fail('unexpected retention')},
+  ]){
+    const t=verifierFixture();
+    await assert.rejects(verifyAndFinalizeCodexReceipt({...t.f,...options}),/RECOVERY_CONFIGURATION/);
+    assert.equal(t.reads(),0);
+    assert.equal(t.writes(),0);
+  }
+});
+
+test('concurrent recovery observers do not issue any finalizer call',async()=>{
+  const intent=await preflightForRecovery();
+  let writes=0,reads=0;
+  const readbackClient={async query(sql){
+    if(sql!==readQuery)writes++;
+    assert.equal(sql,readQuery);reads++;await Promise.resolve();
+    return {rows:[{receipt:ack}]};
+  }};
+  assert.deepEqual(await Promise.all([
+    recoverCodexMergeReceipt({readbackClient,intent}),recoverCodexMergeReceipt({readbackClient,intent}),
+  ]),[ack,ack]);
+  assert.equal(reads,2);assert.equal(writes,0);
+});
+async function preflightForRecovery(){
+  const t=verifierFixture();let retained;
+  t.f.retainIntent=async intent=>{retained=intent;return true;};
+  t.f.readbackClient={async query(){throw Error('not used');}};
+  await verifyAndFinalizeCodexReceipt(t.f);
+  return retained;
+}
+
+test('malformed expected versions are indeterminate before any recovery query',async()=>{
+  const valid=await preflightForRecovery();
+  for(const expectedVersion of [NaN,0,-1,1n,Symbol('version'),Number.MAX_SAFE_INTEGER]){
+    const noQuery={query:async()=>assert.fail('unexpected database read')};
+    assert.deepEqual(await recoverCodexMergeReceipt({
+      readbackClient:noQuery,intent:{...valid,expectedVersion},
+    }),{status:'indeterminate'});
+  }
+});
+
+test('disabled recovery sanitizes an ambiguous finalization without retrying',async()=>{
+  const t=verifierFixture();
+  t.f.finish=async()=>{
+    const error=Error('private transport metadata',{cause:Error('private server detail')});
+    error.detail='private SQL detail';
+    throw error;
+  };
+  await assert.rejects(verifyAndFinalizeCodexReceipt(t.f),error=>{
+    assert.equal(error.message,'INDEPENDENT_CODEX_RECEIPT_FINALIZE_UNCONFIRMED');
+    assert.equal(error.cause,undefined);
+    assert.equal(error.detail,undefined);
+    assert.ok(!error.stack.includes('private'));
+    return true;
+  });
+  assert.equal(t.reads(),3);assert.equal(t.writes(),1);
+});
+
+test('recovery rejects a replay bound to a different receipt identity without writing',async()=>{
+  const t=verifierFixture();
+  let retained;
+  t.f.retainIntent=async intent=>{retained=structuredClone(intent);return false;};
+  t.f.readbackClient={async query(){assert.fail('unexpected read before retention');}};
+  await assert.rejects(verifyAndFinalizeCodexReceipt(t.f),/INTENT_RETENTION_FAILED/);
+  assert.ok(retained);
+  assert.equal(t.writes(),0);
+
+  const replayChanges=[
+    {missionId:'mission-coding-'+'f'.repeat(64)},
+    {version:version+2},
+    {pr:pr+1},
+    {head:'f'.repeat(40)},
+    {mergeSha:'f'.repeat(40)},
+  ];
+  let queries=0;
+  for(const mismatch of replayChanges){
+    const readbackClient={async query(sql,params){
+      assert.equal(sql,readQuery);
+      assert.deepEqual(JSON.parse(params[0]),retained);
+      queries++;
+      return {rows:[{receipt:{...ack,...mismatch}}]};
+    }};
+    assert.deepEqual(await recoverCodexMergeReceipt({readbackClient,intent:retained}),{status:'indeterminate'});
+  }
+  assert.equal(queries,replayChanges.length);
+  assert.equal(t.writes(),0);
+});
+
+test('operator finalization diagnostics carry only an advisory category without retry',async()=>{
+  let accessors=0;
+  const getter=Object.defineProperty({},'code',{get(){accessors++;throw Error('private getter');}});
+  const proxy=new Proxy({},{getOwnPropertyDescriptor(){throw Error('private proxy');}});
+  const inherited=Object.create({code:'42501'});
+  const cases=[
+    ['42501','permission-denied'],['22023','invalid-parameter'],
+    ['P0001','database-rejection'],['ECONNRESET','transport-interruption'],
+    ['private code','unknown'],[{toString(){accessors++;throw Error('private conversion');}},'unknown'],
+    [getter,'unknown'],[proxy,'unknown'],[inherited,'unknown'],
+  ];
+  for(const [code,category] of cases){
+    const t=verifierFixture(),events=[];
+    const failure=[getter,proxy,inherited].includes(code)?code:
+      Object.assign(Error('private message',{cause:Error('private cause')}),{code,detail:'private detail'});
+    t.f.finish=()=>{throw failure;};
+    t.f.reportFinalizationDiagnostic=(...args)=>{events.push(args);};
+    await assert.rejects(verifyAndFinalizeCodexReceipt(t.f),{message:'INDEPENDENT_CODEX_RECEIPT_FINALIZE_UNCONFIRMED'});
+    assert.deepEqual(events,[[category]]);
+    assert.equal(t.writes(),1);
+  }
+  assert.equal(accessors,0);
+});
+
+test('operator diagnostics cannot block exact readback or trigger another write',async()=>{
+  const reporters=[
+    ()=>{throw Error('private sink failure');},
+    async()=>{throw Error('private sink rejection');},
+    ()=>new Promise(()=>{}),
+  ];
+  for(const report of reporters){
+    const t=verifierFixture();
+    let retained,reads=0,events=0;
+    t.f.finish=()=>{throw Object.assign(Error('private interruption'),{code:'08006'});};
+    t.f.retainIntent=async intent=>{retained=structuredClone(intent);return true;};
+    t.f.readbackClient={async query(sql,params){
+      assert.equal(sql,readQuery);assert.deepEqual(JSON.parse(params[0]),retained);
+      reads++;return {rows:[{receipt:ack}]};
+    }};
+    t.f.reportFinalizationDiagnostic=category=>{
+      assert.equal(category,'transport-interruption');events++;return report();
+    };
+    assert.deepEqual(await verifyAndFinalizeCodexReceipt(t.f),ack);
+    assert.equal(events,1);assert.equal(reads,1);assert.equal(t.writes(),1);
+  }
+});
