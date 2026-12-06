@@ -530,11 +530,12 @@ const run = async (): Promise<void> => {
           env,
         );
         const encodedMcpNameBody = await encodedMcpName.json() as {
-          result: { isError?: boolean; content: Array<{ text: string }> };
+          id: string; error: { code: number };
         };
-        assert.equal(encodedMcpName.status, 200);
-        assert.equal(encodedMcpNameBody.result.isError, true,
-          'a valid base64-sentinel MCP name must pass header/body validation before normal tool lookup');
+        assert.equal(encodedMcpName.status, 400);
+        assert.equal(encodedMcpNameBody.id, 'encoded-mcp-name');
+        assert.equal(encodedMcpNameBody.error.code, -32602,
+          'a valid base64-sentinel name passes header validation and fails normal tool lookup, not with HeaderMismatch');
 
         const modernToolsList = await worker.fetch(
           new Request('https://glorifier.glorifier.workers.dev/mcp', {
@@ -1212,12 +1213,12 @@ const run = async (): Promise<void> => {
           env,
         );
         assert.equal(unknownToolAtLimit.status, 200,
-          'unknown tool names must be rejected as tool errors without consuming upstream rate limit');
+          'legacy transport sends a JSON-RPC protocol error without consuming upstream rate limit');
         const unknownToolAtLimitBody = await unknownToolAtLimit.json() as {
-          result: { isError?: boolean; content: Array<{ text: string }> };
+          id: number; error: { code: number };
         };
-        assert.equal(unknownToolAtLimitBody.result.isError, true);
-        assert.match(unknownToolAtLimitBody.result.content[0]?.text || '', /Unknown or unsupported GitHub tool/);
+        assert.equal(unknownToolAtLimitBody.id, 70);
+        assert.equal(unknownToolAtLimitBody.error.code, -32602);
         assert.deepEqual(mcpRateLimitKeys, ['203.0.113.42'],
           'unsupported tools must not call the Cloudflare rate limiter');
         assert.equal(capturedRequest, null);
@@ -1287,10 +1288,10 @@ const run = async (): Promise<void> => {
           );
           assert.equal(inheritedToolCall.status, 200);
           const inheritedToolBody = await inheritedToolCall.json() as {
-            result: { isError?: boolean; content: Array<{ text: string }> };
+            id: number; error: { code: number };
           };
-          assert.equal(inheritedToolBody.result.isError, true, 'prototype properties must not be callable as MCP tools');
-          assert.match(inheritedToolBody.result.content[0]?.text || '', /Unknown or unsupported GitHub tool/);
+          assert.equal(inheritedToolBody.id, 8);
+          assert.equal(inheritedToolBody.error.code, -32602, 'prototype properties must not be callable as MCP tools');
           assert.equal(capturedRequest, null, 'prototype-property tool names must not reach GitHub');
           assert.deepEqual(mcpRateLimitKeys, rateLimitKeysBeforeUnknownTools,
             'unknown/prototype tool names must not consume the upstream rate limit');
