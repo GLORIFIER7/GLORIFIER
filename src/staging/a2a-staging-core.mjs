@@ -198,9 +198,11 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
     cancelTask(id,requester){
       if(requester!==requesterAgentId)return null;
       return storage.transactionSync(()=>{
-        const task=decode(find(id));if(!task || task.status!=='queued')return task;
+        const task=decode(find(id));
+        if(!task)return null;
+        if(task.status!=='queued')return {task,transitioned:false};
         const canceled={...task,status:'canceled',updatedAt:new Date().toISOString()};
-        saveTransition(canceled);return canceled;
+        saveTransition(canceled);return {task:canceled,transitioned:true};
       });
     },
     listTasks(input){
