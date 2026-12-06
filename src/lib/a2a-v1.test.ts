@@ -600,7 +600,9 @@ await test('A2A CancelTask scopes atomic cancellation to the authenticated reque
       cancellationRequests.push({ id, requesterAgentId });
       const task = [queued, running, foreignQueued].find((candidate) => candidate.id === id);
       if (!task || task.requesterAgentId !== requesterAgentId) return null;
-      return task.id === queued.id ? { ...task, status: 'canceled' } : task;
+      if (task.status !== 'queued') return { task, transitioned: false };
+      task.status = 'canceled';
+      return { task, transitioned: true };
     },
   });
 
@@ -632,7 +634,11 @@ await test('A2A CancelTask scopes atomic cancellation to the authenticated reque
   });
   assert.equal((malformed.error as { code: number }).code, -32602);
 
-  assert.equal(cancellationRequests.length, 4, 'malformed task IDs must not reach cancellation');
+  const repeated = await handler({ jsonrpc: '2.0', id: 'cancel-repeat', method: 'CancelTask', params: { id: queued.id } });
+  assert.equal(repeated.error?.code, -32002);
+  assert.equal(repeated.result, undefined);
+
+  assert.equal(cancellationRequests.length, 5, 'malformed task IDs must not reach cancellation');
   assert.ok(cancellationRequests.every((request) => request.requesterAgentId === requester),
     'every cancellation request must carry the authenticated requester identity');
 });

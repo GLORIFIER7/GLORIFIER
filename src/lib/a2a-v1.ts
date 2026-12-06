@@ -106,6 +106,11 @@ export interface A2ADirectMessage {
   parts: Array<{ text: string; mediaType: 'text/plain' }>;
 }
 
+export interface A2ACancelTaskOutcome {
+  task: A2ATaskLike;
+  transitioned: boolean;
+}
+
 export interface A2AJsonRpcDependencies {
   requesterAgentId: string;
   /** Queue-only adapter: blocking task requests must not record a queued receipt. */
@@ -121,8 +126,8 @@ export interface A2AJsonRpcDependencies {
   /** Requester-scoped replay lookup; the create/upsert remains responsible for payload fingerprint validation. */
   getTaskForIdempotencyKey?(key: string, requesterAgentId: string): A2ATaskLike | null | Promise<A2ATaskLike | null>;
   listTasks(input: A2AListTasksInput): A2ATaskListPage | Promise<A2ATaskListPage>;
-  /** Atomic cancellation scoped to the authenticated requester. Running tasks must be returned unchanged. */
-  cancelTask?(id: string, requesterAgentId: string): A2ATaskLike | null | Promise<A2ATaskLike | null>;
+  /** Atomic requester-scoped cancellation. Only a committed state transition reports transitioned=true. */
+  cancelTask?(id: string, requesterAgentId: string): A2ACancelTaskOutcome | null | Promise<A2ACancelTaskOutcome | null>;
 }
 
 export interface A2AJsonRpcResponse {
@@ -620,9 +625,10 @@ const validateTaskRequest = (dependencies: A2AJsonRpcDependencies, id: RpcId, pa
   return { taskId: params.id };
 };
 
-const cancelResult = (id: RpcId, task: A2ATaskLike | null, requester: string): A2AJsonRpcResponse => {
-  if (!isOwnedTask(task, requester)) return taskNotFound(id);
-  if (task.status !== 'canceled') {
+const cancelResult = (id: RpcId, outcome: A2ACancelTaskOutcome | null, requester: string): A2AJsonRpcResponse => {
+  if (!outcome || !isOwnedTask(outcome.task, requester)) return taskNotFound(id);
+  const { task, transitioned } = outcome;
+  if (transitioned !== true || task.status !== 'canceled') {
     return rpcError(id, -32002, 'The task is not cancelable because it is no longer queued.');
   }
   return rpcResult(id, toA2ATask(task));
@@ -635,8 +641,8 @@ const handleCancelTask: RpcOperation = async (dependencies, id, params) => {
     return rpcError(id, -32601, 'CancelTask is not supported by this agent.');
   }
   try {
-    const task = await dependencies.cancelTask(validated.taskId, dependencies.requesterAgentId);
-    return cancelResult(id, task, dependencies.requesterAgentId);
+    const outcome = await dependencies.cancelTask(validated.taskId, dependencies.requesterAgentId);
+    return cancelResult(id, outcome, dependencies.requesterAgentId);
   } catch {
     return rpcError(id, -32603, 'Task cancellation is temporarily unavailable.');
   }
