@@ -21,7 +21,7 @@ export async function recoverCodexMergeReceipt({readbackClient,intent}){
     const {rows}=await readbackClient.query(
       'SELECT public.read_digital_me_codex_merge_receipt($1::jsonb) AS receipt',[encoded]);
     const receipt=Array.isArray(rows)&&rows.length===1?rows[0]?.receipt:null;
-    if(receipt?.status==='absent'&&Object.keys(receipt).length===1)return outcome('absent');
+    // Missing evidence (including an older reader's 'absent') never proves non-commit.
     if(receipt?.status!=='committed'||!matchesReceipt(receipt,submitted))return outcome('indeterminate');
     return Object.freeze({status:'committed',missionId:receipt.missionId,version:receipt.version,
       pr:receipt.pr,head:receipt.head,mergeSha:receipt.mergeSha,candidateDigest:receipt.candidateDigest});
