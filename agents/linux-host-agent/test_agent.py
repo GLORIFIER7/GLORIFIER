@@ -1,5 +1,11 @@
 import http.client
 import importlib.util
+import select
+import signal
+import subprocess
+import sys
+import textwrap
+import time
 import tempfile
 import unittest
 from unittest import mock
@@ -113,6 +119,96 @@ class LinuxHostAgentTests(unittest.TestCase):
             client.heartbeat()
         response.read.assert_called_once_with(AGENT.MAX_RESPONSE_BYTES + 1)
         client.opener.open.assert_called_once()
+
+    def run_shutdown_fixture(self, phase):
+        script = textwrap.dedent("""
+            import importlib.util, sys, time
+            spec = importlib.util.spec_from_file_location("agent_under_test", sys.argv[1])
+            agent = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(agent)
+            phase = sys.argv[2]
+            agent.SHUTDOWN_GRACE_SECONDS = 1
+            class Client:
+                def __init__(self, *_): pass
+                def heartbeat(self):
+                    if phase == "heartbeat":
+                        print("ready", flush=True)
+                        time.sleep(0.2)
+                        raise agent.AgentError("interrupted response")
+                def claim_task(self):
+                    print("claim", flush=True)
+                    if phase == "idle":
+                        print("ready", flush=True)
+                        return None
+                    if phase == "claim":
+                        print("ready", flush=True)
+                        time.sleep(0.2)
+                    return {"taskId": "fixture-task", "action": "host.info", "leaseToken": "fixture"}
+                def submit_result(self, *_):
+                    print("receipt", flush=True)
+                    if phase in ("receipt", "stuck"):
+                        print("ready", flush=True)
+                        time.sleep(60 if phase == "stuck" else 0.2)
+                        raise agent.AgentError("receipt outcome ambiguous")
+            def execute(_):
+                print("execute", flush=True)
+                if phase == "execute":
+                    print("ready", flush=True)
+                    time.sleep(0.2)
+                return {}
+            agent.LinuxHostAgentClient = Client
+            agent.execute_action = execute
+            sys.argv = ["agent.py"]
+            sys.exit(agent.main())
+        """)
+        path = str(Path(__file__).with_name("agent.py"))
+        with subprocess.Popen(
+            [sys.executable, "-c", script, path, phase],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as child:
+            try:
+                # Use a descriptor read without buffering so the ready line
+                # cannot get stuck behind earlier output in a text buffer.
+                import os
+                deadline = time.monotonic() + 3
+                output = b""
+                while b"ready\n" not in output:
+                    remaining = deadline - time.monotonic()
+                    self.assertGreater(remaining, 0)
+                    self.assertTrue(select.select([child.stdout], [], [], remaining)[0])
+                    chunk = os.read(child.stdout.fileno(), 4096)
+                    self.assertTrue(chunk)
+                    output += chunk
+                child.send_signal(signal.SIGTERM)
+                tail, _ = child.communicate(timeout=3)
+                return child.returncode, (output + tail).decode().splitlines()
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate()
+
+    def test_shutdown_stops_while_idle_or_interrupted_during_heartbeat(self):
+        for phase, claims in (("idle", 1), ("heartbeat", 0), ("claim", 1)):
+            with self.subTest(phase=phase):
+                status, log = self.run_shutdown_fixture(phase)
+                self.assertEqual(status, 0)
+                self.assertEqual(log.count("claim"), claims)
+                self.assertNotIn("execute", log)
+                self.assertNotIn("receipt", log)
+
+    def test_shutdown_allows_one_receipt_for_running_probe_or_pending_submission(self):
+        for phase in ("execute", "receipt"):
+            with self.subTest(phase=phase):
+                status, log = self.run_shutdown_fixture(phase)
+                self.assertEqual(status, 0)
+                for event in ("claim", "execute", "receipt"):
+                    self.assertEqual(log.count(event), 1)
+
+    def test_shutdown_enforces_one_deadline_on_a_stuck_receipt(self):
+        status, log = self.run_shutdown_fixture("stuck")
+        self.assertEqual(status, -signal.SIGALRM)
+        for event in ("claim", "execute", "receipt"):
+            self.assertEqual(log.count(event), 1)
 
     def test_claim_rejects_missing_or_malformed_lease_token(self):
         client = AGENT.LinuxHostAgentClient.__new__(AGENT.LinuxHostAgentClient)
