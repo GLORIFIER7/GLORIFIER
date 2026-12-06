@@ -24,7 +24,10 @@ export async function verifyAndFinalizeCodexReceipt({client,missionId,now,source
   if(!intent||!Number.isSafeInteger(intent.expectedVersion+1))return Object.freeze({status:'pending'});
   // One statement: a transport interruption remains ambiguous and must not be
   // reported as success. The DB function supports an exact replay, not a new write.
-  const {rows}=await client.query('SELECT public.finalize_digital_me_codex_merge_receipt($1::jsonb) AS receipt',[JSON.stringify(intent)]);
+  let result;
+  try{result=await client.query('SELECT public.finalize_digital_me_codex_merge_receipt($1::jsonb) AS receipt',[JSON.stringify(intent)]);}
+  catch{throw Error('INDEPENDENT_CODEX_RECEIPT_FINALIZE_UNCONFIRMED');}
+  const rows=result?.rows;
   const receipt=Array.isArray(rows)&&rows.length===1?rows[0]?.receipt:null;
   if(receipt?.status==='stale')return Object.freeze({status:'pending'});
   if(!['recorded','already-recorded'].includes(receipt?.status)||receipt.missionId!==intent.missionId||
