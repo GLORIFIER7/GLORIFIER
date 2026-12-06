@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {verifyAndFinalizeCodexReceipt} from '../src/codex-neon-receipt-verifier.mjs';
+import {recoverCodexMergeReceipt,verifyAndFinalizeCodexReceipt} from '../src/codex-neon-receipt-verifier.mjs';
 import {recipeId,recipePaths} from '../src/dispatcher-scheduler-evidence-recipe.mjs';
 
 const repository='GLORIFIER7/GLORIFIER', base='a'.repeat(40), proposalHead='b'.repeat(40),
@@ -88,3 +88,71 @@ for(const [label,stage,mutate] of [
     assert.equal(t.writes(),0);
   });
 }
+
+const readQuery='SELECT public.read_digital_me_codex_merge_receipt($1::jsonb) AS receipt';
+const ack={status:'committed',missionId,version:version+1,pr,head,mergeSha,candidateDigest};
+test('a lost acknowledgment recovers the original committed receipt without another write',async()=>{
+  const t=verifierFixture();
+  let retained, committed, reads=0;
+  t.f.finish=intent=>{ committed=intent; throw Error('transport interrupted after commit'); };
+  t.f.retainIntent=async intent=>{retained=structuredClone(intent);return true;};
+  t.f.readbackClient={async query(sql,params){
+    assert.equal(sql,readQuery);assert.deepEqual(JSON.parse(params[0]),committed);
+    reads++;return {rows:[{receipt:ack}]};
+  }};
+  assert.deepEqual(await verifyAndFinalizeCodexReceipt(t.f),ack);
+  assert.deepEqual(await recoverCodexMergeReceipt({readbackClient:t.f.readbackClient,intent:retained}),ack);
+  assert.equal(reads,2);assert.equal(t.writes(),1);
+});
+test('ambiguous response, replica absence, and transport interruption never retry the finalizer',async()=>{
+  for(const [dbResponse,expected] of [
+    [()=>({rows:[{receipt:{status:'absent'}}]}),'absent'],
+    [()=>({rows:[{receipt:{...ack,candidateDigest:'0'.repeat(64)}}]}),'indeterminate'],
+    [()=>({rows:[]}),'indeterminate'],
+    [()=>{throw Error('private connection detail');},'indeterminate'],
+  ]){
+    const t=verifierFixture();
+    t.f.finish=()=>{throw Error('write network interruption');};
+    t.f.retainIntent=async()=>true;
+    let reads=0;
+    t.f.readbackClient={async query(sql){assert.equal(sql,readQuery);reads++;return dbResponse();}};
+    assert.deepEqual(await verifyAndFinalizeCodexReceipt(t.f),{status:expected});
+    assert.equal(reads,1);assert.equal(t.writes(),1);
+  }
+});
+test('recovery configuration and intent retention fail before a receipt write',async()=>{
+  const t=verifierFixture();
+  await assert.rejects(verifyAndFinalizeCodexReceipt({...t.f,readbackClient:t.f.client,retainIntent:async()=>true}),/RECOVERY_CONFIGURATION/);
+  await assert.rejects(verifyAndFinalizeCodexReceipt({...t.f,readbackClient:{query:async()=>{}},retainIntent:async()=>false}),/INTENT_RETENTION_FAILED/);
+  assert.equal(t.writes(),0);
+});
+test('concurrent recovery observers do not issue any finalizer call',async()=>{
+  const intent=await preflightForRecovery();
+  let writes=0,reads=0;
+  const readbackClient={async query(sql){
+    if(sql!==readQuery)writes++;
+    assert.equal(sql,readQuery);reads++;await Promise.resolve();
+    return {rows:[{receipt:ack}]};
+  }};
+  assert.deepEqual(await Promise.all([
+    recoverCodexMergeReceipt({readbackClient,intent}),recoverCodexMergeReceipt({readbackClient,intent}),
+  ]),[ack,ack]);
+  assert.equal(reads,2);assert.equal(writes,0);
+});
+async function preflightForRecovery(){
+  const t=verifierFixture();let retained;
+  t.f.retainIntent=async intent=>{retained=intent;return true;};
+  t.f.readbackClient={async query(){throw Error('not used');}};
+  await verifyAndFinalizeCodexReceipt(t.f);
+  return retained;
+}
+
+test('malformed expected versions are indeterminate before any recovery query',async()=>{
+  const valid=await preflightForRecovery();
+  for(const expectedVersion of [NaN,0,-1,1n,Symbol('version'),Number.MAX_SAFE_INTEGER]){
+    const noQuery={query:async()=>assert.fail('unexpected database read')};
+    assert.deepEqual(await recoverCodexMergeReceipt({
+      readbackClient:noQuery,intent:{...valid,expectedVersion},
+    }),{status:'indeterminate'});
+  }
+});
