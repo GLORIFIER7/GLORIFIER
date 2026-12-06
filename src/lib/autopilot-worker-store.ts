@@ -353,22 +353,22 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
     });
   }
 
-  async claimNext(workerId: string, leaseMs: number, now: string): Promise<AutopilotMission | null> {
+  async claimNext(workerId: string, leaseMs: number, _now: string): Promise<AutopilotMission | null> {
     this.requireElevatedAccess('mission claiming');
     if (!Number.isSafeInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 30 * 60_000) {
       throw new Error('Autopilot mission lease must be between 30 seconds and 30 minutes.');
     }
-    const requesterClause = this.allowAll ? '' : 'AND requester = $4';
-    const missionRequesterClause = this.allowAll ? '' : 'AND mission.requester = $4';
-    const values = this.allowAll ? [workerId, leaseMs, now] : [workerId, leaseMs, now, this.requester];
+    const requesterClause = this.allowAll ? '' : 'AND requester = $3';
+    const missionRequesterClause = this.allowAll ? '' : 'AND mission.requester = $3';
+    const values = this.allowAll ? [workerId, leaseMs] : [workerId, leaseMs, this.requester];
     return this.withTransaction(async client => {
       const result = await client.query(
         `WITH candidate AS (
            SELECT id
            FROM ${TABLE_NAME}
            WHERE status = 'queued'
-             AND (next_run_at IS NULL OR next_run_at <= $3::timestamptz)
-             AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz)
+             AND (next_run_at IS NULL OR next_run_at <= statement_timestamp())
+             AND (lease_expires_at IS NULL OR lease_expires_at <= statement_timestamp())
              ${requesterClause}
            ORDER BY COALESCE(next_run_at, created_at), created_at
            FOR UPDATE SKIP LOCKED
@@ -381,8 +381,8 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
                THEN 'executing' ELSE 'planning' END,
              version = mission.version + 1,
              lease_owner = $1,
-             lease_expires_at = $3::timestamptz + ($2::bigint * INTERVAL '1 millisecond'),
-             updated_at = $3::timestamptz,
+             lease_expires_at = statement_timestamp() + ($2::bigint * INTERVAL '1 millisecond'),
+             updated_at = statement_timestamp(),
              payload = mission.payload || jsonb_build_object(
                'status', CASE
                  WHEN jsonb_typeof(mission.payload->'steps') = 'array'
@@ -390,8 +390,8 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
                  THEN 'executing' ELSE 'planning' END,
                'version', mission.version + 1,
                'leaseOwner', $1,
-               'leaseExpiresAt', $3::timestamptz + ($2::bigint * INTERVAL '1 millisecond'),
-               'updatedAt', $3::timestamptz
+               'leaseExpiresAt', statement_timestamp() + ($2::bigint * INTERVAL '1 millisecond'),
+               'updatedAt', statement_timestamp()
              )
          WHERE mission.id = (SELECT id FROM candidate)
            ${missionRequesterClause}
@@ -402,7 +402,7 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
     });
   }
 
-  async renewLease(id: string, workerId: string, leaseMs: number, now: string): Promise<AutopilotMission | null> {
+  async renewLease(id: string, workerId: string, leaseMs: number, _now: string): Promise<AutopilotMission | null> {
     this.requireElevatedAccess('lease renewal');
     if (!Number.isSafeInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 30 * 60_000) {
       throw new Error('Autopilot mission lease must be between 30 seconds and 30 minutes.');
@@ -411,27 +411,27 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
       const result = await client.query(
         `UPDATE ${TABLE_NAME}
          SET version = version + 1,
-             lease_expires_at = $4::timestamptz + ($3::bigint * INTERVAL '1 millisecond'),
-             updated_at = $4::timestamptz,
+             lease_expires_at = statement_timestamp() + ($3::bigint * INTERVAL '1 millisecond'),
+             updated_at = statement_timestamp(),
              payload = payload || jsonb_build_object(
                'version', version + 1,
-               'leaseExpiresAt', $4::timestamptz + ($3::bigint * INTERVAL '1 millisecond'),
-               'updatedAt', $4::timestamptz
+               'leaseExpiresAt', statement_timestamp() + ($3::bigint * INTERVAL '1 millisecond'),
+               'updatedAt', statement_timestamp()
              )
          WHERE id = $1 AND lease_owner = $2
            AND status IN ('planning', 'executing')
-           AND lease_expires_at > $4::timestamptz
+           AND lease_expires_at > clock_timestamp()
          RETURNING payload`,
-        [id, workerId, leaseMs, now],
+        [id, workerId, leaseMs],
       );
       return result.rows[0]?.payload ? parseMission(result.rows[0].payload) : null;
     });
   }
 
-  async recoverExpired(now: string): Promise<number> {
+  async recoverExpired(_now: string): Promise<number> {
     this.requireElevatedAccess('expired-lease recovery');
-    const requesterClause = this.allowAll ? '' : 'AND requester = $2';
-    const values = this.allowAll ? [now] : [now, this.requester];
+    const requesterClause = this.allowAll ? '' : 'AND requester = $1';
+    const values = this.allowAll ? [] : [this.requester];
     return this.withTransaction(async client => {
       const result = await client.query(
         `UPDATE ${TABLE_NAME}
@@ -439,7 +439,7 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
              version = version + 1,
              lease_owner = NULL,
              lease_expires_at = NULL,
-             updated_at = $1::timestamptz,
+             updated_at = statement_timestamp(),
              payload = jsonb_set(
                jsonb_set(
                  jsonb_set(
@@ -464,11 +464,11 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
                'version', version + 1,
                'leaseOwner', NULL,
                'leaseExpiresAt', NULL,
-               'updatedAt', $1::timestamptz
+               'updatedAt', statement_timestamp()
              )
          WHERE status IN ('planning', 'executing')
            AND lease_expires_at IS NOT NULL
-           AND lease_expires_at <= $1::timestamptz
+           AND lease_expires_at <= statement_timestamp()
            ${requesterClause}
          RETURNING id`,
         values,

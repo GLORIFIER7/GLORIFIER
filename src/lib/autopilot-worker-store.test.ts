@@ -140,13 +140,17 @@ test('internal-service claiming and recovery remain requester-scoped with allowA
   });
   const fake = fakeFactory((sql, values) => {
     if (sql.includes('WITH candidate AS')) {
-      assert.match(sql, /AND requester = \$4/);
-      assert.equal(values?.[3], 'glorifier-internal-service');
+      assert.match(sql, /AND requester = \$3/);
+      assert.deepEqual(values, ['glorifier-cloudflare-autopilot', 60_000, 'glorifier-internal-service']);
+      assert.match(sql, /next_run_at <= statement_timestamp\(\)/);
+      assert.match(sql, /lease_expires_at <= statement_timestamp\(\)/);
+      assert.match(sql, /lease_expires_at = statement_timestamp\(\) \+ /);
       return { rows: [{ payload: serviceMission }] };
     }
     if (sql.includes('WHERE status IN')) {
-      assert.match(sql, /AND requester = \$2/);
-      assert.equal(values?.[1], 'glorifier-internal-service');
+      assert.match(sql, /AND requester = \$1/);
+      assert.deepEqual(values, ['glorifier-internal-service']);
+      assert.match(sql, /lease_expires_at <= statement_timestamp\(\)/);
       return { rows: [], rowCount: 0 };
     }
     return { rows: [] };
@@ -157,14 +161,25 @@ test('internal-service claiming and recovery remain requester-scoped with allowA
     source: 'internal-service',
   }, fake.factory as never);
 
-  const claimed = await store.claimNext('glorifier-cloudflare-autopilot', 60_000, '2026-11-15T10:00:00.000Z');
-  const recovered = await store.recoverExpired('2026-11-15T10:00:00.000Z');
+  const claimed = await store.claimNext('glorifier-cloudflare-autopilot', 60_000, '1900-01-01T00:00:00.000Z');
+  const recovered = await store.recoverExpired('2999-01-01T00:00:00.000Z');
 
   assert.equal(claimed?.requester, 'glorifier-internal-service');
   assert.equal(recovered, 0);
   const settings = fake.statements.find(statement => statement.sql.includes("set_config('glorifier.requester'"));
   assert.ok(settings);
   assert.deepEqual(settings.values, ['glorifier-internal-service', 'false']);
+});
+
+test('Worker Autopilot renews an active lease against the database clock', async () => {
+  const fake = fakeFactory(() => ({ rows: [] }));
+  const store = new WorkerAutopilotMissionStore(binding, { requester: 'owner-uid', allowAll: true }, fake.factory as never);
+  await store.renewLease('mission-one', 'scheduler', 60_000, '2999-01-01T00:00:00.000Z');
+  const renewal = fake.statements.find(statement => statement.sql.includes('AND lease_owner = $2'));
+  assert.ok(renewal);
+  assert.deepEqual(renewal.values, ['mission-one', 'scheduler', 60_000]);
+  assert.match(renewal.sql, /lease_expires_at > clock_timestamp\(\)/);
+  assert.match(renewal.sql, /lease_expires_at = statement_timestamp\(\) \+ /);
 });
 
 test('internal-service source rejects a non-service requester at construction', () => {
