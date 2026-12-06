@@ -380,7 +380,7 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
                  AND jsonb_array_length(mission.payload->'steps') > 0
                THEN 'executing' ELSE 'planning' END,
              version = mission.version + 1,
-             lease_owner = $1,
+             lease_owner = $1::text,
              lease_expires_at = statement_timestamp() + ($2::bigint * INTERVAL '1 millisecond'),
              updated_at = statement_timestamp(),
              payload = mission.payload || jsonb_build_object(
@@ -389,7 +389,7 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
                    AND jsonb_array_length(mission.payload->'steps') > 0
                  THEN 'executing' ELSE 'planning' END,
                'version', mission.version + 1,
-               'leaseOwner', $1,
+               'leaseOwner', $1::text,
                'leaseExpiresAt', statement_timestamp() + ($2::bigint * INTERVAL '1 millisecond'),
                'updatedAt', statement_timestamp()
              )

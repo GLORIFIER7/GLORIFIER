@@ -145,6 +145,8 @@ test('internal-service claiming and recovery remain requester-scoped with allowA
       assert.match(sql, /next_run_at <= statement_timestamp\(\)/);
       assert.match(sql, /lease_expires_at <= statement_timestamp\(\)/);
       assert.match(sql, /lease_expires_at = statement_timestamp\(\) \+ /);
+      assert.match(sql, /lease_owner = \$1::text,/);
+      assert.match(sql, /'leaseOwner', \$1::text,/);
       return { rows: [{ payload: serviceMission }] };
     }
     if (sql.includes('WHERE status IN')) {
