@@ -106,7 +106,7 @@ test('a lost acknowledgment recovers the original committed receipt without anot
 });
 test('ambiguous response, replica absence, and transport interruption never retry the finalizer',async()=>{
   for(const [dbResponse,expected] of [
-    [()=>({rows:[{receipt:{status:'absent'}}]}),'absent'],
+    [()=>({rows:[{receipt:{status:'absent'}}]}),'indeterminate'],
     [()=>({rows:[{receipt:{...ack,candidateDigest:'0'.repeat(64)}}]}),'indeterminate'],
     [()=>({rows:[]}),'indeterminate'],
     [()=>{throw Error('private connection detail');},'indeterminate'],
