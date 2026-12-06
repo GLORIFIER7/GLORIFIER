@@ -126,6 +126,18 @@ test('recovery configuration and intent retention fail before a receipt write',a
   await assert.rejects(verifyAndFinalizeCodexReceipt({...t.f,readbackClient:{query:async()=>{}},retainIntent:async()=>false}),/INTENT_RETENTION_FAILED/);
   assert.equal(t.writes(),0);
 });
+test('each incomplete recovery configuration fails before any database operation',async()=>{
+  for(const options of [
+    {readbackClient:{query:async()=>assert.fail('unexpected read')}},
+    {retainIntent:async()=>assert.fail('unexpected retention')},
+  ]){
+    const t=verifierFixture();
+    await assert.rejects(verifyAndFinalizeCodexReceipt({...t.f,...options}),/RECOVERY_CONFIGURATION/);
+    assert.equal(t.reads(),0);
+    assert.equal(t.writes(),0);
+  }
+});
+
 test('concurrent recovery observers do not issue any finalizer call',async()=>{
   const intent=await preflightForRecovery();
   let writes=0,reads=0;
