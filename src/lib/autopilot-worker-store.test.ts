@@ -242,3 +242,19 @@ test('Worker Autopilot fenced save binds the claimed status and checks expiry in
     assert.deepEqual(update.values?.slice(8), ['owner-uid', owner, expiresAt, expected]);
   }
 });
+
+test('an internal-service mission save requires explicit valid lease evidence before opening a connection', async () => {
+  const fake = fakeFactory(() => ({ rows: [] }));
+  const requester = 'glorifier-internal-service';
+  const store = new WorkerAutopilotMissionStore(binding, {
+    requester, allowAll: false, source: 'internal-service',
+  }, fake.factory as never);
+  const mission = sampleMission({ requester, status: 'blocked' }) as never;
+  const lease = {owner: 'worker-claim', expiresAt: '2026-11-15T10:10:00.000Z', expectedStatus: 'planning' as const};
+  for (const fence of [undefined, {...lease, expectedStatus: undefined}, {...lease, owner: ''}, {...lease, expiresAt: 'not a date'}]) {
+    await assert.rejects(store.save(mission, 2, fence), /explicit claimed lease/);
+  }
+  assert.equal(fake.connected, 0);
+  assert.equal(await store.save(mission, 2, lease), null);
+  assert.equal(fake.connected, 1);
+});

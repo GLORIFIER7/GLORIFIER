@@ -318,6 +318,13 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
     if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
       throw new Error('Autopilot mission expected version is invalid.');
     }
+    if (this.source === 'internal-service' && (
+      !leaseFence || (leaseFence.expectedStatus !== 'planning' && leaseFence.expectedStatus !== 'executing') ||
+      typeof leaseFence.owner !== 'string' || !leaseFence.owner.trim() || leaseFence.owner.length > 256 ||
+      typeof leaseFence.expiresAt !== 'string' || !Number.isFinite(Date.parse(leaseFence.expiresAt))
+    )) {
+      throw new Error('Internal-service Autopilot writes require an explicit claimed lease.');
+    }
     const next = { ...mission, version: expectedVersion + 1 };
     const payload = JSON.stringify(next);
     if (payload.length > 256_000) throw new Error('Autopilot mission payload exceeds the 256 KB limit.');

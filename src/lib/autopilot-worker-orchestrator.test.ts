@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runCloudflareAutopilotCycle } from './autopilot-worker-orchestrator';
+import type { WorkerAutopilotLeaseFence } from './autopilot-worker-store';
 import type { AutopilotMission } from './autopilot-mission-control';
 
 const freeEnvironment = {
@@ -45,7 +46,11 @@ function storeFixture(mission: AutopilotMission = missionFixture()) {
       async create() { throw new Error('not used'); },
       async get() { return state.mission; },
       async list() { return []; },
-      async save(next: any, expectedVersion: number) {
+      async save(next: AutopilotMission, expectedVersion: number, fence: WorkerAutopilotLeaseFence) {
+        assert.deepEqual(fence, {
+          owner: state.mission.leaseOwner, expiresAt: state.mission.leaseExpiresAt,
+          expectedStatus: state.mission.status,
+        });
         state.saved.push({ mission: next, expectedVersion });
         state.mission = { ...next, version: expectedVersion + 1 };
         return state.mission;
@@ -327,15 +332,13 @@ test('an elapsed analysis result cannot publish after the planning lease ends', 
   const previousSave = fixture.store.save;
   const fencedStore = {
     ...fixture.store,
-    async save(next: AutopilotMission, version: number, fence?: {
-      owner: string; expiresAt: string; expectedStatus?: string;
-    }) {
-      if (!fence) return previousSave(next, version);
+    async save(next: AutopilotMission, version: number, fence: WorkerAutopilotLeaseFence) {
+      assert.ok(fence);
       assert.equal(fence.owner, fixture.state.mission.leaseOwner);
       assert.equal(fence.expectedStatus, 'planning');
       assert.equal(fence.expiresAt, fixture.state.mission.leaseExpiresAt);
       if (Date.parse(fence.expiresAt) <= Date.parse(now)) return null;
-      return previousSave(next, version);
+      return previousSave(next, version, fence);
     },
   };
   const response = await runCloudflareAutopilotCycle(freeEnvironment as never, {
