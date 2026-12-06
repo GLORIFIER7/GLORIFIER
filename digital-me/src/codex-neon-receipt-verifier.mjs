@@ -2,11 +2,42 @@
 // The narrowly privileged SQL functions own the transaction and enforce the login.
 import {preflightCodexMergeReceipt} from './dispatcher-merge-reconciliation.mjs';
 
-export async function verifyAndFinalizeCodexReceipt({client,missionId,now,sourceSha,readMerge,verifyRuntime}){
+const outcome=status=>Object.freeze({status});
+const matchesReceipt=(receipt,intent)=>receipt?.missionId===intent.missionId&&
+  receipt.version===intent.expectedVersion+1&&receipt.pr===intent.pr&&receipt.head===intent.head&&
+  receipt.mergeSha===intent.mergeSha&&receipt.candidateDigest===intent.candidateDigest;
+
+// Recovery requires the retained preflight intent. It never re-runs the write,
+// derives authority from the existing receipt, or indicates that retry is safe.
+export async function recoverCodexMergeReceipt({readbackClient,intent}){
+  if(typeof readbackClient?.query!=='function'||!intent||
+    !/^mission-coding-[a-f0-9]{64}$/.test(intent.missionId??'')||
+    !Number.isSafeInteger(intent.expectedVersion)||intent.expectedVersion<1||
+    intent.expectedVersion>=Number.MAX_SAFE_INTEGER)return outcome('indeterminate');
+  try{
+    const encoded=JSON.stringify(intent);
+    if(!encoded||encoded.length>4096)return outcome('indeterminate');
+    const submitted=JSON.parse(encoded);
+    const {rows}=await readbackClient.query(
+      'SELECT public.read_digital_me_codex_merge_receipt($1::jsonb) AS receipt',[encoded]);
+    const receipt=Array.isArray(rows)&&rows.length===1?rows[0]?.receipt:null;
+    if(receipt?.status==='absent'&&Object.keys(receipt).length===1)return outcome('absent');
+    if(receipt?.status!=='committed'||!matchesReceipt(receipt,submitted))return outcome('indeterminate');
+    return Object.freeze({status:'committed',missionId:receipt.missionId,version:receipt.version,
+      pr:receipt.pr,head:receipt.head,mergeSha:receipt.mergeSha,candidateDigest:receipt.candidateDigest});
+  }catch{return outcome('indeterminate');}
+}
+
+export async function verifyAndFinalizeCodexReceipt({
+  client,missionId,now,sourceSha,readMerge,verifyRuntime,readbackClient,retainIntent,
+}){
   if(typeof missionId!=='string'||!/^mission-coding-[a-f0-9]{64}$/.test(missionId)||
     typeof client?.query!=='function'||typeof sourceSha!=='string'||!(/^[a-f0-9]{40}$/).test(sourceSha)||
     !Number.isSafeInteger(now)||now<=0||typeof readMerge!=='function'||typeof verifyRuntime!=='function')
     throw Error('INDEPENDENT_CODEX_RECEIPT_INVALID');
+  const recoveryEnabled=readbackClient!==undefined||retainIntent!==undefined;
+  if(recoveryEnabled&&(typeof retainIntent!=='function'||typeof readbackClient?.query!=='function'||readbackClient===client))
+    throw Error('INDEPENDENT_CODEX_RECEIPT_RECOVERY_CONFIGURATION');
   const readMission=async id=>{
     if(id!==missionId)throw Error('INDEPENDENT_CODEX_RECEIPT_SCOPE');
     let result;
@@ -22,15 +53,25 @@ export async function verifyAndFinalizeCodexReceipt({client,missionId,now,source
   if(observed==null)return Object.freeze({status:'pending'});
   const intent=await preflightCodexMergeReceipt({observed,readMission,now,sourceSha,readMerge,verifyRuntime});
   if(!intent||!Number.isSafeInteger(intent.expectedVersion+1))return Object.freeze({status:'pending'});
-  // One statement: a transport interruption remains ambiguous and must not be
-  // reported as success. The DB function supports an exact replay, not a new write.
-  const {rows}=await client.query('SELECT public.finalize_digital_me_codex_merge_receipt($1::jsonb) AS receipt',[JSON.stringify(intent)]);
+  // Opt-in only with a durable, independently controlled intent sink and a
+  // separate verifier connection. A failed retention must precede any CAS.
+  if(recoveryEnabled){
+    try{if(await retainIntent(intent)!==true)throw Error();}
+    catch{throw Error('INDEPENDENT_CODEX_RECEIPT_INTENT_RETENTION_FAILED');}
+  }
+  let rows;
+  try{
+    ({rows}=await client.query('SELECT public.finalize_digital_me_codex_merge_receipt($1::jsonb) AS receipt',[JSON.stringify(intent)]));
+  }catch(error){
+    if(recoveryEnabled)return recoverCodexMergeReceipt({readbackClient,intent});
+    throw error;
+  }
   const receipt=Array.isArray(rows)&&rows.length===1?rows[0]?.receipt:null;
-  if(receipt?.status==='stale')return Object.freeze({status:'pending'});
-  if(!['recorded','already-recorded'].includes(receipt?.status)||receipt.missionId!==intent.missionId||
-    receipt.version!==intent.expectedVersion+1||receipt.pr!==intent.pr||receipt.head!==intent.head||
-    receipt.mergeSha!==intent.mergeSha||receipt.candidateDigest!==intent.candidateDigest)
+  if(receipt?.status==='stale')return outcome('pending');
+  if(!['recorded','already-recorded'].includes(receipt?.status)||!matchesReceipt(receipt,intent)){
+    if(recoveryEnabled)return recoverCodexMergeReceipt({readbackClient,intent});
     throw Error('INDEPENDENT_CODEX_RECEIPT_UNCONFIRMED');
+  }
   return Object.freeze({status:receipt.status,missionId:receipt.missionId,version:receipt.version,
     pr:receipt.pr,head:receipt.head,mergeSha:receipt.mergeSha,candidateDigest:receipt.candidateDigest});
 }
