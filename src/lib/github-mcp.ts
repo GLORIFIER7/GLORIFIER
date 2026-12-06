@@ -121,9 +121,9 @@ const rpcError = (id: JsonRpcId, code: number, message: string, status = 200): R
 const isRecord = (value: unknown): value is JsonRecord =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const isJsonRpcId = (value: unknown): value is JsonRpcId =>
-  value === null || typeof value === 'string' ||
-  (typeof value === 'number' && Number.isFinite(value));
+// MCP request IDs must be strings or integers; null is reserved for error responses.
+const isJsonRpcId = (value: unknown): value is Exclude<JsonRpcId, null> =>
+  typeof value === 'string' || (typeof value === 'number' && Number.isInteger(value));
 
 const isValidOrigin = (request: Request): boolean => {
   try {
