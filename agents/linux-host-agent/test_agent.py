@@ -134,13 +134,13 @@ class LinuxHostAgentTests(unittest.TestCase):
             client.heartbeat()
         client.opener.open.assert_called_once()
 
-    def run_shutdown_fixture(self, phase):
+    def run_shutdown_fixture(self, phase, *, once=False, stop_signal=signal.SIGTERM):
         script = textwrap.dedent("""
             import importlib.util, sys, time
             spec = importlib.util.spec_from_file_location("agent_under_test", sys.argv[1])
             agent = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(agent)
-            phase = sys.argv[2]
+            phase, mode = sys.argv[2:]
             agent.SHUTDOWN_GRACE_SECONDS = 1
             class Client:
                 def __init__(self, *_): pass
@@ -172,15 +172,18 @@ class LinuxHostAgentTests(unittest.TestCase):
                 return {}
             agent.LinuxHostAgentClient = Client
             agent.execute_action = execute
-            sys.argv = ["agent.py"]
+            sys.argv = ["agent.py"] + (["--once"] if mode == "once" else [])
             sys.exit(agent.main())
         """)
         path = str(Path(__file__).with_name("agent.py"))
         with subprocess.Popen(
-            [sys.executable, "-c", script, path, phase],
+            [sys.executable, "-c", script, path, phase, "once" if once else "poll"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         ) as child:
             try:
+                if stop_signal is None:
+                    output, _ = child.communicate(timeout=3)
+                    return child.returncode, output.decode().splitlines()
                 # Use a descriptor read without buffering so the ready line
                 # cannot get stuck behind earlier output in a text buffer.
                 import os
@@ -193,7 +196,7 @@ class LinuxHostAgentTests(unittest.TestCase):
                     chunk = os.read(child.stdout.fileno(), 4096)
                     self.assertTrue(chunk)
                     output += chunk
-                child.send_signal(signal.SIGTERM)
+                child.send_signal(stop_signal)
                 tail, _ = child.communicate(timeout=3)
                 return child.returncode, (output + tail).decode().splitlines()
             finally:
@@ -224,7 +227,7 @@ class LinuxHostAgentTests(unittest.TestCase):
         for event in ("claim", "execute", "receipt"):
             self.assertEqual(log.count(event), 1)
 
-    def test_shutdown_deadline_includes_flushing_a_full_output_pipe(self):
+    def assert_shutdown_deadline_includes_flushing_a_full_output_pipe(self, *, once):
         script = textwrap.dedent("""
             import importlib.util, sys, time
             spec = importlib.util.spec_from_file_location("agent_under_test", sys.argv[1])
@@ -249,7 +252,7 @@ class LinuxHostAgentTests(unittest.TestCase):
             agent.run_once = run_with_stop_observer
             agent.LinuxHostAgentClient = Client
             agent.execute_action = lambda _: {}
-            sys.argv = ["agent.py"]
+            sys.argv = ["agent.py"] + (["--once"] if sys.argv[2] == "once" else [])
             sys.exit(agent.main())
         """)
         path = str(Path(__file__).with_name("agent.py"))
@@ -264,7 +267,7 @@ class LinuxHostAgentTests(unittest.TestCase):
                     pass
             os.set_blocking(output.fileno(), True)
             with subprocess.Popen(
-                [sys.executable, "-c", script, path],
+                [sys.executable, "-c", script, path, "once" if once else "poll"],
                 stdout=output, stderr=subprocess.PIPE,
                 env={"PYTHONUNBUFFERED": ""},
             ) as child:
@@ -278,6 +281,38 @@ class LinuxHostAgentTests(unittest.TestCase):
                     if child.poll() is None:
                         child.kill()
                         child.wait()
+
+    def test_shutdown_deadline_includes_flushing_a_full_output_pipe(self):
+        self.assert_shutdown_deadline_includes_flushing_a_full_output_pipe(once=False)
+
+    def test_once_completes_exactly_one_execution_with_or_without_stop(self):
+        for phase, stop_signal in (
+            ("normal", None),
+            ("execute", signal.SIGTERM),
+            ("execute", signal.SIGINT),
+        ):
+            with self.subTest(stop_signal=stop_signal):
+                status, log = self.run_shutdown_fixture(phase, once=True, stop_signal=stop_signal)
+                self.assertEqual(status, 0)
+                self.assertEqual(
+                    [line for line in log if line != "ready"],
+                    ["claim", "execute", "receipt", "Completed one approved read-only diagnostic task."],
+                )
+
+    def test_once_cancellation_during_claim_prevents_execution(self):
+        status, log = self.run_shutdown_fixture("claim", once=True)
+        self.assertEqual(status, 0)
+        self.assertEqual(log, ["claim", "ready"])
+
+    def test_once_does_not_retry_ambiguous_or_stuck_receipts(self):
+        for phase, expected_status in (("receipt", 1), ("stuck", -signal.SIGALRM)):
+            with self.subTest(phase=phase):
+                status, log = self.run_shutdown_fixture(phase, once=True)
+                self.assertEqual(status, expected_status)
+                self.assertEqual(log, ["claim", "execute", "receipt", "ready"])
+
+    def test_once_deadline_includes_flushing_a_full_output_pipe(self):
+        self.assert_shutdown_deadline_includes_flushing_a_full_output_pipe(once=True)
 
     def test_claim_rejects_missing_or_malformed_lease_token(self):
         client = AGENT.LinuxHostAgentClient.__new__(AGENT.LinuxHostAgentClient)
