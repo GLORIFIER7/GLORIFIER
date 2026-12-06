@@ -10,6 +10,8 @@ const artifactIdFromPath = path => path.startsWith(ARTIFACT_PATH)&&/^[0-9a-f]{8}
 const MAX_BYTES = 65536;
 const MAX_STAGING_TASKS = 512;
 const METADATA_BACKFILL_BATCH = 16;
+const MAX_HISTORY_RECEIPT_BYTES = 4096;
+const MAX_HISTORY_PAGE_BYTES = 16384;
 // A queued task can transition to "blocked" or "canceled". UTC timestamps
 // have the same width in those transitions; reserve the longer status now.
 const QUEUED_TRANSITION_HEADROOM = 'canceled'.length - 'queued'.length;
@@ -78,6 +80,42 @@ function addRenderedArtifacts(response,payload,deps){
   if(payload.method==='GetTask')return {...response,result:attach(response.result)};
   if(payload.method==='ListTasks'&&payload.params.includeArtifacts===true&&Array.isArray(response.result.tasks))return {...response,result:{...response.result,tasks:response.result.tasks.map(attach)}};
   return response;
+}
+
+// Staging history is an opt-in, bounded projection of one accepted inbound
+// message and the current agent status already on the wire. Do not infer
+// cross-task conversations, old statuses, or history for direct replies.
+function historyLengthFor(payload) {
+  if (!record(payload?.params)) return undefined;
+  if (payload.method==='GetTask'||payload.method==='ListTasks') return payload.params.historyLength;
+  if (payload.method==='SendMessage'&&record(payload.params.configuration)) return payload.params.configuration.historyLength;
+  return undefined;
+}
+function addTaskHistory(response,payload,deps) {
+  const limit=historyLengthFor(payload);
+  if (!limit||!record(response?.result)) return response;
+  const listed=payload.method==='ListTasks'&&Array.isArray(response.result.tasks);
+  const tasks=listed?response.result.tasks:payload.method==='SendMessage'?[response.result.task]:[response.result];
+  const ids=tasks.filter(task=>record(task)&&typeof task.id==='string').map(task=>task.id);
+  if(ids.length===0||ids.length>100)return response;
+  const inboundById=deps.getHistoryInputs(ids);
+  let remaining=MAX_HISTORY_PAGE_BYTES;
+  const projected=tasks.map(task=>{
+    if(!record(task)||!record(task.status?.message))return task;
+    const inbound=inboundById.get(task.id);
+    if(!inbound)return task;
+    const history=[
+      {role:'ROLE_USER',messageId:inbound.messageId,taskId:task.id,contextId:task.contextId,parts:inbound.parts},
+      task.status.message,
+    ].slice(-limit);
+    const size=bytes(JSON.stringify(history)).length;
+    if(size>remaining)return task;
+    remaining-=size;
+    return {...task,history};
+  });
+  if(listed)return {...response,result:{...response.result,tasks:projected}};
+  if(payload.method==='SendMessage')return {...response,result:{...response.result,task:projected[0]}};
+  return {...response,result:projected[0]};
 }
 
 export function initStore(storage) {
@@ -193,6 +231,33 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
       });
     },
     getTask:id=>decode(find(id)),
+    getHistoryInputs(ids) {
+      const found=rows(storage,`SELECT id,replay_key,fingerprint FROM tasks WHERE requester=?
+        AND id IN (SELECT value FROM json_each(?)) AND length(CAST(fingerprint AS BLOB))<=?
+        LIMIT ?`,requesterAgentId,JSON.stringify(ids),MAX_HISTORY_RECEIPT_BYTES,ids.length);
+      const inputs=new Map();
+      for(const row of found){
+        try {
+          const receipt=JSON.parse(row.fingerprint);
+          const input=receipt?.input;
+          if(receipt?.requesterAgentId!==requesterAgentId||receipt.capability!=='a2a-message-intake'||
+             receipt.idempotencyKey!==row.replay_key||input?.messageId!==row.replay_key||
+             !Array.isArray(input.parts)||input.parts.length<1||input.parts.length>20||
+             !input.parts.every(part=>record(part)&&(
+               (typeof part.text==='string'&&!own(part,'data'))||(!own(part,'text')&&own(part,'data'))
+             )&&!own(part,'raw')&&!own(part,'url')))continue;
+          // Project wire fields explicitly even when decoding a legacy receipt.
+          // The messageId is a wire field; the separate replay key and the
+          // other admission fields never leave this private row.
+          inputs.set(row.id,{messageId:input.messageId,parts:input.parts.map(part=>({
+            ...(own(part,'text')?{text:part.text}:{data:part.data}),
+            ...(typeof part.mediaType==='string'?{mediaType:part.mediaType}:{}),
+            ...(record(part.metadata)?{metadata:part.metadata}:{}),
+          }))});
+        } catch { /* Opaque legacy receipts have no authenticated message projection. */ }
+      }
+      return inputs;
+    },
     hasDirectContext:(id,requester)=>requester===requesterAgentId&&ownsDirectContext(id),
     getTaskForIdempotencyKey:(key,requester)=>requester===requesterAgentId?decode(replay(key)):null,
     cancelTask(id,requester){
@@ -362,6 +427,11 @@ export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
       if(rejection)return json(rejection);
       const payload=checked.payload;
       const deps=makeTaskDependencies(storage,checked.requester);
+      const historyLength=historyLengthFor(payload);
+      if(historyLength!==undefined&&record(payload)&&payload.jsonrpc==='2.0'&&rpcId(payload)!==null&&
+        (!Number.isInteger(historyLength)||historyLength<0||historyLength>2147483647)){
+        return json({jsonrpc:'2.0',id:rpcId(payload),error:{code:-32602,message:'historyLength must be a non-negative 32-bit integer'}});
+      }
       let handlerDeps=deps;
       if(record(payload)&&payload.jsonrpc==='2.0'&&rpcId(payload)!==null&&payload.method==='SendMessage'&&record(payload.params)&&record(payload.params.message)){
         const configuration=payload.params.configuration;
@@ -378,7 +448,7 @@ export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
           // Reapply the previous parser and authorization checks. A historical
           // marker was ordinary data, not a request to create a direct reply.
           const legacy={...deps,describeSingleDataPart:data=>renderArtifact([{data}])?'Render staging artifact':undefined,createDirectMessage:undefined,createTask:deps.replayStoredTask};
-          return json(addRenderedArtifacts(await createHandler(legacy)(payload),payload,deps));
+          return json(addTaskHistory(addRenderedArtifacts(await createHandler(legacy)(payload),payload,deps),payload,deps));
         }
         try{
           renderArtifact(message.parts);
@@ -386,7 +456,7 @@ export function makeObjectHandler(storage,env,compatibleVersion,createHandler){
         }catch{return json({jsonrpc:'2.0',id:rpcId(payload),error:{code:-32602,message:'Invalid staging render or direct-message request'}});}
       }
       const result=await createHandler(handlerDeps)(payload);
-      return json(addRenderedArtifacts(result,payload,deps));
+      return json(addTaskHistory(addRenderedArtifacts(result,payload,deps),payload,deps));
     }catch{return error(500,-32603,'Staging request failed');}
   };
 }
