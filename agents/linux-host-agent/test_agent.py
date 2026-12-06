@@ -1,3 +1,4 @@
+import http.client
 import importlib.util
 import tempfile
 import unittest
@@ -97,6 +98,34 @@ class LinuxHostAgentTests(unittest.TestCase):
            mock.patch.object(AGENT.sys, "argv", ["agent.py", "--once"]), \
            mock.patch("builtins.print"):
             self.assertEqual(AGENT.main(), 1)
+
+    def test_truncated_transport_response_becomes_a_bounded_agent_error(self):
+        client = AGENT.LinuxHostAgentClient.__new__(AGENT.LinuxHostAgentClient)
+        client.api_origin = "https://example.org"
+        client.runtime_path = "linux-123e4567-e89b-42d3-a456-426614174000"
+        client.token = "a" * 43
+        client.timeout = 8
+        client.opener = mock.MagicMock()
+        response = client.opener.open.return_value.__enter__.return_value
+        response.read.side_effect = http.client.IncompleteRead(b'{"ok":', 5)
+
+        with self.assertRaisesRegex(AGENT.AgentError, "^GLORIFIER response was incomplete$"):
+            client.heartbeat()
+        response.read.assert_called_once_with(AGENT.MAX_RESPONSE_BYTES + 1)
+        client.opener.open.assert_called_once()
+
+    def test_http_protocol_failure_becomes_a_bounded_agent_error(self):
+        client = AGENT.LinuxHostAgentClient.__new__(AGENT.LinuxHostAgentClient)
+        client.api_origin = "https://example.org"
+        client.runtime_path = "linux-123e4567-e89b-42d3-a456-426614174000"
+        client.token = "a" * 43
+        client.timeout = 8
+        client.opener = mock.MagicMock()
+        client.opener.open.side_effect = http.client.BadStatusLine("synthetic test detail")
+
+        with self.assertRaisesRegex(AGENT.AgentError, "^GLORIFIER response could not be read$"):
+            client.heartbeat()
+        client.opener.open.assert_called_once()
 
     def test_claim_rejects_missing_or_malformed_lease_token(self):
         client = AGENT.LinuxHostAgentClient.__new__(AGENT.LinuxHostAgentClient)

@@ -7,6 +7,7 @@ shell execution, sudo, package installation, file-write, or arbitrary command AP
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import platform
@@ -161,12 +162,16 @@ class LinuxHostAgentClient:
                     raise AgentError("GLORIFIER returned a non-JSON response")
         except urllib.error.HTTPError as exc:
             raise AgentError("GLORIFIER returned HTTP " + str(exc.code)) from None
+        except http.client.IncompleteRead:
+            raise AgentError("GLORIFIER response was incomplete") from None
         except TimeoutError:
             raise AgentError("GLORIFIER request timed out") from None
         except urllib.error.URLError:
             raise AgentError("GLORIFIER endpoint is unreachable") from None
         except OSError:
             raise AgentError("GLORIFIER request failed") from None
+        except http.client.HTTPException:
+            raise AgentError("GLORIFIER response could not be read") from None
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
