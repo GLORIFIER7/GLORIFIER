@@ -215,6 +215,9 @@ export const reconcileIntegrationControlPlane = async (actor = 'system') => {
   return { actor, snapshot: effectiveSnapshot };
 };
 
+// Background status rendering must not start an unawaited database read.
+export const getIntegrationControlAvailability = () => ({ available: latestSnapshot !== null });
+
 export const getIntegrationControlSnapshot = async () => {
   if (latestSnapshot) return latestSnapshot;
   try {
