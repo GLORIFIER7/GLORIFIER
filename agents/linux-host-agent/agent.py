@@ -172,6 +172,8 @@ class LinuxHostAgentClient:
             raise AgentError("GLORIFIER endpoint is unreachable") from None
         except OSError:
             raise AgentError("GLORIFIER request failed") from None
+        except http.client.HTTPException:
+            raise AgentError("GLORIFIER response could not be read") from None
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
