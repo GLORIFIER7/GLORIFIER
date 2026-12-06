@@ -62,10 +62,10 @@ test('stale and exact duplicate database acknowledgments have distinct results',
   const replay=verifierFixture();replay.f.finish=()=>({rows:[{receipt:{status:'already-recorded',missionId,version:version+1,pr,head,mergeSha,candidateDigest}}]});
   assert.equal((await verifyAndFinalizeCodexReceipt(replay.f)).status,'already-recorded');
 });
-test('mismatched or ambiguous finalization never claims success or retries a write',async()=>{
-  for(const finish of [()=>({rows:[]}),()=>({rows:[{receipt:{status:'recorded',missionId,version:version+1,pr,head:base,mergeSha,candidateDigest}}]}),()=>{throw Error('interrupted');}]){
+test('mismatched finalization acknowledgment never claims success or retries a write',async()=>{
+  for(const finish of [()=>({rows:[]}),()=>({rows:[{receipt:{status:'recorded',missionId,version:version+1,pr,head:base,mergeSha,candidateDigest}}]})]){
     const t=verifierFixture();t.f.finish=finish;
-    await assert.rejects(verifyAndFinalizeCodexReceipt(t.f),/UNCONFIRMED|interrupted/);assert.equal(t.writes(),1);
+    await assert.rejects(verifyAndFinalizeCodexReceipt(t.f),{message:'INDEPENDENT_CODEX_RECEIPT_UNCONFIRMED'});assert.equal(t.writes(),1);
   }
 });
 test('bad target and mission read mismatch fail before proof or finalization',async()=>{
@@ -88,3 +88,16 @@ for(const [label,stage,mutate] of [
     assert.equal(t.writes(),0);
   });
 }
+
+test('finalization query rejection is sanitized and remains ambiguous without retry',async()=>{
+  const t=verifierFixture();
+  t.f.finish=async()=>{const error=Error('private transport metadata',{cause:Error('private server detail')});error.detail='private SQL detail';throw error;};
+  await assert.rejects(verifyAndFinalizeCodexReceipt(t.f),error=>{
+    assert.equal(error.message,'INDEPENDENT_CODEX_RECEIPT_FINALIZE_UNCONFIRMED');
+    assert.equal(error.cause,undefined);
+    assert.equal(error.detail,undefined);
+    assert.ok(!error.stack.includes('private'));
+    return true;
+  });
+  assert.equal(t.reads(),3);assert.equal(t.writes(),1);
+});
