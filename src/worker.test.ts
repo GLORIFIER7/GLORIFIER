@@ -1104,23 +1104,43 @@ const run = async (): Promise<void> => {
           'invalid modern request metadata must not consume the upstream tool-call quota');
         assert.equal(capturedRequest, null);
 
-        const invalidJsonRpcId = await worker.fetch(
-          mcpPost({
-            jsonrpc: '2.0',
-            id: true,
-            method: 'tools/call',
-            params: { name: 'github_get_repository', arguments: {} },
-          }, '203.0.113.41'),
-          env,
-        );
-        const invalidJsonRpcIdBody = await invalidJsonRpcId.json() as {
-          error: { code: number };
-        };
-        assert.equal(invalidJsonRpcIdBody.error.code, -32600,
-          'non-string, non-number, non-null JSON-RPC IDs must be rejected');
-        assert.deepEqual(mcpRateLimitKeys, rateLimitKeysBeforeInvalidRequests,
-          'invalid JSON-RPC IDs must not consume the upstream tool-call quota');
-        assert.equal(capturedRequest, null);
+        for (const protocolVersion of ['2025-11-25', '2026-07-28']) {
+          const modern = protocolVersion === '2026-07-28';
+          for (const invalidId of [true, null, 1.25]) {
+            const invalidJsonRpcId = await worker.fetch(
+              new Request('https://glorifier.glorifier.workers.dev/mcp', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Accept: 'application/json, text/event-stream',
+                  'MCP-Protocol-Version': protocolVersion,
+                  ...(modern ? { 'Mcp-Method': 'tools/call', 'Mcp-Name': 'github_get_repository' } : {}),
+                },
+                body: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: invalidId,
+                  method: 'tools/call',
+                  params: {
+                    name: 'github_get_repository',
+                    arguments: {},
+                    ...(modern ? { _meta: modernMetadata } : {}),
+                  },
+                }),
+              }),
+              env,
+            );
+            const invalidJsonRpcIdBody = await invalidJsonRpcId.json() as {
+              id: null;
+              error: { code: number };
+            };
+            assert.equal(invalidJsonRpcIdBody.id, null);
+            assert.equal(invalidJsonRpcIdBody.error.code, -32600,
+              `MCP ${protocolVersion} must reject non-string, non-integer request ID ${invalidId}`);
+            assert.deepEqual(mcpRateLimitKeys, rateLimitKeysBeforeInvalidRequests,
+              'invalid JSON-RPC IDs must not consume the upstream tool-call quota');
+            assert.equal(capturedRequest, null);
+          }
+        }
 
         const previousMcpUpstreamResponse = upstreamResponse;
         upstreamResponse = new Response(JSON.stringify({ full_name: 'GLORIFIER7/GLORIFIER', visibility: 'public' }), {
