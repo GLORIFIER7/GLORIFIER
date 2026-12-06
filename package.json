@@ -153,7 +153,7 @@
     "test:neural-openapi-drift": "node --import tsx/esm --test src/lib/governance/neural-openapi-adapter-drift.test.ts"
   },
   "dependencies": {
-    "@capacitor/android": "^8.6.2",
+    "@capacitor/android": "^9.0.0",
     "@capacitor/core": "^8.6.3",
     "@google/genai": "^3.6.1",
     "@tailwindcss/vite": "^4.3.5",
