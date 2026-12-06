@@ -168,3 +168,50 @@ test('malformed expected versions are indeterminate before any recovery query',a
     }),{status:'indeterminate'});
   }
 });
+
+test('disabled recovery sanitizes an ambiguous finalization without retrying',async()=>{
+  const t=verifierFixture();
+  t.f.finish=async()=>{
+    const error=Error('private transport metadata',{cause:Error('private server detail')});
+    error.detail='private SQL detail';
+    throw error;
+  };
+  await assert.rejects(verifyAndFinalizeCodexReceipt(t.f),error=>{
+    assert.equal(error.message,'INDEPENDENT_CODEX_RECEIPT_FINALIZE_UNCONFIRMED');
+    assert.equal(error.cause,undefined);
+    assert.equal(error.detail,undefined);
+    assert.ok(!error.stack.includes('private'));
+    return true;
+  });
+  assert.equal(t.reads(),3);assert.equal(t.writes(),1);
+});
+
+test('recovery rejects a replay bound to a different receipt identity without writing',async()=>{
+  const t=verifierFixture();
+  let retained;
+  t.f.retainIntent=async intent=>{retained=structuredClone(intent);return false;};
+  t.f.readbackClient={async query(){assert.fail('unexpected read before retention');}};
+  await assert.rejects(verifyAndFinalizeCodexReceipt(t.f),/INTENT_RETENTION_FAILED/);
+  assert.ok(retained);
+  assert.equal(t.writes(),0);
+
+  const replayChanges=[
+    {missionId:'mission-coding-'+'f'.repeat(64)},
+    {version:version+2},
+    {pr:pr+1},
+    {head:'f'.repeat(40)},
+    {mergeSha:'f'.repeat(40)},
+  ];
+  let queries=0;
+  for(const mismatch of replayChanges){
+    const readbackClient={async query(sql,params){
+      assert.equal(sql,readQuery);
+      assert.deepEqual(JSON.parse(params[0]),retained);
+      queries++;
+      return {rows:[{receipt:{...ack,...mismatch}}]};
+    }};
+    assert.deepEqual(await recoverCodexMergeReceipt({readbackClient,intent:retained}),{status:'indeterminate'});
+  }
+  assert.equal(queries,replayChanges.length);
+  assert.equal(t.writes(),0);
+});
