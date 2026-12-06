@@ -1,30 +1,49 @@
-import React, { useEffect, useMemo, useState } from 'react';
-
-type Snapshot = {
-  model: any;
-  latestScan: any;
-};
+import React, { useEffect, useRef, useState } from 'react';
+import { decodeGeasDashboard, type GeasDashboardSnapshot } from '../lib/geas-dashboard-adapter';
 
 export function GeasArchitectureScientistDashboard() {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<GeasDashboardSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState('');
+  const mounted = useRef(false);
+  const request = useRef<AbortController | null>(null);
 
   const load = async () => {
+    if (!mounted.current) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const current = () => request.current === controller && !controller.signal.aborted;
     setLoading(true);
     try {
-      const r = await fetch('/api/governance/geas/architecture', { cache: 'no-store' });
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error || 'Unable to load GEAS architecture');
+      const r = await fetch('/api/governance/geas/architecture', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const data = decodeGeasDashboard(r.ok, await r.json());
+      if (!current()) return;
+      if (!data) throw new Error('Architecture evidence unavailable');
       setSnapshot(data);
       setError('');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Architecture data unavailable');
-    } finally { setLoading(false); }
+    } catch {
+      if (!current()) return;
+      setSnapshot(null);
+      setError('Architecture evidence unavailable');
+    } finally {
+      if (current()) setLoading(false);
+    }
   };
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    mounted.current = true;
+    void load();
+    return () => {
+      mounted.current = false;
+      request.current?.abort();
+      request.current = null;
+    };
+  }, []);
 
   const runScan = async () => {
     setScanning(true);
@@ -38,15 +57,14 @@ export function GeasArchitectureScientistDashboard() {
       if (!r.ok) throw new Error(data.error || 'Scan failed');
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Scan failed');
-    } finally { setScanning(false); }
+      if (mounted.current) setError(e instanceof Error ? e.message : 'Scan failed');
+    } finally {
+      if (mounted.current) setScanning(false);
+    }
   };
 
-  const scan = snapshot?.latestScan;
-  const sourceStats = useMemo(() => {
-    const sources = scan?.sources || [];
-    return { total: sources.length, healthy: sources.filter((x: any) => x.ok).length, unknown: sources.filter((x: any) => !x.ok).length };
-  }, [scan]);
+  const scan = snapshot?.scan;
+  const responses = scan?.sourceResponses;
 
   if (loading) return <div className="p-6 text-sm opacity-70">Loading GEAS architecture intelligence…</div>;
 
@@ -66,16 +84,22 @@ export function GeasArchitectureScientistDashboard() {
       {error && <div className="rounded-lg border border-red-500/30 p-3 text-sm text-red-300">{error}</div>}
 
       <div className="grid gap-3 md:grid-cols-4">
-        <Metric label="Patterns" value={String(snapshot?.model?.patterns?.length ?? 0)} />
-        <Metric label="Controls" value={String(snapshot?.model?.controls?.length ?? 0)} />
-        <Metric label="Sources responding" value={scan ? `${sourceStats.healthy}/${sourceStats.total}` : '—'} />
-        <Metric label="Drift findings" value={String(scan?.drift?.length ?? 0)} />
+        <Metric label="Patterns" value={String(snapshot?.patterns?.length ?? 'Unknown')} />
+        <Metric label="Controls" value={String(snapshot?.controlCount ?? 'Unknown')} />
+        <Metric label="Sources responding" value={responses ? `${responses.responding}/${responses.total}` : 'Unknown'} />
+        <Metric label="Drift findings" value={String(scan?.findings?.length ?? 'Unknown')} />
       </div>
 
       <section className="rounded-xl border p-4">
         <div className="mb-3 text-sm font-medium">Architecture drift</div>
         <div className="space-y-2">
-          {(scan?.drift || snapshot?.model?.drift || []).map((d: any) => (
+          <p className="text-xs opacity-65">
+            {scan ? `Reported scan completed ${scan.completedAt}. Findings are not verified compliance claims.`
+              : 'No completed scan evidence available.'}
+          </p>
+          {scan && !scan.findings && <p className="text-sm opacity-70">Findings unavailable.</p>}
+          {scan?.findings?.length === 0 && <p className="text-sm opacity-70">This scan reported no findings.</p>}
+          {scan?.findings?.map(d => (
             <div key={d.id} className="grid gap-2 rounded-lg border p-3 md:grid-cols-[120px_1fr]">
               <div className="text-xs uppercase opacity-55">{d.status} · {d.severity}</div>
               <div>
@@ -90,14 +114,15 @@ export function GeasArchitectureScientistDashboard() {
       <section className="rounded-xl border p-4">
         <div className="mb-3 text-sm font-medium">Configured pattern registry · evidence review required</div>
         <div className="space-y-2">
-          {(snapshot?.model?.patterns || []).map((p: any) => (
+          {!snapshot?.patterns && <p className="text-sm opacity-70">Configured patterns unavailable.</p>}
+          {snapshot?.patterns?.map(p => (
             <div key={p.id} className="rounded-lg border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-sm font-medium">{p.title}</div>
                 <span className="text-xs opacity-50">{p.domain}</span>
               </div>
               <div className="mt-1 text-sm opacity-70">{p.pattern}</div>
-              <a className="mt-2 inline-block text-xs underline opacity-60" href={p.evidenceUrl} target="_blank" rel="noreferrer">Authoritative evidence</a>
+              {p.evidenceUrl && <a className="mt-2 inline-block text-xs underline opacity-60" href={p.evidenceUrl} target="_blank" rel="noreferrer">Evidence source</a>}
             </div>
           ))}
         </div>
