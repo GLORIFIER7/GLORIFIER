@@ -38,23 +38,32 @@ async function readVerifiedMerge(row,p,{now,sourceSha,readMerge,verifyRuntime}){
   return bounded;
 }
 
+function validReceiptRow(row){
+  try{return validate(row);}catch{return null;}
+}
+async function readReceiptDependency(stage,operation){
+  try{return await operation();}catch{throw Error('INDEPENDENT_CODEX_RECEIPT_'+stage+'_FAILED');}
+}
+
 // This builds a read-only compare-and-set intent; it is not an attestation or
 // a write capability. Callers must be the separately approved verifier, and
 // the database must independently enforce the role and every expected field.
 export async function preflightCodexMergeReceipt({observed,readMission,now,sourceSha,readMerge,verifyRuntime}){
   requireThat(Number.isSafeInteger(now)&&now>0&&sha(sourceSha)&&typeof readMission==='function'&&typeof readMerge==='function'&&typeof verifyRuntime==='function');
-  try{
-    const snapshot=structuredClone(observed),p=validate(snapshot);
-    if(!p.codexScope)return null;
-    const matches=live=>live?.id===snapshot.id&&live.version===snapshot.version&&live.objective===snapshot.objective&&same(validate(live),p);
-    if(!matches(await readMission(snapshot.id)))return null;
-    const proof=await readVerifiedMerge(snapshot,p,{now,sourceSha,readMerge,verifyRuntime});
-    if(!proof||!matches(await readMission(snapshot.id)))return null;
-    return Object.freeze({schemaVersion:1,repository:repo,missionId:snapshot.id,expectedVersion:snapshot.version,
-      expectedStatus:'blocked',expectedPhase:'awaiting-review',recipeId:p.recipeId,grantId:p.grantId,
-      base:p.base,head:p.head,pr:p.pr,candidateDigest:p.digest,sourceSha,checkedAt:new Date(now).toISOString(),
-      mergeSha:proof.mergeSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,checkIds:proof.checkIds});
-  }catch{return null;}
+  const snapshot=structuredClone(observed);
+  const p=validReceiptRow(snapshot);
+  if(!p?.codexScope)return null;
+  const matches=live=>live?.id===snapshot.id&&live.version===snapshot.version&&live.objective===snapshot.objective&&same(validReceiptRow(live),p);
+  const read=()=>readReceiptDependency('MISSION_READ',()=>readMission(snapshot.id));
+  if(!matches(await read()))return null;
+  const proof=await readVerifiedMerge(snapshot,p,{now,sourceSha,
+    readMerge:request=>readReceiptDependency('MERGE_READ',()=>readMerge(request)),
+    verifyRuntime:request=>readReceiptDependency('RUNTIME_VERIFY',()=>verifyRuntime(request))});
+  if(!proof||!matches(await read()))return null;
+  return Object.freeze({schemaVersion:1,repository:repo,missionId:snapshot.id,expectedVersion:snapshot.version,
+    expectedStatus:'blocked',expectedPhase:'awaiting-review',recipeId:p.recipeId,grantId:p.grantId,
+    base:p.base,head:p.head,pr:p.pr,candidateDigest:p.digest,sourceSha,checkedAt:new Date(now).toISOString(),
+    mergeSha:proof.mergeSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,checkIds:proof.checkIds});
 }
 
 export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId,readMerge,verifyRuntime}){

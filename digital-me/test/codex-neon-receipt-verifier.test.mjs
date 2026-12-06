@@ -73,3 +73,18 @@ test('bad target and mission read mismatch fail before proof or finalization',as
   t.f.mission=()=>({...row,id:'different'});
   await assert.rejects(verifyAndFinalizeCodexReceipt(t.f),/SCOPE/);assert.equal(t.writes(),0);
 });
+
+const failure=()=>{throw Error('private transport metadata');};
+for(const [label,stage,mutate] of [
+  ['initial mission read','MISSION_READ',f=>{f.mission=failure;}],
+  ['first scoped reread','MISSION_READ',f=>{f.mission=i=>i===2?failure():structuredClone(row);}],
+  ['final scoped reread','MISSION_READ',f=>{f.mission=i=>i===3?failure():structuredClone(row);}],
+  ['merge evidence','MERGE_READ',f=>{f.readMerge=async()=>failure();}],
+  ['runtime evidence','RUNTIME_VERIFY',f=>{f.verifyRuntime=async()=>failure();}],
+]){
+  test('sanitizes failure from '+label+' without finalizing',async()=>{
+    const t=verifierFixture();mutate(t.f);
+    await assert.rejects(verifyAndFinalizeCodexReceipt(t.f),{message:'INDEPENDENT_CODEX_RECEIPT_'+stage+'_FAILED'});
+    assert.equal(t.writes(),0);
+  });
+}
