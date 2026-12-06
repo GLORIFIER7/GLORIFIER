@@ -274,10 +274,9 @@ def main() -> int:
         return stop_requested
 
     previous_handlers = {}
-    if not args.once:
-        previous_handlers[signal.SIGALRM] = signal.signal(signal.SIGALRM, signal.SIG_DFL)
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            previous_handlers[sig] = signal.signal(sig, request_stop)
+    previous_handlers[signal.SIGALRM] = signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        previous_handlers[sig] = signal.signal(sig, request_stop)
 
     try:
         while not stopping():
