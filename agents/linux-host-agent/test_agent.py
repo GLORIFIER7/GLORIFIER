@@ -1,5 +1,6 @@
 import http.client
 import importlib.util
+import os
 import select
 import signal
 import subprocess
@@ -222,6 +223,61 @@ class LinuxHostAgentTests(unittest.TestCase):
         self.assertEqual(status, -signal.SIGALRM)
         for event in ("claim", "execute", "receipt"):
             self.assertEqual(log.count(event), 1)
+
+    def test_shutdown_deadline_includes_flushing_a_full_output_pipe(self):
+        script = textwrap.dedent("""
+            import importlib.util, sys, time
+            spec = importlib.util.spec_from_file_location("agent_under_test", sys.argv[1])
+            agent = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(agent)
+            agent.SHUTDOWN_GRACE_SECONDS = 1
+            class Client:
+                def __init__(self, *_): pass
+                def heartbeat(self): pass
+                def claim_task(self):
+                    return {"taskId": "fixture-task", "action": "host.info", "leaseToken": "fixture"}
+                def submit_result(self, *_):
+                    print("receipt started", file=sys.stderr, flush=True)
+                    while not is_stopping():
+                        time.sleep(0.01)
+                    print("receipt completed", file=sys.stderr, flush=True)
+            run_once = agent.run_once
+            def run_with_stop_observer(client, stopping):
+                global is_stopping
+                is_stopping = stopping
+                return run_once(client, stopping)
+            agent.run_once = run_with_stop_observer
+            agent.LinuxHostAgentClient = Client
+            agent.execute_action = lambda _: {}
+            sys.argv = ["agent.py"]
+            sys.exit(agent.main())
+        """)
+        path = str(Path(__file__).with_name("agent.py"))
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb"), os.fdopen(write_fd, "wb", buffering=0) as output:
+            os.set_blocking(output.fileno(), False)
+            for payload in (b"x" * 4096, b"x"):
+                try:
+                    while True:
+                        os.write(output.fileno(), payload)
+                except BlockingIOError:
+                    pass
+            os.set_blocking(output.fileno(), True)
+            with subprocess.Popen(
+                [sys.executable, "-c", script, path],
+                stdout=output, stderr=subprocess.PIPE,
+                env={"PYTHONUNBUFFERED": ""},
+            ) as child:
+                try:
+                    self.assertTrue(select.select([child.stderr], [], [], 3)[0])
+                    self.assertEqual(child.stderr.readline(), b"receipt started\n")
+                    child.send_signal(signal.SIGTERM)
+                    self.assertEqual(child.wait(timeout=3), -signal.SIGALRM)
+                    self.assertEqual(child.stderr.read(), b"receipt completed\n")
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait()
 
     def test_claim_rejects_missing_or_malformed_lease_token(self):
         client = AGENT.LinuxHostAgentClient.__new__(AGENT.LinuxHostAgentClient)
