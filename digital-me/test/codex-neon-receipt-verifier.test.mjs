@@ -215,3 +215,50 @@ test('recovery rejects a replay bound to a different receipt identity without wr
   assert.equal(queries,replayChanges.length);
   assert.equal(t.writes(),0);
 });
+
+test('operator finalization diagnostics carry only an advisory category without retry',async()=>{
+  let accessors=0;
+  const getter=Object.defineProperty({},'code',{get(){accessors++;throw Error('private getter');}});
+  const proxy=new Proxy({},{getOwnPropertyDescriptor(){throw Error('private proxy');}});
+  const inherited=Object.create({code:'42501'});
+  const cases=[
+    ['42501','permission-denied'],['22023','invalid-parameter'],
+    ['P0001','database-rejection'],['ECONNRESET','transport-interruption'],
+    ['private code','unknown'],[{toString(){accessors++;throw Error('private conversion');}},'unknown'],
+    [getter,'unknown'],[proxy,'unknown'],[inherited,'unknown'],
+  ];
+  for(const [code,category] of cases){
+    const t=verifierFixture(),events=[];
+    const failure=[getter,proxy,inherited].includes(code)?code:
+      Object.assign(Error('private message',{cause:Error('private cause')}),{code,detail:'private detail'});
+    t.f.finish=()=>{throw failure;};
+    t.f.reportFinalizationDiagnostic=(...args)=>{events.push(args);};
+    await assert.rejects(verifyAndFinalizeCodexReceipt(t.f),{message:'INDEPENDENT_CODEX_RECEIPT_FINALIZE_UNCONFIRMED'});
+    assert.deepEqual(events,[[category]]);
+    assert.equal(t.writes(),1);
+  }
+  assert.equal(accessors,0);
+});
+
+test('operator diagnostics cannot block exact readback or trigger another write',async()=>{
+  const reporters=[
+    ()=>{throw Error('private sink failure');},
+    async()=>{throw Error('private sink rejection');},
+    ()=>new Promise(()=>{}),
+  ];
+  for(const report of reporters){
+    const t=verifierFixture();
+    let retained,reads=0,events=0;
+    t.f.finish=()=>{throw Object.assign(Error('private interruption'),{code:'08006'});};
+    t.f.retainIntent=async intent=>{retained=structuredClone(intent);return true;};
+    t.f.readbackClient={async query(sql,params){
+      assert.equal(sql,readQuery);assert.deepEqual(JSON.parse(params[0]),retained);
+      reads++;return {rows:[{receipt:ack}]};
+    }};
+    t.f.reportFinalizationDiagnostic=category=>{
+      assert.equal(category,'transport-interruption');events++;return report();
+    };
+    assert.deepEqual(await verifyAndFinalizeCodexReceipt(t.f),ack);
+    assert.equal(events,1);assert.equal(reads,1);assert.equal(t.writes(),1);
+  }
+});
