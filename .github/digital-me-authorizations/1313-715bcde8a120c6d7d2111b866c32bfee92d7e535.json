@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "repository": "GLORIFIER7/GLORIFIER",
+  "proposal": 1313,
+  "base": "2ccbc86cb03ac7321fc756ff6e31d693d2aad8e1",
+  "head": "715bcde8a120c6d7d2111b866c32bfee92d7e535",
+  "paths": [
+    "src/components/OverviewTab.tsx",
+    "src/lib/public-evidence-overview.test.ts",
+    "src/lib/public-evidence-overview.ts"
+  ],
+  "digest": "2c027f41164812e8fee71fa6049453226555e7202855ca808efc353f20fe8988"
+}
