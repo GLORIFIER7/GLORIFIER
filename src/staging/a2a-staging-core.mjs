@@ -132,9 +132,15 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
       return storage.transactionSync(()=>{
         if(replay(input.idempotencyKey))throw conflict();
         const previous=directReplay(input.idempotencyKey);
-        if(previous){if(previous.fingerprint!==fp)throw conflict();return JSON.parse(previous.message_json);}
+        if(previous){
+          if(previous.fingerprint!==fp)throw conflict();
+          const message=JSON.parse(previous.message_json);
+          // Preserve a stable context for replies persisted before this field
+          // was emitted, without rewriting their stored receipt.
+          return message.contextId===undefined?{...message,contextId:message.messageId}:message;
+        }
         checkQuota();
-        const message={messageId:crypto.randomUUID(),role:'ROLE_AGENT',parts:[part]};
+        const message={messageId:crypto.randomUUID(),contextId:crypto.randomUUID(),role:'ROLE_AGENT',parts:[part]};
         rows(storage,'INSERT INTO direct_messages (requester,replay_key,fingerprint,message_json) VALUES (?,?,?,?)',requesterAgentId,input.idempotencyKey,fp,serializeBounded(message,'Staging message too large'));
         return message;
       });
