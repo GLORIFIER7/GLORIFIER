@@ -1,0 +1,137 @@
+name: Capacitor 9 unsigned Android PR validation
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - package.json
+      - package-lock.json
+      - .github/workflows/android-release.yml
+      - .github/workflows/android-capacitor-1304-verify.yml
+
+permissions:
+  contents: read
+
+jobs:
+  unsigned-android:
+    if: >-
+      github.repository == 'GLORIFIER7/GLORIFIER' &&
+      github.event.pull_request.number == 1304 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'dependabot/npm_and_yarn/capacitor/cli-9.0.0' &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install and build Android web assets
+        env:
+          VITE_API_BASE_URL: https://glorifier.pages.dev
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:android
+          ./node_modules/.bin/cap add android
+          ./node_modules/.bin/cap sync android
+
+      - name: Verify and pin the Gradle distribution
+        env:
+          GRADLE_DISTRIBUTION_SHA256: 21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607
+        run: |
+          set -euo pipefail
+          export GRADLE_ARCHIVE="$RUNNER_TEMP/gradle-9.8.2-bin.zip"
+          curl --fail --show-error --location --retry 3 --retry-all-errors --max-time 180 \
+            https://services.gradle.org/distributions/gradle-9.8.2-bin.zip -o "$GRADLE_ARCHIVE"
+          printf '%s  %s\n' "$GRADLE_DISTRIBUTION_SHA256" "$GRADLE_ARCHIVE" | sha256sum --check --strict
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          wrapper = Path("android/gradle/wrapper/gradle-wrapper.properties")
+          lines = wrapper.read_text(encoding="utf-8").splitlines()
+          expected = r"distributionUrl=https\://services.gradle.org/distributions/gradle-9.8.2-all.zip"
+          if [line for line in lines if line.startswith("distributionUrl=")] != [expected]:
+              raise SystemExit("Unexpected Gradle wrapper distribution URL")
+          if any(line.startswith("distributionSha256Sum=") for line in lines):
+              raise SystemExit("Unexpected existing Gradle wrapper checksum")
+          archive = Path(os.environ["GRADLE_ARCHIVE"]).resolve()
+          lines[lines.index(expected)] = f"distributionUrl={archive.as_uri()}"
+          lines.append(f"distributionSha256Sum={os.environ['GRADLE_DISTRIBUTION_SHA256']}")
+          wrapper.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+
+      - name: Run full Android release lint
+        working-directory: android
+        run: |
+          set -euo pipefail
+          lint_init="$RUNNER_TEMP/glorifier-full-lint-reporting.init.gradle"
+          # AGP 9.4.1 SARIF reporter crashes on the generated Capacitor Gradle warning location.
+          # Retain full lint, error enforcement and XML/text output; change only the report format.
+          cat > "$lint_init" <<'GRADLE'
+          gradle.beforeProject { p ->
+              if (p.path == ':app') {
+                  p.pluginManager.withPlugin('com.android.application') {
+                      def lint = p.extensions.getByName('android').lint
+                      lint.sarifReport = false
+                      lint.abortOnError = true
+                      lint.xmlReport = true
+                      lint.textReport = true
+                      lint.xmlOutput = p.layout.buildDirectory.file('reports/glorifier-full-lint-release.xml').get().asFile
+                      lint.textOutput = p.layout.buildDirectory.file('reports/glorifier-full-lint-release.txt').get().asFile
+                  }
+              }
+          }
+          GRADLE
+          ./gradlew --no-daemon --init-script "$lint_init" :app:lintRelease
+          lint_xml=app/build/reports/glorifier-full-lint-release.xml
+          lint_text=app/build/reports/glorifier-full-lint-release.txt
+          test -s "$lint_xml"
+          test -s "$lint_text"
+          python - "$lint_xml" <<'PYTHON'
+          from collections import Counter
+          import sys
+          from xml.etree import ElementTree
+
+          issues = ElementTree.parse(sys.argv[1]).getroot()
+          if issues.tag != "issues":
+              raise SystemExit("Unexpected lint XML report root")
+          counts = Counter(issue.attrib["severity"] for issue in issues.findall("issue"))
+          if any(severity.lower() in {"error", "fatal"} for severity in counts):
+              raise SystemExit(f"Android lint reported errors: {counts}")
+          print(f"Android full release lint findings: {dict(counts)}")
+          PYTHON
+          tail -n 1 "$lint_text"
+
+      - name: Build and verify the unsigned Android bundle
+        working-directory: android
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon bundleRelease
+          bundle=app/build/outputs/bundle/release/app-release.aab
+          unzip -tq "$bundle"
+          python - "$bundle" <<'PY'
+          import re
+          import sys
+          from zipfile import ZipFile
+
+          with ZipFile(sys.argv[1]) as bundle:
+              names = bundle.namelist()
+              if "base/manifest/AndroidManifest.xml" not in names:
+                  raise SystemExit("Missing base Android manifest")
+              if any(re.match(r"^META-INF/(?:SIG-|.*\.(?:SF|RSA|DSA|EC)$)", name, re.I) for name in names):
+                  raise SystemExit("Unexpected Android bundle signature")
+          PY
+          LC_ALL=C jarsigner -verify "$bundle" | grep -Fx 'jar is unsigned.'
+          sha256sum "$bundle" | tee -a "$GITHUB_STEP_SUMMARY"
