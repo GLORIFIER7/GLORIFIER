@@ -168,10 +168,14 @@ const persistSnapshotIfChanged = async (
 
 export const reconcileIntegrationControlPlane = async (actor = 'system') => {
   const synchronizedAt = new Date().toISOString();
+  // A failed lookup is unknown, not an authoritative empty registry. Keep the
+  // previous snapshot and its freshness intact until both reads succeed.
   const [connections, agents] = await Promise.all([
-    listConnections().catch(() => []),
-    listRegisteredAgents().catch(() => [])
-  ]);
+    listConnections(),
+    listRegisteredAgents()
+  ]).catch(() => {
+    throw new Error('Integration registry observation unavailable');
+  });
 
   const snapshotBase = {
     synchronizedAt,

@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+
+const observed = [];
+let providerFailure = false;
+const modules = {
+  './ai/provider-discovery': 'discoverGlobalProviders getGlobalProviderDiscoverySnapshot',
+  './integration-control-plane': 'reconcileIntegrationControlPlane getIntegrationControlSnapshot',
+  './autonomous-auth-verification': 'runAutonomousAuthenticationVerification getAutonomousAuthenticationVerificationSnapshot',
+  './ai-factory-operations': 'getAIFactoryOperationsSnapshot getAIFactoryOperationsPolicy',
+  './agent-miner': 'runAgentMinerCycle',
+  './internet-discovery-fabric': 'runInternetDiscoveryFabricCycle',
+  './model-network': 'runModelNetworkDiscovery',
+  './ai-web-network': 'synchronizeAIWebNetwork',
+  './autopilot-mission-control': 'getAutopilotMissionControlStatus getAutopilotMissionStore recoverAutopilotMissionsIfAvailable',
+  './autopilot-observation-intake': 'createAutopilotObservationMission',
+  './autopilot-orchestrator': 'getAutopilotOrchestrationStatus processNextAutopilotMission',
+};
+globalThis.__discoveryRegression = (name, args) => {
+  if (name === 'discoverGlobalProviders') {
+    observed.push(args[0]);
+    if (providerFailure) throw new Error('offline provider fixture failure');
+  }
+  return name === 'getAutopilotMissionStore' ? undefined : {};
+};
+const allowed = /\/src\/lib\/(?:glorifier-daemon|global-verification-fabric)\.ts$/;
+const hook = registerHooks({
+  resolve(specifier, context, next) {
+    if (!allowed.test(context.parentURL ?? '')) return next(specifier, context);
+    if (specifier === './global-verification-fabric') return next(specifier + '.ts', context);
+    return Object.hasOwn(modules, specifier)
+      ? { url: 'fixture:' + specifier, shortCircuit: true } : next(specifier, context);
+  },
+  load(url, context, next) {
+    if (!url.startsWith('fixture:')) return next(url, context);
+    const source = modules[url.slice(8)].split(' ').map(name =>
+      `export const ${name} = (...args) => globalThis.__discoveryRegression('${name}', args);`).join('\n');
+    return { format: 'module', source, shortCircuit: true };
+  },
+});
+const { runGlorifierDaemonCycle } = await import('./glorifier-daemon.ts');
+const { runGlobalVerificationFabricNow } = await import('./global-verification-fabric.ts');
+hook.deregister();
+
+test('one daemon cycle probes once, using the nested global verification writer', async () => {
+  observed.length = 0;
+  const result = await runGlorifierDaemonCycle('scheduled');
+  assert.deepEqual(observed, ['autonomous-global-verification']);
+  assert.equal(result.components.find(c => c.name === "global-verification").lastError, null);
+});
+
+test('manual global verification still performs its own fresh pass', async () => {
+  observed.length = 0;
+  await runGlobalVerificationFabricNow('authorized-request');
+  assert.deepEqual(observed, ['autonomous-global-verification']);
+});
+
+test('nested provider failure is reported as daemon degradation without a second probe', async () => {
+  observed.length = 0;
+  providerFailure = true;
+  try {
+    const result = await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(observed, ['autonomous-global-verification']);
+    assert.equal(result.state, 'DEGRADED');
+    assert.match(result.components.find(c => c.name === "global-verification").lastError, /provider-discovery: offline provider fixture failure/);
+  } finally {
+    providerFailure = false;
+  }
+});

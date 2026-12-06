@@ -92,10 +92,39 @@ async function persist(observation: Omit<WorldGraphObservation, 'id' | 'observat
   return { ...observation, id, observationHash };
 }
 
+// A configuration-only endpoint without a ping or evidence has no fresh source
+// event. Preserve its prior evidence verbatim, never relabeling it as observed now.
+async function reuseUnchangedCanonicalEndpoint(observation: Omit<WorldGraphObservation, 'id' | 'observationHash'>) {
+  const { rows } = await getPostgresPool().query(
+    `SELECT id, observed_at, observation_hash FROM (
+       SELECT * FROM ${TABLE} WHERE subject_id = $1
+       ORDER BY observed_at DESC FETCH FIRST 1 ROW WITH TIES
+     ) latest
+     WHERE subject_type = 'endpoint' AND name = $2 AND source = $3
+       AND endpoint IS NOT DISTINCT FROM $4::text AND lifecycle = $5
+       AND "authorization" = $6 AND availability = $7
+       AND capabilities = $8::jsonb AND evidence_refs = $9::jsonb AND metadata = $10::jsonb
+       AND NOT EXISTS (
+         SELECT 1 FROM ${TABLE} other WHERE other.subject_id = $1
+           AND other.observed_at = latest.observed_at AND other.id <> latest.id
+       )`,
+    [observation.subjectId, observation.name, observation.source, observation.endpoint, observation.lifecycle,
+      observation.authorization, observation.availability, JSON.stringify(observation.capabilities),
+      JSON.stringify(observation.evidenceRefs), JSON.stringify(observation.metadata)]
+  );
+  if (rows.length !== 1 || !/^wgo-[a-f0-9-]{36}$/.test(rows[0].id)) return null;
+  const priorTime = new Date(rows[0].observed_at);
+  if (!Number.isFinite(priorTime.getTime()) || priorTime.getTime() > Date.parse(observation.observedAt)) return null;
+  const prior = { ...observation, observedAt: priorTime.toISOString() };
+  const observationHash = hashObservation(prior);
+  return observationHash === rows[0].observation_hash ? { ...prior, id: rows[0].id, observationHash } : null;
+}
+
 export async function runInternetDiscoveryFabricCycle(actor = 'internet-discovery-fabric') {
   await initializeInternetDiscoveryFabric();
   const observedAt = new Date().toISOString();
   const results: WorldGraphObservation[] = [];
+  let reusedCanonicalObservations = 0;
 
   // Provider registry: server-side probes are the authoritative availability signal.
   for (const provider of getGlobalProviderDiscoverySnapshot()) {
@@ -136,7 +165,7 @@ export async function runInternetDiscoveryFabricCycle(actor = 'internet-discover
 
   // Configured ecosystem endpoints are observations, not claims of universal Internet coverage.
   for (const node of canonicalInternetNodes) {
-    results.push(await persist({
+    const observation = {
       subjectId: `endpoint:${node.id}`,
       subjectType: 'endpoint',
       name: node.name,
@@ -149,7 +178,13 @@ export async function runInternetDiscoveryFabricCycle(actor = 'internet-discover
       capabilities: [],
       evidenceRefs: [],
       metadata: { category: node.category, lastPingAt: node.lastPingAt }
-    }));
+    } satisfies Omit<WorldGraphObservation, 'id' | 'observationHash'>;
+    // Explicit calls retain their existing capture contract. A genuine new ping
+    // also always appends; this guard only avoids re-logging static configuration.
+    const reused = actor === 'glorifier-daemon' && node.status === 'configured' && node.lastPingAt === null
+      ? await reuseUnchangedCanonicalEndpoint(observation) : null;
+    if (reused) reusedCanonicalObservations += 1;
+    results.push(reused ?? await persist(observation));
   }
 
   const manifest = getLatestGlobalSyncManifest();
@@ -158,6 +193,7 @@ export async function runInternetDiscoveryFabricCycle(actor = 'internet-discover
     actor,
     cycleAt: observedAt,
     observationCount: results.length,
+    persistedObservationCount: results.length - reusedCanonicalObservations,
     observations: results,
     truthBoundary: 'Public discovery and registry presence do not prove authorization, reachability, execution, settlement, ownership, or revenue.',
     nextStateRule: 'OBSERVED → IDENTIFIED → AUTHORIZED → VERIFIED → AVAILABLE → EXECUTABLE → SETTLED; insufficient evidence remains UNKNOWN / NOT_VERIFIED.',
