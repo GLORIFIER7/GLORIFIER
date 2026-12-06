@@ -44,10 +44,7 @@ BEGIN
       AND p @> jsonb_build_object('phase','merged-reconciled','mergeSha',intent->'mergeSha')
     THEN jsonb_build_object('status','committed','missionId',m.id,'version',m.version,
       'pr',intent->'pr','head',intent->'head','mergeSha',intent->'mergeSha','candidateDigest',intent->'candidateDigest')
-    WHEN r.mission_id IS NULL AND m.version=expected AND m.status='blocked'
-      AND m.payload->>'verificationState'='pending-external-evidence'
-      AND p->>'phase'='awaiting-review' AND NOT (p ? 'mergeSha')
-    THEN '{"status":"absent"}'::jsonb
+    -- A snapshot without the matching receipt cannot rule out an in-flight commit.
     ELSE '{"status":"indeterminate"}'::jsonb END INTO result
   FROM public.glorifier_autopilot_missions m
   LEFT JOIN public.digital_me_codex_merge_receipts r ON r.mission_id=m.id
