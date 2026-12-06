@@ -1,5 +1,5 @@
 import { stripOuterCodeFence } from './linear-string.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { aiCeoPolicy } from './ai-ceo';
 import { aiOrchestrator } from './ai/orchestrator';
 import { getProviderEndpointUrl } from './ai/registry';
@@ -782,6 +782,12 @@ export function startAutopilotMissionLeaseHeartbeat(
   };
 }
 
+// Keep authorization on the stable worker identity, while distinguishing
+// each scheduler claim even across processes and lease recovery.
+export function createAutopilotCycleLeaseOwner(): string {
+  return WORKER_ID + ':' + randomUUID();
+}
+
 export async function processNextAutopilotMission(
   suppliedNow?: string,
   suppliedClock?: MissionClock,
@@ -797,12 +803,13 @@ export async function processNextAutopilotMission(
   const readiness = getAutopilotOrchestrationStatus();
   if (!readiness.enabled) return { status: 'blocked', reason: readiness.reason };
 
-  const mission = await claimNextAutopilotMission(store, WORKER_ID, LEASE_MS, now);
+  const leaseOwner = createAutopilotCycleLeaseOwner();
+  const mission = await claimNextAutopilotMission(store, leaseOwner, LEASE_MS, now);
   if (!mission) return { status: 'idle', reason: 'no-due-missions' };
 
   const heartbeatIntervalMs = Math.max(5_000, Math.floor(LEASE_MS / 3));
   const renewLease = () => renewAutopilotMissionLease(
-    store, mission.id, WORKER_ID, LEASE_MS, clock(),
+    store, mission.id, leaseOwner, LEASE_MS, clock(),
   );
   let heartbeat: ReturnType<typeof startAutopilotMissionLeaseHeartbeat> | null =
     startAutopilotMissionLeaseHeartbeat(renewLease, heartbeatIntervalMs);
@@ -816,7 +823,7 @@ export async function processNextAutopilotMission(
   };
   const assertLeaseOwned = async (): Promise<AutopilotMission> => {
     const current = await store.get(mission.id);
-    if (!current || current.leaseOwner !== WORKER_ID || !current.leaseExpiresAt ||
+    if (!current || current.leaseOwner !== leaseOwner || !current.leaseExpiresAt ||
         Date.parse(current.leaseExpiresAt) <= Date.parse(clock())) {
       throw new Error('Autopilot mission lease was lost before a durable state transition.');
     }
@@ -851,7 +858,7 @@ export async function processNextAutopilotMission(
       await pauseHeartbeat();
       const current = await assertLeaseOwned();
       planned = await recordAutopilotMissionPlan(
-        store, mission.id, current.version, WORKER_ID, plan.steps, clock(), executionTrace,
+        store, mission.id, current.version, leaseOwner, plan.steps, clock(), executionTrace,
       );
       planningMetadata = { executive: plan.executive, council: plan.council, contributionAttribution: plan.contributionAttribution };
       resumeHeartbeat();
@@ -930,7 +937,7 @@ export async function processNextAutopilotMission(
         await pauseHeartbeat();
         await assertLeaseOwned();
         const claimed = await claimAutopilotMissionStep(
-          store, planned.id, step.id, WORKER_ID, undefined, clock(),
+          store, planned.id, step.id, leaseOwner, undefined, clock(),
         );
         if (!claimed.claimed) {
           throw new Error(`Mission graph step ${step.id} was not authorized for execution: ${claimed.reason || 'claim denied'}.`);
@@ -1001,7 +1008,7 @@ export async function processNextAutopilotMission(
           planned.id,
           step.id,
           latest.version,
-          WORKER_ID,
+          leaseOwner,
           [
             `github-adapter://${execution.toolName}/${execution.executionSha256}`,
             `github-verification://${verifiedEvidence.verifierId}/${verifiedEvidence.sourceSha256}`,
@@ -1059,9 +1066,9 @@ export async function processNextAutopilotMission(
     }
     try {
       const current = await store.get(mission.id);
-      if (current?.leaseOwner === WORKER_ID && current.leaseExpiresAt &&
+      if (current?.leaseOwner === leaseOwner && current.leaseExpiresAt &&
           Date.parse(current.leaseExpiresAt) > Date.parse(clock())) {
-        await recordAutopilotMissionFailure(store, mission.id, WORKER_ID, error, clock());
+        await recordAutopilotMissionFailure(store, mission.id, leaseOwner, error, clock());
       }
     } catch (recordError) {
       console.error('[Autopilot] failed to persist mission failure state:', recordError);
