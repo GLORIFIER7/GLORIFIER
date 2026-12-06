@@ -52,7 +52,8 @@ jobs:
         run: |
           set -euo pipefail
           export GRADLE_ARCHIVE="$RUNNER_TEMP/gradle-9.8.2-bin.zip"
-          curl --fail --show-error --location --retry 3 --retry-all-errors --max-time 180 \
+          curl --fail --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 3 --retry-all-errors --max-time 180 \
             https://services.gradle.org/distributions/gradle-9.8.2-bin.zip -o "$GRADLE_ARCHIVE"
           printf '%s  %s\n' "$GRADLE_DISTRIBUTION_SHA256" "$GRADLE_ARCHIVE" | sha256sum --check --strict
           python - <<'PY'
