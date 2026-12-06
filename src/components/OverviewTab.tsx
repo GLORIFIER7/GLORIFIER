@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Activity, Database, RefreshCw, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { SovereignStats, DataFootprintSource, MonetizationPolicy, CompensationTransaction } from '../types';
 import {
-  parseOperationalReport,
+  parseOperationalReportResponse,
   summarizeEndpoint,
   summarizeOperationalReportResponse,
   summarizeRevenueEvidence,
@@ -121,10 +121,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onNavigateToTab }) => 
   }, [refresh]);
 
   const observation = (key: keyof typeof ENDPOINTS): Observation | undefined => snapshot?.[key];
-  const report: OperationalReport | null = parseOperationalReport(observation('reports')?.body);
+  const reportObservation = observation('reports');
+  const report: OperationalReport | null = parseOperationalReportResponse(reportObservation?.httpStatus ?? null, reportObservation?.body);
   const runtime = summarizeRuntime(observation('runtime')?.body);
   const health = observationSummary(observation('health'));
-  const reportsStatus = summarizeOperationalReportResponse(observation('reports')?.httpStatus ?? null, observation('reports')?.body);
+  const reportsStatus = summarizeOperationalReportResponse(reportObservation?.httpStatus ?? null, reportObservation?.body);
   const identity = observationSummary(observation('identity'));
   const authBoundary = observationSummary(observation('authBoundary'));
   const runtimePayload = observation('runtime')?.body as any;
