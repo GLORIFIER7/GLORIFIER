@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "repository": "GLORIFIER7/GLORIFIER",
+  "proposal": 1325,
+  "base": "197900ac4180d93375c397ef3af597cacd5048cc",
+  "head": "47ad6d30eb3d2b30613d4b507a0a64f05122bcc1",
+  "paths": [
+    "docs/operations/20261206_001_digital_me_codex_merge_receipts.rollback.sql"
+  ],
+  "digest": "dee99dfb45db27a268fef37dbc3c081131f3e7553d4db44c7edb293fa823cfca",
+  "sqlBootstrap": {
+    "pr": 1325,
+    "base": "197900ac4180d93375c397ef3af597cacd5048cc",
+    "head": "47ad6d30eb3d2b30613d4b507a0a64f05122bcc1",
+    "review": "dee99dfb45db27a268fef37dbc3c081131f3e7553d4db44c7edb293fa823cfca",
+    "expiresAt": "2026-12-07T05:29:00.000Z",
+    "files": [
+      {
+        "path": "docs/operations/20261206_001_digital_me_codex_merge_receipts.rollback.sql",
+        "before": "d56b46ebc4069c88b89df233cff5da7d37e11cab",
+        "sha256": "3185cc015e07344937ffe537bbd2695d4f3ba8c5a7c138acb76e73a7872d059d"
+      }
+    ]
+  }
+}
