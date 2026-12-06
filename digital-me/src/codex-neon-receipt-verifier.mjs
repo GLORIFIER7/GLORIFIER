@@ -62,9 +62,9 @@ export async function verifyAndFinalizeCodexReceipt({
   let rows;
   try{
     ({rows}=await client.query('SELECT public.finalize_digital_me_codex_merge_receipt($1::jsonb) AS receipt',[JSON.stringify(intent)]));
-  }catch(error){
+  }catch{
     if(recoveryEnabled)return recoverCodexMergeReceipt({readbackClient,intent});
-    throw error;
+    throw Error('INDEPENDENT_CODEX_RECEIPT_FINALIZE_UNCONFIRMED');
   }
   const receipt=Array.isArray(rows)&&rows.length===1?rows[0]?.receipt:null;
   if(receipt?.status==='stale')return outcome('pending');
