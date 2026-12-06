@@ -67,7 +67,11 @@ export function getGlobalVerificationFabricSnapshot() {
     scope: 'authorized integrations, providers, infrastructure, and connected assets only',
     authenticationVerification: getAutonomousAuthenticationVerificationSnapshot(),
     providerDiscovery: getGlobalProviderDiscoverySnapshot(),
-    integrationControl: getIntegrationControlSnapshot(),
+    // Handle the async lookup here so a registry/DB outage cannot surface as an unhandled rejection.
+    integrationControl: getIntegrationControlSnapshot().catch(error => {
+      console.warn('[GlobalVerificationFabric] integration control snapshot unavailable:', error instanceof Error ? error.message : error);
+      return null;
+    }),
     aiFactoryOperations: getAIFactoryOperationsSnapshot(),
     lastErrors,
     policy: {
