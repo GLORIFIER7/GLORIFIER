@@ -134,7 +134,7 @@ class LinuxHostAgentTests(unittest.TestCase):
             client.heartbeat()
         client.opener.open.assert_called_once()
 
-    def run_shutdown_fixture(self, phase, *, once=False, stop_signal=signal.SIGTERM):
+    def run_shutdown_fixture(self, phase, *, once=False, stop_signal=signal.SIGTERM, parent_delay=0):
         script = textwrap.dedent("""
             import importlib.util, sys, time
             spec = importlib.util.spec_from_file_location("agent_under_test", sys.argv[1])
@@ -142,12 +142,21 @@ class LinuxHostAgentTests(unittest.TestCase):
             spec.loader.exec_module(agent)
             phase, mode = sys.argv[2:]
             agent.SHUTDOWN_GRACE_SECONDS = 1
+            def wait_for_stop():
+                while not is_stopping():
+                    time.sleep(0.01)
+            run_once = agent.run_once
+            def run_with_stop_observer(client, stopping):
+                global is_stopping
+                is_stopping = stopping
+                return run_once(client, stopping)
+            agent.run_once = run_with_stop_observer
             class Client:
                 def __init__(self, *_): pass
                 def heartbeat(self):
                     if phase == "heartbeat":
                         print("ready", flush=True)
-                        time.sleep(0.2)
+                        wait_for_stop()
                         raise agent.AgentError("interrupted response")
                 def claim_task(self):
                     print("claim", flush=True)
@@ -156,19 +165,21 @@ class LinuxHostAgentTests(unittest.TestCase):
                         return None
                     if phase == "claim":
                         print("ready", flush=True)
-                        time.sleep(0.2)
+                        wait_for_stop()
                     return {"taskId": "fixture-task", "action": "host.info", "leaseToken": "fixture"}
                 def submit_result(self, *_):
                     print("receipt", flush=True)
                     if phase in ("receipt", "stuck"):
                         print("ready", flush=True)
-                        time.sleep(60 if phase == "stuck" else 0.2)
+                        if phase == "stuck":
+                            time.sleep(60)
+                        wait_for_stop()
                         raise agent.AgentError("receipt outcome ambiguous")
             def execute(_):
                 print("execute", flush=True)
                 if phase == "execute":
                     print("ready", flush=True)
-                    time.sleep(0.2)
+                    wait_for_stop()
                 return {}
             agent.LinuxHostAgentClient = Client
             agent.execute_action = execute
@@ -196,6 +207,8 @@ class LinuxHostAgentTests(unittest.TestCase):
                     chunk = os.read(child.stdout.fileno(), 4096)
                     self.assertTrue(chunk)
                     output += chunk
+                if parent_delay:
+                    time.sleep(parent_delay)
                 child.send_signal(stop_signal)
                 tail, _ = child.communicate(timeout=3)
                 return child.returncode, (output + tail).decode().splitlines()
@@ -313,6 +326,51 @@ class LinuxHostAgentTests(unittest.TestCase):
 
     def test_once_deadline_includes_flushing_a_full_output_pipe(self):
         self.assert_shutdown_deadline_includes_flushing_a_full_output_pipe(once=True)
+
+    def test_review_claim_cancellation_survives_delayed_parent(self):
+        status, log = self.run_shutdown_fixture("claim", once=True, parent_delay=0.4)
+        self.assertEqual(status, 0)
+        self.assertEqual(log, ["claim", "ready"])
+
+    def test_review_shutdown_deadline_survives_blocked_native_wait(self):
+        script = textwrap.dedent("""
+            import importlib.util, os, signal, sys
+            spec = importlib.util.spec_from_file_location("agent_under_test", sys.argv[1])
+            agent = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(agent)
+            agent.SHUTDOWN_GRACE_SECONDS = 1
+            class Client:
+                def __init__(self, *_): pass
+                def heartbeat(self):
+                    # Model a native wait that cannot return to a Python callback.
+                    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+                    blocked, keep_open = os.pipe()
+                    print("blocked", flush=True)
+                    os.read(blocked, 1)
+                def claim_task(self):
+                    print("claim", flush=True)
+                    return None
+            agent.LinuxHostAgentClient = Client
+            sys.argv = ["agent.py"] + (["--once"] if sys.argv[2] == "once" else [])
+            sys.exit(agent.main())
+        """)
+        path = str(Path(__file__).with_name("agent.py"))
+        for mode in ("once", "poll"):
+            with self.subTest(mode=mode):
+                with subprocess.Popen(
+                    [sys.executable, "-c", script, path, mode],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                ) as child:
+                    try:
+                        self.assertTrue(select.select([child.stdout], [], [], 3)[0])
+                        self.assertEqual(child.stdout.readline(), b"blocked\n")
+                        child.send_signal(signal.SIGTERM)
+                        self.assertEqual(child.wait(timeout=2.5), -signal.SIGALRM)
+                        self.assertEqual(child.stdout.read(), b"")
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                            child.wait()
 
     def test_claim_rejects_missing_or_malformed_lease_token(self):
         client = AGENT.LinuxHostAgentClient.__new__(AGENT.LinuxHostAgentClient)
