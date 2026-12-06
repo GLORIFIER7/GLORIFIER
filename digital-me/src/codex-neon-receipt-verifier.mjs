@@ -9,7 +9,10 @@ export async function verifyAndFinalizeCodexReceipt({client,missionId,now,source
     throw Error('INDEPENDENT_CODEX_RECEIPT_INVALID');
   const readMission=async id=>{
     if(id!==missionId)throw Error('INDEPENDENT_CODEX_RECEIPT_SCOPE');
-    const {rows}=await client.query('SELECT public.read_digital_me_codex_review_mission($1::text) AS mission',[id]);
+    let result;
+    try{result=await client.query('SELECT public.read_digital_me_codex_review_mission($1::text) AS mission',[id]);}
+    catch{throw Error('INDEPENDENT_CODEX_RECEIPT_MISSION_READ_FAILED');}
+    const rows=result?.rows;
     if(!Array.isArray(rows)||rows.length!==1)throw Error('INDEPENDENT_CODEX_RECEIPT_READ');
     const mission=rows[0]?.mission;
     if(mission!=null&&mission.id!==id)throw Error('INDEPENDENT_CODEX_RECEIPT_SCOPE');
