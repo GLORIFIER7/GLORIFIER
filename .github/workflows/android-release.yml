@@ -49,20 +49,20 @@ jobs:
       - name: Restore Gradle distribution cache
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/gradle-8.14.3-bin.zip
-          key: gradle-8.14.3-bin-${{ runner.os }}-v1
+          path: ${{ runner.temp }}/gradle-9.8.2-bin.zip
+          key: gradle-9.8.2-bin-${{ runner.os }}-v1
 
       - name: Download and verify Gradle distribution
         env:
-          GRADLE_DISTRIBUTION_SHA256: bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531
+          GRADLE_DISTRIBUTION_SHA256: 21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/gradle-8.14.3-bin.zip"
+          archive="$RUNNER_TEMP/gradle-9.8.2-bin.zip"
           partial="$archive.part"
           urls=(
-            "https://mirrors.huaweicloud.com/gradle/gradle-8.14.3-bin.zip"
-            "https://mirror.math.princeton.edu/pub/macports/distfiles/gradle/gradle-8.14.3-bin.zip"
-            "https://services.gradle.org/distributions/gradle-8.14.3-bin.zip"
+            "https://mirrors.huaweicloud.com/gradle/gradle-9.8.2-bin.zip"
+            "https://mirror.math.princeton.edu/pub/macports/distfiles/gradle/gradle-9.8.2-bin.zip"
+            "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip"
           )
 
           if [[ -f "$archive" ]] && printf '%s  %s\n' "$GRADLE_DISTRIBUTION_SHA256" "$archive" | sha256sum --check --status; then
@@ -103,7 +103,7 @@ jobs:
           echo "GRADLE_DISTRIBUTION_FILE=$archive" >> "$GITHUB_ENV"
       - name: Pin Android Gradle distribution and checksum
         env:
-          GRADLE_DISTRIBUTION_SHA256: bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531
+          GRADLE_DISTRIBUTION_SHA256: 21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -115,7 +115,7 @@ jobs:
               raise SystemExit(f"Generated Gradle wrapper is missing: {wrapper}")
 
           content = wrapper.read_text(encoding="utf-8")
-          old_url = "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.3-all.zip"
+          old_url = "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.8.2-all.zip"
           if content.count(old_url) != 1:
               raise SystemExit(
                   "Unexpected generated Gradle distribution URL; refusing an unreviewed version change."
@@ -138,7 +138,7 @@ jobs:
           verified = wrapper.read_text(encoding="utf-8")
           if new_url not in verified or f"distributionSha256Sum={os.environ['GRADLE_DISTRIBUTION_SHA256']}" not in verified:
               raise SystemExit("Gradle wrapper URL/checksum configuration did not persist.")
-          print("Pinned Gradle 8.14.3 to the locally verified binary archive.")
+          print("Pinned Gradle 9.8.2 to the locally verified binary archive.")
           PY
 
       - name: Prepare Android release signing
