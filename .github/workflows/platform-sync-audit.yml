@@ -58,7 +58,6 @@ jobs:
           github.ref_protected &&
           github.event_name == 'workflow_dispatch' &&
           github.actor_id == '32674233' &&
-          github.triggering_actor == 'GLORIFIER7' &&
           github.run_attempt == '1' &&
           inputs.verify_azure_foundry }}
     environment: azure-foundry-readonly
@@ -75,13 +74,33 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uuid='[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}'
-          expected="^/subscriptions/${AZURE_AUDIT_SUBSCRIPTION_ID}/resourceGroups/[a-zA-Z0-9._()-]+/providers/Microsoft[.]CognitiveServices/accounts/[a-zA-Z0-9-]+$"
-          if [[ ! "$AZURE_AUDIT_SUBSCRIPTION_ID" =~ ^${uuid}$ ]] ||
-             [[ ! "$AZURE_AUDIT_RESOURCE_ID" =~ $expected ]]; then
-            echo '::error::Invalid or missing Foundry audit scope.'
-            exit 1
-          fi
+          python3 - <<'PYTHON'
+          import os
+          import re
+          import unicodedata
+          from urllib.parse import quote
+
+          sub = os.environ["AZURE_AUDIT_SUBSCRIPTION_ID"]
+          parts = os.environ["AZURE_AUDIT_RESOURCE_ID"].split("/")
+          uuid = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+          if (re.fullmatch(uuid, sub, re.IGNORECASE | re.ASCII) is None
+              or len(parts) != 9 or parts[0] != ""
+              or [parts[i].lower() for i in (1, 2, 3, 5, 6, 7)]
+              != ["subscriptions", sub.lower(), "resourcegroups", "providers", "microsoft.cognitiveservices", "accounts"]):
+              raise SystemExit("::error::Invalid or missing Foundry audit scope.")
+          group, account = parts[4], parts[8]
+          if (not 1 <= len(group) <= 90 or group.endswith(".")
+              or not all(c in "_-.()" or unicodedata.category(c).startswith("L")
+                         or unicodedata.category(c) == "Nd" for c in group)
+              or re.fullmatch(r"[a-zA-Z0-9-]+", account) is None):
+              raise SystemExit("::error::Invalid or missing Foundry audit scope.")
+          arm_path = (f"/subscriptions/{sub}/resourceGroups/{quote(group, safe='')}"
+                      f"/providers/Microsoft.CognitiveServices/accounts/{quote(account, safe='')}")
+          arm_url = f"https://management.azure.com{arm_path}?api-version=2025-06-01"
+          print(f"::add-mask::{arm_url}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"AZURE_AUDIT_ARM_URL={arm_url}\n")
+          PYTHON
       - name: Sign in with the dedicated read-only Entra identity
         uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
         with:
@@ -93,13 +112,21 @@ jobs:
         run: |
           set -euo pipefail
           if ! result="$(az rest --method get \
-            --url "https://management.azure.com${AZURE_AUDIT_RESOURCE_ID}?api-version=2025-06-01" --only-show-errors --output json 2>/dev/null)"; then
+            --url "$AZURE_AUDIT_ARM_URL" --only-show-errors --output json 2>/dev/null)"; then
             echo '::error::Read-only Foundry metadata request failed.'
             exit 1
           fi
-          if ! jq -e --arg id "$AZURE_AUDIT_RESOURCE_ID" '
-            (.id | ascii_downcase) == ($id | ascii_downcase) and
-            .kind == "AIServices" and .properties.provisioningState == "Succeeded"
+          if ! python3 -c '
+          import json
+          import os
+          import sys
+
+          resource = json.load(sys.stdin)
+          sys.exit(not (
+              resource["id"].lower() == os.environ["AZURE_AUDIT_RESOURCE_ID"].lower()
+              and resource["kind"] == "AIServices"
+              and resource["properties"]["provisioningState"] == "Succeeded"
+          ))
           ' <<< "$result" >/dev/null 2>&1; then
             echo '::error::Foundry identity, kind, or provisioning state did not match.'
             exit 1
