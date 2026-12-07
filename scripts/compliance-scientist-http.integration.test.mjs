@@ -87,6 +87,32 @@ test('compliance endpoint enforces authentication and fails closed over HTTP whe
 
   await waitForHealth(baseUrl, child, () => output);
 
+  const integrationStatus = await fetch(`${baseUrl}/api/global-verification/status`, {
+    signal: AbortSignal.timeout(5_000),
+  });
+  assert.equal(integrationStatus.status, 200);
+  assert.deepEqual((await integrationStatus.json()).integrationControl, { available: false });
+
+  const failedRead = await fetch(`${baseUrl}/api/control-plane/integrations`, {
+    headers: { 'x-glorifier-internal-token': internalToken },
+    signal: AbortSignal.timeout(5_000),
+  });
+  assert.equal(failedRead.status, 503);
+
+  const verification = await fetch(`${baseUrl}/api/global-verification/run`, {
+    method: 'POST',
+    headers: { 'x-glorifier-internal-token': internalToken },
+    signal: AbortSignal.timeout(5_000),
+  });
+  assert.equal(verification.status, 201);
+  const verificationResult = (await verification.json()).verification;
+  assert.deepEqual(verificationResult.integrationControl, { available: false });
+  assert.ok(verificationResult.lastErrors.some(error =>
+    error.startsWith('integration-control: Integration registry observation unavailable')));
+  assert.equal((await fetch(`${baseUrl}/api/health`, {
+    signal: AbortSignal.timeout(5_000),
+  })).status, 200, 'all snapshot consumers leave the process healthy');
+
   const unauthenticated = await fetch(`${baseUrl}/api/ai/compliance-scientist`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

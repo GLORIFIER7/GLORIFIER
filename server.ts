@@ -42,7 +42,7 @@ import { ensureGlobalProviderConnections, getGlobalCollaborationStatus, recordGl
 import { performGlobalGlorifierSync, getLatestGlobalSyncManifest } from './src/lib/global-sync';
 import { listRegisteredAgents, synchronizeRegisteredAgents } from './src/lib/agent-registry';
 import { initializeRevenueLedger, getRevenueSummary, listRevenueEvents } from './src/lib/revenue/engine';
-import { initializeInternetDiscoveryFabric, runInternetDiscoveryFabricCycle, getInternetDiscoveryFabricSnapshot, getInternetDiscoveryFabricPolicy } from './src/lib/internet-discovery-fabric';
+import { initializeInternetDiscoveryFabric, runInternetDiscoveryFabricCycle, getInternetDiscoveryFabricStatus, getInternetDiscoveryFabricPolicy } from './src/lib/internet-discovery-fabric';
 import { initializeModelNetwork, runModelNetworkDiscovery, getModelNetworkSnapshot, getModelNetworkPolicy } from './src/lib/model-network';
 import { initializeEconomicOperatingSystem } from './src/lib/economic-operating-system';
 import { initializeBusinessModel, getBusinessModel, getWorkUnitSummary } from './src/lib/business-model';
@@ -4040,7 +4040,7 @@ app.post('/api/model-network/discover', geasRateLimit, requireOwnerOrInternalSer
 });
 
 app.get('/api/internet-discovery/status', async (_req: Request, res: Response) => {
-  try { return res.json({ ok: true, policy: getInternetDiscoveryFabricPolicy(), observations: await getInternetDiscoveryFabricSnapshot(100) }); }
+  try { return res.json({ ok: true, policy: getInternetDiscoveryFabricPolicy(), ...(await getInternetDiscoveryFabricStatus(100)) }); }
   catch (error) { return apiError(res, 503, 'Internet Discovery Fabric unavailable', error); }
 });
 
