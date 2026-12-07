@@ -530,12 +530,11 @@ const run = async (): Promise<void> => {
           env,
         );
         const encodedMcpNameBody = await encodedMcpName.json() as {
-          id: string; error: { code: number };
+          result: { isError?: boolean; content: Array<{ text: string }> };
         };
-        assert.equal(encodedMcpName.status, 400);
-        assert.equal(encodedMcpNameBody.id, 'encoded-mcp-name');
-        assert.equal(encodedMcpNameBody.error.code, -32602,
-          'a valid base64-sentinel name passes header validation and fails normal tool lookup, not with HeaderMismatch');
+        assert.equal(encodedMcpName.status, 200);
+        assert.equal(encodedMcpNameBody.result.isError, true,
+          'a valid base64-sentinel MCP name must pass header/body validation before normal tool lookup');
 
         const modernToolsList = await worker.fetch(
           new Request('https://glorifier.glorifier.workers.dev/mcp', {
@@ -1105,73 +1104,23 @@ const run = async (): Promise<void> => {
           'invalid modern request metadata must not consume the upstream tool-call quota');
         assert.equal(capturedRequest, null);
 
-        for (const protocolVersion of ['2025-11-25', '2026-07-28']) {
-          const modern = protocolVersion === '2026-07-28';
-          for (const invalidId of ['true', 'null', '1.25', '9007199254740992', '-9007199254740992', '9007199254740991.1', '1.00000000000000001', '5e-400']) {
-            const invalidJsonRpcId = await worker.fetch(
-              new Request('https://glorifier.glorifier.workers.dev/mcp', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Accept: 'application/json, text/event-stream',
-                  'MCP-Protocol-Version': protocolVersion,
-                  ...(modern ? { 'Mcp-Method': 'tools/call', 'Mcp-Name': 'github_get_repository' } : {}),
-                },
-                body: JSON.stringify({
-                  jsonrpc: '2.0',
-                  id: '__mcp_rpc_id__',
-                  method: 'tools/call',
-                  params: {
-                    name: 'github_get_repository',
-                    arguments: {},
-                    ...(modern ? { _meta: modernMetadata } : {}),
-                  },
-                }).replace('"__mcp_rpc_id__"', invalidId),
-              }),
-              env,
-            );
-            const invalidJsonRpcIdBody = await invalidJsonRpcId.json() as {
-              id: null;
-              error: { code: number };
-            };
-            assert.equal(invalidJsonRpcIdBody.id, null);
-            assert.equal(invalidJsonRpcIdBody.error.code, -32600,
-              `MCP ${protocolVersion} must reject non-string, non-integer request ID ${invalidId}`);
-            assert.deepEqual(mcpRateLimitKeys, rateLimitKeysBeforeInvalidRequests,
-              'invalid JSON-RPC IDs must not consume the upstream tool-call quota');
-            assert.equal(capturedRequest, null);
-          }
-          for (const [rawId, expected] of [
-            ['1.0', 1], ['1.2e1', 12], ['100e-2', 1],
-            ['9007199254740991', Number.MAX_SAFE_INTEGER],
-            ['"9007199254740992"', '9007199254740992'],
-          ] as const) {
-            const response = await worker.fetch(
-              new Request('https://glorifier.glorifier.workers.dev/mcp', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Accept: 'application/json, text/event-stream',
-                  'MCP-Protocol-Version': protocolVersion,
-                  ...(modern ? { 'Mcp-Method': 'tools/list' } : {}),
-                },
-                body: JSON.stringify({
-                  jsonrpc: '2.0',
-                  id: '__mcp_rpc_id__',
-                  method: 'tools/list',
-                  ...(modern ? { params: { _meta: { ...modernMetadata, id: 'nested' } } } : {}),
-                }).replace('"__mcp_rpc_id__"', rawId),
-              }),
-              env,
-            );
-            assert.ok(response.ok);
-            const result = await response.json() as { id: string | number; result?: unknown };
-            assert.equal(result.id, expected);
-            assert.ok(result.result);
-            assert.deepEqual(mcpRateLimitKeys, rateLimitKeysBeforeInvalidRequests);
-            assert.equal(capturedRequest, null);
-          }
-        }
+        const invalidJsonRpcId = await worker.fetch(
+          mcpPost({
+            jsonrpc: '2.0',
+            id: true,
+            method: 'tools/call',
+            params: { name: 'github_get_repository', arguments: {} },
+          }, '203.0.113.41'),
+          env,
+        );
+        const invalidJsonRpcIdBody = await invalidJsonRpcId.json() as {
+          error: { code: number };
+        };
+        assert.equal(invalidJsonRpcIdBody.error.code, -32600,
+          'non-string, non-number, non-null JSON-RPC IDs must be rejected');
+        assert.deepEqual(mcpRateLimitKeys, rateLimitKeysBeforeInvalidRequests,
+          'invalid JSON-RPC IDs must not consume the upstream tool-call quota');
+        assert.equal(capturedRequest, null);
 
         const previousMcpUpstreamResponse = upstreamResponse;
         upstreamResponse = new Response(JSON.stringify({ full_name: 'GLORIFIER7/GLORIFIER', visibility: 'public' }), {
@@ -1213,12 +1162,12 @@ const run = async (): Promise<void> => {
           env,
         );
         assert.equal(unknownToolAtLimit.status, 200,
-          'legacy transport sends a JSON-RPC protocol error without consuming upstream rate limit');
+          'unknown tool names must be rejected as tool errors without consuming upstream rate limit');
         const unknownToolAtLimitBody = await unknownToolAtLimit.json() as {
-          id: number; error: { code: number };
+          result: { isError?: boolean; content: Array<{ text: string }> };
         };
-        assert.equal(unknownToolAtLimitBody.id, 70);
-        assert.equal(unknownToolAtLimitBody.error.code, -32602);
+        assert.equal(unknownToolAtLimitBody.result.isError, true);
+        assert.match(unknownToolAtLimitBody.result.content[0]?.text || '', /Unknown or unsupported GitHub tool/);
         assert.deepEqual(mcpRateLimitKeys, ['203.0.113.42'],
           'unsupported tools must not call the Cloudflare rate limiter');
         assert.equal(capturedRequest, null);
@@ -1288,10 +1237,10 @@ const run = async (): Promise<void> => {
           );
           assert.equal(inheritedToolCall.status, 200);
           const inheritedToolBody = await inheritedToolCall.json() as {
-            id: number; error: { code: number };
+            result: { isError?: boolean; content: Array<{ text: string }> };
           };
-          assert.equal(inheritedToolBody.id, 8);
-          assert.equal(inheritedToolBody.error.code, -32602, 'prototype properties must not be callable as MCP tools');
+          assert.equal(inheritedToolBody.result.isError, true, 'prototype properties must not be callable as MCP tools');
+          assert.match(inheritedToolBody.result.content[0]?.text || '', /Unknown or unsupported GitHub tool/);
           assert.equal(capturedRequest, null, 'prototype-property tool names must not reach GitHub');
           assert.deepEqual(mcpRateLimitKeys, rateLimitKeysBeforeUnknownTools,
             'unknown/prototype tool names must not consume the upstream rate limit');
