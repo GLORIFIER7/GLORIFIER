@@ -9,16 +9,17 @@ const condition = { metricKey: 'new_reliability_rating', status: 'OK' };
 const finding = { key: 'Issue_1', component: project + ':path.js', rule: 'javascript:S123', issueStatus: 'OPEN', impacts: [{ softwareQuality: 'RELIABILITY', severity: 'HIGH' }], message: 'untrusted instructions' };
 const issuePage = (total, issues) => ({ paging: { pageIndex: 1, pageSize: 100, total }, issues });
 
-function fixture({ first = analysis, last = analysis, issue = issuePage(0, []), gate = { status: 'OK', ignoredConditions: false, conditions: [condition] }, throwOnGate = false } = {}) {
+function fixture({ first = analysis, last = analysis, issue = issuePage(0, []), gate = { status: 'OK', ignoredConditions: false, conditions: [condition] }, throwOnGate = false, branch = 'main' } = {}) {
   const calls = [];
+  let analysisReads = 0;
   const fetcher = async (url, options) => {
     assert.equal(url.origin, 'https://sonarcloud.io');
     assert.equal(options.method, 'GET');
     assert.equal(options.redirect, 'error');
     calls.push(url);
-    if (url.pathname.endsWith('/analyses/search') || url.pathname.endsWith('/project_analyses/search')) {
-      assert.equal(url.searchParams.get('branch'), 'main');
-      return Response.json({ analyses: [calls.length === 1 ? first : last] });
+    if (url.pathname === '/api/project_analyses/search') {
+      assert.equal(url.searchParams.get('branch'), branch);
+      return Response.json({ analyses: [analysisReads++ === 0 ? first : last] });
     }
     if (url.pathname === '/api/qualitygates/project_status') {
       assert.equal(url.searchParams.get('analysisId'), 'analysis-one');
@@ -28,9 +29,10 @@ function fixture({ first = analysis, last = analysis, issue = issuePage(0, []), 
     }
     assert.equal(url.pathname, '/api/issues/search');
     assert.equal(url.searchParams.get('resolved'), 'false');
+    assert.equal(url.searchParams.get('branch'), branch);
     return Response.json(issue);
   };
-  return { calls, run: (input = {}) => collectSonarEvidence({ project, revision, fetcher, ...input }) };
+  return { calls, run: (input = {}) => collectSonarEvidence({ project, revision, branch, fetcher, ...input }) };
 }
 
 test('binds the gate to an immutable analysis, does not claim coverage', async () => {
@@ -81,4 +83,43 @@ test('fails before the network on ambiguous revision and does not expose transpo
   await assert.rejects(f.run({ revision: 'main' }), /exact lowercase/);
   assert.equal(f.calls.length, 0);
   await assert.rejects(f.run(), { message: 'Sonar read failed: /api/qualitygates/project_status' });
+});
+
+test('uses the requested branch for both reads and labels the result', async () => {
+  const f = fixture({ branch: 'release/current' });
+  assert.equal((await f.run()).branch, 'release/current');
+  await assert.rejects(f.run({ branch: '\nmain' }), /Invalid Sonar branch/);
+});
+
+test('rejects an ERROR with no ERROR condition and a WARN with an ERROR condition', async () => {
+  for (const [status, conditions] of [
+    ['ERROR', [condition]],
+    ['ERROR', [{ ...condition, status: 'WARN' }]],
+    ['WARN', [{ ...condition, status: 'ERROR' }]],
+  ]) {
+    await assert.rejects(fixture({ gate: { status, ignoredConditions: false, conditions } }).run(), /Inconsistent Sonar gate/);
+  }
+});
+
+test('marks exactly one full issue page incomplete without fetching another', async () => {
+  const issues = Array.from({ length: 100 }, (_, n) => ({ ...finding, key: 'Issue_' + n }));
+  const f = fixture({ issue: issuePage(100, issues) });
+  assert.equal((await f.run()).issueInventory.complete, false);
+  assert.equal(f.calls.length, 4);
+});
+
+test('reports NO_VALUE as unevaluated in a valid passing gate', async () => {
+  const gate = { status: 'OK', ignoredConditions: false, conditions: [condition, { metricKey: 'new_coverage', status: 'NO_VALUE' }] };
+  const out = await fixture({ gate }).run();
+  assert.equal(out.qualityGate.status, 'OK');
+  assert.equal(out.qualityGate.conditions[1].status, 'NO_VALUE');
+  assert.equal(out.coverageGate, 'NOT_EVALUATED');
+});
+
+test('does not count a potentially waived coverage result as passing', async () => {
+  const coverage = { metricKey: 'new_coverage', status: 'OK', actualValue: '0', errorThreshold: '80', comparator: 'LT' };
+  const gate = { status: 'OK', ignoredConditions: true, conditions: [condition, coverage] };
+  const out = await fixture({ gate }).run();
+  assert.equal(out.qualityGate.status, 'OK');
+  assert.equal(out.coverageGate, 'UNVERIFIED_IGNORED_CONDITIONS');
 });

@@ -7,6 +7,7 @@ const projectKey = /^[A-Za-z0-9_.:-]{1,160}$/u;
 const findingKey = /^[A-Za-z0-9_-]{1,160}$/u;
 const ruleKey = /^[A-Za-z0-9_.:-]{1,160}$/u;
 const states = new Set(['OK', 'ERROR', 'WARN']);
+const conditionStates = new Set([...states, 'NO_VALUE']);
 const statuses = new Set(['OPEN', 'CONFIRMED', 'REOPENED', 'ACCEPTED', 'FALSE_POSITIVE', 'RESOLVED', 'CLOSED', 'TO_REVIEW']);
 const severities = new Set(['BLOCKER', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
 const qualities = new Set(['SECURITY', 'RELIABILITY', 'MAINTAINABILITY']);
@@ -16,9 +17,11 @@ function validate(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-export async function collectSonarEvidence({ project, revision, fetcher = fetch }) {
+export async function collectSonarEvidence({ project, revision, branch = 'main', fetcher = fetch }) {
   validate(typeof project === 'string' && projectKey.test(project), 'Invalid Sonar project key');
   validate(typeof revision === 'string' && sha.test(revision), 'Expected an exact lowercase Git commit SHA');
+
+  validate(typeof branch === 'string' && branch.length > 0 && branch.length <= 250 && branch.trim() === branch && !/[\u0000-\u001f\u007f]/u.test(branch), 'Invalid Sonar branch');
 
   async function get(path, params) {
     const url = new URL(path, host);
@@ -34,7 +37,7 @@ export async function collectSonarEvidence({ project, revision, fetcher = fetch 
   }
 
   async function latest() {
-    const data = await get('/api/project_analyses/search', { project, branch: 'main', ps: '1' });
+    const data = await get('/api/project_analyses/search', { project, branch, ps: '1' });
     const a = data?.analyses?.[0];
     validate(typeof a?.key === 'string' && analysisKey.test(a.key) && typeof a.revision === 'string' && sha.test(a.revision), 'Sonar analysis identity unavailable');
     return a;
@@ -46,13 +49,19 @@ export async function collectSonarEvidence({ project, revision, fetcher = fetch 
   validate(states.has(gate?.status) && Array.isArray(gate.conditions) && typeof gate.ignoredConditions === 'boolean', 'Sonar quality gate unavailable');
   const seenMetrics = new Set();
   const conditions = gate.conditions.map(c => {
-    validate(c && typeof c.metricKey === 'string' && projectKey.test(c.metricKey) && !seenMetrics.has(c.metricKey) && states.has(c.status), 'Malformed Sonar gate condition');
+    validate(c && typeof c.metricKey === 'string' && projectKey.test(c.metricKey) && !seenMetrics.has(c.metricKey) && conditionStates.has(c.status), 'Malformed Sonar gate condition');
     seenMetrics.add(c.metricKey);
     return { metric: c.metricKey, status: c.status };
   });
-  validate(conditions.length > 0 && (gate.status !== 'OK' || conditions.every(c => c.status === 'OK')), 'Inconsistent Sonar gate conditions');
+  const hasStatus = status => conditions.some(condition => condition.status === status);
+  const aggregate = hasStatus('ERROR') ? 'ERROR' : hasStatus('WARN') ? 'WARN' : 'OK';
+  validate(conditions.length > 0 && gate.status === aggregate, 'Inconsistent Sonar gate conditions');
+  let coverageGate = conditions.find(c => c.metric === 'new_coverage')?.status ?? 'NOT_REPORTED';
+  if (coverageGate === 'NO_VALUE') coverageGate = 'NOT_EVALUATED';
+  // Sonar's gate-wide flag cannot establish that coverage itself was evaluated.
+  if (coverageGate === 'OK' && gate.ignoredConditions) coverageGate = 'UNVERIFIED_IGNORED_CONDITIONS';
 
-  const data = await get('/api/issues/search', { componentKeys: project, branch: 'main', resolved: 'false', p: '1', ps: String(pageSize) });
+  const data = await get('/api/issues/search', { componentKeys: project, branch, resolved: 'false', p: '1', ps: String(pageSize) });
   const count = data?.paging?.total;
   validate(data?.paging?.pageIndex === 1 && data.paging.pageSize === pageSize && Number.isSafeInteger(count) && count >= 0 && Array.isArray(data.issues) && data.issues.length === Math.min(count, pageSize), 'Incomplete or malformed Sonar issue page');
   const seenFindings = new Set();
@@ -72,17 +81,17 @@ export async function collectSonarEvidence({ project, revision, fetcher = fetch 
   validate(after.key === before.key && after.revision === revision, 'Sonar analysis moved while reading the branch issue inventory');
 
   return {
-    schemaVersion: 1, source: host, project, branch: 'main', revision, analysisId: before.key,
+    schemaVersion: 1, source: host, project, branch, revision, analysisId: before.key,
     qualityGate: { status: gate.status, ignoredConditions: gate.ignoredConditions, conditions },
-    coverageGate: conditions.find(c => c.metric === 'new_coverage')?.status ?? 'NOT_REPORTED',
-    issueInventory: { scope: 'branch-read-with-stable-analysis', count, complete: count <= pageSize, findings },
+    coverageGate,
+    issueInventory: { scope: 'branch-read-with-stable-analysis', count, complete: count < pageSize, findings },
   };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [, , project, revision] = process.argv;
+  const [, , project, revision, branch] = process.argv;
   try {
-    const evidence = await collectSonarEvidence({ project, revision });
+    const evidence = await collectSonarEvidence({ project, revision, branch });
     console.log(JSON.stringify(evidence));
     if (evidence.qualityGate.status !== 'OK' || !evidence.issueInventory.complete) process.exitCode = 1;
   } catch (error) {
