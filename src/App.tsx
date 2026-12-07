@@ -474,6 +474,15 @@ export default function App() {
     if (!validTabs.has(activeTab)) setActiveTab('overview');
   }, [activeTab]);
 
+  const evidenceNotice = (
+    <aside aria-label="Evidence and sample-data notice" className="mx-auto my-3 w-[calc(100%-2rem)] max-w-7xl rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm leading-relaxed text-amber-100">
+      <strong>Evidence notice:</strong> This site includes live read-only checks, designs, local configuration,
+      and samples. Account access, provider inference, asset custody, balances, payments, revenue,
+      valuation, and external integrations are <strong>NOT VERIFIED</strong> unless that specific function
+      returns current server-backed evidence.
+    </aside>
+  );
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col selection:bg-emerald-500/30 selection:text-emerald-200">
       {/* Platform Navigation Header */}
@@ -484,12 +493,7 @@ export default function App() {
         currentUser={currentUser}
       />
 
-      {activeTab !== 'overview' && (
-        <aside aria-label="Evidence and sample-data notice" className="mx-auto mt-3 w-[calc(100%-2rem)] max-w-7xl rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm leading-relaxed text-amber-100">
-          <strong>Evidence notice:</strong> A module, sample, or configured integration is not proof of live service.
-          Check the Overview for current evidence and its limits.
-        </aside>
-      )}
+      {activeTab !== 'overview' && evidenceNotice}
 
       {/* Main View Container */}
       <main ref={mainContent} tabIndex={-1} className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -497,6 +501,7 @@ export default function App() {
         <Suspense fallback={<div role="status" className="rounded-xl border border-slate-800 bg-slate-900 p-6 text-sm text-slate-300">Loading module… live service status has not been checked by this loading state.</div>}>
         {activeTab === 'overview' && (
           <OverviewTab
+            evidenceNotice={evidenceNotice}
             stats={stats}
             footprints={footprints}
             policy={policy}
