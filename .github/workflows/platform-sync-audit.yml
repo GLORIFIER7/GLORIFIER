@@ -23,8 +23,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: platform-sync-audit-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Ordinary reconciliation must not cancel a protected Azure audit awaiting approval.
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_azure_foundry && 'platform-sync-audit-azure' || format('platform-sync-audit-{0}', github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_azure_foundry) }}
 
 jobs:
   reconcile:
