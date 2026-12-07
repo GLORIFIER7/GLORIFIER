@@ -10,9 +10,12 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const sdk = '@glorifier7/neural-sdk';
 const allowed = ['LICENSE', 'README.md', 'index.d.ts', 'index.mjs', 'package.json'];
-const runNpm = (args, cwd = root) => execFileSync('npm', args, {
-  cwd, encoding: 'utf8', timeout: 20000,
-});
+const npmCli = process.env.npm_execpath;
+const runNpm = (args, cwd = root) => (npmCli
+  ? execFileSync(process.execPath, [npmCli, ...args], { cwd, encoding: 'utf8', timeout: 20000 })
+  : execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', args, {
+    cwd, encoding: 'utf8', timeout: 20000, shell: process.platform === 'win32',
+  }));
 
 test('scoped SDK identifies the GitHub source and explicitly targets public npm', () => {
   assert.equal(manifest.name, sdk);
