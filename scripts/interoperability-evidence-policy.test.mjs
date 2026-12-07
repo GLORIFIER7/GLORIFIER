@@ -233,3 +233,52 @@ test('Swift minimum-version declarations accept newer evidence but reject older 
     false,
   );
 });
+
+test('an unversioned OS observation cannot substantiate a versioned target', () => {
+  assert.equal(
+    hasEvidenceForDeclaredTargetEnvironment(
+      'GitHub Actions Ubuntu x86_64; Python 3.12; exact workflow run',
+      ['GitHub-hosted Ubuntu 24.04 x86_64; Python 3.12'],
+    ),
+    false,
+  );
+  assert.equal(
+    hasEvidenceForDeclaredTargetEnvironment(
+      'Windows Server x86_64; Node.js 24',
+      ['Windows Server 2022 x86_64; Node.js 24'],
+    ),
+    false,
+  );
+  assert.equal(
+    hasEvidenceForDeclaredTargetEnvironment(
+      'GitHub Actions Ubuntu x86_64; Python 3.12',
+      ['Ubuntu x86_64; Python 3.12'],
+    ),
+    true,
+    'an unversioned target still accepts matching family evidence',
+  );
+});
+
+test('unversioned evidence does not fill an explicitly versioned OS matrix', () => {
+  assert.equal(
+    hasEvidenceForEveryDeclaredTargetEnvironment(
+      [
+        {
+          kind: 'ci-run',
+          reference: 'https://example.invalid/qualified-run',
+          targetEnvironment: 'Ubuntu 22.04 x86_64; Node.js 24',
+          observedAt: '2026-10-28T11:00:00.000Z',
+        },
+        {
+          kind: 'ci-run',
+          reference: 'https://example.invalid/unversioned-run',
+          targetEnvironment: 'Ubuntu x86_64; Node.js 24',
+          observedAt: '2026-10-28T11:00:00.000Z',
+        },
+      ],
+      ['Ubuntu 22.04 x86_64; Node.js 24', 'Ubuntu 24.04 x86_64; Node.js 24'],
+      { now },
+    ),
+    false,
+  );
+});

@@ -187,7 +187,7 @@ export function hasEvidenceForDeclaredTargetEnvironment(
           return evidence.platforms.some((observed) => {
             const [observedFamily, observedVersion] = observed.split(':');
             return observedFamily === family &&
-              (!version || !observedVersion || versionMatches(version, observedVersion));
+              (!version || versionMatches(version, observedVersion));
           });
         })
       : !targetNamesPlatform;
