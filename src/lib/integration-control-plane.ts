@@ -166,16 +166,50 @@ const persistSnapshotIfChanged = async (
   }
 };
 
+const registryFailureReasons: ReadonlyMap<string, string> = new Map([
+  ['ECONNREFUSED', 'database connection refused'],
+  ['ECONNRESET', 'database connection reset'],
+  ['ETIMEDOUT', 'database connection timed out'],
+  ['ENOTFOUND', 'database hostname could not be resolved'],
+  ['EAI_AGAIN', 'database hostname resolution temporarily failed'],
+  ['ERR_TLS_CERT_ALTNAME_INVALID', 'database TLS hostname verification failed'],
+  ['SELF_SIGNED_CERT_IN_CHAIN', 'database TLS certificate verification failed'],
+  ['08001', 'database connection could not be established'],
+  ['08006', 'database connection failed'],
+  ['28P01', 'database authentication failed'],
+  ['3D000', 'database does not exist'],
+  ['42501', 'database permission denied'],
+  ['42P01', 'registry relation is missing'],
+  ['53300', 'database connection limit reached'],
+  ['57014', 'database query canceled'],
+  ['57P01', 'database is shutting down'],
+]);
+
+const registryUnavailable = (registry: 'connection registry' | 'agent registry', error: unknown): Error => {
+  // Diagnostics reach HTTP responses and daemon logs. Never attach a raw cause,
+  // message, or driver-supplied detail; use only reviewed static classifications.
+  let reason = 'unclassified registry read error';
+  if (error !== null && typeof error === 'object') {
+    try {
+      const code = Object.getOwnPropertyDescriptor(error, 'code')?.value;
+      const message = Object.getOwnPropertyDescriptor(error, 'message')?.value;
+      reason = (typeof code === 'string' ? registryFailureReasons.get(code) : undefined)
+        ?? (message === 'DATABASE_URL is not configured' ? 'database is not configured' : reason);
+    } catch {
+      // Unusual rejection objects must not escape diagnostic classification.
+    }
+  }
+  return new Error(`Integration registry observation unavailable (${registry}: ${reason})`);
+};
+
 export const reconcileIntegrationControlPlane = async (actor = 'system') => {
   const synchronizedAt = new Date().toISOString();
   // A failed lookup is unknown, not an authoritative empty registry. Keep the
   // previous snapshot and its freshness intact until both reads succeed.
   const [connections, agents] = await Promise.all([
-    listConnections(),
-    listRegisteredAgents()
-  ]).catch(() => {
-    throw new Error('Integration registry observation unavailable');
-  });
+    listConnections().catch(error => { throw registryUnavailable('connection registry', error); }),
+    listRegisteredAgents().catch(error => { throw registryUnavailable('agent registry', error); })
+  ]);
 
   const snapshotBase = {
     synchronizedAt,

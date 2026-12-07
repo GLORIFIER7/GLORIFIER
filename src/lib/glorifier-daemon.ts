@@ -15,6 +15,7 @@ type ComponentStatus = { name: string; lastRunAt: string | null; lastSuccessAt: 
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
 let timer: ReturnType<typeof setInterval> | null = null;
 let inFlight: Promise<void> | null = null;
+let inFlightCaptureMode: 'automatic' | 'full' | null = null;
 let state: DaemonState = 'STOPPED';
 let cycleCount = 0;
 let lastRunAt: string | null = null;
@@ -41,7 +42,14 @@ async function runComponent(name: string, operation: () => Promise<unknown>) {
 function getIntervalMs() { return Math.max(60_000, Number(process.env.GLORIFIER_DAEMON_INTERVAL_MS) || DEFAULT_INTERVAL_MS); }
 
 export async function runGlorifierDaemonCycle(reason = 'scheduled') {
-  if (inFlight) { await inFlight; return getGlorifierDaemonSnapshot(); }
+  const captureMode = reason === 'startup' || reason === 'scheduled' ? 'automatic' : 'full';
+  while (inFlight) {
+    const pendingCaptureMode = inFlightCaptureMode;
+    await inFlight;
+    // An authorized capture must not be satisfied by a deduplicated automatic pass.
+    if (captureMode === 'automatic' || pendingCaptureMode === 'full') return getGlorifierDaemonSnapshot();
+  }
+  inFlightCaptureMode = captureMode;
   inFlight = (async () => {
     cycleCount += 1; lastRunAt = new Date().toISOString();
     const errors: string[] = [];
@@ -57,7 +65,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
         return verification;
       }],
       ['agent-miner-observation', () => runAgentMinerCycle()],
-      ['internet-discovery-world-graph', () => runInternetDiscoveryFabricCycle('glorifier-daemon')],
+      ['internet-discovery-world-graph', () => runInternetDiscoveryFabricCycle('glorifier-daemon', { captureMode })],
       ['model-network-discovery', () => runModelNetworkDiscovery('glorifier-daemon')],
       ['ai-web-network-index', () => synchronizeAIWebNetwork('glorifier-daemon')],
       ['autopilot-mission-recovery', async () => ({
@@ -101,7 +109,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
     state = errors.length ? 'DEGRADED' : 'RUNNING';
     nextRunAt = new Date(Date.now() + getIntervalMs()).toISOString();
     console.log('[GLORIFIERDaemon] cycle complete', { reason, cycleCount, errors: errors.length, nextRunAt });
-  })().finally(() => { inFlight = null; });
+  })().finally(() => { inFlight = null; inFlightCaptureMode = null; });
   await inFlight;
   return getGlorifierDaemonSnapshot();
 }

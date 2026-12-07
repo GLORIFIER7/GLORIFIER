@@ -3,6 +3,8 @@ import { registerHooks } from 'node:module';
 import test from 'node:test';
 
 const observed = [];
+const discoveryModes = [];
+let discoveryBarrier;
 let providerFailure = false;
 const modules = {
   './ai/provider-discovery': 'discoverGlobalProviders getGlobalProviderDiscoverySnapshot',
@@ -21,6 +23,15 @@ globalThis.__discoveryRegression = (name, args) => {
   if (name === 'discoverGlobalProviders') {
     observed.push(args[0]);
     if (providerFailure) throw new Error('offline provider fixture failure');
+  }
+  if (name === 'runInternetDiscoveryFabricCycle') {
+    discoveryModes.push(args[1]?.captureMode);
+    const barrier = discoveryBarrier;
+    if (barrier) {
+      discoveryBarrier = undefined;
+      barrier.entered.resolve();
+      return barrier.release.promise;
+    }
   }
   if (name === 'getIntegrationControlSnapshot') throw new Error('background snapshot must not read the database');
   if (name === 'getIntegrationControlAvailability') return { available: false };
@@ -77,4 +88,25 @@ test('nested provider failure is reported as daemon degradation without a second
 
 test('cold global status is synchronous and does not open a registry read', () => {
   assert.deepEqual(getGlobalVerificationFabricSnapshot().integrationControl, { available: false });
+});
+
+test('only automatic daemon cycles may reuse configured endpoint evidence', async () => {
+  discoveryModes.length = 0;
+  await runGlorifierDaemonCycle('startup');
+  await runGlorifierDaemonCycle('scheduled');
+  await runGlorifierDaemonCycle('authorized-request');
+  assert.deepEqual(discoveryModes, ['automatic', 'automatic', 'full']);
+});
+
+test('authorized capture is not swallowed by an in-flight automatic cycle', async () => {
+  discoveryModes.length = 0;
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  discoveryBarrier = { entered, release };
+  const automatic = runGlorifierDaemonCycle('scheduled');
+  await entered.promise;
+  const manual = runGlorifierDaemonCycle('authorized-request');
+  release.resolve();
+  await Promise.all([automatic, manual]);
+  assert.deepEqual(discoveryModes, ['automatic', 'full']);
 });

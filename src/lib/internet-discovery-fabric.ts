@@ -120,7 +120,10 @@ async function reuseUnchangedCanonicalEndpoint(observation: Omit<WorldGraphObser
   return observationHash === rows[0].observation_hash ? { ...prior, id: rows[0].id, observationHash } : null;
 }
 
-export async function runInternetDiscoveryFabricCycle(actor = 'internet-discovery-fabric') {
+export async function runInternetDiscoveryFabricCycle(
+  actor = 'internet-discovery-fabric',
+  { captureMode = 'full' }: { captureMode?: 'automatic' | 'full' } = {},
+) {
   await initializeInternetDiscoveryFabric();
   const observedAt = new Date().toISOString();
   const results: WorldGraphObservation[] = [];
@@ -181,7 +184,7 @@ export async function runInternetDiscoveryFabricCycle(actor = 'internet-discover
     } satisfies Omit<WorldGraphObservation, 'id' | 'observationHash'>;
     // Explicit calls retain their existing capture contract. A genuine new ping
     // also always appends; this guard only avoids re-logging static configuration.
-    const reused = actor === 'glorifier-daemon' && node.status === 'configured' && node.lastPingAt === null
+    const reused = captureMode === 'automatic' && node.status === 'configured' && node.lastPingAt === null
       ? await reuseUnchangedCanonicalEndpoint(observation) : null;
     if (reused) reusedCanonicalObservations += 1;
     results.push(reused ?? await persist(observation));
@@ -201,19 +204,63 @@ export async function runInternetDiscoveryFabricCycle(actor = 'internet-discover
   };
 }
 
-export async function getInternetDiscoveryFabricSnapshot(limit = 100) {
-  await initializeInternetDiscoveryFabric();
-  const safeLimit = Math.max(1, Math.min(500, limit));
-  const r = await getPostgresPool().query(
-    `SELECT * FROM ${TABLE} ORDER BY observed_at DESC LIMIT $1`, [safeLimit]
-  );
-  return r.rows.map((x: any) => ({
+function mapObservation(x: any): WorldGraphObservation {
+  return {
     id: x.id, subjectId: x.subject_id, subjectType: x.subject_type, name: x.name,
     source: x.source, endpoint: x.endpoint, observedAt: x.observed_at, lifecycle: x.lifecycle,
     authorization: x.authorization, availability: x.availability,
     capabilities: x.capabilities || [], evidenceRefs: x.evidence_refs || [],
     metadata: x.metadata || {}, observationHash: x.observation_hash
+  };
+}
+
+async function readRecentObservations(db: ReturnType<typeof getPostgresPool>, limit: number) {
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.trunc(limit))) : 100;
+  const result = await db.query(
+    `SELECT * FROM ${TABLE} ORDER BY observed_at DESC, id DESC LIMIT $1`, [safeLimit]
+  );
+  return result.rows.map(mapObservation);
+}
+
+export async function getInternetDiscoveryFabricSnapshot(limit = 100) {
+  await initializeInternetDiscoveryFabric();
+  return readRecentObservations(getPostgresPool(), limit);
+}
+
+export async function getInternetDiscoveryFabricStatus(limit = 100) {
+  await initializeInternetDiscoveryFabric();
+  const db = getPostgresPool();
+  const configuredEndpoints = canonicalInternetNodes.map(node => ({
+    subjectId: `endpoint:${node.id}`,
+    name: node.name,
+    url: node.url,
+    category: node.category
   }));
+
+  // Keep canonical visibility independent of recent-event churn. Each lateral
+  // read is scoped by the configured subject (indexed) and current URL. A
+  // retained observation is historical evidence, not a new reachability probe.
+  const [observations, canonicalResult] = await Promise.all([
+    readRecentObservations(db, limit),
+    db.query(
+      `SELECT latest.* FROM unnest($1::text[], $2::text[]) AS canonical(subject_id, endpoint)
+       CROSS JOIN LATERAL (
+         SELECT * FROM ${TABLE}
+         WHERE subject_id = canonical.subject_id AND subject_type = 'endpoint'
+           AND source = 'GLORIFIER Canonical Ecosystem Registry' AND endpoint = canonical.endpoint
+         ORDER BY observed_at DESC, id DESC LIMIT 1
+       ) AS latest`,
+      [configuredEndpoints.map(node => node.subjectId), configuredEndpoints.map(node => node.url)]
+    )
+  ]);
+  const bySubject = new Map(canonicalResult.rows.map(row => [row.subject_id, mapObservation(row)]));
+  return {
+    observations,
+    canonicalEndpoints: configuredEndpoints.map(node => ({
+      ...node,
+      latestObservation: bySubject.get(node.subjectId) ?? null
+    }))
+  };
 }
 
 export function getInternetDiscoveryFabricPolicy() {
