@@ -19,6 +19,7 @@
     "test:service-worker-cache": "node --test scripts/service-worker-cache.test.mjs",
     "test:sonarcloud-main-findings": "node --test scripts/sonarcloud-main-findings.test.mjs",
     "build:frontend": "vite build",
+    "test:homepage": "npm run build:frontend && playwright test --config playwright.homepage.config.ts",
     "prebuild:android": "npm run test:package-manifest-integrity && npm run test:brand-assets",
     "build:android": "cross-env CAPACITOR_BUILD=true vite build",
     "android:sync": "npm run build:android && npx cap sync android",
