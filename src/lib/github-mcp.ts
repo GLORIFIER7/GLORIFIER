@@ -121,9 +121,9 @@ const rpcError = (id: JsonRpcId, code: number, message: string, status = 200): R
 const isRecord = (value: unknown): value is JsonRecord =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// MCP request IDs must be strings or integers; null is reserved for error responses.
-const isJsonRpcId = (value: unknown): value is Exclude<JsonRpcId, null> =>
-  typeof value === 'string' || (typeof value === 'number' && Number.isSafeInteger(value));
+const isJsonRpcId = (value: unknown): value is JsonRpcId =>
+  value === null || typeof value === 'string' ||
+  (typeof value === 'number' && Number.isFinite(value));
 
 const isValidOrigin = (request: Request): boolean => {
   try {
@@ -814,17 +814,11 @@ const handleToolCall = async (
     id,
     result: modern ? modernCompleteResult(result) : result,
   });
-  // A malformed CallToolRequest or an unknown tool is a protocol error.
-  // Validation and execution failures for a known tool remain tool results.
-  const badRequest = (message: string): Response => rpcError(id, -32602, message, modern ? 400 : 200);
-  if (typeof params.name !== 'string' || params.name.length === 0) {
-    return badRequest('Tool name is required.');
-  }
-  if (Object.hasOwn(params, 'arguments') && !isRecord(params.arguments)) {
-    return badRequest('Tool arguments must be an object.');
-  }
-  if (!AUTOPILOT_READ_TOOL_NAMES.has(params.name as GithubReadToolName)) {
-    return badRequest('Unknown tool.');
+  if (typeof params.name !== 'string') {
+    return respondWithToolResult({
+      content: [{ type: 'text', text: 'Tool name is required.' }],
+      isError: true,
+    });
   }
   try {
     onProgress?.(0);
@@ -1104,10 +1098,6 @@ const validateModernRoutingHeaders = (
     : null;
   if (nameField) {
     const bodyName = params[nameField];
-    if (message.method === 'tools/call' &&
-        (typeof bodyName !== 'string' || bodyName.length === 0)) {
-      return rpcError(id, -32602, 'Tool name is required.', 400);
-    }
     const headerName = request.headers.get('Mcp-Name');
     const decodedHeaderName = headerName === null ? null : decodeMcpNameHeader(headerName);
     if (typeof bodyName !== 'string' || bodyName.length === 0 ||
@@ -1131,7 +1121,7 @@ const handleJsonRpc = (
   if (message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
     return rpcError(id, -32600, 'Invalid JSON-RPC request.');
   }
-  // JSON-RPC notifications are identified by the absence of an ID.
+  if (message.method.startsWith('notifications/')) return emptyNotificationResponse();
   if (!hasId) return emptyNotificationResponse();
 
   const protocolMode = resolveMcpProtocolMode(request, message, id);
@@ -1164,41 +1154,6 @@ const validateMcpRequestHeaders = async (request: Request): Promise<Response | n
 
 type ParsedMcpRequest = { message: McpMessage } | { response: Response };
 
-// JSON.parse has already validated the grammar. Walk delimiters and strings
-// only, and recover the final top-level id token without reinterpreting params.
-const isExactNumericRequestId = (text: string, value: number): boolean => {
-  if (!Number.isSafeInteger(value)) return false;
-  let depth = 0;
-  let idOffset = -1;
-  const colon = /[ \t\r\n]*:[ \t\r\n]*/y;
-  for (const match of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\]]/gs)) {
-    const token = match[0];
-    if (token === '{' || token === '[') depth++;
-    else if (token === '}' || token === ']') depth--;
-    else if (depth === 1 && /^"(?:i|\\u0069)(?:d|\\u0064)"$/u.test(token)) {
-      colon.lastIndex = match.index + token.length;
-      if (colon.test(text)) idOffset = colon.lastIndex;
-    }
-  }
-  if (idOffset < 0) return false;
-
-  const number = /-?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?/y;
-  number.lastIndex = idOffset;
-  const parts = number.exec(text);
-  if (!parts) return false;
-  const fraction = parts[2] ?? '';
-  const digits = parts[1] + fraction;
-  if (!/[1-9]/u.test(digits)) return true;
-
-  const places = fraction.length - Number(parts[3] ?? '0');
-  if (places <= 0) return true;
-  if (places > digits.length) return false;
-  for (let i = digits.length - places; i < digits.length; i++) {
-    if (digits[i] !== '0') return false;
-  }
-  return true;
-};
-
 const parseMcpRequest = async (request: Request): Promise<ParsedMcpRequest> => {
   let text: string;
   try {
@@ -1212,14 +1167,9 @@ const parseMcpRequest = async (request: Request): Promise<ParsedMcpRequest> => {
 
   try {
     const message: unknown = JSON.parse(text);
-    if (!isRecord(message)) {
-      return { response: rpcError(null, -32600, 'Invalid JSON-RPC request.', 400) };
-    }
-    if (Object.hasOwn(message, 'id') && typeof message.id === 'number' &&
-        !isExactNumericRequestId(text, message.id)) {
-      return { response: rpcError(null, -32600, 'Invalid JSON-RPC request ID.') };
-    }
-    return { message: message as McpMessage };
+    return isRecord(message)
+      ? { message: message as McpMessage }
+      : { response: rpcError(null, -32600, 'Invalid JSON-RPC request.', 400) };
   } catch {
     return { response: rpcError(null, -32700, 'Parse error.', 400) };
   }
