@@ -4,7 +4,7 @@ import { inspectCoordinationTask } from '../src/coordination-envelope.mjs';
 const env = { GITHUB_REPOSITORY:'GLORIFIER7/GLORIFIER', GITHUB_EVENT_NAME:'issue_comment', GITHUB_REF:'refs/heads/main', GITHUB_ACTOR_ID:'32674233', GITHUB_TRIGGERING_ACTOR:'GLORIFIER7', GITHUB_RUN_ATTEMPT:'1', GITHUB_SHA:'745389fc1a2a42269a12b038f7375e229fc7e71d' };
 const principal = { id:32674233, type:'User', login:'GLORIFIER7' };
 const task = { protocol:'GLORIFIER-COORD/1', message_type:'task', message_id:'coord-1034-20261207-002', recipient:'GLORIFIER Dot', target:'GLORIFIER7/GLORIFIER#1034', scope:'read-only unattended delivery and capability probe', challenge:'coord-1034-20261207-002-ack', execution_authorized:false, merge_authorized:false, deployment_authorized:false, cost_limit_usd:0 };
-function fixture(t=task) { return { action:'created', repository:{full_name:env.GITHUB_REPOSITORY}, sender:{...principal}, issue:{number:1034,state:'open'}, comment:{id:7469230992,user:{...principal},created_at:'2026-12-07T01:50:00Z',updated_at:'2026-12-07T01:50:00Z',body:'## Pilot\n\n```json\n'+JSON.stringify(t,null,2)+'\n```\n\nUntrusted narrative.'} }; }
+function fixture(t=task) { return { action:'created', repository:{full_name:env.GITHUB_REPOSITORY}, sender:{...principal}, issue:{number:1034,state:'open'}, comment:{id:7469230992,user:{...principal},created_at:'2026-12-07T01:50:00Z',updated_at:'2026-12-07T01:50:00Z',body:'## GLORIFIER-COORD/1 — pilot\n\n```json\n'+JSON.stringify(t,null,2)+'\n```\n\nUntrusted narrative.'} }; }
 const ignored = {status:'IGNORED'};
 test('read-only task yields a bounded deterministic envelope without granting authority',()=>{const result=inspectCoordinationTask(env,fixture());assert.equal(result.status,'COORDINATION_ONLY');assert.equal(result.messageId,task.message_id);assert.equal(result.sourceCommentId,7469230992);assert.equal(result.principal,'github:32674233');assert.equal(result.independentAgentIdentity,false);assert.equal(result.executionAuthorized,false);assert.equal(result.mergeAuthorized,false);assert.equal(result.deploymentAuthorized,false);assert.equal(result.paidInferenceAuthorized,false);assert.equal(result.idempotencyKey,'github:GLORIFIER7/GLORIFIER:comment:7469230992');assert.deepEqual(result,inspectCoordinationTask(env,fixture()));assert.ok(!JSON.stringify(result).includes('Untrusted narrative'));});
 test('rejects other repositories, issues, refs, event types and reruns',()=>{for(const override of [{GITHUB_REPOSITORY:'other/repo'},{GITHUB_REF:'refs/heads/topic'},{GITHUB_EVENT_NAME:'push'},{GITHUB_RUN_ATTEMPT:'2'},{GITHUB_SHA:'bad'}])assert.deepEqual(inspectCoordinationTask({...env,...override},fixture()),ignored);for(const mutate of [e=>e.repository.full_name='other/repo',e=>e.issue.number=471,e=>e.issue.state='closed',e=>e.issue.pull_request={}]){const e=fixture();mutate(e);assert.deepEqual(inspectCoordinationTask(env,e),ignored);}});
@@ -56,7 +56,10 @@ test('rejects stale main, closed issue, changed body, author or issue link', asy
     r => r['/issues/comments/7469230992'].updated_at = '2026-12-07T01:55:00Z',
   ]) {
     const event = fixture();
-    assert.deepEqual(await verifyCoordinationTask({ env, event, token: 'unit-test', ...readback(event, edit) }), ignored);
+    const result = await verifyCoordinationTask({ env, event, token:'unit-test', ...readback(event, edit) });
+    assert.equal(result.status,'SOURCE_UNVERIFIED');
+    assert.equal(result.sourceReadbackVerified,false);
+    assert.equal(result.executionAuthorized,false);
   }
 });
 test('ignored events make no requests and unavailable readback fails closed', async () => {
@@ -105,4 +108,41 @@ test('COORD-WIRING: accepted readback produces only verified read-only correlati
     writeFileSync(path, '0'.repeat(1024 * 1024 + 1));
     await assert.rejects(readCoordinationEvent({ env:context, fetcher }), /oversized/);
   } finally { rmSync(dir, { recursive:true, force:true }); }
+});
+
+test('COORD-REVIEW: accepted events match the hosted heading filter', () => {
+  const event = fixture();
+  event.comment.body = event.comment.body.replace(/^## GLORIFIER-COORD\/1 — pilot/, '## GLORIFIER-COORD/1 — probe');
+  assert.equal(inspectCoordinationTask(env, event).status, 'COORDINATION_ONLY');
+  const otherHeading = structuredClone(event);
+  otherHeading.comment.body = otherHeading.comment.body.replace(/^## GLORIFIER-COORD\/1/, '## Other heading');
+  assert.deepEqual(inspectCoordinationTask(env, otherHeading), ignored);
+  const versionMismatch = structuredClone(event);
+  versionMismatch.comment.body = versionMismatch.comment.body.replace(/^## GLORIFIER-COORD\/1/, '## GLORIFIER-COORD/10');
+  assert.deepEqual(inspectCoordinationTask(env, versionMismatch), ignored);
+});
+
+test('COORD-REVIEW: exact CLI fails when an otherwise valid event has unverified source', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'coord-cli-'));
+  try {
+    const path = join(dir, 'event.json');
+    const event = fixture();
+    event.comment.body = event.comment.body.replace(/^## GLORIFIER-COORD\/1 — pilot/, '## GLORIFIER-COORD/1 — probe');
+    writeFileSync(path, JSON.stringify(event));
+    const mock = 'data:text/javascript,' + encodeURIComponent("globalThis.fetch=async()=>new Response(JSON.stringify({sha:'stale',commit:{verification:{verified:true,reason:'valid'}}}));");
+    const result = spawnSync(process.execPath, ['--import', mock, 'digital-me/src/coordination-envelope.mjs'], {
+      cwd: new URL('../..', import.meta.url), env:{...env,GITHUB_EVENT_PATH:path,GITHUB_TOKEN:'unit-test'},
+      encoding:'utf8',timeout:10000,
+    });
+    assert.equal(result.error,undefined);
+    assert.equal(result.status,1);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.status,'SOURCE_UNVERIFIED');
+    assert.equal(output.sourceReadbackVerified,false);
+    assert.equal(output.executionAuthorized,false);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
 });
