@@ -1,5 +1,5 @@
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './ai/provider-discovery';
-import { reconcileIntegrationControlPlane, getIntegrationControlSnapshot } from './integration-control-plane';
+import { reconcileIntegrationControlPlane, getIntegrationControlAvailability } from './integration-control-plane';
 import { getAutonomousAuthenticationVerificationSnapshot, runAutonomousAuthenticationVerification } from './autonomous-auth-verification';
 import { getAIFactoryOperationsSnapshot, getAIFactoryOperationsPolicy } from './ai-factory-operations';
 
@@ -67,7 +67,7 @@ export function getGlobalVerificationFabricSnapshot() {
     scope: 'authorized integrations, providers, infrastructure, and connected assets only',
     authenticationVerification: getAutonomousAuthenticationVerificationSnapshot(),
     providerDiscovery: getGlobalProviderDiscoverySnapshot(),
-    integrationControl: getIntegrationControlSnapshot(),
+    integrationControl: getIntegrationControlAvailability(),
     aiFactoryOperations: getAIFactoryOperationsSnapshot(),
     lastErrors,
     policy: {
