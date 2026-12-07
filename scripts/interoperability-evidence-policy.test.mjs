@@ -282,3 +282,19 @@ test('unversioned evidence does not fill an explicitly versioned OS matrix', () 
     false,
   );
 });
+
+test('a declared openSUSE Leap release requires matching versioned Leap evidence', () => {
+  const target = ['openSUSE Leap 15.6 x86_64'];
+  for (const observed of ['openSUSE Leap x86_64', 'openSUSE Leap 15.5 x86_64',
+    'openSUSE 15.6 x86_64', 'openSUSE Tumbleweed 15.6 x86_64']) {
+    assert.equal(hasEvidenceForDeclaredTargetEnvironment(observed, target), false, observed);
+  }
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('openSUSE-Leap-15.6 x86_64', target), true);
+});
+
+test('generic openSUSE and Linux targets still accept openSUSE edition evidence', () => {
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('openSUSE Leap 15.6 x86_64', ['openSUSE x86_64']), true);
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('openSUSE Tumbleweed arm64', ['Linux arm64']), true);
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('openSUSE Tumbleweed arm64', ['openSUSE Tumbleweed arm64']), true);
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('openSUSE Leap arm64', ['openSUSE Tumbleweed arm64']), false);
+});
