@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { isProtectedApiReadPath, shouldBypassApiAuthentication } from './protected-api-paths';
+import { isA2AMachineRpcPath, isProtectedApiReadPath, shouldBypassApiAuthentication } from './protected-api-paths';
 import { test } from 'node:test';
 
 const protectedPaths = [
@@ -156,4 +156,14 @@ test('only exact A2A machine registration and token POSTs bypass user authentica
   for (const path of ['/a2a/oauth/register', '/a2a/oauth/token', '/api/a2a/oauth/token']) assert.equal(shouldBypassApiAuthentication('POST', path), true, path);
   for (const path of ['/a2a/oauth/clients/a2a-client-x/revoke', '/a2a/oauth/token/x', '/a2a/oauth/registerx', '/a2a/v1']) assert.equal(shouldBypassApiAuthentication('POST', path), false, path);
   assert.equal(shouldBypassApiAuthentication('DELETE', '/a2a/oauth/token'), false);
+});
+
+void test('machine credentials are routed only to the mounted A2A RPC path', () => {
+  for (const path of ['/a2a/v1', '/a2a/v1/', '/a2a/v1//']) {
+    assert.equal(isA2AMachineRpcPath(path), true, path);
+  }
+  for (const path of ['/a2a/v10', '/a2a/v1/tasks', '/A2A/v1', '/api/a2a/v1', '']) {
+    assert.equal(isA2AMachineRpcPath(path), false, path);
+  }
+  assert.match(server, /if \(req\.method === 'POST' && isA2AMachineRpcPath\(req\.path \|\| ''\)\)/);
 });

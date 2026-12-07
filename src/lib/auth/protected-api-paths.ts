@@ -54,3 +54,13 @@ export const shouldBypassApiAuthentication = (method: string, pathname: string):
   if (method.toUpperCase() !== 'GET' && method.toUpperCase() !== 'HEAD') return false;
   return !isProtectedApiReadPath(pathname);
 };
+
+/** Match only the mounted A2A machine RPC path, allowing trailing slashes. */
+export const isA2AMachineRpcPath = (pathname: string): boolean => {
+  const route = '/a2a/v1';
+  if (!pathname.startsWith(route)) return false;
+  for (let i = route.length; i < pathname.length; i++) {
+    if (pathname[i] !== '/') return false;
+  }
+  return true;
+};
