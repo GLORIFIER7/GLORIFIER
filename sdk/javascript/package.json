@@ -17,5 +17,20 @@
   "license": "Apache-2.0",
   "scripts": {
     "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GLORIFIER7/GLORIFIER.git",
+    "directory": "sdk/javascript"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "LICENSE",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
   }
 }
