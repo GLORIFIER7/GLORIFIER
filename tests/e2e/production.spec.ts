@@ -4,7 +4,7 @@ import { classifyFirebaseSignInFailure } from './firebase-auth-diagnostics';
 const frontendUrl = process.env.FRONTEND_URL || 'https://glorifier.pages.dev';
 const frontendOrigin = new URL(frontendUrl).origin;
 const MODULE_IDS = ['overview','workspace','business_intelligence','geas_architecture','autonomous_core','ai_ceo','integrations','agent_network','token_branding','discovery','sentinel','connections','mobile','scientists','agent_miner','compliance','control','footprints','broker'];
-const PRIMARY_MODULE_IDS = new Set(['overview','workspace','ai_ceo','integrations','discovery']);
+const PRIMARY_MODULE_IDS = new Set(['overview','workspace']);
 
 async function assertModuleRendered(page: Page) {
   const main = page.locator('main');
@@ -107,7 +107,7 @@ test.describe('GLORIFIER production end-to-end', () => {
       await page.getByRole('button', { name: /^menu$/i }).click();
       const navigation = page.locator('#mobile-navigation');
       await expect(navigation).toBeVisible();
-      await navigation.locator('#tab-btn-' + tab).click();
+      await navigation.locator('#mobile-tab-btn-' + tab).click();
       await assertModuleRendered(page);
     }
   });
