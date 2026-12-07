@@ -49,7 +49,11 @@ jobs:
               --header "Authorization: Bearer $GH_TOKEN" \
               --header 'Accept: application/vnd.github+json' "$repo_api/$1"
           }
-          get 'commits/main' | jq -es --arg sha "$EXPECTED_SHA" '
+          # A stale dispatch must not replace the current main project analysis.
+          get 'git/ref/heads/main' | jq -es --arg sha "$EXPECTED_SHA" '
+            length == 1 and (.[0] | .ref == "refs/heads/main"
+              and .object.type == "commit" and .object.sha == $sha)' >/dev/null
+          get "commits/$EXPECTED_SHA" | jq -es --arg sha "$EXPECTED_SHA" '
             length == 1 and (.[0] | .sha == $sha and .commit.verification.verified == true
               and .commit.verification.reason == "valid")' >/dev/null
           get "actions/runs/$CI_RUN_ID" | jq -es --arg sha "$EXPECTED_SHA" --arg id "$CI_RUN_ID" '
@@ -89,10 +93,10 @@ jobs:
           cmp -s lcov.info.sha256 <(sha256sum lcov.info)
           awk '
             /^SF:/ { sources++; if ($0 != "SF:scripts/sonar-exact-evidence.mjs") invalid=1 }
-            /^LF:[1-9][0-9]*$/ { lines++; found=substr($0,4)+0 }
-            /^LH:[1-9][0-9]*$/ { hits++; hit=substr($0,4)+0 }
+            /^LF:/ { lines++; if ($0 !~ /^LF:[1-9][0-9]*$/) invalid=1; found=substr($0,4)+0 }
+            /^LH:/ { hits++; if ($0 !~ /^LH:[1-9][0-9]*$/) invalid=1; hit=substr($0,4)+0 }
             /^end_of_record$/ { records++ }
-            END { exit !(sources==1 && lines==1 && hits==1 && records==1 && !invalid && hit<=found) }
+            END { exit !(sources==1 && lines==1 && hits==1 && records==1 && !invalid && hit>=1 && hit<=found) }
           ' lcov.info
 
       - name: Submit analysis to the existing GLORIFIER Sonar project
@@ -106,4 +110,4 @@ jobs:
             -Dsonar.organization=glorifier7-1
             -Dsonar.projectKey=GLORIFIER7_GLORIFIER2
             -Dsonar.scm.revision=${{ github.sha }}
-            -Dsonar.javascript.lcov.reportPaths=${{ runner.temp }}/sonar-coverage-input/lcov.info
+            "-Dsonar.javascript.lcov.reportPaths=${{ runner.temp }}/sonar-coverage-input/lcov.info"
