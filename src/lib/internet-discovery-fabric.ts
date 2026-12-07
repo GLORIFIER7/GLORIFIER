@@ -238,8 +238,9 @@ export async function getInternetDiscoveryFabricStatus(limit = 100) {
   }));
 
   // Keep canonical visibility independent of recent-event churn. Each lateral
-  // read is scoped by the configured subject (indexed) and current URL. A
-  // retained observation is historical evidence, not a new reachability probe.
+  // read selects the latest canonical record for the indexed subject before
+  // checking its current URL, so a rollback cannot revive pre-change evidence.
+  // A retained observation is historical evidence, not a new reachability probe.
   const [observations, canonicalResult] = await Promise.all([
     readRecentObservations(db, limit),
     db.query(
@@ -247,9 +248,10 @@ export async function getInternetDiscoveryFabricStatus(limit = 100) {
        CROSS JOIN LATERAL (
          SELECT * FROM ${TABLE}
          WHERE subject_id = canonical.subject_id AND subject_type = 'endpoint'
-           AND source = 'GLORIFIER Canonical Ecosystem Registry' AND endpoint = canonical.endpoint
+           AND source = 'GLORIFIER Canonical Ecosystem Registry'
          ORDER BY observed_at DESC, id DESC LIMIT 1
-       ) AS latest`,
+       ) AS latest
+       WHERE latest.endpoint = canonical.endpoint`,
       [configuredEndpoints.map(node => node.subjectId), configuredEndpoints.map(node => node.url)]
     )
   ]);
