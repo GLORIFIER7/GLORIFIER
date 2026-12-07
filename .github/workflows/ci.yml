@@ -49,6 +49,8 @@ jobs:
         run: node --test .claude/hooks/agent-policy.test.mjs
       - name: Governed repair intake security and freshness tests
         run: node --test scripts/governed-repair-intake.test.mjs
+      - name: Sonar evidence collector regression tests
+        run: node --test scripts/sonar-exact-evidence.test.mjs
       - name: TokenEconomizer local installer contract tests
         run: npm run test:token-economizer-integration
       - name: AI fleet publication-time gate regression tests
