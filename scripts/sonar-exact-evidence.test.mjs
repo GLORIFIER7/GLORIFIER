@@ -132,3 +132,10 @@ test('rejects null gate and malformed issue payloads with bounded diagnostics', 
   await assert.rejects(fixture({ issue: issuePage(1, [{ ...finding, impacts: [null] }]) }).run(), { message: 'Unrecognized Sonar finding impact' });
   await assert.rejects(fixture({ issue: issuePage(1, [{ ...finding, impacts: {} }]) }).run(), { message: 'Malformed Sonar finding impacts' });
 });
+
+test('distinguishes absent impact classification from a malformed null list', async () => {
+  const { impacts: _impacts, ...legacyFinding } = finding;
+  const out = await fixture({ issue: issuePage(1, [legacyFinding]) }).run();
+  assert.deepEqual(out.issueInventory.findings[0].impacts, []);
+  await assert.rejects(fixture({ issue: issuePage(1, [{ ...finding, impacts: null }]) }).run(), { message: 'Malformed Sonar finding impacts' });
+});

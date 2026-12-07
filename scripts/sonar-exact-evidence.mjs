@@ -79,7 +79,7 @@ export async function collectSonarEvidence({ project, revision, branch = 'main',
     }
     validate(typeof i.component === 'string' && (i.component === project || i.component.startsWith(project + ':')), 'Sonar finding does not belong to the requested project');
     validate(statuses.has(i.issueStatus ?? i.status), 'Unrecognized Sonar finding status');
-    const rawImpacts = i.impacts ?? [];
+    const { impacts: rawImpacts = [] } = i;
     if (!Array.isArray(rawImpacts)) throw new Error('Malformed Sonar finding impacts');
     const impacts = rawImpacts.map(x => {
       if (!x || !qualities.has(x.softwareQuality) || !severities.has(x.severity)) {
