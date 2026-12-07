@@ -23,9 +23,32 @@ permissions:
   contents: read
 
 concurrency:
-  # Ordinary reconciliation must not cancel a protected Azure audit awaiting approval.
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_azure_foundry && 'platform-sync-audit-azure' || format('platform-sync-audit-{0}', github.event.pull_request.number || github.ref) }}
-  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_azure_foundry) }}
+  # Match the Azure job gate and isolate each eligible dispatch by immutable run ID.
+  group: >-
+    ${{ (
+    github.repository_id == '1377237797' &&
+    github.repository_owner_id == '32674233' &&
+    github.event.repository.private == false &&
+    github.ref == 'refs/heads/main' &&
+    github.ref_protected &&
+    github.event_name == 'workflow_dispatch' &&
+    github.actor_id == '32674233' &&
+    github.run_attempt == '1' &&
+    inputs.verify_azure_foundry)
+    && format('platform-sync-audit-azure-{0}', github.run_id)
+    || format('platform-sync-audit-{0}', github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: >-
+    ${{ !(
+    github.repository_id == '1377237797' &&
+    github.repository_owner_id == '32674233' &&
+    github.event.repository.private == false &&
+    github.ref == 'refs/heads/main' &&
+    github.ref_protected &&
+    github.event_name == 'workflow_dispatch' &&
+    github.actor_id == '32674233' &&
+    github.run_attempt == '1' &&
+    inputs.verify_azure_foundry)
+    }}
 
 jobs:
   reconcile:
