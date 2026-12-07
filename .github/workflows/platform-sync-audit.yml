@@ -10,6 +10,12 @@ on:
       - '.github/workflows/platform-sync-audit.yml'
       - 'docs/operations/CROSS-PLATFORM-SYNC.md'
   workflow_dispatch:
+    inputs:
+      verify_azure_foundry:
+        description: Verify the existing Azure Foundry resource (read-only)
+        type: boolean
+        required: true
+        default: false
   schedule:
     - cron: '37 3 * * *'
 
@@ -41,3 +47,61 @@ jobs:
       - name: Read-only public endpoint evidence (not a deployment or mirror)
         if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         run: node scripts/platform-sync-audit.mjs
+
+  azure-foundry-metadata:
+    # One owner-dispatched check; never inherits the public audit's schedule or PR trigger.
+    if: >-
+      ${{ github.repository_id == '1377237797' &&
+          github.repository_owner_id == '32674233' &&
+          github.event.repository.private == false &&
+          github.ref == 'refs/heads/main' &&
+          github.ref_protected &&
+          github.event_name == 'workflow_dispatch' &&
+          github.actor_id == '32674233' &&
+          github.triggering_actor == 'GLORIFIER7' &&
+          github.run_attempt == '1' &&
+          inputs.verify_azure_foundry }}
+    environment: azure-foundry-readonly
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    env:
+      AZURE_CORE_OUTPUT: none
+      AZURE_AUDIT_SUBSCRIPTION_ID: ${{ secrets.AZURE_AUDIT_SUBSCRIPTION_ID }}
+      AZURE_AUDIT_RESOURCE_ID: ${{ secrets.AZURE_AUDIT_RESOURCE_ID }}
+    steps:
+      - name: Validate the configured Foundry resource scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          uuid='[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}'
+          expected="^/subscriptions/${AZURE_AUDIT_SUBSCRIPTION_ID}/resourceGroups/[a-zA-Z0-9._()-]+/providers/Microsoft[.]CognitiveServices/accounts/[a-zA-Z0-9-]+$"
+          if [[ ! "$AZURE_AUDIT_SUBSCRIPTION_ID" =~ ^${uuid}$ ]] ||
+             [[ ! "$AZURE_AUDIT_RESOURCE_ID" =~ $expected ]]; then
+            echo '::error::Invalid or missing Foundry audit scope.'
+            exit 1
+          fi
+      - name: Sign in with the dedicated read-only Entra identity
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ secrets.AZURE_AUDIT_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_AUDIT_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_AUDIT_SUBSCRIPTION_ID }}
+      - name: Read only the configured Foundry ARM resource
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! result="$(az rest --method get \
+            --url "https://management.azure.com${AZURE_AUDIT_RESOURCE_ID}?api-version=2025-06-01" --only-show-errors --output json 2>/dev/null)"; then
+            echo '::error::Read-only Foundry metadata request failed.'
+            exit 1
+          fi
+          if ! jq -e --arg id "$AZURE_AUDIT_RESOURCE_ID" '
+            (.id | ascii_downcase) == ($id | ascii_downcase) and
+            .kind == "AIServices" and .properties.provisioningState == "Succeeded"
+          ' <<< "$result" >/dev/null 2>&1; then
+            echo '::error::Foundry identity, kind, or provisioning state did not match.'
+            exit 1
+          fi
+          echo 'Read-only Foundry metadata verified; no inference or deployment.' >> "$GITHUB_STEP_SUMMARY"
