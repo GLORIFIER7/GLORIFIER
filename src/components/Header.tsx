@@ -150,6 +150,9 @@ export const Header: React.FC<HeaderProps> = ({
 
         <nav
           aria-label="Mobile navigation"
+          onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setMobileNavOpen(false);
+          }}
           className="border-t border-slate-900 py-2 md:hidden"
           onKeyDown={event => {
             if (event.key !== 'Escape' || !mobileNavOpen) return;
@@ -183,6 +186,9 @@ export const Header: React.FC<HeaderProps> = ({
 
         <nav
           aria-label="Primary navigation"
+          onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false);
+          }}
           className="hidden items-center gap-2 border-t border-slate-900 py-2 md:flex"
           onKeyDown={event => {
             if (event.key !== 'Escape' || !moreOpen) return;

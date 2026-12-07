@@ -13,6 +13,7 @@ import {
 } from '../lib/public-evidence-overview';
 
 interface OverviewTabProps {
+  evidenceNotice: React.ReactNode;
   stats: SovereignStats;
   footprints: DataFootprintSource[];
   policy: MonetizationPolicy;
@@ -87,7 +88,7 @@ const EndpointRow: React.FC<{ name: string; path: string; observation?: Observat
   );
 };
 
-export const OverviewTab: React.FC<OverviewTabProps> = ({ onNavigateToTab }) => {
+export const OverviewTab: React.FC<OverviewTabProps> = ({ evidenceNotice, onNavigateToTab }) => {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [checkedAt, setCheckedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -179,7 +180,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onNavigateToTab }) => 
               </h2>
             </div>
             <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-300">
-              These read-only checks show what the public endpoints returned. A module or configured integration is not proof it’s live.
+              These read-only checks show what the public endpoints returned. They do not certify every module or planned capability.
             </p>
           </div>
           <button
@@ -201,6 +202,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onNavigateToTab }) => 
         </div>
         {checkWarning && <p role="status" className="mt-2 text-sm text-amber-200">One or more checks could not be completed. Their status is shown as UNKNOWN rather than inferred.</p>}
       </section>
+
+      {evidenceNotice}
 
       <section className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
