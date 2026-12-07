@@ -12,3 +12,32 @@ This change does not configure Sonar or start a scanner. SonarQube Cloud Automat
 2. When explicitly authorized, coordinate one cutover on the same Sonar project: disable Automatic Analysis before running CI-based analysis. The scanner and LCOV input must use the same verified checkout, with `sonar.javascript.lcov.reportPaths` referencing the checked report. Keep the scan credential in a narrowly scoped protected environment and out of PR builds.
 3. Verify intact reporting and PR decoration, and match the Sonar analysis ID and reported coverage to the exact signed commit. Validate that the scanner actually imported the report. If the first import fails, stop the replacement scan and restore the original mode under the agreed rollback. Do not treat a passing gate, absent measure, or skipped coverage condition as coverage verification.
 4. Expand the tested scope and establish a representative baseline before proposing any new coverage threshold. Do not change the current gate during the cutover.
+
+### Manual import pilot
+
+The manual canary does not run on a push or a PR. It reuses the successful
+GLORIFIER CI push run for the authorized signed `main` revision, without
+rerunning the test suite. Before any live use:
+
+- Confirm the project binding and compare the current analysis scope, gate,
+  new-code definition, and PR decoration with the proposed CI replacement.
+  A main-only pilot does not replace PR analysis.
+- SonarQube Cloud Free does not offer Scoped Organization Tokens. If permitted,
+  use a short-lived PAT from an independently approved non-admin identity whose
+  only relevant permission is Execute Analysis on this project. Do not use an
+  owner PAT as a substitute. Stop if this access boundary cannot be verified.
+- Protect the `sonar-coverage-canary` GitHub environment for `main` with eligible
+  independent approval and no self-review or bypass. Store
+  `SONAR_COVERAGE_CANARY_TOKEN` only in that environment after authorization.
+  Set `SONAR_COVERAGE_CANARY_APPROVED_SHA` for the exact approved revision only.
+- In an authorized window, disable Automatic Analysis and dispatch once from
+  `main` with that revision and its successful CI push run ID. A submitted
+  scanner task is not proof: verify the Sonar background task succeeded,
+  the latest analysis ID belongs to the exact checkout, and the exact
+  `scripts/sonar-exact-evidence.mjs` component has nonzero line coverage.
+  Compare its covered and total line counts against the LCOV and investigate
+  mismatches. Also check quality-gate and analysis-scope parity.
+- Restore Automatic Analysis after the time-boxed pilot, even if the import
+  succeeds. Clear the SHA authorization, revoke the temporary token, and
+  remove the environment secret. Verify the original analysis mode and PR
+  decoration before proposing a durable transition.
