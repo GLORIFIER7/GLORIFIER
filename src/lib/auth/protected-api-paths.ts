@@ -55,10 +55,10 @@ export const shouldBypassApiAuthentication = (method: string, pathname: string):
   return !isProtectedApiReadPath(pathname);
 };
 
-/** Match only the mounted A2A machine RPC path, allowing trailing slashes. */
+/** Match the mounted A2A machine RPC path with Express case semantics. */
 export const isA2AMachineRpcPath = (pathname: string): boolean => {
   const route = '/a2a/v1';
-  if (!pathname.startsWith(route)) return false;
+  if (pathname.slice(0, route.length).toLowerCase() !== route) return false;
   for (let i = route.length; i < pathname.length; i++) {
     if (pathname[i] !== '/') return false;
   }

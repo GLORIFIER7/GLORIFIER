@@ -159,10 +159,10 @@ test('only exact A2A machine registration and token POSTs bypass user authentica
 });
 
 void test('machine credentials are routed only to the mounted A2A RPC path', () => {
-  for (const path of ['/a2a/v1', '/a2a/v1/', '/a2a/v1//']) {
+  for (const path of ['/a2a/v1', '/a2a/v1/', '/a2a/v1//', '/A2A/V1', '/a2A/v1/']) {
     assert.equal(isA2AMachineRpcPath(path), true, path);
   }
-  for (const path of ['/a2a/v10', '/a2a/v1/tasks', '/A2A/v1', '/api/a2a/v1', '']) {
+  for (const path of ['/a2a/v10', '/a2a/v1/tasks', '/A2A/V1/TASKS', '/api/a2a/v1', '']) {
     assert.equal(isA2AMachineRpcPath(path), false, path);
   }
   assert.match(server, /if \(req\.method === 'POST' && isA2AMachineRpcPath\(req\.path \|\| ''\)\)/);
