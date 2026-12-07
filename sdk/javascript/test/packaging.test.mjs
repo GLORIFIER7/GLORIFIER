@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -10,9 +10,28 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const sdk = '@glorifier7/neural-sdk';
 const allowed = ['LICENSE', 'README.md', 'index.d.ts', 'index.mjs', 'package.json'];
-const runNpm = (args, cwd = root) => execFileSync('npm', args, {
-  cwd, encoding: 'utf8', timeout: 20000,
-});
+function resolveNpmInvocation(
+  platform = process.platform,
+  node = process.execPath,
+  fromNpm = process.env.npm_execpath,
+  fileExists = existsSync,
+) {
+  // Under npm test, npm_execpath points to the JS entry point. Node's Windows
+  // distribution also bundles it beside node.exe for direct node --test runs.
+  const path = platform === 'win32' ? win32 : posix;
+  const bundled = path.join(path.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const cli = [fromNpm, bundled].find((candidate) => typeof candidate === 'string' &&
+    path.isAbsolute(candidate) && path.basename(candidate).toLowerCase() === 'npm-cli.js' &&
+    fileExists(candidate));
+  if (cli) return [node, cli];
+  if (platform !== 'win32') return ['npm'];
+  throw new Error('Could not locate the npm CLI on Windows. Run this suite using npm test.');
+}
+
+function runNpm(args, cwd = root) {
+  const [command, ...prefix] = resolveNpmInvocation();
+  return execFileSync(command, [...prefix, ...args], { cwd, encoding: 'utf8', timeout: 20000 });
+}
 
 test('scoped SDK identifies the GitHub source and explicitly targets public npm', () => {
   assert.equal(manifest.name, sdk);
@@ -40,4 +59,14 @@ test('registry tarball lists exactly the distribution files and imports after of
     assert.equal(output, 'installed SDK exports load');
     assert.ok(readFileSync(join(dir,'node_modules',sdk,'index.d.ts'),'utf8').includes('GlorifierNeuralClient'));
   } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('Windows launches the npm CLI script through Node, never the cmd shim', () => {
+  const node = String.raw`C:\Program Files\nodejs\node.exe`;
+  const cli = String.raw`C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js`;
+  const npmCmd = String.raw`C:\Program Files\nodejs\npm.cmd`;
+  assert.deepEqual(resolveNpmInvocation('win32',node,cli,p=>p===cli),[node,cli]);
+  assert.deepEqual(resolveNpmInvocation('win32',node,npmCmd,p=>p===cli),[node,cli]);
+  assert.throws(()=>resolveNpmInvocation('win32',node,npmCmd,()=>false),/npm CLI/);
+  assert.deepEqual(resolveNpmInvocation('linux','/usr/bin/node',undefined,()=>false),['npm']);
 });
