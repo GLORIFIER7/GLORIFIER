@@ -29,7 +29,9 @@ rerunning the test suite. Before any live use:
 - Protect the `sonar-coverage-canary` GitHub environment for `main` with eligible
   independent approval and no self-review or bypass. Store
   `SONAR_COVERAGE_CANARY_TOKEN` only in that environment after authorization.
-  Set `SONAR_COVERAGE_CANARY_APPROVED_SHA` for the exact approved revision only.
+  Set `SONAR_COVERAGE_CANARY_APPROVED_SHA` as a **repository-level GitHub Actions
+  variable** for the exact approved revision only. Do not create it in the
+  environment: the job checks this SHA before environment approval.
 - In an authorized window, disable Automatic Analysis and dispatch once from
   `main` with that revision and its successful CI push run ID. A submitted
   scanner task is not proof: verify the Sonar background task succeeded,
