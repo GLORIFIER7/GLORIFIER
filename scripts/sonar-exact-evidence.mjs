@@ -45,11 +45,16 @@ export async function collectSonarEvidence({ project, revision, branch = 'main',
 
   const before = await latest();
   validate(before.revision === revision, 'Latest Sonar analysis does not match the expected revision');
-  const { projectStatus: gate } = await get('/api/qualitygates/project_status', { analysisId: before.key });
-  validate(states.has(gate?.status) && Array.isArray(gate.conditions) && typeof gate.ignoredConditions === 'boolean', 'Sonar quality gate unavailable');
+  const gateResponse = await get('/api/qualitygates/project_status', { analysisId: before.key });
+  const gate = gateResponse?.projectStatus;
+  if (!gate || !states.has(gate.status) || !Array.isArray(gate.conditions) || typeof gate.ignoredConditions !== 'boolean') {
+    throw new Error('Sonar quality gate unavailable');
+  }
   const seenMetrics = new Set();
   const conditions = gate.conditions.map(c => {
-    validate(c && typeof c.metricKey === 'string' && projectKey.test(c.metricKey) && !seenMetrics.has(c.metricKey) && conditionStates.has(c.status), 'Malformed Sonar gate condition');
+    if (!c || typeof c.metricKey !== 'string' || !projectKey.test(c.metricKey) || seenMetrics.has(c.metricKey) || !conditionStates.has(c.status)) {
+      throw new Error('Malformed Sonar gate condition');
+    }
     seenMetrics.add(c.metricKey);
     return { metric: c.metricKey, status: c.status };
   });
@@ -62,15 +67,24 @@ export async function collectSonarEvidence({ project, revision, branch = 'main',
   if (coverageGate === 'OK' && gate.ignoredConditions) coverageGate = 'UNVERIFIED_IGNORED_CONDITIONS';
 
   const data = await get('/api/issues/search', { componentKeys: project, branch, resolved: 'false', p: '1', ps: String(pageSize) });
-  const count = data?.paging?.total;
-  validate(data?.paging?.pageIndex === 1 && data.paging.pageSize === pageSize && Number.isSafeInteger(count) && count >= 0 && Array.isArray(data.issues) && data.issues.length === Math.min(count, pageSize), 'Incomplete or malformed Sonar issue page');
+  if (!data || !data.paging || !Array.isArray(data.issues)) {
+    throw new Error('Incomplete or malformed Sonar issue page');
+  }
+  const { pageIndex, pageSize: returnedPageSize, total: count } = data.paging;
+  validate(pageIndex === 1 && returnedPageSize === pageSize && Number.isSafeInteger(count) && count >= 0 && data.issues.length === Math.min(count, pageSize), 'Incomplete or malformed Sonar issue page');
   const seenFindings = new Set();
   const findings = data.issues.map(i => {
-    validate(i && typeof i.key === 'string' && findingKey.test(i.key) && !seenFindings.has(i.key) && typeof i.rule === 'string' && ruleKey.test(i.rule), 'Malformed or duplicate Sonar finding');
+    if (!i || typeof i.key !== 'string' || !findingKey.test(i.key) || seenFindings.has(i.key) || typeof i.rule !== 'string' || !ruleKey.test(i.rule)) {
+      throw new Error('Malformed or duplicate Sonar finding');
+    }
     validate(typeof i.component === 'string' && (i.component === project || i.component.startsWith(project + ':')), 'Sonar finding does not belong to the requested project');
     validate(statuses.has(i.issueStatus ?? i.status), 'Unrecognized Sonar finding status');
-    const impacts = (i.impacts ?? []).map(x => {
-      validate(qualities.has(x?.softwareQuality) && severities.has(x?.severity), 'Unrecognized Sonar finding impact');
+    const rawImpacts = i.impacts ?? [];
+    if (!Array.isArray(rawImpacts)) throw new Error('Malformed Sonar finding impacts');
+    const impacts = rawImpacts.map(x => {
+      if (!x || !qualities.has(x.softwareQuality) || !severities.has(x.severity)) {
+        throw new Error('Unrecognized Sonar finding impact');
+      }
       return { quality: x.softwareQuality, severity: x.severity };
     });
     seenFindings.add(i.key);

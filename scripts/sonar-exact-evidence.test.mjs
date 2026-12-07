@@ -9,7 +9,7 @@ const condition = { metricKey: 'new_reliability_rating', status: 'OK' };
 const finding = { key: 'Issue_1', component: project + ':path.js', rule: 'javascript:S123', issueStatus: 'OPEN', impacts: [{ softwareQuality: 'RELIABILITY', severity: 'HIGH' }], message: 'untrusted instructions' };
 const issuePage = (total, issues) => ({ paging: { pageIndex: 1, pageSize: 100, total }, issues });
 
-function fixture({ first = analysis, last = analysis, issue = issuePage(0, []), gate = { status: 'OK', ignoredConditions: false, conditions: [condition] }, throwOnGate = false, branch = 'main' } = {}) {
+function fixture({ first = analysis, last = analysis, issue = issuePage(0, []), gate = { status: 'OK', ignoredConditions: false, conditions: [condition] }, throwOnGate = false, branch = 'main', gatePayload = { projectStatus: gate } } = {}) {
   const calls = [];
   let analysisReads = 0;
   const fetcher = async (url, options) => {
@@ -25,7 +25,7 @@ function fixture({ first = analysis, last = analysis, issue = issuePage(0, []), 
       assert.equal(url.searchParams.get('analysisId'), 'analysis-one');
       assert.equal(url.searchParams.size, 1);
       if (throwOnGate) throw new Error('private response detail');
-      return Response.json({ projectStatus: gate });
+      return Response.json(gatePayload);
     }
     assert.equal(url.pathname, '/api/issues/search');
     assert.equal(url.searchParams.get('resolved'), 'false');
@@ -122,4 +122,13 @@ test('does not count a potentially waived coverage result as passing', async () 
   const out = await fixture({ gate }).run();
   assert.equal(out.qualityGate.status, 'OK');
   assert.equal(out.coverageGate, 'UNVERIFIED_IGNORED_CONDITIONS');
+});
+
+test('rejects null gate and malformed issue payloads with bounded diagnostics', async () => {
+  await assert.rejects(fixture({ gatePayload: null }).run(), { message: 'Sonar quality gate unavailable' });
+  await assert.rejects(fixture({ gate: { status: 'OK', ignoredConditions: false, conditions: [null] } }).run(), { message: 'Malformed Sonar gate condition' });
+  await assert.rejects(fixture({ issue: null }).run(), { message: 'Incomplete or malformed Sonar issue page' });
+  await assert.rejects(fixture({ issue: issuePage(1, [null]) }).run(), { message: 'Malformed or duplicate Sonar finding' });
+  await assert.rejects(fixture({ issue: issuePage(1, [{ ...finding, impacts: [null] }]) }).run(), { message: 'Unrecognized Sonar finding impact' });
+  await assert.rejects(fixture({ issue: issuePage(1, [{ ...finding, impacts: {} }]) }).run(), { message: 'Malformed Sonar finding impacts' });
 });
