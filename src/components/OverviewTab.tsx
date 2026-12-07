@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Activity, Database, RefreshCw, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { Activity, ArrowDown, Database, RefreshCw, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { SovereignStats, DataFootprintSource, MonetizationPolicy, CompensationTransaction } from '../types';
 import {
   parseOperationalReport,
@@ -65,7 +65,7 @@ const StatusPill: React.FC<{ label: string; tone?: 'good' | 'warn' | 'neutral' }
     : tone === 'warn'
       ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
       : 'border-slate-700 bg-slate-900 text-slate-300';
-  return <span className={'inline-flex rounded-full border px-2 py-1 text-[10px] font-semibold ' + toneClass}>{label}</span>;
+  return <span className={'inline-flex rounded-full border px-2 py-1 text-xs font-semibold ' + toneClass}>{label}</span>;
 };
 
 const EndpointRow: React.FC<{ name: string; path: string; observation?: Observation }> = ({ name, path, observation }) => {
@@ -79,8 +79,8 @@ const EndpointRow: React.FC<{ name: string; path: string; observation?: Observat
     <div className="flex flex-col gap-1 border-b border-slate-800 py-3 last:border-b-0 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
       <div className="min-w-0">
         <div className="text-xs font-semibold text-slate-200">{name}</div>
-        <code className="text-[10px] text-slate-500">{path}</code>
-        <p className="mt-1 text-[11px] leading-relaxed text-slate-400">{summary.detail}</p>
+        <code className="break-all text-xs text-slate-400">{path}</code>
+        <p className="mt-1 text-sm leading-relaxed text-slate-400">{summary.detail}</p>
       </div>
       <StatusPill label={summary.label} tone={tone} />
     </div>
@@ -144,69 +144,93 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onNavigateToTab }) => 
 
   return (
     <div className="space-y-6">
-      <section className="rounded-2xl border border-slate-800 bg-slate-950 p-5 shadow-lg md:p-6">
+      <section aria-labelledby="glorifier-intro" className="rounded-2xl border border-slate-800 bg-slate-950 p-5 sm:p-6 md:p-8">
+        <p className="text-xs font-semibold uppercase tracking-widest text-emerald-300">GLORIFIER</p>
+        <h1 id="glorifier-intro" className="mt-2 max-w-3xl text-3xl font-bold leading-tight text-white md:text-5xl">
+          Build AI workflows with clear approvals
+        </h1>
+        <p className="mt-3 max-w-2xl text-base leading-relaxed text-slate-300">
+          GLORIFIER is building a workspace for connecting AI tools, reviewing what they can do, and checking the records they leave behind.
+        </p>
+        <div className="mt-5 flex flex-wrap gap-2">
+          <button type="button"
+            onClick={() => {
+              const evidence = document.getElementById('production-evidence');
+              evidence?.focus({ preventScroll: true });
+              evidence?.scrollIntoView({ block: 'start' });
+            }}
+            className="inline-flex min-h-11! items-center justify-center gap-2 rounded-md bg-emerald-400 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-300">
+            See what’s live <ArrowDown aria-hidden="true" className="h-4 w-4" />
+          </button>
+          <button type="button" onClick={() => onNavigateToTab('workspace')}
+            className="min-h-11! rounded-md border border-slate-700 px-4 py-2 text-sm font-semibold text-slate-200">
+            Open workspace
+          </button>
+        </div>
+      </section>
+
+      <section aria-labelledby="production-evidence" className="rounded-2xl border border-slate-800 bg-slate-950 p-5 md:p-6">
         <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-emerald-400" />
-              <h1 className="text-xl font-bold text-white md:text-2xl">GLORIFIER production evidence</h1>
+              <ShieldCheck aria-hidden="true" className="h-5 w-5 shrink-0 text-emerald-400" />
+              <h2 id="production-evidence" tabIndex={-1} className="scroll-mt-36 text-xl font-bold text-white md:scroll-mt-40 md:text-2xl">
+                GLORIFIER production evidence
+              </h2>
             </div>
             <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-300">
-              GLORIFIER is developing a provider-neutral AI orchestration and governance layer.
-              This deployment exposes a public frontend and a limited set of Worker-native APIs.
-              The checks below report only what the public production endpoints currently return;
-              they do not certify every module or intended capability.
+              These read-only checks show what the public endpoints returned. A module or configured integration is not proof it’s live.
             </p>
           </div>
           <button
             type="button"
             onClick={() => void refresh()}
             disabled={loading}
-            className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 hover:border-slate-500 disabled:opacity-50"
+            className="inline-flex min-h-11! items-center justify-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-sm font-semibold text-slate-200 hover:border-slate-500 disabled:opacity-50"
           >
             <RefreshCw className={'h-4 w-4 ' + (loading ? 'animate-spin' : '')} />
             {loading ? 'Checking…' : 'Refresh evidence'}
           </button>
         </div>
-        <div className="mt-4 flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-sm text-slate-400">
           <span>Read-only GET checks</span>
           <span>•</span>
           <span>Checked: {formatTimestamp(checkedAt)}</span>
           <span>•</span>
           <span>Operational report timestamp: {formatTimestamp(report?.generatedAt)}</span>
         </div>
-        {checkWarning && <p role="status" className="mt-2 text-[11px] text-amber-200">One or more checks could not be completed. Their status is shown as UNKNOWN rather than inferred.</p>}
+        {checkWarning && <p role="status" className="mt-2 text-sm text-amber-200">One or more checks could not be completed. Their status is shown as UNKNOWN rather than inferred.</p>}
       </section>
 
       <section className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Cloudflare Worker</div>
+          <div className="text-sm font-bold uppercase tracking-wide text-slate-400">Cloudflare Worker</div>
           <div className="mt-2"><StatusPill label={health.label} tone={health.label === 'RESPONDING' ? 'good' : 'warn'} /></div>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-400">{health.detail}</p>
-          <p className="mt-2 text-[10px] text-slate-500">The health endpoint says backend, authentication and database are not probed by that route.</p>
+          <p className="mt-2 text-sm leading-relaxed text-slate-400">{health.detail}</p>
+          <p className="mt-2 text-sm leading-relaxed text-slate-400">The health endpoint says backend, authentication and database are not probed by that route.</p>
         </div>
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Neon operational reporting</div>
+          <div className="text-sm font-bold uppercase tracking-wide text-slate-400">Neon operational reporting</div>
           <div className="mt-2"><StatusPill label={reportsStatus.label} tone={report ? 'good' : 'warn'} /></div>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
+          <p className="mt-2 text-sm leading-relaxed text-slate-400">
             {report
               ? 'Six exact row counts returned through Neon Hyperdrive. This verifies this read-only reporting query, not every database table, write path or application workflow.'
               : reportsStatus.detail}
           </p>
-          {typeof databaseLatency === 'number' && <p className="mt-1 text-[10px] text-slate-500">Runtime probe latency: {databaseLatency.toLocaleString()} ms.</p>}
+          {typeof databaseLatency === 'number' && <p className="mt-1 text-sm text-slate-400">Runtime probe latency: {databaseLatency.toLocaleString()} ms.</p>}
         </div>
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Organizational identity</div>
+          <div className="text-sm font-bold uppercase tracking-wide text-slate-400">Organizational identity</div>
           <div className="mt-2"><StatusPill label={identity.label} tone={identity.label === 'RESPONDING' ? 'good' : 'warn'} /></div>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-400">{identity.detail}</p>
-          <p className="mt-1 text-[10px] text-slate-500">
+          <p className="mt-2 text-sm leading-relaxed text-slate-400">{identity.detail}</p>
+          <p className="mt-1 text-sm text-slate-400">
             Domain: {identityPayload?.domainConfigured === true ? 'configured' : 'not configured'} · Email: {identityPayload?.emailConfigured === true ? 'configured' : 'not configured'}
           </p>
         </div>
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Unauthenticated app-state boundary</div>
+          <div className="text-sm font-bold uppercase tracking-wide text-slate-400">Unauthenticated app-state boundary</div>
           <div className="mt-2"><StatusPill label={authBoundary.label} tone={authBoundary.label === 'PROTECTED' ? 'good' : 'warn'} /></div>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-400">{authBoundary.detail}</p>
+          <p className="mt-2 text-sm leading-relaxed text-slate-400">{authBoundary.detail}</p>
         </div>
       </section>
 
@@ -217,7 +241,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onNavigateToTab }) => 
         </div>
         {report ? (
           <>
-            <div className="mt-1 text-[11px] text-slate-400">
+            <div className="mt-1 text-sm text-slate-400">
               Source: Neon Hyperdrive · exact row-count query · generated {formatTimestamp(report.generatedAt)}
             </div>
             <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
@@ -230,13 +254,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onNavigateToTab }) => 
                 ['Intelligence reports', report.counts.intelligenceReports],
               ] as const).map(([label, value]) => (
                 <div key={label} className="rounded-lg border border-slate-800 bg-slate-900 p-3">
-                  <div className="text-[10px] leading-relaxed text-slate-400">{label}</div>
+                  <div className="text-xs leading-relaxed text-slate-400">{label}</div>
                   <div className="mt-2 text-xl font-bold tabular-nums text-white">{value.toLocaleString()}</div>
-                  <div className="mt-1 text-[9px] text-slate-500">Rows observed</div>
+                  <div className="mt-1 text-sm text-slate-400">Rows observed</div>
                 </div>
               ))}
             </div>
-            <p className="mt-4 rounded-lg border border-slate-800 bg-slate-900/60 p-3 text-[11px] leading-relaxed text-slate-400">
+            <p className="mt-4 rounded-lg border border-slate-800 bg-slate-900/60 p-3 text-sm leading-relaxed text-slate-400">
               These are database row counts, not unique people, customers, active sessions, sales, payments, revenue, asset holdings or proof of business outcomes.
             </p>
           </>
@@ -259,12 +283,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onNavigateToTab }) => 
             ['AI inference', runtime.ai],
           ] as const).map(([label, value]) => (
             <div key={label} className="rounded-lg border border-slate-800 bg-slate-900 p-3">
-              <div className="text-[10px] text-slate-400">{label}</div>
+              <div className="text-xs text-slate-400">{label}</div>
               <div className="mt-2 text-xs font-semibold text-slate-200">{value}</div>
             </div>
           ))}
         </div>
-        <div className="mt-4 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-[11px] leading-relaxed text-amber-100">
+        <div className="mt-4 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-sm leading-relaxed text-amber-100">
           The runtime request uses probeAi=false and does not execute an AI model. Neural readiness is displayed from the current runtime response above. A successful Worker or database probe does not establish AI inference or end-to-end agent execution.
         </div>
       </section>
@@ -274,7 +298,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onNavigateToTab }) => 
           <AlertTriangle className="h-4 w-4 text-amber-300" />
           <h2 className="text-base font-bold text-white">Other Overview APIs</h2>
         </div>
-        <p className="mt-1 text-[11px] text-slate-400">
+        <p className="mt-1 text-sm text-slate-400">
           These GET routes correspond to asset, valuation, economic, monetization and work-unit UI modules. Their current response is shown individually; an unavailable route is not replaced with a guessed value.
         </p>
         <div className="mt-2">
@@ -293,32 +317,32 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onNavigateToTab }) => 
         <h2 className="text-base font-bold text-white">Economic and asset truth</h2>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
           <div className="rounded-lg border border-slate-800 bg-slate-900 p-3">
-            <div className="text-[10px] uppercase text-slate-400">Revenue evidence</div>
+            <div className="text-xs uppercase text-slate-400">Revenue evidence</div>
             <div className="mt-2 text-sm font-bold text-amber-200">{revenueEvidence.label}</div>
-            <p className="mt-1 text-[11px] text-slate-400">{revenueEvidence.detail}</p>
+            <p className="mt-1 text-sm text-slate-400">{revenueEvidence.detail}</p>
           </div>
           <div className="rounded-lg border border-slate-800 bg-slate-900 p-3">
-            <div className="text-[10px] uppercase text-slate-400">Asset custody and holdings</div>
+            <div className="text-xs uppercase text-slate-400">Asset custody and holdings</div>
             <div className="mt-2 text-sm font-bold text-amber-200">{observationSummary(observation('assets')).label === 'RESPONDING' ? 'Endpoint responding; inspect item-level evidence' : 'NOT VERIFIED'}</div>
-            <p className="mt-1 text-[11px] text-slate-400">No asset ownership or custody claim is made by the operational row counts.</p>
+            <p className="mt-1 text-sm text-slate-400">No asset ownership or custody claim is made by the operational row counts.</p>
           </div>
           <div className="rounded-lg border border-slate-800 bg-slate-900 p-3">
-            <div className="text-[10px] uppercase text-slate-400">Company valuation</div>
+            <div className="text-xs uppercase text-slate-400">Company valuation</div>
             <div className="mt-2 text-sm font-bold text-amber-200">{valuationEvidence.label}</div>
-            <p className="mt-1 text-[11px] text-slate-400">{valuationEvidence.detail} No company valuation or market price is inferred from software activity counts.</p>
+            <p className="mt-1 text-sm text-slate-400">{valuationEvidence.detail} No company valuation or market price is inferred from software activity counts.</p>
           </div>
         </div>
       </section>
 
       <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
         <div className="text-xs font-semibold text-slate-200">Architecture intent versus deployed proof</div>
-        <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
+        <p className="mt-2 text-sm leading-relaxed text-slate-400">
           Provider neutrality, governed agent workflows, broad interoperability and automated business execution are project objectives. This page verifies only the endpoints and evidence listed above. A navigation item, code module, configuration value, simulated example or passing unit test does not by itself establish a live integration, protocol conformance, production execution or economic outcome.
         </p>
         <button
           type="button"
           onClick={() => onNavigateToTab('integrations')}
-          className="mt-3 rounded-md border border-slate-700 px-3 py-2 text-[11px] text-slate-300 hover:text-white"
+          className="mt-3 rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:text-white"
         >
           Open integration module
         </button>
