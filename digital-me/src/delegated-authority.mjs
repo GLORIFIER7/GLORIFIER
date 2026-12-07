@@ -19,7 +19,7 @@ export function evaluateDelegatedOperation(request,grant,nowMs) {
   if (!exact(request,REQUEST) || !exact(grant,GRANT) || !Number.isSafeInteger(nowMs) || nowMs < 0) return result('deny','invalid-input');
   if (request.principal !== 'digital-me' || !SCOPE.every(k=>identifier(request[k]) && grant[k] === request[k]) || !identifier(grant.grantId)) return result('deny','scope-mismatch');
   if (grant.revoked !== false || grant.evidence !== 'VERIFIED' || grant.zeroCost !== true || request.maximumCostMicrousd !== 0) return result('deny','grant-or-budget-unverified');
-  const expiry = typeof grant.expiresAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(grant.expiresAt) ? Date.parse(grant.expiresAt) : NaN;
+  const expiry = typeof grant.expiresAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(grant.expiresAt) ? Date.parse(grant.expiresAt) : Number.NaN;
   if (!Number.isFinite(expiry) || new Date(expiry).toISOString() !== grant.expiresAt.replace('Z','.000Z') || expiry <= nowMs) return result('deny','expired-or-invalid-grant');
   if (!RISK.has(request.risk) || request.risk !== grant.risk) return result('deny','risk-mismatch');
   if (!ROUTINE.has(request.operation) && !SENSITIVE.has(request.operation)) return result('deny','unknown-operation');
