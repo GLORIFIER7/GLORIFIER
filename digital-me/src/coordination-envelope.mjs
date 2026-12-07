@@ -22,7 +22,10 @@ export function inspectCoordinationTask(env, event) {
       typeof event.comment.created_at !== 'string' || !Number.isFinite(Date.parse(event.comment.created_at)) ||
       event.comment.created_at !== event.comment.updated_at) return IGNORED;
   const body = event.comment.body;
-  if (typeof body !== 'string' || body.length > 16384) return IGNORED;
+  // Match the hosted condition's ASCII heading prefix, then require a boundary
+  // so a related label (e.g. COORD/10) does not identify this protocol.
+  if (typeof body !== 'string' || body.length > 16384 ||
+      !/^## GLORIFIER-COORD\/1(?=[ \t]|\r?\n|$)/i.test(body)) return IGNORED;
   const blocks = [...body.matchAll(/^```json\n([\s\S]*?)\n```$/gm)];
   if (blocks.length !== 1) return IGNORED;
   let t;
@@ -55,6 +58,9 @@ export async function verifyCoordinationTask({ env, event, token, fetcher = fetc
   const envelope = inspectCoordinationTask(env, event);
   if (envelope.status !== 'COORDINATION_ONLY') return IGNORED;
   const expected = { body: event.comment.body, time: event.comment.created_at };
+  const rejected = reason => ({
+    ...envelope, status:'SOURCE_UNVERIFIED', sourceReadbackVerified:false, reason,
+  });
   if (typeof token !== 'string' || !token.trim()) throw new Error('Read-only GitHub token required');
   const get = async (path) => {
     const reply = await fetcher(API + path, {
@@ -68,15 +74,15 @@ export async function verifyCoordinationTask({ env, event, token, fetcher = fetc
   };
   const main = await get('/commits/main');
   if (main?.sha !== envelope.sourceSnapshotSha || main.commit?.verification?.verified !== true ||
-      main.commit.verification.reason !== 'valid') return IGNORED;
+      main.commit.verification.reason !== 'valid') return rejected('MAIN_UNVERIFIED');
   const issuePath = '/issues/1034';
   const issue = await get(issuePath);
   if (issue?.number !== 1034 || issue.url !== API + issuePath ||
-      issue.state !== 'open' || issue.pull_request) return IGNORED;
+      issue.state !== 'open' || issue.pull_request) return rejected('ISSUE_CHANGED');
   const comment = await get('/issues/comments/' + envelope.sourceCommentId);
   if (comment?.id !== envelope.sourceCommentId || comment.issue_url !== issue.url ||
       !owner(comment.user) || comment.created_at !== expected.time || comment.updated_at !== expected.time ||
-      comment.body !== expected.body) return IGNORED;
+      comment.body !== expected.body) return rejected('COMMENT_CHANGED');
   return { ...envelope, sourceReadbackVerified: true };
 }
 
@@ -100,7 +106,11 @@ export async function readCoordinationEvent({ env = process.env, fetcher = fetch
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { console.log(JSON.stringify(await readCoordinationEvent())); }
+  try {
+    const result = await readCoordinationEvent();
+    console.log(JSON.stringify(result));
+    if (result.status === 'SOURCE_UNVERIFIED') process.exitCode = 1;
+  }
   catch {
     console.error('Coordination source read-back failed; no acknowledgement or execution authorized.');
     process.exitCode = 1;
