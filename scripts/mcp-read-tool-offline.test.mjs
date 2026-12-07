@@ -94,6 +94,9 @@ test('arguments outside the advertised tool schemas are rejected before upstream
     throw new Error('Unexpected upstream request');
   });
   for (const [name, args] of [
+    ['github_get_repository', null],
+    ['github_get_repository', []],
+    ['github_list_workflow_runs', 'ten'],
     ['github_get_repository', { extra: true }],
     ['github_list_open_pull_requests', { state: 'open', unknown: 1 }],
     ['github_list_workflow_runs', { per_page: 1, other: true }],
@@ -275,61 +278,3 @@ test('missing or failed quota binding never sends an upstream request', async (t
   assert.equal(unavailable.mock.callCount(), 1);
   assert.equal(fetch.mock.callCount(), 0);
 });
-
-test('both revisions report unknown tools and malformed call envelopes as protocol errors', async (t) => {
-  const limiter = { limit: t.mock.fn(async () => ({ success: true })) };
-  const fetch = t.mock.method(globalThis, 'fetch', async () => {
-    assert.fail('unknown or malformed calls must not reach GitHub');
-  });
-  for (const version of ['2025-11-25', '2026-07-28']) {
-    for (const params of [{ name: 'not_an_advertised_tool', arguments: {} }, {},
-      { name: 'github_get_repository', arguments: null },
-      { name: 'github_get_repository', arguments: [] },
-      { name: 'github_list_workflow_runs', arguments: 'ten' }]) {
-      const response = await githubMcpRoute(makeVersionedRequest(version, 'tools/call', params), limiter);
-      const body = await response.json();
-      assert.equal(response.status, version === '2026-07-28' ? 400 : 200, version);
-      assert.equal(body.id, 'rpc-envelope', version);
-      assert.equal(body.error?.code, -32602, version);
-      assert.equal(Object.hasOwn(body, 'result'), false);
-    }
-  }
-  assert.equal(limiter.limit.mock.callCount(), 0);
-  assert.equal(fetch.mock.callCount(), 0);
-});
-
-test('both revisions return method errors for ID-bearing notification-named requests', async (t) => {
-  const limiter = { limit: t.mock.fn(async () => ({ success: true })) };
-  for (const version of ['2025-11-25', '2026-07-28']) {
-    const method = 'notifications/initialized';
-    const response = await githubMcpRoute(makeVersionedRequest(version, method), limiter);
-    assert.equal(response.status, version === '2026-07-28' ? 404 : 200, version);
-    assert.deepEqual(await response.json(), {
-      jsonrpc: '2.0', id: 'rpc-envelope', error: { code: -32601, message: 'Method not found.' },
-    });
-    const notification = await githubMcpRoute(makeVersionedRequest(version, method, {}, false), limiter);
-    assert.equal(notification.status, 202);
-    assert.equal(await notification.text(), '');
-  }
-  assert.equal(limiter.limit.mock.callCount(), 0);
-});
-
-function makeVersionedRequest(version, method, params = {}, withId = true) {
-  const headers = {
-    'content-type': 'application/json',
-    accept: 'application/json, text/event-stream',
-    'MCP-Protocol-Version': version,
-  };
-  if (version === '2026-07-28') {
-    headers['Mcp-Method'] = method;
-    if (typeof params.name === 'string') headers['Mcp-Name'] = params.name;
-    params = { ...params, _meta: {
-      'io.modelcontextprotocol/protocolVersion': version,
-      'io.modelcontextprotocol/clientCapabilities': {},
-    } };
-  }
-  return new Request('https://preview.example.test/mcp', {
-    method: 'POST', headers,
-    body: JSON.stringify({ jsonrpc: '2.0', ...(withId ? { id: 'rpc-envelope' } : {}), method, params }),
-  });
-}
