@@ -27,7 +27,9 @@ const definitions: ProviderDefinition[] = [
 const snapshot = new Map<string, DiscoveredProvider>();
 // Bind successful discovery to the exact server-side configuration, never expose these hashes.
 const snapshotConfiguration = new Map<string, string>();
-const inferenceVerifiedConfiguration = new Map<string, string>();
+// Inference proof is bound to the configuration generation, so a disable and re-enable that was
+// observed in between requires fresh inference even when the settings are identical.
+const inferenceVerifiedGeneration = new Map<string, string>();
 const inferenceVerifiedAt = new Map<string, number>();
 const AUTOMATIC_TELEMETRY_INTERVAL_MS = 60 * 60 * 1000;
 const lastPersistedProbe = new Map<string, { fingerprint: string; modelIds: ReadonlySet<string>; lastAutomaticAt?: number }>();
@@ -185,7 +187,7 @@ function isNvidiaInferenceVerificationFresh(definition: ProviderDefinition): boo
   && Number.isFinite(verifiedAt)
   && now >= verifiedAt
   && now - verifiedAt <= NVIDIA_INFERENCE_VERIFICATION_TTL_MS
-  && inferenceVerifiedConfiguration.get(definition.id) === providerConfigurationFingerprint(definition);
+  && inferenceVerifiedGeneration.get(definition.id) === observeConfigurationGeneration(definition);
 }
 
 function classify(status: number, body: string): ProviderAvailability {
@@ -298,7 +300,7 @@ async function recordProviderInferenceVerification(definition: ProviderDefinitio
  };
  const verifiedAt = new Date().toISOString();
  inferenceVerifiedAt.set(providerId, Date.parse(verifiedAt));
- inferenceVerifiedConfiguration.set(providerId, fingerprint);
+ inferenceVerifiedGeneration.set(providerId, generation);
  snapshotConfiguration.set(providerId, fingerprint);
  const normalizedModel = typeof modelId === 'string' ? modelId.trim() : '';
  const models = normalizedModel

@@ -535,6 +535,27 @@ test('evidence captured before a configuration change is rejected after the chan
   }
 });
 
+test('inference proof does not survive an observed disable and re-enable of the same settings', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'NVIDIA_AUTHORIZED', 'DATABASE_URL']);
+  const registry = useOfflineRegistry(t);
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    process.env.NVIDIA_API_KEY = 'reenable-key';
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+    assert.equal(getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia')?.authenticated, true);
+    process.env.NVIDIA_AUTHORIZED = 'false';
+    getGlobalProviderDiscoverySnapshot();
+    process.env.NVIDIA_AUTHORIZED = 'true';
+    assert.equal(getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia')?.authenticated, false, 'the snapshot asks for fresh inference');
+    const upsertsBefore = registry.upserts.length;
+    await discoverGlobalProviders('reenable-refresh');
+    const nvidiaRows = registry.upserts.slice(upsertsBefore).filter((entry) => entry.id === 'provider-nvidia');
+    assert.ok(nvidiaRows.length > 0 && nvidiaRows.every((entry) => entry.status !== 'authorized'), 'a refresh does not republish the old proof');
+  } finally {
+    restore();
+  }
+});
+
 test('a rotation while the verification commit is in flight withdraws the committed row', async (t) => {
   const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
   const registry = useOfflineRegistry(t);
