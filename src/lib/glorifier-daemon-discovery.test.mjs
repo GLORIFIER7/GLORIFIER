@@ -101,10 +101,12 @@ test('cold global status is synchronous and does not open a registry read', () =
 
 test('only automatic daemon cycles may reuse configured endpoint evidence', async () => {
   discoveryModes.length = 0;
+  probeModes.length = 0;
   await runGlorifierDaemonCycle('startup');
   await runGlorifierDaemonCycle('scheduled');
   await runGlorifierDaemonCycle('authorized-request');
   assert.deepEqual(discoveryModes, ['automatic', 'automatic', 'full']);
+  assert.deepEqual(probeModes, ['automatic', 'automatic', 'full']);
 });
 
 test('authorized capture is not swallowed by an in-flight automatic cycle', async () => {
@@ -125,7 +127,7 @@ test('authorized verification receives full capture even during an automatic pro
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
   probeBarrier = { entered, release };
-  const automatic = runGlobalVerificationFabricNow('glorifier-daemon');
+  const automatic = runGlobalVerificationFabricNow('glorifier-daemon', 'automatic');
   await entered.promise;
   const manual = runGlobalVerificationFabricNow('authorized-request');
   release.resolve();
