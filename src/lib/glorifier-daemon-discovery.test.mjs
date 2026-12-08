@@ -125,9 +125,9 @@ test('authorized verification receives full capture even during an automatic pro
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
   probeBarrier = { entered, release };
-  const automatic = runGlobalVerificationFabricNow('glorifier-daemon');
+  const automatic = runGlobalVerificationFabricNow('glorifier-daemon', 'automatic');
   await entered.promise;
-  const manual = runGlobalVerificationFabricNow('authorized-request');
+  const manual = runGlobalVerificationFabricNow('glorifier-daemon', 'full');
   release.resolve();
   await Promise.all([automatic, manual]);
   assert.deepEqual(probeModes, ['automatic', 'full']);

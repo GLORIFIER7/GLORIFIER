@@ -13,12 +13,12 @@ let lastRunAt: string | null = null;
 let nextRunAt: string | null = null;
 let lastErrors: string[] = [];
 
-async function runCycle(reason: string) {
-  const automatic = reason === 'startup' || reason === 'scheduled' || reason === 'glorifier-daemon';
+async function runCycle(reason: string, captureMode?: 'automatic' | 'full') {
+  const automatic = captureMode ? captureMode === 'automatic' : (reason === 'startup' || reason === 'scheduled');
   if (inFlight) {
     if (!automatic && inFlightIsAutomatic) {
       // A full, authorized capture cannot inherit reduced automatic telemetry.
-      return inFlight.then(() => runCycle(reason), () => runCycle(reason));
+      return inFlight.then(() => runCycle(reason, captureMode), () => runCycle(reason, captureMode));
     }
     return inFlight;
   }
@@ -107,7 +107,7 @@ export function getGlobalVerificationFabricSnapshot() {
   };
 }
 
-export async function runGlobalVerificationFabricNow(reason = 'authorized-request') {
-  await runCycle(reason);
+export async function runGlobalVerificationFabricNow(reason = 'authorized-request', captureMode?: 'automatic' | 'full') {
+  await runCycle(reason, captureMode);
   return getGlobalVerificationFabricSnapshot();
 }
