@@ -34,8 +34,9 @@ hook.deregister();
 
 test('automatic discovery bounds unchanged events but preserves health, recovery, manual evidence and retry', async (t) => {
   let status = 200;
+  let diagnostic = 'request-1';
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
-    data: [{ id: 'example-model' }],
+    ...(status >= 400 ? { error: { message: diagnostic } } : { data: [{ id: 'example-model' }] }),
   }), { status: status }));
   const previousKey = process.env.META_API_KEY;
   const previousURL = process.env.META_BASE_URL;
@@ -69,4 +70,23 @@ test('automatic discovery bounds unchanged events but preserves health, recovery
   await automatic();
   assert.equal(metaEvents().at(-1)[2], 'scheduled-provider-discovery');
   assert.equal(metaEvents().length, 5);
+
+  await t.test('automatic recovery follows a manually captured outage', async () => {
+    status = 503;
+    await discoverGlobalProviders('authorized-manual-refresh');
+    status = 200;
+    await automatic();
+    assert.deepEqual(metaEvents().slice(-2).map((entry) => entry[3].availability), ['unreachable', 'available']);
+  });
+
+  await t.test('request-specific diagnostics stay out of automatic event identity', async () => {
+    status = 404;
+    await automatic();
+    const before = metaEvents().length;
+    const earlierReason = registrations.findLast((entry) => entry.id === 'provider-meta').metadata.reason;
+    diagnostic = 'request-2';
+    await automatic();
+    assert.notEqual(registrations.findLast((entry) => entry.id === 'provider-meta').metadata.reason, earlierReason);
+    assert.equal(metaEvents().length, before);
+  });
 });

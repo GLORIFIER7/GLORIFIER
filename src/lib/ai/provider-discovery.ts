@@ -30,36 +30,36 @@ const snapshotConfiguration = new Map<string, string>();
 const inferenceVerifiedConfiguration = new Map<string, string>();
 const inferenceVerifiedAt = new Map<string, number>();
 const AUTOMATIC_TELEMETRY_INTERVAL_MS = 60 * 60 * 1000;
-const lastAutomaticProbe = new Map<string, { fingerprint: string; writtenAt: number }>();
-const automaticProbeWrites = new Map<string, Promise<void>>();
+const lastPersistedProbe = new Map<string, { fingerprint: string; lastAutomaticAt?: number }>();
+const probeWrites = new Map<string, Promise<void>>();
 
 async function recordProviderProbe(provider: DiscoveredProvider, actor: string, automatic: boolean) {
  const connectionId = 'provider-' + provider.id;
  const details = {
   availability: provider.availability, authenticated: provider.authenticated, latencyMs: provider.latencyMs, models: provider.models,
  };
- if (!automatic) {
-  await recordConnectionEvent(connectionId, 'provider_discovery_probe', actor, details);
-  return;
- }
- // Routine timing noise is not a transition. Keep each process's first
- // sample, state changes, and one unchanged heartbeat per hour.
+ // The availability class retains meaningful failure transitions. Timing and
+ // free-form diagnostics are not event identity; diagnostics remain in the registry.
  const fingerprint = JSON.stringify([
   provider.endpoint, provider.configured, provider.authorization, provider.availability,
-  provider.authenticated, provider.reason, [...new Set(provider.models)].sort(),
+  provider.authenticated, [...new Set(provider.models)].sort(),
  ]);
- const previous = automaticProbeWrites.get(provider.id);
+ const previous = probeWrites.get(provider.id);
  const write = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
-  const last = lastAutomaticProbe.get(provider.id);
-  if (last?.fingerprint === fingerprint && performance.now() - last.writtenAt < AUTOMATIC_TELEMETRY_INTERVAL_MS) return;
+  const last = lastPersistedProbe.get(provider.id);
+  if (automatic && last?.fingerprint === fingerprint && last.lastAutomaticAt !== undefined &&
+      performance.now() - last.lastAutomaticAt < AUTOMATIC_TELEMETRY_INTERVAL_MS) return;
   await recordConnectionEvent(connectionId, 'provider_discovery_probe', actor, details);
-  lastAutomaticProbe.set(provider.id, { fingerprint, writtenAt: performance.now() });
+  lastPersistedProbe.set(provider.id, {
+   fingerprint,
+   lastAutomaticAt: automatic ? performance.now() : last?.lastAutomaticAt,
+  });
  });
- automaticProbeWrites.set(provider.id, write);
+ probeWrites.set(provider.id, write);
  try {
   await write;
  } finally {
-  if (automaticProbeWrites.get(provider.id) === write) automaticProbeWrites.delete(provider.id);
+  if (probeWrites.get(provider.id) === write) probeWrites.delete(provider.id);
  }
 }
 
