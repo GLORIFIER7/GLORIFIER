@@ -535,6 +535,29 @@ await test('A2A ListTasks rejects inherited object keys before calling persisten
   assert.equal(calls, 1);
 });
 
+await test('A2A ListTasks rejects rolled-over calendar dates before storage and preserves valid filters', async () => {
+  const observed: Array<string | undefined> = [];
+  const handler = createA2AJsonRpcHandler({
+    requesterAgentId: 'verified-user-42',
+    createTask: () => { throw new Error('unexpected create'); },
+    getTask: () => null,
+    listTasks: (input) => {
+      observed.push(input.statusTimestampAfter);
+      return { tasks: [], nextPageToken: '', pageSize: input.pageSize, totalSize: 0 };
+    },
+  });
+  const list = (statusTimestampAfter: string) => handler({
+    jsonrpc: '2.0', id: 1, method: 'ListTasks', params: { statusTimestampAfter },
+  });
+  for (const date of ['2026-02-29T00:00:00Z', '2026-04-31T23:00:00-04:00', '1900-02-29T00:00:00Z', '2026-12-31T24:00:00Z']) {
+    assert.equal((await list(date)).error?.code, -32602, date);
+  }
+  assert.deepEqual(observed, []);
+  const validDates = ['2024-02-29T23:59:59.123+05:45', '2000-02-29T00:00:00Z', '2026-04-30T00:00:00Z'];
+  for (const date of validDates) assert.equal((await list(date)).error, undefined, date);
+  assert.deepEqual(observed, validDates);
+});
+
 await test('A2A ListTasks reports storage failures as internal errors without leaking details', async () => {
   for (const failure of [new Error('postgresql://private:credential@database.invalid/tasks'), 'private driver payload']) {
     const handler = createA2AJsonRpcHandler({

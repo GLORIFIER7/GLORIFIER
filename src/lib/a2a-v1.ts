@@ -528,10 +528,19 @@ const validPageToken = (value: unknown): boolean =>
 const validListContext = (value: unknown): boolean =>
   value === undefined || (isNonemptyString(value) && value.length <= 256);
 
-const validTimestamp = (value: unknown): boolean =>
-  typeof value === 'string' &&
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
-  Number.isFinite(Date.parse(value));
+const validTimestamp = (value: unknown): boolean => {
+  if (typeof value !== 'string') return false;
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!parts || parts[0] !== value) return false;
+  const year = Number(parts[1]);
+  const month = Number(parts[2]);
+  const day = Number(parts[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  // Date.parse can normalize an impossible day into the following month.
+  return day <= daysInMonth && Number.isFinite(Date.parse(value));
+};
 
 const validateListFilters = (id: RpcId, params: JsonRecord): A2AJsonRpcResponse | undefined => {
   if (!validPageToken(params.pageToken)) {
