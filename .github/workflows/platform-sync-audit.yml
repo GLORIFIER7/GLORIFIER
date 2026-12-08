@@ -10,6 +10,12 @@ on:
       - '.github/workflows/platform-sync-audit.yml'
       - 'docs/operations/CROSS-PLATFORM-SYNC.md'
   workflow_dispatch:
+    inputs:
+      verify_azure_foundry:
+        description: Verify the existing Azure Foundry resource (read-only)
+        type: boolean
+        required: true
+        default: false
   schedule:
     - cron: '37 3 * * *'
 
@@ -17,8 +23,32 @@ permissions:
   contents: read
 
 concurrency:
-  group: platform-sync-audit-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Match the Azure job gate and isolate each eligible dispatch by immutable run ID.
+  group: >-
+    ${{ (
+    github.repository_id == '1377237797' &&
+    github.repository_owner_id == '32674233' &&
+    github.event.repository.private == false &&
+    github.ref == 'refs/heads/main' &&
+    github.ref_protected &&
+    github.event_name == 'workflow_dispatch' &&
+    github.actor_id == '32674233' &&
+    github.run_attempt == '1' &&
+    inputs.verify_azure_foundry)
+    && format('platform-sync-audit-azure-{0}', github.run_id)
+    || format('platform-sync-audit-{0}', github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: >-
+    ${{ !(
+    github.repository_id == '1377237797' &&
+    github.repository_owner_id == '32674233' &&
+    github.event.repository.private == false &&
+    github.ref == 'refs/heads/main' &&
+    github.ref_protected &&
+    github.event_name == 'workflow_dispatch' &&
+    github.actor_id == '32674233' &&
+    github.run_attempt == '1' &&
+    inputs.verify_azure_foundry)
+    }}
 
 jobs:
   reconcile:
@@ -41,3 +71,88 @@ jobs:
       - name: Read-only public endpoint evidence (not a deployment or mirror)
         if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         run: node scripts/platform-sync-audit.mjs
+
+  azure-foundry-metadata:
+    # One owner-dispatched check; never inherits the public audit's schedule or PR trigger.
+    if: >-
+      ${{ github.repository_id == '1377237797' &&
+          github.repository_owner_id == '32674233' &&
+          github.event.repository.private == false &&
+          github.ref == 'refs/heads/main' &&
+          github.ref_protected &&
+          github.event_name == 'workflow_dispatch' &&
+          github.actor_id == '32674233' &&
+          github.run_attempt == '1' &&
+          inputs.verify_azure_foundry }}
+    environment: azure-foundry-readonly
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    env:
+      AZURE_CORE_OUTPUT: none
+      AZURE_AUDIT_SUBSCRIPTION_ID: ${{ secrets.AZURE_AUDIT_SUBSCRIPTION_ID }}
+      AZURE_AUDIT_RESOURCE_ID: ${{ secrets.AZURE_AUDIT_RESOURCE_ID }}
+    steps:
+      - name: Validate the configured Foundry resource scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import os
+          import re
+          import unicodedata
+          from urllib.parse import quote
+
+          sub = os.environ["AZURE_AUDIT_SUBSCRIPTION_ID"]
+          parts = os.environ["AZURE_AUDIT_RESOURCE_ID"].split("/")
+          uuid = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+          if (re.fullmatch(uuid, sub, re.IGNORECASE | re.ASCII) is None
+              or len(parts) != 9 or parts[0] != ""
+              or [parts[i].lower() for i in (1, 2, 3, 5, 6, 7)]
+              != ["subscriptions", sub.lower(), "resourcegroups", "providers", "microsoft.cognitiveservices", "accounts"]):
+              raise SystemExit("::error::Invalid or missing Foundry audit scope.")
+          group, account = parts[4], parts[8]
+          if (not 1 <= len(group) <= 90 or group.endswith(".")
+              or not all(c in "_-.()" or unicodedata.category(c).startswith("L")
+                         or unicodedata.category(c) == "Nd" for c in group)
+              or re.fullmatch(r"[a-zA-Z0-9-]+", account) is None):
+              raise SystemExit("::error::Invalid or missing Foundry audit scope.")
+          arm_path = (f"/subscriptions/{sub}/resourceGroups/{quote(group, safe='')}"
+                      f"/providers/Microsoft.CognitiveServices/accounts/{quote(account, safe='')}")
+          arm_url = f"https://management.azure.com{arm_path}?api-version=2025-06-01"
+          print(f"::add-mask::{arm_url}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"AZURE_AUDIT_ARM_URL={arm_url}\n")
+          PYTHON
+      - name: Sign in with the dedicated read-only Entra identity
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ secrets.AZURE_AUDIT_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_AUDIT_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_AUDIT_SUBSCRIPTION_ID }}
+      - name: Read only the configured Foundry ARM resource
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! result="$(az rest --method get \
+            --url "$AZURE_AUDIT_ARM_URL" --only-show-errors --output json 2>/dev/null)"; then
+            echo '::error::Read-only Foundry metadata request failed.'
+            exit 1
+          fi
+          if ! python3 -c '
+          import json
+          import os
+          import sys
+
+          resource = json.load(sys.stdin)
+          sys.exit(not (
+              resource["id"].lower() == os.environ["AZURE_AUDIT_RESOURCE_ID"].lower()
+              and resource["kind"] == "AIServices"
+              and resource["properties"]["provisioningState"] == "Succeeded"
+          ))
+          ' <<< "$result" >/dev/null 2>&1; then
+            echo '::error::Foundry identity, kind, or provisioning state did not match.'
+            exit 1
+          fi
+          echo 'Read-only Foundry metadata verified; no inference or deployment.' >> "$GITHUB_STEP_SUMMARY"

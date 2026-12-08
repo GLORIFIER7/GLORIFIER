@@ -42,7 +42,7 @@ import { ensureGlobalProviderConnections, getGlobalCollaborationStatus, recordGl
 import { performGlobalGlorifierSync, getLatestGlobalSyncManifest } from './src/lib/global-sync';
 import { listRegisteredAgents, synchronizeRegisteredAgents } from './src/lib/agent-registry';
 import { initializeRevenueLedger, getRevenueSummary, listRevenueEvents } from './src/lib/revenue/engine';
-import { initializeInternetDiscoveryFabric, runInternetDiscoveryFabricCycle, getInternetDiscoveryFabricSnapshot, getInternetDiscoveryFabricPolicy } from './src/lib/internet-discovery-fabric';
+import { initializeInternetDiscoveryFabric, runInternetDiscoveryFabricCycle, getInternetDiscoveryFabricStatus, getInternetDiscoveryFabricPolicy } from './src/lib/internet-discovery-fabric';
 import { initializeModelNetwork, runModelNetworkDiscovery, getModelNetworkSnapshot, getModelNetworkPolicy } from './src/lib/model-network';
 import { initializeEconomicOperatingSystem } from './src/lib/economic-operating-system';
 import { initializeBusinessModel, getBusinessModel, getWorkUnitSummary } from './src/lib/business-model';
@@ -74,7 +74,7 @@ import { getPermanentGlorifierStack, validatePermanentStack } from './src/lib/go
 import { getGeasArchitectureManifest, validateGeasArchitectureManifest, evaluateAuthorityChain, attenuateAuthority, createTelemetryEnvelope, getGeasDegradedModeContracts, reconcileGeasArchitecture, persistGeasManifest, persistGeasAuthorityEnvelope, persistGeasTelemetryEnvelope, persistGeasReconciliation, persistGeasFinOpsRecord, initializeGeasReconciliation } from './src/lib/governance/geas-reconciliation';
 import { requireAuthentication, requireOwner, requireOwnerOrInternalService, authenticationStatus, isOwner, isInternalServiceRequest, type AuthenticatedRequest } from './src/lib/auth/backend-auth';
 import { createAuthenticatedPayerIntent } from './src/lib/auth/payer-identity';
-import { shouldBypassApiAuthentication } from './src/lib/auth/protected-api-paths';
+import { isA2AMachineRpcPath, shouldBypassApiAuthentication } from './src/lib/auth/protected-api-paths';
 import { startAutonomousAuthenticationVerificationDaemon, getAutonomousAuthenticationVerificationSnapshot, runAutonomousAuthenticationVerification } from './src/lib/autonomous-auth-verification';
 import { startGlobalVerificationFabric, getGlobalVerificationFabricSnapshot, runGlobalVerificationFabricNow } from './src/lib/global-verification-fabric';
 import { reconcileIntegrationControlPlane, getIntegrationControlSnapshot } from './src/lib/integration-control-plane';
@@ -284,7 +284,7 @@ app.use('/api/a2a/oauth/token', a2aMachineTokenRateLimit);
 app.use('/api', async (req: Request, res: Response, next) => {
   if (shouldBypassApiAuthentication(req.method, req.path || '')) return next();
   // Machine tokens are accepted only on the A2A JSON-RPC endpoint.
-  if (req.method === 'POST' && (req.path || '').replace(/\/+$/, '') === '/a2a/v1') {
+  if (req.method === 'POST' && isA2AMachineRpcPath(req.path || '')) {
     const machineUid = await resolveA2AMachineIdentity(req.get('authorization'));
     if (machineUid) {
       (req as AuthenticatedRequest).auth = { uid: machineUid } as AuthenticatedRequest['auth'];
@@ -4040,7 +4040,7 @@ app.post('/api/model-network/discover', geasRateLimit, requireOwnerOrInternalSer
 });
 
 app.get('/api/internet-discovery/status', async (_req: Request, res: Response) => {
-  try { return res.json({ ok: true, policy: getInternetDiscoveryFabricPolicy(), observations: await getInternetDiscoveryFabricSnapshot(100) }); }
+  try { return res.json({ ok: true, policy: getInternetDiscoveryFabricPolicy(), ...(await getInternetDiscoveryFabricStatus(100)) }); }
   catch (error) { return apiError(res, 503, 'Internet Discovery Fabric unavailable', error); }
 });
 

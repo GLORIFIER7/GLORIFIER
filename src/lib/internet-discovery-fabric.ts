@@ -92,10 +92,42 @@ async function persist(observation: Omit<WorldGraphObservation, 'id' | 'observat
   return { ...observation, id, observationHash };
 }
 
-export async function runInternetDiscoveryFabricCycle(actor = 'internet-discovery-fabric') {
+// A configuration-only endpoint without a ping or evidence has no fresh source
+// event. Preserve its prior evidence verbatim, never relabeling it as observed now.
+async function reuseUnchangedCanonicalEndpoint(observation: Omit<WorldGraphObservation, 'id' | 'observationHash'>) {
+  const { rows } = await getPostgresPool().query(
+    `SELECT id, observed_at, observation_hash FROM (
+       SELECT * FROM ${TABLE} WHERE subject_id = $1
+       ORDER BY observed_at DESC FETCH FIRST 1 ROW WITH TIES
+     ) latest
+     WHERE subject_type = 'endpoint' AND name = $2 AND source = $3
+       AND endpoint IS NOT DISTINCT FROM $4::text AND lifecycle = $5
+       AND "authorization" = $6 AND availability = $7
+       AND capabilities = $8::jsonb AND evidence_refs = $9::jsonb AND metadata = $10::jsonb
+       AND NOT EXISTS (
+         SELECT 1 FROM ${TABLE} other WHERE other.subject_id = $1
+           AND other.observed_at = latest.observed_at AND other.id <> latest.id
+       )`,
+    [observation.subjectId, observation.name, observation.source, observation.endpoint, observation.lifecycle,
+      observation.authorization, observation.availability, JSON.stringify(observation.capabilities),
+      JSON.stringify(observation.evidenceRefs), JSON.stringify(observation.metadata)]
+  );
+  if (rows.length !== 1 || !/^wgo-[a-f0-9-]{36}$/.test(rows[0].id)) return null;
+  const priorTime = new Date(rows[0].observed_at);
+  if (!Number.isFinite(priorTime.getTime()) || priorTime.getTime() > Date.parse(observation.observedAt)) return null;
+  const prior = { ...observation, observedAt: priorTime.toISOString() };
+  const observationHash = hashObservation(prior);
+  return observationHash === rows[0].observation_hash ? { ...prior, id: rows[0].id, observationHash } : null;
+}
+
+export async function runInternetDiscoveryFabricCycle(
+  actor = 'internet-discovery-fabric',
+  { captureMode = 'full' }: { captureMode?: 'automatic' | 'full' } = {},
+) {
   await initializeInternetDiscoveryFabric();
   const observedAt = new Date().toISOString();
   const results: WorldGraphObservation[] = [];
+  let reusedCanonicalObservations = 0;
 
   // Provider registry: server-side probes are the authoritative availability signal.
   for (const provider of getGlobalProviderDiscoverySnapshot()) {
@@ -136,7 +168,7 @@ export async function runInternetDiscoveryFabricCycle(actor = 'internet-discover
 
   // Configured ecosystem endpoints are observations, not claims of universal Internet coverage.
   for (const node of canonicalInternetNodes) {
-    results.push(await persist({
+    const observation = {
       subjectId: `endpoint:${node.id}`,
       subjectType: 'endpoint',
       name: node.name,
@@ -149,7 +181,13 @@ export async function runInternetDiscoveryFabricCycle(actor = 'internet-discover
       capabilities: [],
       evidenceRefs: [],
       metadata: { category: node.category, lastPingAt: node.lastPingAt }
-    }));
+    } satisfies Omit<WorldGraphObservation, 'id' | 'observationHash'>;
+    // Explicit calls retain their existing capture contract. A genuine new ping
+    // also always appends; this guard only avoids re-logging static configuration.
+    const reused = captureMode === 'automatic' && node.status === 'configured' && node.lastPingAt === null
+      ? await reuseUnchangedCanonicalEndpoint(observation) : null;
+    if (reused) reusedCanonicalObservations += 1;
+    results.push(reused ?? await persist(observation));
   }
 
   const manifest = getLatestGlobalSyncManifest();
@@ -158,6 +196,7 @@ export async function runInternetDiscoveryFabricCycle(actor = 'internet-discover
     actor,
     cycleAt: observedAt,
     observationCount: results.length,
+    persistedObservationCount: results.length - reusedCanonicalObservations,
     observations: results,
     truthBoundary: 'Public discovery and registry presence do not prove authorization, reachability, execution, settlement, ownership, or revenue.',
     nextStateRule: 'OBSERVED → IDENTIFIED → AUTHORIZED → VERIFIED → AVAILABLE → EXECUTABLE → SETTLED; insufficient evidence remains UNKNOWN / NOT_VERIFIED.',
@@ -165,19 +204,65 @@ export async function runInternetDiscoveryFabricCycle(actor = 'internet-discover
   };
 }
 
-export async function getInternetDiscoveryFabricSnapshot(limit = 100) {
-  await initializeInternetDiscoveryFabric();
-  const safeLimit = Math.max(1, Math.min(500, limit));
-  const r = await getPostgresPool().query(
-    `SELECT * FROM ${TABLE} ORDER BY observed_at DESC LIMIT $1`, [safeLimit]
-  );
-  return r.rows.map((x: any) => ({
+function mapObservation(x: any): WorldGraphObservation {
+  return {
     id: x.id, subjectId: x.subject_id, subjectType: x.subject_type, name: x.name,
     source: x.source, endpoint: x.endpoint, observedAt: x.observed_at, lifecycle: x.lifecycle,
     authorization: x.authorization, availability: x.availability,
     capabilities: x.capabilities || [], evidenceRefs: x.evidence_refs || [],
     metadata: x.metadata || {}, observationHash: x.observation_hash
+  };
+}
+
+async function readRecentObservations(db: ReturnType<typeof getPostgresPool>, limit: number) {
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.trunc(limit))) : 100;
+  const result = await db.query(
+    `SELECT * FROM ${TABLE} ORDER BY observed_at DESC, id DESC LIMIT $1`, [safeLimit]
+  );
+  return result.rows.map(mapObservation);
+}
+
+export async function getInternetDiscoveryFabricSnapshot(limit = 100) {
+  await initializeInternetDiscoveryFabric();
+  return readRecentObservations(getPostgresPool(), limit);
+}
+
+export async function getInternetDiscoveryFabricStatus(limit = 100) {
+  await initializeInternetDiscoveryFabric();
+  const db = getPostgresPool();
+  const configuredEndpoints = canonicalInternetNodes.map(node => ({
+    subjectId: `endpoint:${node.id}`,
+    name: node.name,
+    url: node.url,
+    category: node.category
   }));
+
+  // Keep canonical visibility independent of recent-event churn. Each lateral
+  // read selects the latest canonical record for the indexed subject before
+  // checking its current URL, so a rollback cannot revive pre-change evidence.
+  // A retained observation is historical evidence, not a new reachability probe.
+  const [observations, canonicalResult] = await Promise.all([
+    readRecentObservations(db, limit),
+    db.query(
+      `SELECT latest.* FROM unnest($1::text[], $2::text[]) AS canonical(subject_id, endpoint)
+       CROSS JOIN LATERAL (
+         SELECT * FROM ${TABLE}
+         WHERE subject_id = canonical.subject_id AND subject_type = 'endpoint'
+           AND source = 'GLORIFIER Canonical Ecosystem Registry'
+         ORDER BY observed_at DESC, id DESC LIMIT 1
+       ) AS latest
+       WHERE latest.endpoint = canonical.endpoint`,
+      [configuredEndpoints.map(node => node.subjectId), configuredEndpoints.map(node => node.url)]
+    )
+  ]);
+  const bySubject = new Map(canonicalResult.rows.map(row => [row.subject_id, mapObservation(row)]));
+  return {
+    observations,
+    canonicalEndpoints: configuredEndpoints.map(node => ({
+      ...node,
+      latestObservation: bySubject.get(node.subjectId) ?? null
+    }))
+  };
 }
 
 export function getInternetDiscoveryFabricPolicy() {

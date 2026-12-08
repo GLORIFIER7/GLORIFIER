@@ -4,7 +4,6 @@ import { classifyFirebaseSignInFailure } from './firebase-auth-diagnostics';
 const frontendUrl = process.env.FRONTEND_URL || 'https://glorifier.pages.dev';
 const frontendOrigin = new URL(frontendUrl).origin;
 const MODULE_IDS = ['overview','workspace','business_intelligence','geas_architecture','autonomous_core','ai_ceo','integrations','agent_network','token_branding','discovery','sentinel','connections','mobile','scientists','agent_miner','compliance','control','footprints','broker'];
-const PRIMARY_MODULE_IDS = new Set(['overview','workspace','ai_ceo','integrations','discovery']);
 
 async function assertModuleRendered(page: Page) {
   const main = page.locator('main');
@@ -70,10 +69,11 @@ test.describe('GLORIFIER production end-to-end', () => {
 
     const navigation = page.getByRole('navigation', { name: 'Primary navigation' });
     for (const tab of MODULE_IDS) {
-      if (!PRIMARY_MODULE_IDS.has(tab)) {
-        await navigation.getByRole('button', { name: /^modules$/i }).click();
-      }
       const tabButton = navigation.locator('#tab-btn-' + tab);
+      if (!await tabButton.isVisible()) {
+        const modules = navigation.getByRole('button', { name: /^modules$/i });
+        if (await modules.getAttribute('aria-expanded') !== 'true') await modules.click();
+      }
       await expect(tabButton).toBeVisible();
       await tabButton.click();
       await assertModuleRendered(page);
@@ -107,7 +107,8 @@ test.describe('GLORIFIER production end-to-end', () => {
       await page.getByRole('button', { name: /^menu$/i }).click();
       const navigation = page.locator('#mobile-navigation');
       await expect(navigation).toBeVisible();
-      await navigation.locator('#tab-btn-' + tab).click();
+      // The live deployment can be older than the test checkout.
+      await navigation.locator(`#mobile-tab-btn-${tab}, #tab-btn-${tab}`).click();
       await assertModuleRendered(page);
     }
   });

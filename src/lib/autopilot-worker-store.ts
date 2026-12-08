@@ -206,6 +206,14 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
   }
 
   async create(mission: AutopilotMission): Promise<AutopilotMission> {
+    return (await this.createWithOutcome(mission)).mission;
+  }
+
+  // A prior row is readback only, never a new reservation. The outcome is
+  // returned only after the existing transaction commits successfully.
+  async createWithOutcome(
+    mission: AutopilotMission,
+  ): Promise<{ outcome: 'inserted' | 'existing'; mission: AutopilotMission }> {
     if (!mission || this.requireOwnRequester(mission.requester, 'mission creation') !== mission.requester) {
       throw new Error('Autopilot mission requester does not match the verified identity.');
     }
@@ -226,7 +234,9 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
           mission.leaseExpiresAt ?? null, mission.createdAt, mission.updatedAt,
         ],
       );
-      if (inserted.rows[0]?.payload) return parseMission(inserted.rows[0].payload);
+      if (inserted.rows[0]?.payload) {
+        return { outcome: 'inserted', mission: parseMission(inserted.rows[0].payload) };
+      }
 
       const existing = await client.query(
         `SELECT payload FROM ${TABLE_NAME}
@@ -237,7 +247,7 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
       if (!existing.rows[0]?.payload) {
         throw new Error('Autopilot mission idempotency conflict could not be reconciled.');
       }
-      return parseMission(existing.rows[0].payload);
+      return { outcome: 'existing', mission: parseMission(existing.rows[0].payload) };
     });
   }
 
