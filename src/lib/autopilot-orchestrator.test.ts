@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
+import { createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
 import { authorizeCapability } from './capability-authorization.ts';
 import { evaluateGeasPolicy } from './governance/geas-policy-engine.ts';
 
@@ -572,4 +572,14 @@ test('Autopilot tool analysis serializes prompt and readback as one untrusted JS
   const payload = JSON.parse(formatted.slice(formatted.indexOf('\n') + 1));
   assert.deepEqual(payload, { prompt, options });
   assert.equal(payload.options.result.content, 'Readback text with "quotes".');
+});
+
+
+test('Autopilot scheduler uses distinct bounded lease owners for separate cycles', () => {
+  const first = createAutopilotCycleLeaseOwner();
+  const second = createAutopilotCycleLeaseOwner();
+  assert.match(first, /^glorifier-autopilot-orchestrator:[0-9a-f-]{36}$/);
+  assert.match(second, /^glorifier-autopilot-orchestrator:[0-9a-f-]{36}$/);
+  assert.notEqual(first, second);
+  assert.ok(first.length < 256 && second.length < 256);
 });

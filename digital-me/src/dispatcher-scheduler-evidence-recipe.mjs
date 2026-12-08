@@ -22,7 +22,7 @@ const blob = bytes => execFileSync(gitExecutable,['hash-object','--stdin'],{inpu
 const match = (files,pins)=>files.every((b,i)=>sha256(b)===pins[i].sha256&&blob(b)===pins[i].blob);
 
 export function repairStatus(files) {
-  if (!Array.isArray(files)||files.length!==2||!files.every(Buffer.isBuffer)) throw Error('REPAIR_FILES_INVALID');
+  if (!Array.isArray(files)||files.length!==2||!Object.hasOwn(files,0)||!Object.hasOwn(files,1)||!Buffer.isBuffer(files[0])||!Buffer.isBuffer(files[1])) throw Error('REPAIR_FILES_INVALID');
   if (match(files,after)) return 'already-applied';
   if (match(files,before)) return 'repair-required';
   throw Error('REPAIR_RULE_DENIED');

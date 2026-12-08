@@ -122,11 +122,19 @@ export function summarizeValuationEvidence(
   };
 }
 
+export function parseOperationalReportResponse(
+  httpStatus: number | null,
+  payload: unknown,
+): OperationalReport | null {
+  if (httpStatus === null || !(httpStatus >= 200 && httpStatus < 300)) return null;
+  return parseOperationalReport(payload);
+}
+
 export function summarizeOperationalReportResponse(
   httpStatus: number | null,
   payload: unknown,
 ): EndpointSummary {
-  if (parseOperationalReport(payload)) {
+  if (parseOperationalReportResponse(httpStatus, payload)) {
     return {
       label: 'EXACT COUNTS OBSERVED',
       detail: 'HTTP success with exact row counts from the declared Neon Hyperdrive source.',

@@ -489,3 +489,52 @@ test('model council enforces one end-to-end deadline across provider responses a
   assert.equal(result.body.synthesisStatus, 'not-completed');
   assert.match(result.body.unifiedConsensus, /synthesis was not completed/i);
 });
+
+const overlappingProviderCatalog = [
+  { id: 'meta', models: ['shared-model', 'unique-model', 'gpt-4o'] },
+  { id: 'openai', models: ['shared-model', 'gpt-4o'] },
+];
+
+test('legacy activeModels rejects shared model IDs in either provider order', () => {
+  for (const availableProviders of [overlappingProviderCatalog, [...overlappingProviderCatalog].reverse()]) {
+    assert.throws(() => resolveModelCouncilParticipants({
+      activeModels: ['shared-model'],
+      availableProviders,
+    }), /ambiguous legacy model ID.*explicit provider\/model selection/i);
+  }
+});
+
+test('a uniquely advertised legacy model resolves to its exact provider', () => {
+  assert.deepEqual(resolveModelCouncilParticipants({
+    activeModels: ['unique-model'],
+    availableProviders: overlappingProviderCatalog,
+  }), [{ providerId: 'meta', modelId: 'unique-model' }]);
+});
+
+test('explicit provider/model pairs can select either provider of a shared model', () => {
+  for (const providerId of ['openai', 'meta']) {
+    const participants = [{ providerId, modelId: 'shared-model' }];
+    assert.deepEqual(resolveModelCouncilParticipants({
+      participants,
+      availableProviders: overlappingProviderCatalog,
+    }), participants);
+  }
+});
+
+test('a pinned legacy model keeps its designated provider and rejects fallback', () => {
+  assert.deepEqual(resolveModelCouncilParticipants({
+    activeModels: ['gpt-4o'],
+    availableProviders: overlappingProviderCatalog,
+  }), [{ providerId: 'openai', modelId: 'gpt-4o' }]);
+  assert.throws(() => resolveModelCouncilParticipants({
+    activeModels: ['gpt-4o'],
+    availableProviders: [overlappingProviderCatalog[0]],
+  }), /unknown provider ID: openai/i);
+});
+
+test('an unadvertised legacy model is still rejected', () => {
+  assert.throws(() => resolveModelCouncilParticipants({
+    activeModels: ['missing-model'],
+    availableProviders: overlappingProviderCatalog,
+  }), /unknown legacy model ID/i);
+});

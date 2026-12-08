@@ -49,6 +49,38 @@ jobs:
         run: node --test .claude/hooks/agent-policy.test.mjs
       - name: Governed repair intake security and freshness tests
         run: node --test scripts/governed-repair-intake.test.mjs
+      - name: Sonar evidence collector regression tests
+        run: |
+          set -euo pipefail
+          report_dir="$RUNNER_TEMP/sonar-collector-coverage"
+          mkdir -p "$report_dir"
+          node --experimental-test-coverage \
+            --test-coverage-include='scripts/sonar-exact-evidence.mjs' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination="$report_dir/lcov.info" \
+            --test scripts/sonar-exact-evidence.test.mjs
+          # A successful test process with missing or mismatched coverage is not evidence.
+          awk '
+            /^SF:/ { sources++; if ($0 != "SF:scripts/sonar-exact-evidence.mjs") invalid=1 }
+            /^LF:[1-9][0-9]*$/ { lines++; found=substr($0,4)+0 }
+            /^LH:[1-9][0-9]*$/ { hits++; hit=substr($0,4)+0 }
+            /^end_of_record$/ { records++ }
+            END { exit !(sources==1 && lines==1 && hits==1 && records==1 && !invalid && hit<=found) }
+          ' "$report_dir/lcov.info"
+          git rev-parse HEAD > "$report_dir/revision.txt"
+          (cd "$report_dir" && sha256sum lcov.info > lcov.info.sha256)
+
+      - name: Retain signed-main Sonar collector coverage evidence
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonar-collector-coverage-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/sonar-collector-coverage/lcov.info
+            ${{ runner.temp }}/sonar-collector-coverage/lcov.info.sha256
+            ${{ runner.temp }}/sonar-collector-coverage/revision.txt
+          if-no-files-found: error
+          retention-days: 3
       - name: TokenEconomizer local installer contract tests
         run: npm run test:token-economizer-integration
       - name: AI fleet publication-time gate regression tests

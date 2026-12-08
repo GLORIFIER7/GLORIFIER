@@ -18,6 +18,16 @@ updates:
       - dependencies
       - security
     versioning-strategy: increase
+    groups:
+      capacitor-major:
+        applies-to: version-updates
+        patterns:
+          - "@capacitor/android"
+          - "@capacitor/cli"
+          - "@capacitor/core"
+          - "@capacitor/device"
+        update-types:
+          - major
 
   - package-ecosystem: github-actions
     directory: "/"
