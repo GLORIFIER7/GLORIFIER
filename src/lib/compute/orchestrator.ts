@@ -94,7 +94,8 @@ export async function executeComputeTask(task: ComputeTask): Promise<ComputeTask
       taskId: task.id,
       resourceId: 'none',
       status: 'failed',
-      error: 'No authenticated independent LLM compute resource is currently ready.'
+      error: 'No authenticated independent LLM compute resource is currently ready.',
+      notDispatched: true,
     };
   }
 

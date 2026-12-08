@@ -123,7 +123,15 @@ test('AI summary does not redispatch an ambiguous redemption and preserves payer
       existing.status = 'PROCESSING';
       return { rows: [{ intent_id: id }] };
     }
-    if (sql.includes("SET status='FAILED'")) existing.status = 'FAILED';
+    if (sql.includes("SET status='PROCESSING'") && sql.includes("status='NOT_DISPATCHED'")) {
+      const matches = existing.status === 'NOT_DISPATCHED' && existing.payer_uid === params[1]
+        && existing.service_id === params[2] && existing.prompt_sha256 === params[3];
+      if (!matches) return { rows: [] };
+      existing.status = 'PROCESSING';
+      return { rows: [{ intent_id: id }] };
+    }
+    if (sql.includes("SET status='NOT_DISPATCHED'")) existing.status = 'NOT_DISPATCHED';
+    else if (sql.includes("SET status='FAILED'")) existing.status = 'FAILED';
     else if (sql.includes("SET status='SUCCEEDED'")) {
       Object.assign(existing, { status: 'SUCCEEDED', response_text: params[1], provider: params[2], model: params[3] });
     } else assert.fail('Unexpected fixture query');
@@ -138,6 +146,7 @@ test('AI summary does not redispatch an ambiguous redemption and preserves payer
     runModelExecution: async () => {
       invocations++;
       if (outcome === 'error') throw new Error('synthetic interrupted response');
+      if (outcome === 'not-dispatched') return { executionStatus: 'not-dispatched', text: '' };
       return outcome === 'success'
         ? { executionStatus: 'success', text: 'fixture summary', provider: 'fixture', modelUsed: 'fixture' }
         : { executionStatus: 'unavailable', text: '' };
@@ -173,6 +182,24 @@ test('AI summary does not redispatch an ambiguous redemption and preserves payer
     assert.equal(replay.body.retryable, false);
     assert.equal(replay.body.reconciliationRequired, true);
   }
+
+  // Confirmed non-dispatch is retryable once service recovers; the replay is atomically reclaimed.
+  payment('not-dispatched');
+  outcome = 'not-dispatched';
+  const dispatchBaseline = invocations;
+  const undispatched = await request('not-dispatched');
+  assert.equal(undispatched.status, 503);
+  assert.equal(undispatched.body.retryable, true);
+  assert.equal(undispatched.body.reconciliationRequired, false);
+  assert.equal((await request('not-dispatched', 'synthetic-payer-b')).status, 403);
+  assert.equal((await request('not-dispatched', payer, 'other fixture input')).status, 409);
+  outcome = 'success';
+  const recovered = await request('not-dispatched');
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.body.output, 'fixture summary');
+  assert.equal(invocations, dispatchBaseline + 2, 'a proven non-dispatch may be retried exactly once more');
+  assert.equal((await request('not-dispatched')).body.cached, true);
+  assert.equal(invocations, dispatchBaseline + 2);
 
   payment('success');
   outcome = 'success';

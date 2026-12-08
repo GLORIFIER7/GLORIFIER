@@ -835,7 +835,7 @@ async function runModelExecution({
   userPrompt,
   temperature = 0.4,
   jsonMode = false
-}: ModelExecutionParams): Promise<{ text: string; modelUsed: string; provider: string; executionStatus: 'success' | 'unavailable'; providerStatus: Record<string, 'connected' | 'unavailable' | 'error'>; providerErrors: string[]; computeError?: string }> {
+}: ModelExecutionParams): Promise<{ text: string; modelUsed: string; provider: string; executionStatus: 'success' | 'unavailable' | 'not-dispatched'; providerStatus: Record<string, 'connected' | 'unavailable' | 'error'>; providerErrors: string[]; computeError?: string }> {
   const chosenModel = normalizeSavedModelPreference(model);
 
   // AI CEO -> Provider Registry -> authenticated providers.
@@ -926,7 +926,8 @@ async function runModelExecution({
     text: '',
     modelUsed: chosenModel,
     provider: 'No verified provider response',
-    executionStatus: 'unavailable',
+    // Only a fully confirmed non-dispatch (no provider entered and no compute resource contacted) is retryable.
+    executionStatus: registryResult.executionOutcome === 'not-dispatched' && compute.notDispatched ? 'not-dispatched' : 'unavailable',
     providerStatus: registryResult.providerStatuses,
     providerErrors: registryResult.errors,
     computeError: compute.error || 'Independent compute unavailable'
@@ -2426,7 +2427,7 @@ app.post('/api/glr-commerce/ai-summary', requireAuthentication, async (req: Requ
       payer_uid TEXT NOT NULL,
       service_id TEXT NOT NULL,
       prompt_sha256 TEXT NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('PROCESSING','SUCCEEDED','FAILED')),
+      status TEXT NOT NULL CHECK (status IN ('PROCESSING','SUCCEEDED','FAILED','NOT_DISPATCHED')),
       response_text TEXT,
       provider TEXT,
       model TEXT,
@@ -2456,14 +2457,26 @@ app.post('/api/glr-commerce/ai-summary', requireAuthentication, async (req: Requ
       if (existing.status === 'PROCESSING') {
         return res.status(409).json({ ok: false, error: 'A redemption for this payment is already processing' });
       }
-      // Historical FAILED rows do not say whether the provider already ran.
-      // Keep the reservation consumed until its outcome is reconciled.
-      return res.status(409).json({
-        ok: false,
-        error: 'Payment redemption requires reconciliation before any further execution',
-        retryable: false,
-        reconciliationRequired: true,
-      });
+      if (existing.status !== 'NOT_DISPATCHED') {
+        // Historical FAILED rows do not say whether the provider already ran.
+        // Keep the reservation consumed until its outcome is reconciled.
+        return res.status(409).json({
+          ok: false,
+          error: 'Payment redemption requires reconciliation before any further execution',
+          retryable: false,
+          reconciliationRequired: true,
+        });
+      }
+      // Proven non-dispatch: reclaim atomically so concurrent requests cannot both execute.
+      const reclaimed = await pool.query(
+        `UPDATE glorifier_glr_service_redemptions SET status='PROCESSING',updated_at=NOW()
+         WHERE intent_id=$1 AND payer_uid=$2 AND service_id=$3 AND prompt_sha256=$4 AND status='NOT_DISPATCHED'
+         RETURNING intent_id`,
+        [intent.id, payerUid, GLR_AI_SUMMARY_SERVICE.id, promptHash]
+      );
+      if (!reclaimed.rows[0]) {
+        return res.status(409).json({ ok: false, error: 'A redemption for this payment is already processing' });
+      }
     }
 
     let execution: Awaited<ReturnType<typeof runModelExecution>>;
@@ -2484,6 +2497,18 @@ app.post('/api/glr-commerce/ai-summary', requireAuthentication, async (req: Requ
         error: 'AI summary outcome could not be confirmed; this payment will not be retried automatically',
         retryable: false,
         reconciliationRequired: true,
+      });
+    }
+    if (execution.executionStatus === 'not-dispatched') {
+      await pool.query(
+        `UPDATE glorifier_glr_service_redemptions SET status='NOT_DISPATCHED',updated_at=NOW() WHERE intent_id=$1 AND status='PROCESSING'`,
+        [intent.id]
+      );
+      return res.status(503).json({
+        ok: false,
+        error: 'AI summary is temporarily unavailable; no inference was dispatched and this payment can be retried',
+        retryable: true,
+        reconciliationRequired: false,
       });
     }
     if (execution.executionStatus !== 'success' || !execution.text?.trim()) {
@@ -4446,6 +4471,10 @@ async function startServer() {
 }
 
 void startServer().catch((error: unknown) => {
+  console.error('[ServerStartup] failed to start:', error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+});
+unknown) => {
   console.error('[ServerStartup] failed to start:', error instanceof Error ? error.message : error);
   process.exitCode = 1;
 });

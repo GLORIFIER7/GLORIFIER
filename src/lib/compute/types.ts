@@ -28,6 +28,8 @@ export interface ComputeTaskResult {
   text?: string;
   latencyMs?: number;
   error?: string;
+  /** True only when no compute resource was contacted, so no inference was attempted. */
+  notDispatched?: boolean;
 }
 
 export interface ComputeSnapshot {
