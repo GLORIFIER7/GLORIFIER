@@ -29,6 +29,40 @@ const snapshot = new Map<string, DiscoveredProvider>();
 const snapshotConfiguration = new Map<string, string>();
 const inferenceVerifiedConfiguration = new Map<string, string>();
 const inferenceVerifiedAt = new Map<string, number>();
+const AUTOMATIC_TELEMETRY_INTERVAL_MS = 60 * 60 * 1000;
+const lastAutomaticProbe = new Map<string, { fingerprint: string; writtenAt: number }>();
+const automaticProbeWrites = new Map<string, Promise<void>>();
+
+async function recordProviderProbe(provider: DiscoveredProvider, actor: string, automatic: boolean) {
+ const connectionId = 'provider-' + provider.id;
+ const details = {
+  availability: provider.availability, authenticated: provider.authenticated, latencyMs: provider.latencyMs, models: provider.models,
+ };
+ if (!automatic) {
+  await recordConnectionEvent(connectionId, 'provider_discovery_probe', actor, details);
+  return;
+ }
+ // Routine timing noise is not a transition. Keep each process's first
+ // sample, state changes, and one unchanged heartbeat per hour.
+ const fingerprint = JSON.stringify([
+  provider.endpoint, provider.configured, provider.authorization, provider.availability,
+  provider.authenticated, provider.reason, [...new Set(provider.models)].sort(),
+ ]);
+ const previous = automaticProbeWrites.get(provider.id);
+ const write = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
+  const last = lastAutomaticProbe.get(provider.id);
+  if (last?.fingerprint === fingerprint && performance.now() - last.writtenAt < AUTOMATIC_TELEMETRY_INTERVAL_MS) return;
+  await recordConnectionEvent(connectionId, 'provider_discovery_probe', actor, details);
+  lastAutomaticProbe.set(provider.id, { fingerprint, writtenAt: performance.now() });
+ });
+ automaticProbeWrites.set(provider.id, write);
+ try {
+  await write;
+ } finally {
+  if (automaticProbeWrites.get(provider.id) === write) automaticProbeWrites.delete(provider.id);
+ }
+}
+
 const NVIDIA_INFERENCE_VERIFICATION_TTL_MS = 15 * 60 * 1000;
 const env = (name?:string) => name ? process.env[name]?.trim() || '' : '';
 const endpointFor = (d:ProviderDefinition) => env(d.baseUrlEnv) || d.endpoint;
@@ -291,7 +325,7 @@ export function getGlobalProviderDiscoverySnapshot():DiscoveredProvider[] {
 export function getEligibleGlobalProviders(capability?:string) { return getGlobalProviderDiscoverySnapshot().filter(p=>p.configured&&p.authenticated&&p.authorization==='configured'&&p.availability==='available'&&(!capability||p.capabilities.includes(capability))); }
 export async function discoverGlobalProviders(
   actor = 'provider-discovery',
-  options: { persistConnections?: boolean } = {},
+  options: { persistConnections?: boolean; telemetry?: 'automatic' | 'full' } = {},
 ) {
   const probeConfigurations = new Map(definitions.map(d => [d.id, providerConfigurationFingerprint(d)]));
   const results = await Promise.all(definitions.map(probe));
@@ -338,9 +372,7 @@ export async function discoverGlobalProviders(
       requiresHumanApproval: true,
       metadata: { registryType: 'global-provider', kind: provider.kind, endpoint: provider.endpoint, availability: provider.availability, models: provider.models, latencyMs: provider.latencyMs, reason: provider.reason, authorization: provider.authorization },
     });
-    await recordConnectionEvent(connectionId, 'provider_discovery_probe', actor, {
-      availability: provider.availability, authenticated: provider.authenticated, latencyMs: provider.latencyMs, models: provider.models,
-    });
+    await recordProviderProbe(provider, actor, options.telemetry === 'automatic');
   }
   return reconciledResults;
 }
