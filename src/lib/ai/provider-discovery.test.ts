@@ -356,6 +356,7 @@ function useOfflineRegistry(t: { mock: { method: (...args: any[]) => unknown } }
   const label = (sql: string) => /^\s*(BEGIN|COMMIT|ROLLBACK)/i.test(sql) ? sql.trim().toUpperCase()
     : /INSERT INTO connection_registry/.test(sql) ? 'UPSERT'
     : /INSERT INTO connection_events/.test(sql) ? 'EVENT'
+    : /UPDATE connection_registry/.test(sql) ? 'WITHDRAW'
     : 'OTHER';
   const hooks: { onStatement?: (label: string, values: unknown[]) => void; failWithdrawal?: Error } = {};
   const handle = (sql: string, values: unknown[] = []) => {
@@ -548,7 +549,7 @@ test('a rotation while the verification commit is in flight withdraws the commit
     registry.hooks.onStatement = undefined;
     restore();
   }
-  assert.deepEqual(registry.transactions, [['BEGIN', 'UPSERT', 'EVENT', 'COMMIT']]);
+  assert.deepEqual(registry.transactions, [['BEGIN', 'UPSERT', 'EVENT', 'COMMIT'], ['BEGIN', 'WITHDRAW', 'COMMIT']]);
   assert.equal(registry.withdrawals.length, 1);
   assert.notEqual(registry.withdrawals[0][1], registry.upserts.at(-1)?.generation, 'the committed row is outside the current generation');
 });
@@ -571,6 +572,25 @@ test('a rotation while discovery writes an authorized NVIDIA row withdraws it', 
     registry.hooks.onStatement = undefined;
     restore();
   }
+});
+
+test('a withdrawal rolls back when the configuration changes again before it commits', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  const registry = useOfflineRegistry(t);
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    process.env.NVIDIA_API_KEY = 'withdraw-race-key-a';
+    registry.hooks.onStatement = (statement) => {
+      // C becomes current (and could verify) while the withdrawal computed for B is pending.
+      if (statement === 'WITHDRAW') process.env.NVIDIA_API_KEY = 'withdraw-race-key-c';
+    };
+    await runStaleNvidiaDiscovery(() => { process.env.NVIDIA_API_KEY = 'withdraw-race-key-b'; });
+  } finally {
+    registry.hooks.onStatement = undefined;
+    restore();
+  }
+  assert.deepEqual(registry.transactions.filter((statements) => statements.includes('WITHDRAW')), [['BEGIN', 'WITHDRAW', 'ROLLBACK']],
+    'a withdrawal computed for an older generation never commits');
 });
 
 test('a failed stale withdrawal is logged and discovery still completes', async (t) => {

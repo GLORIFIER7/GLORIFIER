@@ -166,13 +166,14 @@ function observeConfigurationGeneration(d: ProviderDefinition): string {
 // configuration stays. Failures are logged, not thrown, so discovery still completes, and
 // the next discovery for the current configuration rewrites the row.
 async function withdrawSupersededAuthorization(definition: ProviderDefinition): Promise<void> {
+ const generation = observeConfigurationGeneration(definition);
  try {
-  await withdrawConnectionAuthorizationOutsideGeneration('provider-' + definition.id, observeConfigurationGeneration(definition), {
+  await withdrawConnectionAuthorizationOutsideGeneration('provider-' + definition.id, generation, {
    authorization: 'pending',
    availability: 'unreachable',
    inferenceVerified: false,
    reason: 'Provider configuration changed; authorization recorded for a superseded configuration was withdrawn.',
-  });
+  }, () => observeConfigurationGeneration(definition) === generation);
  } catch (error) {
   console.warn('[ProviderDiscovery] Could not withdraw superseded NVIDIA authorization from the connection registry:', redactRegistryDiagnostic(error));
  }

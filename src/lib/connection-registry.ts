@@ -132,22 +132,39 @@ export async function registerConnectionWithEventAtomically(
  * Withdraw authorization from a connection row unless it belongs to the current configuration
  * generation (`metadata.configurationGeneration`). Rows from any superseded generation, or
  * with none recorded, are withdrawn; a row written for the current generation is left
- * untouched. Returns whether a row was withdrawn.
+ * untouched. `stillCurrent` runs while the UPDATE holds the row lock, immediately before
+ * COMMIT: when the generation has moved on, the withdrawal rolls back, so it can never
+ * withdraw a row verified for a newer generation. Returns whether a row was withdrawn.
  */
 export async function withdrawConnectionAuthorizationOutsideGeneration(
   id: string,
   currentGeneration: string,
   metadataPatch: Record<string, unknown>,
+  stillCurrent: () => boolean,
 ): Promise<boolean> {
   await initializeConnectionRegistry();
-  const r = await getPostgresPool().query(
-    `UPDATE connection_registry
-        SET status='discovered', metadata = metadata || $3::jsonb, updated_at=NOW()
-      WHERE id=$1 AND status='authorized' AND metadata->>'configurationGeneration' IS DISTINCT FROM $2
-      RETURNING id`,
-    [id, currentGeneration, JSON.stringify(metadataPatch)],
-  );
-  return r.rows.length > 0;
+  const client = await getPostgresPool().connect();
+  try {
+    await client.query('BEGIN');
+    const r = await client.query(
+      `UPDATE connection_registry
+          SET status='discovered', metadata = metadata || $3::jsonb, updated_at=NOW()
+        WHERE id=$1 AND status='authorized' AND metadata->>'configurationGeneration' IS DISTINCT FROM $2
+        RETURNING id`,
+      [id, currentGeneration, JSON.stringify(metadataPatch)],
+    );
+    if (!stillCurrent()) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+    await client.query('COMMIT');
+    return r.rows.length > 0;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function listConnections(status?: ConnectionStatus) {
