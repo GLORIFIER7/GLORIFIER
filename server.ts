@@ -4372,7 +4372,7 @@ async function startServer() {
       console.warn('[IntegrationControlPlane] startup reconciliation deferred:', error);
     }
     try {
-      await discoverGlobalProviders('backend-startup');
+      await discoverGlobalProviders('backend-startup', { telemetry: 'automatic' });
       console.log('[ProviderDiscovery] global provider fabric synchronized.');
     } catch (error) {
       console.warn('[ProviderDiscovery] startup discovery deferred:', error);
@@ -4388,7 +4388,7 @@ async function startServer() {
       void reconcileIntegrationControlPlane('scheduled-reconciliation').catch(error => console.warn('[IntegrationControlPlane] scheduled reconciliation deferred:', error));
     }, 5 * 60 * 1000);
     setInterval(() => {
-      void discoverGlobalProviders('scheduled-provider-discovery').catch(error => console.warn('[ProviderDiscovery] scheduled discovery deferred:', error));
+      void discoverGlobalProviders('scheduled-provider-discovery', { telemetry: 'automatic' }).catch(error => console.warn('[ProviderDiscovery] scheduled discovery deferred:', error));
     }, 10 * 60 * 1000);
 
     // Autonomous services retain their existing explicit authorization and safety
