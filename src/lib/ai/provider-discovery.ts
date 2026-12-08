@@ -30,7 +30,7 @@ const snapshotConfiguration = new Map<string, string>();
 const inferenceVerifiedConfiguration = new Map<string, string>();
 const inferenceVerifiedAt = new Map<string, number>();
 const AUTOMATIC_TELEMETRY_INTERVAL_MS = 60 * 60 * 1000;
-const lastPersistedProbe = new Map<string, { fingerprint: string; lastAutomaticAt?: number }>();
+const lastPersistedProbe = new Map<string, { fingerprint: string; modelIds: ReadonlySet<string>; lastAutomaticAt?: number }>();
 const probeWrites = new Map<string, Promise<void>>();
 
 async function recordProviderProbe(provider: DiscoveredProvider, actor: string, automatic: boolean) {
@@ -42,16 +42,19 @@ async function recordProviderProbe(provider: DiscoveredProvider, actor: string, 
  // free-form diagnostics are not event identity; diagnostics remain in the registry.
  const fingerprint = JSON.stringify([
   provider.endpoint, provider.configured, provider.authorization, provider.availability,
-  provider.authenticated, [...new Set(provider.models)].sort(),
+  provider.authenticated,
  ]);
+ const modelIds = new Set(provider.models);
  const previous = probeWrites.get(provider.id);
  const write = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
   const last = lastPersistedProbe.get(provider.id);
   if (automatic && last?.fingerprint === fingerprint && last.lastAutomaticAt !== undefined &&
-      performance.now() - last.lastAutomaticAt < AUTOMATIC_TELEMETRY_INTERVAL_MS) return;
+      performance.now() - last.lastAutomaticAt < AUTOMATIC_TELEMETRY_INTERVAL_MS &&
+      modelIds.size === last.modelIds.size && provider.models.every((id) => last.modelIds.has(id))) return;
   await recordConnectionEvent(connectionId, 'provider_discovery_probe', actor, details);
   lastPersistedProbe.set(provider.id, {
    fingerprint,
+   modelIds,
    lastAutomaticAt: automatic ? performance.now() : last?.lastAutomaticAt,
   });
  });

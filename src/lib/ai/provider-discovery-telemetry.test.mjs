@@ -35,8 +35,9 @@ hook.deregister();
 test('automatic discovery bounds unchanged events but preserves health, recovery, manual evidence and retry', async (t) => {
   let status = 200;
   let diagnostic = 'request-1';
+  let models = ['example-model'];
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
-    ...(status >= 400 ? { error: { message: diagnostic } } : { data: [{ id: 'example-model' }] }),
+    ...(status >= 400 ? { error: { message: diagnostic } } : { data: models.map((id) => ({ id })) }),
   }), { status: status }));
   const previousKey = process.env.META_API_KEY;
   const previousURL = process.env.META_BASE_URL;
@@ -88,5 +89,26 @@ test('automatic discovery bounds unchanged events but preserves health, recovery
     await automatic();
     assert.notEqual(registrations.findLast((entry) => entry.id === 'provider-meta').metadata.reason, earlierReason);
     assert.equal(metaEvents().length, before);
+  });
+
+  await t.test('automatic events compare exact model membership, not order or duplicates', async () => {
+    status = 200;
+    models = ['model-b', 'model-é'];
+    await automatic();
+    const before = metaEvents().length;
+    models = ['model-é', 'model-b', 'model-é'];
+    await automatic();
+    assert.equal(metaEvents().length, before);
+
+    // Canonically equivalent Unicode spellings are still distinct model IDs.
+    models = ['model-b', 'model-e\u0301'];
+    await automatic();
+    assert.equal(metaEvents().length, before + 1);
+    assert.deepEqual(metaEvents().at(-1)[3].models, models);
+
+    models = ['model-b'];
+    await automatic();
+    assert.equal(metaEvents().length, before + 2);
+    assert.deepEqual(metaEvents().at(-1)[3].models, models);
   });
 });
