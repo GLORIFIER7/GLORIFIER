@@ -116,6 +116,14 @@ function redactProviderDiagnostic(value: string): string {
   .replace(/((?:authorization\s*:\s*bearer\s+|bearer\s+))[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
  return safe.slice(0, 300);
 }
+/** Keep registry failures diagnosable without logging the database URL or any URL credentials. */
+function redactRegistryDiagnostic(error: unknown): string {
+ let message = error instanceof Error ? error.message : String(error);
+ const databaseUrl = process.env.DATABASE_URL?.trim();
+ if (databaseUrl) message = message.split(databaseUrl).join('[REDACTED]');
+ message = message.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@');
+ return redactProviderDiagnostic(message);
+}
 function providerConfigurationFingerprint(d: ProviderDefinition): string {
  const material = [endpointFor(d), d.keyEnv ? env(d.keyEnv) : '', env((d.id === 'huggingface' ? 'HF' : d.id.toUpperCase()) + '_AUTHORIZED'), env(d.workspaceIdEnv), env(d.modelEnv)];
  // The NVIDIA adapter consumes raw configuration values; do not normalize away a change.
@@ -314,8 +322,8 @@ async function recordProviderInferenceVerification(definition: ProviderDefinitio
     evidence: 'successful inference response after explicit NVIDIA_AUTHORIZED=true configuration',
    },
   }, isCurrent);
- } catch {
-  console.warn('[ProviderDiscovery] Could not persist NVIDIA inference verification to the connection registry.');
+ } catch (error) {
+  console.warn('[ProviderDiscovery] Could not persist NVIDIA inference verification to the connection registry:', redactRegistryDiagnostic(error));
  }
 }
 export function getGlobalProviderDiscoverySnapshot():DiscoveredProvider[] {

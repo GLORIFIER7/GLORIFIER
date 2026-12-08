@@ -467,3 +467,25 @@ test('a stale NVIDIA probe withdraws only the authorization its superseded confi
     restore();
   }
 });
+
+test('a failed NVIDIA verification write is logged with its cause but without credentials', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  const databaseUrl = 'postgresql://registry-user:registry-password@db.internal.test:5432/glorifier';
+  t.mock.method(Pool.prototype, 'query', async () => ({ rows: [] }));
+  t.mock.method(Pool.prototype, 'connect', async () => {
+    throw new Error(`connect ECONNREFUSED while using ${databaseUrl} and postgres://other:other-secret@replica.test/db`);
+  });
+  const warnings: string[] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); });
+  try {
+    process.env.DATABASE_URL = databaseUrl;
+    process.env.NVIDIA_API_KEY = 'diagnostic-key';
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+  } finally {
+    restore();
+  }
+  const line = warnings.find((entry) => entry.includes('Could not persist NVIDIA inference verification'));
+  assert.ok(line, 'the registry failure is reported');
+  assert.match(line, /ECONNREFUSED/, 'the cause stays diagnosable');
+  for (const secret of ['registry-password', 'other-secret', databaseUrl]) assert.ok(!line.includes(secret), `no ${secret} in the log`);
+});
