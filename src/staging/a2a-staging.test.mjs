@@ -76,7 +76,7 @@ test('explicit local rendering completes with genuine text, structured data and 
     const withArtifacts=(await f.call('ListTasks',{status:'TASK_STATE_COMPLETED',includeArtifacts:true})).body.result;
     assert.equal(withArtifacts.totalSize,3);assert.ok(withArtifacts.tasks.every(t=>t.artifacts.length===1));
     const withoutArtifacts=(await f.call('ListTasks',{status:'TASK_STATE_COMPLETED',includeArtifacts:false})).body.result;
-    assert.ok(withoutArtifacts.tasks.every(t=>t.artifacts.length===0));
+    assert.ok(withoutArtifacts.tasks.every(t=>!Object.hasOwn(t,'artifacts')));
   }finally{f.db.close();}
 });
 test('ordinary intake stays queued, malformed render commands do not create tasks, auth still precedes rendering',async()=>{

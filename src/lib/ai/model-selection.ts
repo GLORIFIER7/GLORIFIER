@@ -49,17 +49,19 @@ export function reconcileDiscoveredModelPreference(
 }
 
 /**
- * Independent compute is a separate provider. It may be used only for an
- * unpinned automatic request; explicit models and provider constraints must
- * never be silently moved to another execution path.
+ * Independent compute is a separate provider. The caller must verify an
+ * explicit alternate-compute grant before passing this internal gate. An
+ * unconfirmed primary dispatch must never trigger another execution.
  */
 export function isIndependentComputeFallbackAllowed(
   model?: string,
   requiredProvider?: string,
   preferredProvider?: string,
+  alternate?: { authorized: boolean; priorOutcome: 'not-dispatched' | 'unconfirmed' | 'completed' },
 ): boolean {
   const normalized = normalizeSavedModelPreference(model);
-  return !requiredProvider && !preferredProvider && normalized === 'auto';
+  return alternate?.authorized === true && alternate.priorOutcome === 'not-dispatched'
+    && !requiredProvider && !preferredProvider && normalized === 'auto';
 }
 
 export function modelPreferenceLabel(value: unknown): string {
