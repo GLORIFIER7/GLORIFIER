@@ -117,8 +117,10 @@ function redactProviderDiagnostic(value: string): string {
  return safe.slice(0, 300);
 }
 function providerConfigurationFingerprint(d: ProviderDefinition): string {
- const material = [endpointFor(d), d.keyEnv ? env(d.keyEnv) : '', env((d.id === 'huggingface' ? 'HF' : d.id.toUpperCase()) + '_AUTHORIZED'), env(d.workspaceIdEnv), env(d.modelEnv)].join('\u0000');
- return createHash('sha256').update(material).digest('hex');
+ const material = [endpointFor(d), d.keyEnv ? env(d.keyEnv) : '', env((d.id === 'huggingface' ? 'HF' : d.id.toUpperCase()) + '_AUTHORIZED'), env(d.workspaceIdEnv), env(d.modelEnv)];
+ // The NVIDIA adapter consumes raw configuration values; do not normalize away a change.
+ if (d.id === 'nvidia') material.push(...['NVIDIA_API_KEY', 'NVIDIA_BASE_URL', 'NVIDIA_MODEL', 'NVIDIA_AUTHORIZED'].map(key => process.env[key] ?? ''));
+ return createHash('sha256').update(material.join('\u0000')).digest('hex');
 }
 function isNvidiaInferenceVerificationFresh(definition: ProviderDefinition): boolean {
  const verifiedAt = inferenceVerifiedAt.get(definition.id);
@@ -203,11 +205,25 @@ async function probe(d:ProviderDefinition):Promise<DiscoveredProvider> {
   return {id:d.id,name:d.name,kind:d.kind,endpoint,configured:true,authenticated:result.response.ok && hasSupportedModelList,availability,capabilities:d.capabilities,models,latencyMs:Date.now()-started,lastCheckedAt:checked,cooldownUntil:null,reason:diagnosticReason,authorization:process.env[(d.id==='huggingface'?'HF':d.id.toUpperCase())+'_AUTHORIZED']==='true'?'configured':'pending'};
  } catch(error) { return {id:d.id,name:d.name,kind:d.kind,endpoint,configured:true,authenticated:false,availability:'unreachable',capabilities:d.capabilities,models:[],latencyMs:Date.now()-started,lastCheckedAt:checked,cooldownUntil:null,reason:redactProviderDiagnostic(error instanceof Error?error.message:String(error)),authorization:'pending'}; }
 }
-export async function recordProviderInferenceVerification(providerId: string, modelId?: string): Promise<void> {
- if (providerId !== 'nvidia' || env('NVIDIA_AUTHORIZED') !== 'true') return;
+export function captureProviderInferenceVerification(providerId: string): ((modelId?: string) => Promise<void>) | undefined {
+ if (providerId !== 'nvidia' || process.env.NVIDIA_AUTHORIZED !== 'true') return;
  const definition = definitions.find((candidate) => candidate.id === providerId);
- if (!definition) return;
- const current = snapshot.get(providerId) || {
+ if (!definition || !env(definition.keyEnv) || !endpointFor(definition)) return;
+ const fingerprint = providerConfigurationFingerprint(definition);
+ let used = false;
+ return async (modelId) => {
+  if (used) return;
+  used = true;
+  await recordProviderInferenceVerification(definition, fingerprint, modelId);
+ };
+}
+
+async function recordProviderInferenceVerification(definition: ProviderDefinition, fingerprint: string, modelId?: string): Promise<void> {
+ const providerId = definition.id;
+ const isCurrent = () => process.env.NVIDIA_AUTHORIZED === 'true' &&
+  providerConfigurationFingerprint(definition) === fingerprint;
+ if (!isCurrent()) return;
+ const current = (snapshotConfiguration.get(providerId) === fingerprint ? snapshot.get(providerId) : undefined) ?? {
   id: definition.id,
   name: definition.name,
   kind: definition.kind,
@@ -225,8 +241,8 @@ export async function recordProviderInferenceVerification(providerId: string, mo
  };
  const verifiedAt = new Date().toISOString();
  inferenceVerifiedAt.set(providerId, Date.parse(verifiedAt));
- inferenceVerifiedConfiguration.set(providerId, providerConfigurationFingerprint(definition));
- snapshotConfiguration.set(providerId, providerConfigurationFingerprint(definition));
+ inferenceVerifiedConfiguration.set(providerId, fingerprint);
+ snapshotConfiguration.set(providerId, fingerprint);
  const normalizedModel = typeof modelId === 'string' ? modelId.trim() : '';
  const models = normalizedModel
   ? [...new Set([...current.models, normalizedModel])]
@@ -274,14 +290,15 @@ export async function recordProviderInferenceVerification(providerId: string, mo
     authorization: 'configured',
    },
   });
+  if (!isCurrent()) return;
   await recordConnectionEvent(connectionId, 'provider_inference_verified', 'provider-registry', {
    modelId: normalizedModel || null,
    verifiedAt,
    verificationExpiresAt: new Date(Date.parse(verifiedAt) + NVIDIA_INFERENCE_VERIFICATION_TTL_MS).toISOString(),
    evidence: 'successful inference response after explicit NVIDIA_AUTHORIZED=true configuration',
   });
- } catch (error) {
-  console.warn('[ProviderDiscovery] Could not persist NVIDIA inference verification to the connection registry:', error instanceof Error ? error.message : String(error));
+ } catch {
+  console.warn('[ProviderDiscovery] Could not persist NVIDIA inference verification to the connection registry.');
  }
 }
 export function getGlobalProviderDiscoverySnapshot():DiscoveredProvider[] {
@@ -295,6 +312,15 @@ export function getGlobalProviderDiscoverySnapshot():DiscoveredProvider[] {
     availability:configured?'unreachable':'unconfigured',capabilities:d.capabilities,
     models:[],latencyMs:null,lastCheckedAt:null,cooldownUntil:null,
     reason:'Not probed yet.',authorization:configured?'pending':'not-configured',
+    ...(d.id === 'nvidia' ? { inferenceVerifiedAt: null } : {}),
+   };
+  }
+  if (!configured || snapshotConfiguration.get(d.id) !== providerConfigurationFingerprint(d)) {
+   return {
+    ...stored, endpoint, configured, authenticated:false,
+    availability:configured?'unreachable':'unconfigured',
+    authorization:configured?'pending':'not-configured', models:[],
+    reason:'Provider configuration changed; fresh discovery required.',
     ...(d.id === 'nvidia' ? { inferenceVerifiedAt: null } : {}),
    };
   }
@@ -312,14 +338,6 @@ export function getGlobalProviderDiscoverySnapshot():DiscoveredProvider[] {
     reason:configured
       ? 'NVIDIA inference verification expired or no longer matches the current provider configuration; a fresh authorized inference is required.'
       : 'NVIDIA provider credential or endpoint is not configured.',
-   };
-  }
-  if (!configured || snapshotConfiguration.get(d.id) !== providerConfigurationFingerprint(d)) {
-   return {
-    ...stored, endpoint, configured, authenticated:false,
-    availability:configured?'unreachable':'unconfigured',
-    authorization:configured?'pending':'not-configured', models:[],
-    reason:'Provider configuration changed; fresh discovery required.',
    };
   }
   return stored;
@@ -340,6 +358,7 @@ export async function discoverGlobalProviders(
       Boolean(definition) &&
       previous?.authenticated === true &&
       previous.authorization === 'configured' &&
+      snapshotConfiguration.get(discoveredProvider.id) === probeConfigurations.get(discoveredProvider.id) &&
       discoveredProvider.availability !== 'auth_failure' &&
       isNvidiaInferenceVerificationFresh(definition!);
     const configurationChanged = !definition || probeConfigurations.get(discoveredProvider.id) !== providerConfigurationFingerprint(definition);
@@ -356,6 +375,11 @@ export async function discoverGlobalProviders(
           reason: discoveredProvider.availability === 'available' ? null : discoveredProvider.reason,
         }
       : discoveredProvider;
+    // An older NVIDIA probe must not overwrite or persist evidence for a newer configuration.
+    if (configurationChanged && provider.id === 'nvidia') {
+      reconciledResults.push(provider);
+      continue;
+    }
     snapshot.set(provider.id, provider);
     snapshotConfiguration.set(provider.id, probeConfigurations.get(provider.id)!);
     reconciledResults.push(provider);

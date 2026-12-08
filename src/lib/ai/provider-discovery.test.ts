@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { discoverGlobalProviders, getGlobalProviderDiscoveryPolicy, getGlobalProviderDiscoverySnapshot, recordProviderInferenceVerification } from './provider-discovery.ts';
+import { discoverGlobalProviders, getGlobalProviderDiscoveryPolicy, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification } from './provider-discovery.ts';
 
 const environmentKeys = [
   'QWEN_API_KEY', 'QWEN_BASE_URL', 'META_API_KEY', 'META_BASE_URL', 'META_AUTHORIZED',
@@ -209,7 +209,7 @@ test('read-only NVIDIA model discovery does not imply inference authorization', 
   assert.ok(nvidia.models.includes('nvidia/test-model'));
   const before = getGlobalProviderDiscoverySnapshot().find((provider) => provider.id === 'nvidia');
   assert.equal(before?.authorization, 'pending');
-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-confirmed-only');
+  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-confirmed-only');
   const afterInference = getGlobalProviderDiscoverySnapshot().find((provider) => provider.id === 'nvidia');
   assert.equal(afterInference?.authenticated, true);
   assert.equal(afterInference?.authorization, 'configured');
@@ -235,7 +235,7 @@ test('credential rotation invalidates prior NVIDIA inference proof', async () =>
 });
 
 test('fresh NVIDIA 401 and 403 responses revoke previous inference proof', async () => {
-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-confirmed-only');
+  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-confirmed-only');
   nvidiaProbeStatus = 401;
   await discoverGlobalProviders('provider-discovery-nvidia-401-revocation', { persistConnections: false });
   let provider = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
@@ -243,7 +243,7 @@ test('fresh NVIDIA 401 and 403 responses revoke previous inference proof', async
   assert.equal(provider?.authenticated, false);
   assert.equal(provider?.authorization, 'pending');
   assert.equal(provider?.models.includes('nvidia/inference-confirmed-only'), false);
-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-confirmed-only');
+  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-confirmed-only');
   nvidiaProbeStatus = 403;
   await discoverGlobalProviders('provider-discovery-nvidia-403-revocation', { persistConnections: false });
   provider = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
@@ -263,7 +263,7 @@ test('provider discovery uses GET only and never invokes inference endpoints', (
 
 test('NVIDIA inference verification expires and requires a fresh authorized inference', async () => {
   nvidiaProbeStatus = 200;
-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-freshness-test');
+  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-freshness-test');
   const maxAge = getGlobalProviderDiscoveryPolicy().nvidiaInferenceVerificationMaxAgeMs;
   const verified = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
   assert.equal(verified?.authenticated, true);
@@ -307,5 +307,40 @@ test('cached discovery is invalidated immediately when authorization, key or end
     } finally {
       if (old === undefined) delete process.env[key]; else process.env[key] = old;
     }
+  }
+});
+
+
+test('a delayed NVIDIA discovery probe cannot overwrite newer verification', async () => {
+  const originalKey = process.env.NVIDIA_API_KEY;
+  const fetcher = globalThis.fetch;
+  let resolveOld!: (response: Response) => void;
+  const oldResponse = new Promise<Response>((resolve) => { resolveOld = resolve; });
+  let requests = 0;
+  try {
+    process.env.NVIDIA_API_KEY = 'old-key';
+    globalThis.fetch = (async (input, init) => {
+      if (new URL(String(input)).hostname !== 'nvidia.example.test') return fetcher(input, init);
+      requests++;
+      return requests === 1 ? oldResponse : Response.json({ data: [{ id: 'nvidia/new-discovered-model' }] });
+    }) as typeof fetch;
+    const oldProbe = discoverGlobalProviders('old-probe', { persistConnections: false });
+    assert.equal(requests, 1);
+    process.env.NVIDIA_API_KEY = 'new-key';
+    await discoverGlobalProviders('new-probe', { persistConnections: false });
+    const verify = captureProviderInferenceVerification('nvidia');
+    assert.ok(verify);
+    await verify('nvidia/verified-model');
+    resolveOld(Response.json({ data: [{ id: 'nvidia/stale-discovered-model' }] }));
+    const stale = (await oldProbe).find((entry) => entry.id === 'nvidia');
+    assert.equal(stale?.authenticated, false);
+    assert.deepEqual(stale?.models, []);
+    const current = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
+    assert.equal(current?.authenticated, true);
+    assert.deepEqual(current?.models, ['nvidia/new-discovered-model', 'nvidia/verified-model']);
+  } finally {
+    globalThis.fetch = fetcher;
+    if (originalKey === undefined) delete process.env.NVIDIA_API_KEY;
+    else process.env.NVIDIA_API_KEY = originalKey;
   }
 });

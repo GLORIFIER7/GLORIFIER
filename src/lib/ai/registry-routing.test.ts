@@ -1,8 +1,9 @@
+import { Pool } from 'pg';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { AIOrchestrator } from './orchestrator.ts';
 import { executeThroughProviderRegistry, getProviderCircuitStatus } from './registry.ts';
-import { discoverGlobalProviders } from './provider-discovery.ts';
+import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './provider-discovery.ts';
 
 const envKeys = [
   'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED',
@@ -214,4 +215,83 @@ test('orchestrator auto selection sends at most one POST after an uncertain resp
   const offset = providerRequests.length;
   await assert.rejects(new AIOrchestrator().generate({ provider: 'auto', messages }));
   assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 1);
+});
+
+
+test('NVIDIA only verifies the exact configuration that dispatched the successful response', async (t) => {
+  const keys = ['NVIDIA_API_KEY', 'NVIDIA_BASE_URL', 'NVIDIA_MODEL', 'NVIDIA_AUTHORIZED', 'DATABASE_URL'] as const;
+  const originals = keys.map((key) => process.env[key]);
+  const normalFetch = globalThis.fetch;
+  let attemptedRegistryQueries = 0;
+  t.mock.method(Pool.prototype, 'query', async () => {
+    attemptedRegistryQueries++;
+    throw new Error('Registry queries are disabled for this offline fixture');
+  });
+  const cases = [
+    ['NVIDIA_API_KEY', 'new-key'],
+    ['NVIDIA_BASE_URL', 'https://nvidia-b.example.test/v1'],
+    ['NVIDIA_MODEL', 'nvidia/new-model'],
+    ['NVIDIA_AUTHORIZED', 'false'],
+    [null, null],
+  ] as const;
+  try {
+    for (const [key, replacement] of cases) {
+      delete process.env.DATABASE_URL;
+      process.env.NVIDIA_API_KEY = 'test-key';
+      process.env.NVIDIA_BASE_URL = 'https://nvidia-a.example.test/v1';
+      process.env.NVIDIA_MODEL = 'nvidia/fake-model';
+      process.env.NVIDIA_AUTHORIZED = 'true';
+      let posts = 0;
+      let announcePost!: () => void;
+      const started = new Promise<void>((resolve) => { announcePost = resolve; });
+      let finishPost!: (value: Response) => void;
+      const response = new Promise<Response>((resolve) => { finishPost = resolve; });
+      globalThis.fetch = (async (input, init) => {
+        const url = String(input);
+        if (url === 'https://nvidia-a.example.test/v1/models' && (!init?.method || init.method === 'GET')) {
+          return Response.json({ data: [{ id: 'nvidia/fake-model' }, { id: 'nvidia/old-discovery-model' }] });
+        }
+        if (init?.method === 'POST') {
+          assert.equal(url, 'https://nvidia-a.example.test/v1/chat/completions');
+          assert.equal(new Headers(init.headers).get('authorization'), 'Bearer test-key');
+          posts++;
+          announcePost();
+          return response;
+        }
+        return normalFetch(input, init);
+      }) as typeof fetch;
+      await discoverGlobalProviders('nvidia-verification-race-test', { persistConnections: false });
+      const generation = executeThroughProviderRegistry({ requiredProvider: 'nvidia', model: 'nvidia/fake-model', messages });
+      await Promise.race([started, generation.then(() => assert.fail('NVIDIA did not dispatch'))]);
+      const priorQueries = attemptedRegistryQueries;
+      const priorReads = providerRequests.length;
+      if (key !== null) {
+        process.env[key] = replacement;
+        process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+      }
+      finishPost(Response.json({ id: 'nvidia-offline', choices: [{ message: { content: 'authorized response' } }] }));
+      const result = await generation;
+      assert.equal(result.executionOutcome, 'completed', key ?? 'positive control');
+      assert.equal(posts, 1);
+      assert.equal(providerRequests.length, priorReads);
+      assert.equal(attemptedRegistryQueries, priorQueries);
+      assert.deepEqual(result.attemptedProviders, ['nvidia']);
+      const view = getGlobalProviderDiscoverySnapshot().find((provider) => provider.id === 'nvidia');
+      assert.equal(view?.authenticated, key === null, key ?? 'positive control');
+      assert.equal(view?.authorization, key === null ? 'configured' : 'pending', key ?? 'positive control');
+      if (key !== null) {
+        assert.deepEqual(view?.models, []);
+        assert.equal(view?.inferenceVerifiedAt, null);
+      } else {
+        assert.ok(view?.inferenceVerifiedAt);
+      }
+    }
+  } finally {
+    globalThis.fetch = normalFetch;
+    keys.forEach((key, index) => {
+      const value = originals[index];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    });
+  }
 });

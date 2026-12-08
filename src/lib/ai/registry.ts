@@ -2,7 +2,7 @@ import { GeminiProvider } from './providers/gemini';
 import { AnthropicProvider } from './providers/anthropic';
 import { OpenAICompatibleProvider } from './providers/openai-compatible';
 import type { AIProvider, AIProviderId, ProviderRegistryEntry } from './types';
-import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot, recordProviderInferenceVerification, type DiscoveredProvider } from './provider-discovery';
+import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification, type DiscoveredProvider } from './provider-discovery';
 import { withLangSmithTrace } from '../observability/langsmith';
 
 const compatibleProviders = [
@@ -286,6 +286,9 @@ const tryProvider = async (
   const model = request.model ?? normalizeRequestedModel(provider.models()[0]);
   if (!model || request.signal?.aborted || !isProviderReadyForInference(provider, model, request.capability)) return undefined;
 
+  const recordVerification = captureProviderInferenceVerification(provider.id);
+  if (provider.id === 'nvidia' && !recordVerification) return undefined;
+
   state.attemptedProviders.push(provider.id);
   state.providerStatuses[provider.id] = 'connected';
   // Once the adapter is entered, lack of a usable response cannot prove it
@@ -298,7 +301,7 @@ const tryProvider = async (
       state.errors.push(`${provider.id}: unusable response; execution outcome unconfirmed; not retried.`);
       return undefined;
     }
-    await recordProviderInferenceVerification(provider.id, response.model);
+    if (recordVerification) await recordVerification(response.model);
     providerCooldownUntil.delete(provider.id);
     providerLastFailure.delete(provider.id);
     return response;
