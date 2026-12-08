@@ -2,6 +2,10 @@ import { getAgentMinerSnapshot, runAgentMinerCycle, setAgentMinerRunning, setCom
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
+// Unit test only: these calls persist miner state through DATABASE_URL, so clear it to
+// keep the test from writing compute authorization to a real database.
+delete process.env.DATABASE_URL;
+
 // No AGENT_MINER_DAEMON timer is started in this process, so the miner must report that
 // truthfully instead of claiming continuous 24x7 operation.
 
