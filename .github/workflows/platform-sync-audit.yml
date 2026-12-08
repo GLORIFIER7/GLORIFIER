@@ -139,7 +139,7 @@ jobs:
               env.write(f"AZURE_AUDIT_ARM_URL={arm_url}\n")
           PYTHON
       - name: Sign in with the dedicated read-only Entra identity
-        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ secrets.AZURE_AUDIT_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_AUDIT_TENANT_ID }}
@@ -153,21 +153,30 @@ jobs:
             echo '::error::Read-only Foundry metadata request failed.'
             exit 1
           fi
-          if ! python3 -c '
+          status=0
+          python3 -c '
           import json
           import os
           import sys
 
-          resource = json.load(sys.stdin)
-          sys.exit(not (
-              resource["id"].lower() == os.environ["AZURE_AUDIT_RESOURCE_ID"].lower()
-              and resource["kind"] == "AIServices"
-              and resource["properties"]["provisioningState"] == "Succeeded"
-          ))
-          ' <<< "$result" >/dev/null 2>&1; then
-            echo '::error::Foundry identity, kind, or provisioning state did not match.'
-            exit 1
-          fi
+          try:
+              resource = json.load(sys.stdin)
+          except (ValueError, UnicodeError):
+              sys.exit(2)
+          if not isinstance(resource, dict) or not isinstance(resource.get("properties"), dict):
+              sys.exit(2)
+          values = (resource.get("id"), resource.get("kind"), resource["properties"].get("provisioningState"))
+          if not all(isinstance(value, str) and value for value in values):
+              sys.exit(2)
+          if values[0].lower() != os.environ["AZURE_AUDIT_RESOURCE_ID"].lower() or values[1:] != ("AIServices", "Succeeded"):
+              sys.exit(3)
+          ' <<< "$result" >/dev/null 2>&1 || status=$?
+          case "$status" in
+            0) ;;
+            2) echo '::error::Foundry metadata was not valid JSON with the expected fields.'; exit 1 ;;
+            3) echo '::error::Foundry identity, kind, or provisioning state did not match.'; exit 1 ;;
+            *) echo '::error::Foundry metadata validator could not run.'; exit 1 ;;
+          esac
           echo 'Read-only Foundry metadata verified; no inference or deployment.' >> "$GITHUB_STEP_SUMMARY"
 
   auth0-canary-preflight:
