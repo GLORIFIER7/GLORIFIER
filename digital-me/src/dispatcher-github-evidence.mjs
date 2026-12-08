@@ -75,6 +75,7 @@ export function createGithubEvidence({api,resolveManifest}={}){
   if (!p) throw denied('REQUIRED_APPROVAL');
   requireThat(p.required_approving_review_count>=1&&Number.isSafeInteger(p.required_approving_review_count),'REQUIRED_APPROVAL');
   requireThat(p.dismiss_stale_reviews_on_push===true,'STALE_APPROVAL_DISMISSAL');
+  requireThat(p.require_last_push_approval===true,'REQUIRED_APPROVAL');
   requireThat(p.require_code_owner_review===true,'CODEOWNER_REVIEW');
   requireThat(p.required_review_thread_resolution===true,'REVIEW_THREAD_RESOLUTION');
   const s=one('required_status_checks');

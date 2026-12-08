@@ -2456,12 +2456,14 @@ app.post('/api/glr-commerce/ai-summary', requireAuthentication, async (req: Requ
       if (existing.status === 'PROCESSING') {
         return res.status(409).json({ ok: false, error: 'A redemption for this payment is already processing' });
       }
-      const retry = await pool.query(
-        `UPDATE glorifier_glr_service_redemptions SET status='PROCESSING',updated_at=NOW()
-         WHERE intent_id=$1 AND status='FAILED' RETURNING intent_id`,
-        [intent.id]
-      );
-      if (!retry.rows[0]) return res.status(409).json({ ok: false, error: 'Payment redemption is already being processed' });
+      // Historical FAILED rows do not say whether the provider already ran.
+      // Keep the reservation consumed until its outcome is reconciled.
+      return res.status(409).json({
+        ok: false,
+        error: 'Payment redemption requires reconciliation before any further execution',
+        retryable: false,
+        reconciliationRequired: true,
+      });
     }
 
     let execution: Awaited<ReturnType<typeof runModelExecution>>;
@@ -2477,14 +2479,24 @@ app.post('/api/glr-commerce/ai-summary', requireAuthentication, async (req: Requ
         `UPDATE glorifier_glr_service_redemptions SET status='FAILED',updated_at=NOW() WHERE intent_id=$1 AND status='PROCESSING'`,
         [intent.id]
       );
-      return res.status(503).json({ ok: false, error: 'AI provider unavailable; no paid service result was delivered', retryable: true });
+      return res.status(503).json({
+        ok: false,
+        error: 'AI summary outcome could not be confirmed; this payment will not be retried automatically',
+        retryable: false,
+        reconciliationRequired: true,
+      });
     }
     if (execution.executionStatus !== 'success' || !execution.text?.trim()) {
       await pool.query(
         `UPDATE glorifier_glr_service_redemptions SET status='FAILED',updated_at=NOW() WHERE intent_id=$1 AND status='PROCESSING'`,
         [intent.id]
       );
-      return res.status(503).json({ ok: false, error: 'AI provider unavailable; no paid service result was delivered', retryable: true });
+      return res.status(503).json({
+        ok: false,
+        error: 'AI summary outcome could not be confirmed; this payment will not be retried automatically',
+        retryable: false,
+        reconciliationRequired: true,
+      });
     }
     await pool.query(
       `UPDATE glorifier_glr_service_redemptions
