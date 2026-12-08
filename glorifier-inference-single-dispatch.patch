@@ -1,0 +1,932 @@
+diff --git a/src/lib/ai/registry.ts b/src/lib/ai/registry.ts
+index d884704b67d91a88034f977d136874af50df5b92..1311782d121e57f451011a20074d93a1cd7b828e 100644
+--- a/src/lib/ai/registry.ts
++++ b/src/lib/ai/registry.ts
+@@ -88,32 +88,13 @@ const isProviderEligible = (provider: AIProvider, discovery: Map<string, Discove
+     && (!capability || entry.capabilities.includes(capability)));
+ };
+ 
+-const isProviderEligibleAfterRefresh = (provider: AIProvider, discovery: Map<string, DiscoveredProvider>, capability: string | undefined, attemptedProviders: string[]): boolean => {
+-  const entry = discovery.get(provider.id);
+-  // NVIDIA's read-only /models endpoint cannot prove inference authentication.
+-  // A separately configured authorization flag may allow the actual user-requested
+-  // inference attempt to be the credential check; never label discovery authenticated.
+-  const inferenceMayBeAttempted = entry?.authenticated
+-    || (provider.id === 'nvidia' && process.env.NVIDIA_AUTHORIZED === 'true');
+-  return Boolean(entry?.availability === 'available' && inferenceMayBeAttempted
++/** Recheck the effective credential configuration and model at the dispatch boundary. */
++export function isProviderReadyForInference(provider: AIProvider, model: string, capability?: string): boolean {
++  const discovery = new Map(getGlobalProviderDiscoverySnapshot().map(entry => [entry.id, entry]));
++  return provider.status() === 'connected'
+     && isProviderEligible(provider, discovery, capability)
+-    && !isCoolingDown(provider.id)
+-    && !attemptedProviders.includes(provider.id));
+-};
+-
+-const providerAvailabilityRank = (entry: DiscoveredProvider | undefined): number => {
+-  if (entry?.availability === 'available' && entry.authenticated) return 0;
+-  return entry?.availability === 'rate_limited' ? 2 : 1;
+-};
+-
+-const compareProviderOrder = (a: AIProvider, b: AIProvider, discovery: Map<string, DiscoveredProvider>, preferredProvider?: AIProviderId): number => {
+-  const rankDifference = providerAvailabilityRank(discovery.get(a.id)) - providerAvailabilityRank(discovery.get(b.id));
+-  if (rankDifference !== 0) return rankDifference;
+-  const preferredComesFirst = preferredProvider === a.id && preferredProvider !== b.id;
+-  const otherComesFirst = preferredProvider === b.id && preferredProvider !== a.id;
+-  return Number(otherComesFirst) - Number(preferredComesFirst);
+-};
+-
++    && isProviderModelEligible(provider, model, discovery.get(provider.id)?.models);
++}
+ 
+ const parseRetryAfterMs = (error: unknown): number | null => {
+   const message = error instanceof Error ? error.message : String(error);
+@@ -188,6 +169,7 @@ export interface ProviderExecutionRequest {
+   model?: string;
+   temperature?: number;
+   maxTokens?: number;
++  signal?: AbortSignal;
+   preferredProvider?: AIProviderId;
+   requiredProvider?: AIProviderId;
+   capability?: string;
+@@ -204,6 +186,7 @@ export interface ProviderExecutionPolicy {
+   refreshDiscoveryBeforeExhaustion: true;
+   maxDiscoveryRefreshes: number;
+   maxAttempts: number;
++  /** @deprecated An unconfirmed dispatch is never retried, regardless of this value. */
+   retryTransientFailures: boolean;
+ }
+ 
+@@ -214,11 +197,14 @@ export const DEFAULT_PROVIDER_EXECUTION_POLICY: ProviderExecutionPolicy = {
+   allowImplicitModelFallback: false,
+   refreshDiscoveryBeforeExhaustion: true,
+   maxDiscoveryRefreshes: 1,
+-  maxAttempts: Math.max(1, providers.length),
+-  retryTransientFailures: true,
++  maxAttempts: 1,
++  retryTransientFailures: false,
+ };
+ 
++export type ProviderExecutionOutcome = 'not-dispatched' | 'unconfirmed' | 'completed';
++
+ export interface ProviderExecutionResult {
++  executionOutcome: ProviderExecutionOutcome;
+   response?: import('./types').AIResponse;
+   provider: string;
+   attemptedProviders: string[];
+@@ -231,7 +217,6 @@ interface ProviderExecutionState {
+   errors: string[];
+   providerStatuses: Record<string, 'connected' | 'unavailable' | 'error'>;
+   attempts: number;
+-  transientRetries: number;
+ }
+ 
+ const isDiscoveryUnavailable = (entry: DiscoveredProvider | undefined): boolean =>
+@@ -262,132 +247,65 @@ const isRateLimitedError = (message: string, error: unknown): boolean =>
+ const isTransientProviderError = (message: string): boolean =>
+   /408|425|500|502|503|504|timeout|temporar|overloaded|unavailable/i.test(message);
+ 
+-const shouldRetryProvider = (
+-  allowRetry: boolean,
+-  policy: ProviderExecutionPolicy,
+-  state: ProviderExecutionState,
+-  message: string,
+-  error: unknown,
+-): boolean => allowRetry
+-  && policy.retryTransientFailures
+-  && !isRateLimitedError(message, error)
+-  && isTransientProviderError(message)
+-  && state.transientRetries < 1
+-  && state.attempts < policy.maxAttempts;
+-
+-const handleProviderFailure = (
+-  provider: AIProvider,
+-  error: unknown,
+-  policy: ProviderExecutionPolicy,
+-  state: ProviderExecutionState,
+-  allowRetry: boolean,
+-  markUnavailable: boolean,
+-): boolean => {
++// Provider messages can contain arbitrary upstream data. Classify them locally
++// without retaining raw bodies in circuit state, telemetry, or API results.
++const handleProviderFailure = (provider: AIProvider, error: unknown, state: ProviderExecutionState): void => {
+   const message = error instanceof Error ? error.message : String(error);
+-  const availability = getProviderAvailability(error);
+-  state.providerStatuses[provider.id] = markUnavailable && availability === 'unavailable' ? 'unavailable' : 'error';
+-  state.errors.push(`${provider.id}: ${message}`);
++  const unavailable = getProviderAvailability(error) === 'unavailable';
++  const diagnostic = isRateLimitedError(message, error) ? 'provider rate limit or quota reached'
++    : isTransientProviderError(message) ? 'provider temporarily unavailable'
++      : unavailable ? 'provider unavailable' : 'provider request failed';
++  state.providerStatuses[provider.id] = unavailable ? 'unavailable' : 'error';
++  state.errors.push(`${provider.id}: ${diagnostic}; execution outcome unconfirmed; not retried.`);
+   providerCooldownUntil.set(provider.id, Date.now() + cooldownFor(error));
+-  const retry = shouldRetryProvider(allowRetry, policy, state, message, error);
+-  if (retry) {
+-    state.transientRetries += 1;
+-    providerCooldownUntil.delete(provider.id);
+-    state.errors.push(`${provider.id}: retrying once after transient failure`);
+-  }
+-  providerLastFailure.set(provider.id, message.slice(0, 1000));
+-  return retry;
++  providerLastFailure.set(provider.id, diagnostic);
+ };
+ 
+-const attemptProviderOnce = async (
+-  provider: AIProvider,
++const tryProvider = async (
++  providers: AIProvider[],
+   request: ProviderExecutionRequest,
+   policy: ProviderExecutionPolicy,
++  discovery: Map<string, DiscoveredProvider>,
+   state: ProviderExecutionState,
+-  allowRetry: boolean,
+-  markUnavailable: boolean,
+-  emptyResponseSuffix = '',
+-): Promise<{ response?: import('./types').AIResponse; retry: boolean }> => {
+-  // Recheck authorization immediately before every outbound attempt, including retries.
+-  const currentDiscovery = new Map(getGlobalProviderDiscoverySnapshot().map(entry => [entry.id, entry]));
+-  if (!isProviderEligible(provider, currentDiscovery, request.capability)) {
+-    state.attemptedProviders.push(provider.id);
+-    state.providerStatuses[provider.id] = 'unavailable';
+-    state.errors.push(`${provider.id}: current discovery or authorization is no longer valid.`);
+-    return { retry: false };
+-  }
++): Promise<import('./types').AIResponse | undefined> => {
++  if (request.signal?.aborted || state.attempts !== 0 || policy.maxAttempts <= 0) return undefined;
++  const eligible = providers.filter(provider => {
++    if (!isProviderEligible(provider, discovery, request.capability)) return false;
++    if (!isProviderModelEligible(provider, request.model, discovery.get(provider.id)?.models)) {
++      state.providerStatuses[provider.id] = 'unavailable';
++      state.errors.push(`${provider.id}: requested model is not advertised by this provider.`);
++      return false;
++    }
++    return !recordProviderSkip(provider, discovery, state);
++  });
++  const provider = eligible.find(candidate => {
++    const model = request.model ?? normalizeRequestedModel(candidate.models()[0]);
++    return Boolean(model && isProviderReadyForInference(candidate, model, request.capability));
++  });
++  if (!provider) return undefined;
++  const model = request.model ?? normalizeRequestedModel(provider.models()[0]);
++  if (!model || request.signal?.aborted || !isProviderReadyForInference(provider, model, request.capability)) return undefined;
++
+   state.attemptedProviders.push(provider.id);
+   state.providerStatuses[provider.id] = 'connected';
++  // Once the adapter is entered, lack of a usable response cannot prove it
++  // never ran. Do not retry, refresh and redispatch, or select an alternative.
+   state.attempts += 1;
+   try {
+-    // The request is normalized and model-checked at the registry boundary.
+-    const response = await provider.generate(request);
+-    if (!response.text?.trim()) {
+-      state.errors.push(`${provider.id}: empty response${emptyResponseSuffix}`);
+-      return { retry: false };
++    const response = await provider.generate({ ...request, model, disableRetries: true });
++    if (request.signal?.aborted || !response.text?.trim() || response.provider !== provider.id || response.model !== model) {
++      state.providerStatuses[provider.id] = 'error';
++      state.errors.push(`${provider.id}: unusable response; execution outcome unconfirmed; not retried.`);
++      return undefined;
+     }
+     await recordProviderInferenceVerification(provider.id, response.model);
+     providerCooldownUntil.delete(provider.id);
+     providerLastFailure.delete(provider.id);
+-    return { response, retry: false };
++    return response;
+   } catch (error) {
+-    return { retry: handleProviderFailure(provider, error, policy, state, allowRetry, markUnavailable) };
+-  }
+-};
+-
+-const executeProviderWithRetry = async (
+-  provider: AIProvider,
+-  request: ProviderExecutionRequest,
+-  policy: ProviderExecutionPolicy,
+-  state: ProviderExecutionState,
+-): Promise<import('./types').AIResponse | undefined> => {
+-  let retry = true;
+-  while (retry && state.attempts < policy.maxAttempts) {
+-    const result = await attemptProviderOnce(provider, request, policy, state, true, true);
+-    if (result.response) return result.response;
+-    retry = result.retry;
+-  }
+-  return undefined;
+-};
+-
+-const tryOrderedProviders = async (
+-  ordered: AIProvider[],
+-  request: ProviderExecutionRequest,
+-  policy: ProviderExecutionPolicy,
+-  discovery: Map<string, DiscoveredProvider>,
+-  state: ProviderExecutionState,
+-): Promise<{ response: import('./types').AIResponse; provider: string } | undefined> => {
+-  for (const provider of ordered) {
+-    if (state.attempts >= policy.maxAttempts) break;
+-    if (recordProviderSkip(provider, discovery, state)) continue;
+-    const response = await executeProviderWithRetry(provider, request, policy, state);
+-    if (response) return { response, provider: provider.id };
+-  }
+-  return undefined;
+-};
+-
+-const tryRefreshedProviders = async (
+-  request: ProviderExecutionRequest,
+-  policy: ProviderExecutionPolicy,
+-  discovery: Map<string, DiscoveredProvider>,
+-  state: ProviderExecutionState,
+-): Promise<{ response: import('./types').AIResponse; provider: string } | undefined> => {
+-  const refreshed = filterRequiredProvider(getConnectedProviders(), request.requiredProvider).filter((provider) => {
+-    if (!isProviderEligibleAfterRefresh(provider, discovery, request.capability, state.attemptedProviders)) {
+-      return false;
+-    }
+-    if (!isProviderModelEligible(provider, request.model, discovery.get(provider.id)?.models)) {
+-      state.providerStatuses[provider.id] = 'unavailable';
+-      state.errors.push(`${provider.id}: requested model "${request.model}" is not advertised by this provider after discovery refresh.`);
+-      return false;
+-    }
+-    return true;
+-  });
+-  for (const provider of refreshed) {
+-    if (state.attempts >= policy.maxAttempts) break;
+-    const result = await attemptProviderOnce(provider, request, policy, state, false, false, ' after discovery refresh');
+-    if (result.response) return { response: result.response, provider: provider.id };
++    handleProviderFailure(provider, error, state);
++    return undefined;
+   }
+-  return undefined;
+ };
+ 
+ const assertGovernedFallbackPolicy = (policy: ProviderExecutionPolicy): void => {
+@@ -404,6 +322,7 @@ const buildExecutionResult = (
+   response: import('./types').AIResponse | undefined,
+   state: ProviderExecutionState,
+ ): ProviderExecutionResult => ({
++  executionOutcome: response ? 'completed' : state.attempts > 0 ? 'unconfirmed' : 'not-dispatched',
+   ...(response ? { response } : {}),
+   provider,
+   attemptedProviders: state.attemptedProviders,
+@@ -411,40 +330,16 @@ const buildExecutionResult = (
+   providerStatuses: state.providerStatuses,
+ });
+ 
+-const tryDiscoveryRefresh = async (
+-  request: ProviderExecutionRequest,
+-  policy: ProviderExecutionPolicy,
+-  discovery: Map<string, DiscoveredProvider>,
+-  state: ProviderExecutionState,
+-): Promise<{ response: import('./types').AIResponse; provider: string } | undefined> => {
+-  if (!policy.refreshDiscoveryBeforeExhaustion || policy.maxDiscoveryRefreshes <= 0) return undefined;
+-  try {
+-    await (async () => {
+-      const refreshed = await discoverGlobalProviders('provider-registry-pre-exhaustion', { persistConnections: false });
+-      discovery.clear();
+-      for (const entry of refreshed) discovery.set(entry.id, entry);
+-    })();
+-    return await tryRefreshedProviders(request, policy, discovery, state);
+-  } catch (error) {
+-    state.errors.push(`provider-discovery refresh failed: ${error instanceof Error ? error.message : String(error)}`);
+-    return undefined;
+-  }
+-};
+-
+ const resolveExecutionPolicy = (request: ProviderExecutionRequest): ProviderExecutionPolicy => ({
+   ...DEFAULT_PROVIDER_EXECUTION_POLICY,
+   ...(request.policy || {}),
+ });
+ 
+-const resolvePreferredProvider = (request: ProviderExecutionRequest): AIProviderId | undefined =>
+-  request.requiredProvider || request.preferredProvider || (request.model?.startsWith('gpt') ? 'openai' : undefined);
+-
+ const createProviderExecutionState = (): ProviderExecutionState => ({
+   attemptedProviders: [],
+   errors: [],
+   providerStatuses: {},
+   attempts: 0,
+-  transientRetries: 0,
+ });
+ 
+ const TRACE_PROVIDER_IDS = new Set([
+@@ -478,6 +373,7 @@ export const summarizeProviderRegistryTrace = (result: ProviderExecutionResult):
+     .filter(([provider, status]) => TRACE_PROVIDER_IDS.has(provider)
+       && ['connected', 'unavailable', 'error'].includes(status))
+     .map(([provider, status]) => [provider, status])),
++  executionOutcome: result.executionOutcome,
+   errorCount: result.errors.length,
+ });
+ 
+@@ -517,54 +413,43 @@ const requiredProviderUnavailableReason = (
+   return undefined;
+ };
+ 
+-/** Execute providers in governed order with bounded retries and one discovery refresh. */
++/** Select before dispatch, then permit at most one inference per invocation. */
+ export const executeThroughProviderRegistry = async (
+   request: ProviderExecutionRequest,
+ ): Promise<ProviderExecutionResult> => withProviderRegistryTrace(request, async () => {
+-  // Normalize sentinels once; the adapter receives either a real explicit model
+-  // ID or undefined, never the synthetic "auto" value.
+-  const executionRequest: ProviderExecutionRequest = {
+-    ...request,
+-    model: normalizeRequestedModel(request.model),
+-  };
++  const executionRequest = { ...request, model: normalizeRequestedModel(request.model) };
+   const policy = resolveExecutionPolicy(executionRequest);
+   assertGovernedFallbackPolicy(policy);
+-  const allConnected = getConnectedProviders();
+-  const connected = filterRequiredProvider(allConnected, executionRequest.requiredProvider);
+-  const preferredProvider = resolvePreferredProvider(executionRequest);
+-  const discovery = new Map(getGlobalProviderDiscoverySnapshot().map((entry) => [entry.id, entry]));
+   const state = createProviderExecutionState();
++  const noResponse = () => buildExecutionResult('provider-registry-exhausted', undefined, state);
++  if (request.signal?.aborted || policy.maxAttempts <= 0) return noResponse();
+ 
+-  const requiredProvider = executionRequest.requiredProvider;
+-  if (requiredProvider) {
+-    const reason = requiredProviderUnavailableReason(
+-      requiredProvider,
+-      allConnected,
+-      discovery,
+-      executionRequest.capability,
+-    );
++  // A preferred provider names the authorized destination, not permission to
++  // transfer input elsewhere. Explicit required provider retains precedence.
++  const pinned = request.requiredProvider ?? request.preferredProvider;
++  const allConnected = getConnectedProviders();
++  const connected = filterRequiredProvider(allConnected, pinned);
++  const discovery = new Map(getGlobalProviderDiscoverySnapshot().map(entry => [entry.id, entry]));
++  if (pinned) {
++    const reason = requiredProviderUnavailableReason(pinned, allConnected, discovery, request.capability);
+     if (reason) {
+-      state.providerStatuses[requiredProvider] = 'unavailable';
+-      state.errors.push(`${requiredProvider}: required provider is ${reason}; alternate providers and independent compute are disabled for this request.`);
+-      return buildExecutionResult('provider-registry-exhausted', undefined, state);
++      state.providerStatuses[pinned] = 'unavailable';
++      state.errors.push(`${pinned}: required provider is ${reason}; alternate providers and independent compute are disabled for this request.`);
++      return noResponse();
+     }
+   }
+ 
+-  const ordered = [...connected]
+-    .filter((provider) => {
+-      if (!isProviderEligible(provider, discovery, executionRequest.capability)) return false;
+-      const discoveredModels = discovery.get(provider.id)?.models;
+-      if (!isProviderModelEligible(provider, executionRequest.model, discoveredModels)) {
+-        state.providerStatuses[provider.id] = 'unavailable';
+-        state.errors.push(`${provider.id}: requested model "${executionRequest.model}" is not advertised by this provider.`);
+-        return false;
+-      }
+-      return true;
+-    })
+-    .sort((a, b) => compareProviderOrder(a, b, discovery, preferredProvider));
+-  const initial = await tryOrderedProviders(ordered, executionRequest, policy, discovery, state);
+-  if (initial) return buildExecutionResult(initial.provider, initial.response, state);
+-  const refreshed = await tryDiscoveryRefresh(executionRequest, policy, discovery, state);
+-  if (refreshed) return buildExecutionResult(refreshed.provider, refreshed.response, state);
+-  return buildExecutionResult('provider-registry-exhausted', undefined, state);
++  let response = await tryProvider(connected, executionRequest, policy, discovery, state);
++  // Discovery may supply a verified route before any inference has started.
++  if (!response && state.attempts === 0 && !request.signal?.aborted
++    && policy.refreshDiscoveryBeforeExhaustion && policy.maxDiscoveryRefreshes > 0) {
++    try {
++      const refreshed = await discoverGlobalProviders('provider-registry-pre-exhaustion', { persistConnections: false });
++      response = await tryProvider(filterRequiredProvider(getConnectedProviders(), pinned), executionRequest, policy,
++        new Map(refreshed.map(entry => [entry.id, entry])), state);
++    } catch {
++      state.errors.push('provider-discovery refresh failed');
++    }
++  }
++  return response ? buildExecutionResult(response.provider, response, state) : noResponse();
+ });
+diff --git a/src/lib/ai/registry-routing.test.ts b/src/lib/ai/registry-routing.test.ts
+index 4ff2ee3af4b0f418f4b450a55ade7098794313c0..ee13b125c940bc642976f35cfe56e7c8f6c2921e 100644
+--- a/src/lib/ai/registry-routing.test.ts
++++ b/src/lib/ai/registry-routing.test.ts
+@@ -1,6 +1,7 @@
+ import assert from 'node:assert/strict';
+ import { after, before, test } from 'node:test';
+-import { executeThroughProviderRegistry } from './registry.ts';
++import { AIOrchestrator } from './orchestrator.ts';
++import { executeThroughProviderRegistry, getProviderCircuitStatus } from './registry.ts';
+ import { discoverGlobalProviders } from './provider-discovery.ts';
+ 
+ const envKeys = [
+@@ -14,6 +15,7 @@ const originalEnv = new Map(envKeys.map((key) => [key, process.env[key]] as cons
+ const originalFetch = globalThis.fetch;
+ const providerRequests: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+ let metaModelListStatus = 200;
++let inferenceFailure: number | Error | 'interrupted' | undefined;
+ const messages = [{ role: 'user' as const, content: 'test request' }];
+ 
+ before(() => {
+@@ -33,6 +35,13 @@ before(() => {
+       });
+     }
+     if (method === 'POST' && url.endsWith('/chat/completions')) {
++      if (inferenceFailure instanceof Error) throw inferenceFailure;
++      if (inferenceFailure === 'interrupted') {
++        return new Response(new ReadableStream({ start(controller) { controller.error(new Error('interrupted')); } }));
++      }
++      if (typeof inferenceFailure === 'number') {
++        return new Response('transient upstream failure', { status: inferenceFailure });
++      }
+       return new Response(JSON.stringify({
+         id: 'mock-response',
+         choices: [{ message: { content: 'mocked provider response' } }],
+@@ -136,3 +145,73 @@ test('revoking authorization blocks a pinned provider without refreshing discove
+     assert.equal(providerRequests.filter(r => r.method === 'POST').length, beforePosts);
+   } finally { process.env.META_AUTHORIZED = 'true'; }
+ });
++
++test('ambiguous registry outcomes never trigger another POST, alternate provider or refresh', async (t) => {
++  process.env.OPENAI_API_KEY = 'synthetic-openai-key';
++  process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
++  process.env.OPENAI_MODEL = 'meta-default';
++  process.env.OPENAI_AUTHORIZED = 'true';
++  let now = Date.now();
++  t.mock.method(Date, 'now', () => now);
++  t.after(() => {
++    inferenceFailure = undefined;
++    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED']) delete process.env[key];
++  });
++  for (const failure of [408, 500, 502, 503, 504, new DOMException('timeout', 'TimeoutError'), 'interrupted'] as const) {
++    now += 60_000;
++    await discoverGlobalProviders('ambiguous-execution-test', { persistConnections: false });
++    inferenceFailure = failure;
++    const offset = providerRequests.length;
++    const result = await executeThroughProviderRegistry({ preferredProvider: 'meta', model: 'meta-default', messages, policy: { retryTransientFailures: true } });
++    assert.equal(result.response, undefined);
++    assert.deepEqual(providerRequests.slice(offset).map(x => [x.method, x.url]), [
++      ['POST', 'https://meta.example.test/v1/chat/completions'],
++    ]);
++    assert.equal(result.executionOutcome, 'unconfirmed');
++    assert.doesNotMatch(JSON.stringify([result.errors, getProviderCircuitStatus()]), /transient upstream failure/);
++  }
++});
++
++test('an explicit preference does not send a prompt elsewhere when that provider is ineligible', async (t) => {
++  process.env.OPENAI_API_KEY = 'synthetic-openai-key';
++  process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
++  process.env.OPENAI_MODEL = 'meta-default';
++  process.env.OPENAI_AUTHORIZED = 'true';
++  t.after(() => {
++    process.env.META_AUTHORIZED = 'true';
++    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED']) delete process.env[key];
++  });
++  const freshTime = Date.now() + 10 * 60_000;
++  t.mock.method(Date, 'now', () => freshTime);
++  process.env.META_AUTHORIZED = 'false';
++  await discoverGlobalProviders('pre-dispatch-eligibility-test', { persistConnections: false });
++  const offset = providerRequests.length;
++  const result = await executeThroughProviderRegistry({ preferredProvider: 'meta', model: 'meta-default', messages });
++  assert.equal(result.response, undefined);
++  assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 0);
++  assert.equal(result.executionOutcome, 'not-dispatched');
++});
++
++test('an already cancelled registry execution does not dispatch or refresh', async () => {
++  await discoverGlobalProviders('cancelled-execution-test', { persistConnections: false });
++  const offset = providerRequests.length;
++  const result = await executeThroughProviderRegistry({ requiredProvider: 'meta', model: 'meta-default', messages, signal: AbortSignal.abort() });
++  assert.equal(providerRequests.length, offset);
++  assert.equal(result.executionOutcome, 'not-dispatched');
++});
++
++test('orchestrator auto selection sends at most one POST after an uncertain response', async (t) => {
++  process.env.OPENAI_API_KEY = 'synthetic-openai-key';
++  process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
++  process.env.OPENAI_MODEL = 'gpt-test';
++  process.env.OPENAI_AUTHORIZED = 'true';
++  await discoverGlobalProviders('orchestrator-replay-test', { persistConnections: false });
++  inferenceFailure = 503;
++  t.after(() => {
++    inferenceFailure = undefined;
++    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED']) delete process.env[key];
++  });
++  const offset = providerRequests.length;
++  await assert.rejects(new AIOrchestrator().generate({ provider: 'auto', messages }));
++  assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 1);
++});
+diff --git a/src/lib/ai/orchestrator.ts b/src/lib/ai/orchestrator.ts
+index 15cecdbc1c5bfd3a773afe62b0ed62c72d5f6aa5..2e1c89985af883d58896ea4290933fd8c00d51fd 100644
+--- a/src/lib/ai/orchestrator.ts
++++ b/src/lib/ai/orchestrator.ts
+@@ -1,4 +1,4 @@
+-import { getConnectedProviders, getProvider, listProviders } from './registry';
++import { getConnectedProviders, getProvider, isProviderReadyForInference, listProviders, normalizeRequestedModel } from './registry';
+ import type { AIMessage, AIRequest, AIResponse, AIProviderId, AIProvider, ResponseEvaluation } from './types';
+ import { averageLatencyMs, providerReliability, recordProviderFailure, recordProviderSuccess, snapshotProviderMetrics } from './metrics';
+ import { registerOrObserveModel, getModelTrust, modelCanRun, recordModelSecurityEvent } from './model-trust';
+@@ -87,21 +87,11 @@ export function assertAIProviderResponseAttribution(
+ export class AIOrchestrator {
+   private providerCooldownUntil = new Map<AIProviderId, number>();
+   private readonly quotaCooldownMs = 15 * 60_000;
+-  private readonly maxFailoverAttempts = 3;
+ 
+   private isExplicitProviderRequest(request: OrchestratorRequest): boolean {
+     return Boolean(request.provider && request.provider !== 'auto');
+   }
+ 
+-  private isFailoverEligible(error: unknown): boolean {
+-    const message = error instanceof Error ? error.message : String(error);
+-    // Never hide deterministic caller/configuration errors behind another provider.
+-    if (/\b(400|401|403|404)\b|invalid.?request|invalid.?api.?key|authentication|permission|forbidden/i.test(message)) {
+-      return false;
+-    }
+-    return /\b(408|409|425|429|500|502|503|504)\b|quota|rate.?limit|credit_balance_exhausted|insufficient_quota|timeout|timed out|temporar|overloaded|unavailable|network|ECONN|ENOTFOUND/i.test(message);
+-  }
+-
+   private isProviderCoolingDown(providerId: AIProviderId): boolean {
+     const until = this.providerCooldownUntil.get(providerId) || 0;
+     if (until <= Date.now()) {
+@@ -119,15 +109,21 @@ export class AIOrchestrator {
+   }
+ 
+   private async callProvider(provider: AIProvider, request: AIRequest): Promise<AIResponse> {
+-    // Rogue-model defense: every observed model is registered and quarantined models cannot execute.
++    request.signal?.throwIfAborted();
++    const model = normalizeRequestedModel(request.model) ?? normalizeRequestedModel(provider.models()[0]);
++    if (!model || !isProviderReadyForInference(provider, model)) {
++      throw new Error('The selected provider or model is not ready for inference.');
++    }
+ 
+     const started = Date.now();
+     try {
+-      const response = await provider.generate(request);
++      const response = await provider.generate({ ...request, model, disableRetries: true });
++      request.signal?.throwIfAborted();
+       if (!response || typeof response !== 'object' || typeof response.provider !== 'string' || typeof response.model !== 'string') {
+         throw new Error(`${provider.id} returned an invalid/empty AI response.`);
+       }
+       assertAIProviderResponseAttribution(provider, response);
++      if (response.model !== model) throw new Error('The provider did not return the selected model.');
+       const latencyMs = Date.now() - started;
+       response.latencyMs = latencyMs;
+       response.evaluation = evaluateResponse(response);
+@@ -149,52 +145,28 @@ export class AIOrchestrator {
+     providerId: AIProviderId;
+     modelId: string;
+   }> {
++    request.signal?.throwIfAborted();
+     const explicitProvider = this.isExplicitProviderRequest(request);
+     const connected = explicitProvider ? [getProvider(request.provider as AIProviderId)] : getConnectedProviders();
+-    const candidates = selectProviders(connected)
+-      .filter((provider) => !this.isProviderCoolingDown(provider.id))
+-      .filter((provider) => !request.model || provider.models().includes(request.model));
+-
+-    if (candidates.length === 0) {
+-      throw new Error(
+-        explicitProvider
+-          ? `Requested AI provider ${request.provider} is unavailable, cooling down, or does not expose the requested model.`
+-          : 'No eligible AI providers are currently available; execution is DEGRADED rather than silently substituted.'
+-      );
+-    }
++    const model = normalizeRequestedModel(request.model);
++    const provider = selectProviders(connected).find(candidate => {
++      const candidateModel = model ?? normalizeRequestedModel(candidate.models()[0]);
++      return Boolean(candidateModel && !this.isProviderCoolingDown(candidate.id)
++        && isProviderReadyForInference(candidate, candidateModel));
++    });
++    if (!provider) throw new Error('No authorized provider is ready for the selected model; no inference dispatched.');
+ 
+-    const errors: string[] = [];
+-    const maxAttempts = explicitProvider ? 1 : Math.min(this.maxFailoverAttempts, candidates.length);
+-
+-    for (let index = 0; index < maxAttempts; index += 1) {
+-      const provider = candidates[index];
+-      try {
+-        const result = await this.callProvider(provider, request);
+-        if (request.evaluate !== false && !result.evaluation?.passed) {
+-          errors.push(`${provider.id}: response quality check failed`);
+-          // A quality failure is not an infrastructure failure; do not silently
+-          // substitute another provider for a response that may require review.
+-          break;
+-        }
+-        // callProvider verifies the response against this concrete adapter before
+-        // returning. Preserve that trusted identity across automatic failover.
+-        return { response: result, providerId: provider.id, modelId: result.model };
+-      } catch (error) {
+-        this.markProviderUnavailable(provider.id, error);
+-        const message = error instanceof Error ? error.message : String(error);
+-        errors.push(`${provider.id}: ${message}`);
+-
+-        // Controlled failover: only auto-routing may move to another provider,
+-        // and only for transient/capacity/quota/network failures.
+-        if (explicitProvider || !this.isFailoverEligible(error)) break;
++    try {
++      const response = await this.callProvider(provider, { ...request, model });
++      if (request.evaluate !== false && !response.evaluation?.passed) {
++        throw new Error('Provider response quality check failed.');
+       }
++      return { response, providerId: provider.id, modelId: response.model };
++    } catch (error) {
++      request.signal?.throwIfAborted();
++      this.markProviderUnavailable(provider.id, error);
++      throw new Error('The selected provider did not produce a verified response; no retry or alternate provider was used.');
+     }
+-
+-    throw new Error(
+-      explicitProvider
+-        ? `Requested AI provider failed; no implicit provider fallback was performed. ${errors.join(' | ')}`
+-        : `Controlled provider failover exhausted. No eligible provider produced a verified response. ${errors.join(' | ')}`
+-    );
+   }
+ 
+   async generate(request: OrchestratorRequest): Promise<AIResponse> {
+@@ -202,20 +174,19 @@ export class AIOrchestrator {
+   }
+ 
+   async collaborate(messages: AIMessage[], providerIds?: AIProviderId[]): Promise<AIResponse[]> {
+-    const providers = selectProviders(providerIds?.length ? providerIds.map(getProvider) : getConnectedProviders());
++    if (!Array.isArray(providerIds) || !providerIds.length) return [];
++    const providers = [...new Set(providerIds)].map(getProvider);
+     const results = await Promise.allSettled(providers.map((provider) => this.callProvider(provider, { messages })));
+     return results.filter((result): result is PromiseFulfilledResult<AIResponse> => result.status === 'fulfilled').map((result) => result.value);
+   }
+ 
+   async resilientGenerate(request: OrchestratorRequest): Promise<AIResponse> {
+-    // Backward-compatible entry point. Failover is governed exclusively by
+-    // generate(): explicit providers never fall through; auto-routing may make
+-    // bounded, sequential failover attempts only for eligible failures.
++    // Backward-compatible method name; this is a single inference dispatch.
+     return this.generate(request);
+   }
+ 
+-  async consensus(request: OrchestratorRequest, maxProviders = 3) {
+-    const providers = selectProviders(getConnectedProviders()).slice(0, Math.max(1, Math.min(5, maxProviders)));
++  async consensus(request: OrchestratorRequest) {
++    const providers = this.isExplicitProviderRequest(request) ? [getProvider(request.provider as AIProviderId)] : [];
+     const results = await Promise.allSettled(providers.map((provider) => this.callProvider(provider, request)));
+     const responses = results.filter((r): r is PromiseFulfilledResult<AIResponse> => r.status === 'fulfilled').map((r) => r.value);
+     const normalized = responses.map((r) => r.text.trim().replace(/\\s+/g, ' '));
+diff --git a/src/lib/ai/model-selection.ts b/src/lib/ai/model-selection.ts
+index b17f075970f517a9a7957168a8d7b6a741cc01d2..7ae033be765cd14e8b533ccb09748359a958b2bf 100644
+--- a/src/lib/ai/model-selection.ts
++++ b/src/lib/ai/model-selection.ts
+@@ -49,17 +49,19 @@ export function reconcileDiscoveredModelPreference(
+ }
+ 
+ /**
+- * Independent compute is a separate provider. It may be used only for an
+- * unpinned automatic request; explicit models and provider constraints must
+- * never be silently moved to another execution path.
++ * Independent compute is a separate provider. The caller must verify an
++ * explicit alternate-compute grant before passing this internal gate. An
++ * unconfirmed primary dispatch must never trigger another execution.
+  */
+ export function isIndependentComputeFallbackAllowed(
+   model?: string,
+   requiredProvider?: string,
+   preferredProvider?: string,
++  alternate?: { authorized: boolean; priorOutcome: 'not-dispatched' | 'unconfirmed' | 'completed' },
+ ): boolean {
+   const normalized = normalizeSavedModelPreference(model);
+-  return !requiredProvider && !preferredProvider && normalized === 'auto';
++  return alternate?.authorized === true && alternate.priorOutcome === 'not-dispatched'
++    && !requiredProvider && !preferredProvider && normalized === 'auto';
+ }
+ 
+ export function modelPreferenceLabel(value: unknown): string {
+diff --git a/src/lib/ai/registry.model-selection.test.ts b/src/lib/ai/registry.model-selection.test.ts
+index 39a85224c1aaa58f2718933a40be5566d31896b6..03a5dc2eec1b8ae8135f5cea6278dacd4ec2d57a 100644
+--- a/src/lib/ai/registry.model-selection.test.ts
++++ b/src/lib/ai/registry.model-selection.test.ts
+@@ -74,11 +74,13 @@ test('discovered saved-model preferences are reconciled explicitly', () => {
+ });
+ 
+ test('independent compute fallback is denied for pinned provider or unavailable model', () => {
+-  assert.equal(isIndependentComputeFallbackAllowed(undefined), true);
+-  assert.equal(isIndependentComputeFallbackAllowed('auto'), true);
++  assert.equal(isIndependentComputeFallbackAllowed(undefined), false);
++  assert.equal(isIndependentComputeFallbackAllowed('auto'), false);
++  assert.equal(isIndependentComputeFallbackAllowed('auto', undefined, undefined, { authorized: true, priorOutcome: 'not-dispatched' }), true);
++  assert.equal(isIndependentComputeFallbackAllowed('auto', undefined, undefined, { authorized: true, priorOutcome: 'unconfirmed' }), false);
+   assert.equal(isIndependentComputeFallbackAllowed('unknown-model'), false);
+   assert.equal(isIndependentComputeFallbackAllowed('auto', 'openai'), false);
+   assert.equal(isIndependentComputeFallbackAllowed(undefined, undefined, 'openai'), false);
+-  assert.equal(isIndependentComputeFallbackAllowed('all-models'), true);
++  assert.equal(isIndependentComputeFallbackAllowed('all-models'), false);
+   assert.equal(isIndependentComputeFallbackAllowed('consensus', 'openai'), false);
+ });
+diff --git a/src/lib/ai/providers/gemini.ts b/src/lib/ai/providers/gemini.ts
+index 061ae2d12117610277779b62099cd381e38b9a83..cd385d06414aec65fca66ea374d5f7c0cebfde47 100644
+--- a/src/lib/ai/providers/gemini.ts
++++ b/src/lib/ai/providers/gemini.ts
+@@ -31,13 +31,15 @@ export class GeminiProvider implements AIProvider {
+   id = 'gemini' as const;
+   name = 'Google Gemini';
+ 
+-  private client: GoogleGenAI | null = null;
++  private credentialClient: { apiKey: string; client: GoogleGenAI } | null = null;
+ 
+   private getClient() {
+-    if (!this.client && process.env.GEMINI_API_KEY) {
+-      this.client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
++    const apiKey = process.env.GEMINI_API_KEY;
++    if (this.credentialClient?.apiKey !== apiKey) {
++      this.credentialClient = null;
++      if (apiKey) this.credentialClient = { apiKey, client: new GoogleGenAI({ apiKey }) };
+     }
+-    return this.client;
++    return this.credentialClient?.client ?? null;
+   }
+ 
+   status() {
+@@ -52,64 +54,43 @@ export class GeminiProvider implements AIProvider {
+     const client = this.getClient();
+     if (!client) throw new Error('Gemini is not configured. Set GEMINI_API_KEY.');
+ 
+-    const fallbackModels = resolveGeminiModelCandidates(request.model, process.env.GEMINI_MODEL);
+-
++    const [model] = resolveGeminiModelCandidates(request.model, process.env.GEMINI_MODEL);
+     const prompt = toPrompt(request.messages);
+-
+-    let lastError: any = null;
+-    for (const model of fallbackModels) {
+-      for (let attempt = 0; attempt < (request.disableRetries ? 1 : 2); attempt++) {
+-        try {
+-          const response = await client.models.generateContent({
+-            model,
+-            contents: prompt.contents,
+-            config: {
+-              ...(request.signal ? { abortSignal: request.signal } : {}),
+-              systemInstruction: prompt.systemInstruction,
+-              ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+-              ...(request.maxTokens === undefined ? {} : { maxOutputTokens: request.maxTokens }),
+-            },
+-          });
+-
+-          return {
+-            provider: this.id,
+-            model,
+-            text: response.text || '',
+-          };
+-        } catch (err: any) {
+-          lastError = err;
+-          if (request.signal?.aborted) break;
+-          const errMsg = err?.message || String(err);
+-          const status = err?.status || err?.code || (errMsg.includes('503') ? 503 : (errMsg.includes('429') ? 429 : 0));
+-          const isQuota = status === 429 || errMsg.includes('Quota exceeded') || errMsg.includes('RESOURCE_EXHAUSTED');
+-          const isUnavailable = status === 503 || errMsg.includes('high demand') || errMsg.includes('UNAVAILABLE') || errMsg.includes('overloaded');
+-
+-          if (isQuota) {
+-            break;
+-          }
+-
+-          if (isUnavailable && attempt === 0 && !request.disableRetries) {
+-            // Brief backoff before next attempt
+-            await new Promise((r) => setTimeout(r, 600));
+-            continue;
+-          }
+-
+-          if (isUnavailable) {
+-            break;
+-          }
+-          throw err;
+-        }
++    try {
++      // One governed invocation owns one upstream dispatch. In particular, a
++      // retry or SDK continuation can consume quota after an ambiguous result.
++      const response = await client.models.generateContent({
++        model,
++        contents: prompt.contents,
++        config: {
++          automaticContinuation: false,
++          httpOptions: {
++            retryOptions: { attempts: 1 },
++            fetch: (input, init) => globalThis.fetch(input, { ...init, redirect: 'error' }),
++          },
++          ...(request.signal ? { abortSignal: request.signal } : {}),
++          systemInstruction: prompt.systemInstruction,
++          ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
++          ...(request.maxTokens === undefined ? {} : { maxOutputTokens: request.maxTokens }),
++        },
++      });
++      const candidate = response.candidates?.[0];
++      if (candidate?.finishReason === 'CONTINUATION'
++        || (candidate?.finishReason === undefined && candidate?.continuationToken)) {
++        throw new Error('Gemini returned an incomplete response requiring continuation.');
+       }
++      return { provider: this.id, model, text: response.text || '' };
++    } catch (error) {
++      const message = error instanceof Error ? error.message : String(error);
++      const quotaStatus = typeof error === 'object' && error !== null
++        && (('status' in error && error.status === 429) || ('code' in error && error.code === 429));
++      if (quotaStatus || /quota|resource_exhausted|rate.?limit/i.test(message)) {
++        throw Object.assign(new Error(`Gemini unavailable: quota exhausted or rate limited (429). ${message}`), {
++          providerAvailability: 'unavailable',
++          unavailableReason: 'quota_exhausted',
++        });
++      }
++      throw error;
+     }
+-
+-    const finalError: any = lastError || new Error('Gemini generation failed');
+-    const message = finalError?.message || String(finalError);
+-    if (finalError && (finalError.status === 429 || finalError.code === 429 || /quota|resource_exhausted|rate.?limit/i.test(message))) {
+-      const unavailable = new Error(`Gemini unavailable: quota exhausted or rate limited (429). ${message}`);
+-      (unavailable as any).providerAvailability = 'unavailable';
+-      (unavailable as any).unavailableReason = 'quota_exhausted';
+-      throw unavailable;
+-    }
+-    throw finalError;
+   }
+ }
+diff --git a/src/lib/ai/gemini-model-policy.test.ts b/src/lib/ai/gemini-model-policy.test.ts
+index 2a43f00afe0dfa77f72db7737965d36a2fb1f82e..c3737b39b4b850b331807eaf7f7cea2d7d802080 100644
+--- a/src/lib/ai/gemini-model-policy.test.ts
++++ b/src/lib/ai/gemini-model-policy.test.ts
+@@ -92,3 +92,94 @@ test('Gemini explicit model failure never falls back to a configured model', asy
+     else process.env.GEMINI_API_KEY = previousKey;
+   }
+ });
++
++test('Gemini does not resend a generation after an ambiguous upstream failure', async () => {
++  const previousKey = process.env.GEMINI_API_KEY;
++  const previousFetch = globalThis.fetch;
++  try {
++    process.env.GEMINI_API_KEY = 'test-gemini-key';
++    const requests: Array<RequestInit | undefined> = [];
++    globalThis.fetch = async (_input, init) => {
++      requests.push(init);
++      return new Response(JSON.stringify({ error: { code: 503, message: 'Temporary overload', status: 'UNAVAILABLE' } }), {
++        status: 503, headers: { 'content-type': 'application/json' },
++      });
++    };
++
++    await assert.rejects(new GeminiProvider().generate({
++      messages: [{ role: 'user', content: 'Use a mock transport.' }],
++      model: 'gemini-3.1-flash-lite',
++    }), /503|UNAVAILABLE/);
++    assert.equal(requests.length, 1, '503 does not prove the provider did no billable work');
++    assert.equal(requests[0]?.method, 'POST');
++    assert.equal(requests[0]?.redirect, 'error', 'the transport must not follow a redirect with the inference body');
++  } finally {
++    globalThis.fetch = previousFetch;
++    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
++    else process.env.GEMINI_API_KEY = previousKey;
++  }
++});
++
++test('one reserved Gemini call does not follow an SDK continuation or accept partial output', async () => {
++  const previousKey = process.env.GEMINI_API_KEY;
++  const previousFetch = globalThis.fetch;
++  try {
++    process.env.GEMINI_API_KEY = 'test-gemini-key';
++    const transportRequests: Array<RequestInit | undefined> = [];
++    globalThis.fetch = async (_input, init) => {
++      transportRequests.push(init);
++      const needsContinuation = transportRequests.length === 1;
++      return new Response(JSON.stringify({
++        candidates: [{
++          content: { role: 'model', parts: [{ text: needsContinuation ? 'Partial result.' : 'Final segment.' }] },
++          finishReason: needsContinuation ? 'CONTINUATION' : 'STOP',
++          ...(needsContinuation ? { continuationToken: 'synthetic-continuation-token' } : {}),
++        }],
++      }), { status: 200, headers: { 'content-type': 'application/json' } });
++    };
++
++    const [result] = await Promise.allSettled([new GeminiProvider().generate({
++      messages: [{ role: 'user', content: 'Use exactly one reserved mock call.' }],
++      model: 'gemini-3.1-flash-lite',
++      maxTokens: 12,
++      disableRetries: true,
++    })]);
++    assert.equal(transportRequests.length, 1, 'the SDK must not consume a second transport attempt');
++    assert.equal(JSON.parse(String(transportRequests[0]?.body)).generationConfig?.maxOutputTokens, 12);
++    assert.equal(result.status, 'rejected', 'a partial response must never be treated as complete');
++    if (result.status === 'rejected') assert.match(String(result.reason), /incomplete response requiring continuation/);
++  } finally {
++    globalThis.fetch = previousFetch;
++    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
++    else process.env.GEMINI_API_KEY = previousKey;
++  }
++});
++
++test('Gemini uses the current credential after rotation and stops after removal', async (t) => {
++  const previousKey = process.env.GEMINI_API_KEY;
++  const keys: Array<string | null> = [];
++  t.after(() => {
++    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
++    else process.env.GEMINI_API_KEY = previousKey;
++  });
++  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
++    const headers = input instanceof Request ? input.headers : new Headers(init?.headers);
++    keys.push(headers.get('x-goog-api-key'));
++    return Response.json({ candidates: [{ content: { parts: [{ text: 'mocked response' }] } }] });
++  });
++
++  const provider = new GeminiProvider();
++  const request = {
++    model: 'gemini-test-model',
++    messages: [{ role: 'user' as const, content: 'Synthetic local test.' }],
++    disableRetries: true,
++  };
++  process.env.GEMINI_API_KEY = 'synthetic-old-key';
++  await provider.generate(request);
++  process.env.GEMINI_API_KEY = 'synthetic-new-key';
++  await provider.generate(request);
++  delete process.env.GEMINI_API_KEY;
++  assert.equal(provider.status(), 'disconnected');
++  await assert.rejects(provider.generate(request), /not configured/i);
++  assert.deepEqual(keys, ['synthetic-old-key', 'synthetic-new-key']);
++});

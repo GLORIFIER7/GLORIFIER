@@ -1,0 +1,64 @@
+diff --git a/src/lib/ai/providers/openai-compatible.ts b/src/lib/ai/providers/openai-compatible.ts
+index c5980d35982c4806f8ee984bedd76434a582de6f..acd0088ba1f2ecbabb0f99951bb7298e1ee1cc0e 100644
+--- a/src/lib/ai/providers/openai-compatible.ts
++++ b/src/lib/ai/providers/openai-compatible.ts
+@@ -57,6 +57,7 @@ export class OpenAICompatibleProvider implements AIProvider {
+     const cleanBaseUrl = stripTrailingSlashes(this.baseUrl);
+     const response = await fetch(`${cleanBaseUrl}/chat/completions`, {
+       method: 'POST',
++      redirect: 'error',
+       headers: {
+         'Content-Type': 'application/json',
+         Authorization: `Bearer ${this.apiKey}`,
+diff --git a/src/lib/ai/providers/anthropic.ts b/src/lib/ai/providers/anthropic.ts
+index 10af7a045533663124e6a046937bb3198d5b8375..6a731c6648cb29d664a80c2eba4920b1fb097e4c 100644
+--- a/src/lib/ai/providers/anthropic.ts
++++ b/src/lib/ai/providers/anthropic.ts
+@@ -25,6 +25,7 @@ export class AnthropicProvider implements AIProvider {
+ 
+     const response = await fetch('https://api.anthropic.com/v1/messages', {
+       method: 'POST',
++      redirect: 'error',
+       headers: {
+         'content-type': 'application/json',
+         'x-api-key': apiKey,
+diff --git a/src/lib/ai/providers/provider-abort.test.ts b/src/lib/ai/providers/provider-abort.test.ts
+index d685eb7d7bf68b095889c0e0068ab31c8a20bd5b..498d7ac56df8ca7e4ac85b3420a6db7ce17ae5b2 100644
+--- a/src/lib/ai/providers/provider-abort.test.ts
++++ b/src/lib/ai/providers/provider-abort.test.ts
+@@ -1,5 +1,6 @@
+ import { strict as assert } from 'node:assert';
+ import { test } from 'node:test';
++import { AnthropicProvider } from './anthropic.ts';
+ import { OpenAICompatibleProvider } from './openai-compatible.ts';
+ 
+ test('OpenAI-compatible provider forwards exact model and caller abort signal', async () => {
+@@ -37,6 +38,7 @@ test('OpenAI-compatible provider forwards exact model and caller abort signal',
+     assert.equal(response.model, 'explicit-selected-model');
+     assert.equal((capturedBody as Record<string, unknown> | null)?.model, 'explicit-selected-model');
+     assert.equal((capturedInit as RequestInit | undefined)?.signal, abortController.signal);
++    assert.equal((capturedInit as RequestInit | undefined)?.redirect, 'error');
+   } finally {
+     globalThis.fetch = previousFetch;
+     for (const key of envKeys) {
+@@ -45,3 +47,20 @@ test('OpenAI-compatible provider forwards exact model and caller abort signal',
+     }
+   }
+ });
++
++test('Anthropic sends one request without following redirects and preserves cancellation', async (t) => {
++  const previousKey = process.env.ANTHROPIC_API_KEY;
++  process.env.ANTHROPIC_API_KEY = 'synthetic-key';
++  t.after(() => {
++    if (previousKey === undefined) delete process.env.ANTHROPIC_API_KEY;
++    else process.env.ANTHROPIC_API_KEY = previousKey;
++  });
++  const transport = t.mock.method(globalThis, 'fetch', async (_input: RequestInfo | URL, options?: RequestInit) => {
++    assert.equal(options?.redirect, 'error');
++    assert.equal(options?.signal, signal);
++    return Response.json({ content: [{ type: 'text', text: 'synthetic response' }] });
++  });
++  const signal = new AbortController().signal;
++  await new AnthropicProvider().generate({ messages: [{ role: 'user', content: 'synthetic' }], signal });
++  assert.equal(transport.mock.callCount(), 1);
++});
