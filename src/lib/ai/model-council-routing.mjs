@@ -86,9 +86,17 @@ export function resolveModelCouncilParticipants({
         throw new TypeError('Every legacy activeModels entry must be a non-empty model ID.');
       }
       const modelId = entry.trim();
-      const mappedProviderId = Object.hasOwn(LEGACY_MODEL_PROVIDER_IDS, modelId)
-        ? LEGACY_MODEL_PROVIDER_IDS[modelId]
-        : availableProviders.find((provider) => Array.isArray(provider.models) && provider.models.includes(modelId))?.id;
+      let mappedProviderId;
+      if (Object.hasOwn(LEGACY_MODEL_PROVIDER_IDS, modelId)) {
+        mappedProviderId = LEGACY_MODEL_PROVIDER_IDS[modelId];
+      } else {
+        const matches = availableProviders.filter((provider) =>
+          Array.isArray(provider.models) && provider.models.includes(modelId));
+        if (matches.length > 1) {
+          throw new RangeError('Ambiguous legacy model ID; use an explicit provider/model selection.');
+        }
+        mappedProviderId = matches[0]?.id;
+      }
       if (!mappedProviderId) throw new RangeError(`Unknown legacy model ID: ${modelId}.`);
       return { providerId: mappedProviderId, modelId };
     });

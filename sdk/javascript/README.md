@@ -9,6 +9,10 @@ A server-side Node.js client for the versioned GLORIFIER Neural HTTPS/JSON API. 
 
 ## Install and use
 
+The registry release is not available yet. For local development, install
+the standalone SDK from a verified checkout. Do not install or publish the
+root GLORIFIER application as the SDK.
+
 ```sh
 npm install ./sdk/javascript
 ```
@@ -59,3 +63,20 @@ node --test sdk/javascript/test/*.test.mjs
 ```
 
 Tests use an injected Fetch implementation and local `Response` objects. They verify client-side wire/security invariants but do not establish live Neural connectivity, provider readiness, deployment health, or A2A/MCP certification.
+
+## Release checks (no publication)
+
+From the repository root, use Node.js 24.12 or newer:
+
+```sh
+npm --prefix sdk/javascript test
+npm pack ./sdk/javascript --dry-run --offline --ignore-scripts
+```
+
+The archive must contain only the package manifest, the ESM client,
+TypeScript declarations, README, and license. The test suite installs a
+local archive into an empty project with scripts and network access
+disabled. The existing GitHub workflow is validation-only; a GitHub
+Release does not publish this package or the root application. First
+registry staging and subsequent GitHub Trusted Publishing require
+separate maintainer approval.

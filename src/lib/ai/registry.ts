@@ -88,32 +88,13 @@ const isProviderEligible = (provider: AIProvider, discovery: Map<string, Discove
     && (!capability || entry.capabilities.includes(capability)));
 };
 
-const isProviderEligibleAfterRefresh = (provider: AIProvider, discovery: Map<string, DiscoveredProvider>, capability: string | undefined, attemptedProviders: string[]): boolean => {
-  const entry = discovery.get(provider.id);
-  // NVIDIA's read-only /models endpoint cannot prove inference authentication.
-  // A separately configured authorization flag may allow the actual user-requested
-  // inference attempt to be the credential check; never label discovery authenticated.
-  const inferenceMayBeAttempted = entry?.authenticated
-    || (provider.id === 'nvidia' && process.env.NVIDIA_AUTHORIZED === 'true');
-  return Boolean(entry?.availability === 'available' && inferenceMayBeAttempted
+/** Recheck the effective credential configuration and model at the dispatch boundary. */
+export function isProviderReadyForInference(provider: AIProvider, model: string, capability?: string): boolean {
+  const discovery = new Map(getGlobalProviderDiscoverySnapshot().map(entry => [entry.id, entry]));
+  return provider.status() === 'connected'
     && isProviderEligible(provider, discovery, capability)
-    && !isCoolingDown(provider.id)
-    && !attemptedProviders.includes(provider.id));
-};
-
-const providerAvailabilityRank = (entry: DiscoveredProvider | undefined): number => {
-  if (entry?.availability === 'available' && entry.authenticated) return 0;
-  return entry?.availability === 'rate_limited' ? 2 : 1;
-};
-
-const compareProviderOrder = (a: AIProvider, b: AIProvider, discovery: Map<string, DiscoveredProvider>, preferredProvider?: AIProviderId): number => {
-  const rankDifference = providerAvailabilityRank(discovery.get(a.id)) - providerAvailabilityRank(discovery.get(b.id));
-  if (rankDifference !== 0) return rankDifference;
-  const preferredComesFirst = preferredProvider === a.id && preferredProvider !== b.id;
-  const otherComesFirst = preferredProvider === b.id && preferredProvider !== a.id;
-  return Number(otherComesFirst) - Number(preferredComesFirst);
-};
-
+    && isProviderModelEligible(provider, model, discovery.get(provider.id)?.models);
+}
 
 const parseRetryAfterMs = (error: unknown): number | null => {
   const message = error instanceof Error ? error.message : String(error);
@@ -188,6 +169,7 @@ export interface ProviderExecutionRequest {
   model?: string;
   temperature?: number;
   maxTokens?: number;
+  signal?: AbortSignal;
   preferredProvider?: AIProviderId;
   requiredProvider?: AIProviderId;
   capability?: string;
@@ -204,6 +186,7 @@ export interface ProviderExecutionPolicy {
   refreshDiscoveryBeforeExhaustion: true;
   maxDiscoveryRefreshes: number;
   maxAttempts: number;
+  /** @deprecated An unconfirmed dispatch is never retried, regardless of this value. */
   retryTransientFailures: boolean;
 }
 
@@ -214,11 +197,14 @@ export const DEFAULT_PROVIDER_EXECUTION_POLICY: ProviderExecutionPolicy = {
   allowImplicitModelFallback: false,
   refreshDiscoveryBeforeExhaustion: true,
   maxDiscoveryRefreshes: 1,
-  maxAttempts: Math.max(1, providers.length),
-  retryTransientFailures: true,
+  maxAttempts: 1,
+  retryTransientFailures: false,
 };
 
+export type ProviderExecutionOutcome = 'not-dispatched' | 'unconfirmed' | 'completed';
+
 export interface ProviderExecutionResult {
+  executionOutcome: ProviderExecutionOutcome;
   response?: import('./types').AIResponse;
   provider: string;
   attemptedProviders: string[];
@@ -231,7 +217,6 @@ interface ProviderExecutionState {
   errors: string[];
   providerStatuses: Record<string, 'connected' | 'unavailable' | 'error'>;
   attempts: number;
-  transientRetries: number;
 }
 
 const isDiscoveryUnavailable = (entry: DiscoveredProvider | undefined): boolean =>
@@ -262,132 +247,65 @@ const isRateLimitedError = (message: string, error: unknown): boolean =>
 const isTransientProviderError = (message: string): boolean =>
   /408|425|500|502|503|504|timeout|temporar|overloaded|unavailable/i.test(message);
 
-const shouldRetryProvider = (
-  allowRetry: boolean,
-  policy: ProviderExecutionPolicy,
-  state: ProviderExecutionState,
-  message: string,
-  error: unknown,
-): boolean => allowRetry
-  && policy.retryTransientFailures
-  && !isRateLimitedError(message, error)
-  && isTransientProviderError(message)
-  && state.transientRetries < 1
-  && state.attempts < policy.maxAttempts;
-
-const handleProviderFailure = (
-  provider: AIProvider,
-  error: unknown,
-  policy: ProviderExecutionPolicy,
-  state: ProviderExecutionState,
-  allowRetry: boolean,
-  markUnavailable: boolean,
-): boolean => {
+// Provider messages can contain arbitrary upstream data. Classify them locally
+// without retaining raw bodies in circuit state, telemetry, or API results.
+const handleProviderFailure = (provider: AIProvider, error: unknown, state: ProviderExecutionState): void => {
   const message = error instanceof Error ? error.message : String(error);
-  const availability = getProviderAvailability(error);
-  state.providerStatuses[provider.id] = markUnavailable && availability === 'unavailable' ? 'unavailable' : 'error';
-  state.errors.push(`${provider.id}: ${message}`);
+  const unavailable = getProviderAvailability(error) === 'unavailable';
+  const diagnostic = isRateLimitedError(message, error) ? 'provider rate limit or quota reached'
+    : isTransientProviderError(message) ? 'provider temporarily unavailable'
+      : unavailable ? 'provider unavailable' : 'provider request failed';
+  state.providerStatuses[provider.id] = unavailable ? 'unavailable' : 'error';
+  state.errors.push(`${provider.id}: ${diagnostic}; execution outcome unconfirmed; not retried.`);
   providerCooldownUntil.set(provider.id, Date.now() + cooldownFor(error));
-  const retry = shouldRetryProvider(allowRetry, policy, state, message, error);
-  if (retry) {
-    state.transientRetries += 1;
-    providerCooldownUntil.delete(provider.id);
-    state.errors.push(`${provider.id}: retrying once after transient failure`);
-  }
-  providerLastFailure.set(provider.id, message.slice(0, 1000));
-  return retry;
+  providerLastFailure.set(provider.id, diagnostic);
 };
 
-const attemptProviderOnce = async (
-  provider: AIProvider,
+const tryProvider = async (
+  providers: AIProvider[],
   request: ProviderExecutionRequest,
   policy: ProviderExecutionPolicy,
+  discovery: Map<string, DiscoveredProvider>,
   state: ProviderExecutionState,
-  allowRetry: boolean,
-  markUnavailable: boolean,
-  emptyResponseSuffix = '',
-): Promise<{ response?: import('./types').AIResponse; retry: boolean }> => {
-  // Recheck authorization immediately before every outbound attempt, including retries.
-  const currentDiscovery = new Map(getGlobalProviderDiscoverySnapshot().map(entry => [entry.id, entry]));
-  if (!isProviderEligible(provider, currentDiscovery, request.capability)) {
-    state.attemptedProviders.push(provider.id);
-    state.providerStatuses[provider.id] = 'unavailable';
-    state.errors.push(`${provider.id}: current discovery or authorization is no longer valid.`);
-    return { retry: false };
-  }
+): Promise<import('./types').AIResponse | undefined> => {
+  if (request.signal?.aborted || state.attempts !== 0 || policy.maxAttempts <= 0) return undefined;
+  const eligible = providers.filter(provider => {
+    if (!isProviderEligible(provider, discovery, request.capability)) return false;
+    if (!isProviderModelEligible(provider, request.model, discovery.get(provider.id)?.models)) {
+      state.providerStatuses[provider.id] = 'unavailable';
+      state.errors.push(`${provider.id}: requested model is not advertised by this provider.`);
+      return false;
+    }
+    return !recordProviderSkip(provider, discovery, state);
+  });
+  const provider = eligible.find(candidate => {
+    const model = request.model ?? normalizeRequestedModel(candidate.models()[0]);
+    return Boolean(model && isProviderReadyForInference(candidate, model, request.capability));
+  });
+  if (!provider) return undefined;
+  const model = request.model ?? normalizeRequestedModel(provider.models()[0]);
+  if (!model || request.signal?.aborted || !isProviderReadyForInference(provider, model, request.capability)) return undefined;
+
   state.attemptedProviders.push(provider.id);
   state.providerStatuses[provider.id] = 'connected';
+  // Once the adapter is entered, lack of a usable response cannot prove it
+  // never ran. Do not retry, refresh and redispatch, or select an alternative.
   state.attempts += 1;
   try {
-    // The request is normalized and model-checked at the registry boundary.
-    const response = await provider.generate(request);
-    if (!response.text?.trim()) {
-      state.errors.push(`${provider.id}: empty response${emptyResponseSuffix}`);
-      return { retry: false };
+    const response = await provider.generate({ ...request, model, disableRetries: true });
+    if (request.signal?.aborted || !response.text?.trim() || response.provider !== provider.id || response.model !== model) {
+      state.providerStatuses[provider.id] = 'error';
+      state.errors.push(`${provider.id}: unusable response; execution outcome unconfirmed; not retried.`);
+      return undefined;
     }
     await recordProviderInferenceVerification(provider.id, response.model);
     providerCooldownUntil.delete(provider.id);
     providerLastFailure.delete(provider.id);
-    return { response, retry: false };
+    return response;
   } catch (error) {
-    return { retry: handleProviderFailure(provider, error, policy, state, allowRetry, markUnavailable) };
+    handleProviderFailure(provider, error, state);
+    return undefined;
   }
-};
-
-const executeProviderWithRetry = async (
-  provider: AIProvider,
-  request: ProviderExecutionRequest,
-  policy: ProviderExecutionPolicy,
-  state: ProviderExecutionState,
-): Promise<import('./types').AIResponse | undefined> => {
-  let retry = true;
-  while (retry && state.attempts < policy.maxAttempts) {
-    const result = await attemptProviderOnce(provider, request, policy, state, true, true);
-    if (result.response) return result.response;
-    retry = result.retry;
-  }
-  return undefined;
-};
-
-const tryOrderedProviders = async (
-  ordered: AIProvider[],
-  request: ProviderExecutionRequest,
-  policy: ProviderExecutionPolicy,
-  discovery: Map<string, DiscoveredProvider>,
-  state: ProviderExecutionState,
-): Promise<{ response: import('./types').AIResponse; provider: string } | undefined> => {
-  for (const provider of ordered) {
-    if (state.attempts >= policy.maxAttempts) break;
-    if (recordProviderSkip(provider, discovery, state)) continue;
-    const response = await executeProviderWithRetry(provider, request, policy, state);
-    if (response) return { response, provider: provider.id };
-  }
-  return undefined;
-};
-
-const tryRefreshedProviders = async (
-  request: ProviderExecutionRequest,
-  policy: ProviderExecutionPolicy,
-  discovery: Map<string, DiscoveredProvider>,
-  state: ProviderExecutionState,
-): Promise<{ response: import('./types').AIResponse; provider: string } | undefined> => {
-  const refreshed = filterRequiredProvider(getConnectedProviders(), request.requiredProvider).filter((provider) => {
-    if (!isProviderEligibleAfterRefresh(provider, discovery, request.capability, state.attemptedProviders)) {
-      return false;
-    }
-    if (!isProviderModelEligible(provider, request.model, discovery.get(provider.id)?.models)) {
-      state.providerStatuses[provider.id] = 'unavailable';
-      state.errors.push(`${provider.id}: requested model "${request.model}" is not advertised by this provider after discovery refresh.`);
-      return false;
-    }
-    return true;
-  });
-  for (const provider of refreshed) {
-    if (state.attempts >= policy.maxAttempts) break;
-    const result = await attemptProviderOnce(provider, request, policy, state, false, false, ' after discovery refresh');
-    if (result.response) return { response: result.response, provider: provider.id };
-  }
-  return undefined;
 };
 
 const assertGovernedFallbackPolicy = (policy: ProviderExecutionPolicy): void => {
@@ -404,6 +322,7 @@ const buildExecutionResult = (
   response: import('./types').AIResponse | undefined,
   state: ProviderExecutionState,
 ): ProviderExecutionResult => ({
+  executionOutcome: response ? 'completed' : state.attempts > 0 ? 'unconfirmed' : 'not-dispatched',
   ...(response ? { response } : {}),
   provider,
   attemptedProviders: state.attemptedProviders,
@@ -411,40 +330,16 @@ const buildExecutionResult = (
   providerStatuses: state.providerStatuses,
 });
 
-const tryDiscoveryRefresh = async (
-  request: ProviderExecutionRequest,
-  policy: ProviderExecutionPolicy,
-  discovery: Map<string, DiscoveredProvider>,
-  state: ProviderExecutionState,
-): Promise<{ response: import('./types').AIResponse; provider: string } | undefined> => {
-  if (!policy.refreshDiscoveryBeforeExhaustion || policy.maxDiscoveryRefreshes <= 0) return undefined;
-  try {
-    await (async () => {
-      const refreshed = await discoverGlobalProviders('provider-registry-pre-exhaustion', { persistConnections: false });
-      discovery.clear();
-      for (const entry of refreshed) discovery.set(entry.id, entry);
-    })();
-    return await tryRefreshedProviders(request, policy, discovery, state);
-  } catch (error) {
-    state.errors.push(`provider-discovery refresh failed: ${error instanceof Error ? error.message : String(error)}`);
-    return undefined;
-  }
-};
-
 const resolveExecutionPolicy = (request: ProviderExecutionRequest): ProviderExecutionPolicy => ({
   ...DEFAULT_PROVIDER_EXECUTION_POLICY,
   ...(request.policy || {}),
 });
-
-const resolvePreferredProvider = (request: ProviderExecutionRequest): AIProviderId | undefined =>
-  request.requiredProvider || request.preferredProvider || (request.model?.startsWith('gpt') ? 'openai' : undefined);
 
 const createProviderExecutionState = (): ProviderExecutionState => ({
   attemptedProviders: [],
   errors: [],
   providerStatuses: {},
   attempts: 0,
-  transientRetries: 0,
 });
 
 const TRACE_PROVIDER_IDS = new Set([
@@ -478,6 +373,7 @@ export const summarizeProviderRegistryTrace = (result: ProviderExecutionResult):
     .filter(([provider, status]) => TRACE_PROVIDER_IDS.has(provider)
       && ['connected', 'unavailable', 'error'].includes(status))
     .map(([provider, status]) => [provider, status])),
+  executionOutcome: result.executionOutcome,
   errorCount: result.errors.length,
 });
 
@@ -517,54 +413,43 @@ const requiredProviderUnavailableReason = (
   return undefined;
 };
 
-/** Execute providers in governed order with bounded retries and one discovery refresh. */
+/** Select before dispatch, then permit at most one inference per invocation. */
 export const executeThroughProviderRegistry = async (
   request: ProviderExecutionRequest,
 ): Promise<ProviderExecutionResult> => withProviderRegistryTrace(request, async () => {
-  // Normalize sentinels once; the adapter receives either a real explicit model
-  // ID or undefined, never the synthetic "auto" value.
-  const executionRequest: ProviderExecutionRequest = {
-    ...request,
-    model: normalizeRequestedModel(request.model),
-  };
+  const executionRequest = { ...request, model: normalizeRequestedModel(request.model) };
   const policy = resolveExecutionPolicy(executionRequest);
   assertGovernedFallbackPolicy(policy);
-  const allConnected = getConnectedProviders();
-  const connected = filterRequiredProvider(allConnected, executionRequest.requiredProvider);
-  const preferredProvider = resolvePreferredProvider(executionRequest);
-  const discovery = new Map(getGlobalProviderDiscoverySnapshot().map((entry) => [entry.id, entry]));
   const state = createProviderExecutionState();
+  const noResponse = () => buildExecutionResult('provider-registry-exhausted', undefined, state);
+  if (request.signal?.aborted || policy.maxAttempts <= 0) return noResponse();
 
-  const requiredProvider = executionRequest.requiredProvider;
-  if (requiredProvider) {
-    const reason = requiredProviderUnavailableReason(
-      requiredProvider,
-      allConnected,
-      discovery,
-      executionRequest.capability,
-    );
+  // A preferred provider names the authorized destination, not permission to
+  // transfer input elsewhere. Explicit required provider retains precedence.
+  const pinned = request.requiredProvider ?? request.preferredProvider;
+  const allConnected = getConnectedProviders();
+  const connected = filterRequiredProvider(allConnected, pinned);
+  const discovery = new Map(getGlobalProviderDiscoverySnapshot().map(entry => [entry.id, entry]));
+  if (pinned) {
+    const reason = requiredProviderUnavailableReason(pinned, allConnected, discovery, request.capability);
     if (reason) {
-      state.providerStatuses[requiredProvider] = 'unavailable';
-      state.errors.push(`${requiredProvider}: required provider is ${reason}; alternate providers and independent compute are disabled for this request.`);
-      return buildExecutionResult('provider-registry-exhausted', undefined, state);
+      state.providerStatuses[pinned] = 'unavailable';
+      state.errors.push(`${pinned}: required provider is ${reason}; alternate providers and independent compute are disabled for this request.`);
+      return noResponse();
     }
   }
 
-  const ordered = [...connected]
-    .filter((provider) => {
-      if (!isProviderEligible(provider, discovery, executionRequest.capability)) return false;
-      const discoveredModels = discovery.get(provider.id)?.models;
-      if (!isProviderModelEligible(provider, executionRequest.model, discoveredModels)) {
-        state.providerStatuses[provider.id] = 'unavailable';
-        state.errors.push(`${provider.id}: requested model "${executionRequest.model}" is not advertised by this provider.`);
-        return false;
-      }
-      return true;
-    })
-    .sort((a, b) => compareProviderOrder(a, b, discovery, preferredProvider));
-  const initial = await tryOrderedProviders(ordered, executionRequest, policy, discovery, state);
-  if (initial) return buildExecutionResult(initial.provider, initial.response, state);
-  const refreshed = await tryDiscoveryRefresh(executionRequest, policy, discovery, state);
-  if (refreshed) return buildExecutionResult(refreshed.provider, refreshed.response, state);
-  return buildExecutionResult('provider-registry-exhausted', undefined, state);
+  let response = await tryProvider(connected, executionRequest, policy, discovery, state);
+  // Discovery may supply a verified route before any inference has started.
+  if (!response && state.attempts === 0 && !request.signal?.aborted
+    && policy.refreshDiscoveryBeforeExhaustion && policy.maxDiscoveryRefreshes > 0) {
+    try {
+      const refreshed = await discoverGlobalProviders('provider-registry-pre-exhaustion', { persistConnections: false });
+      response = await tryProvider(filterRequiredProvider(getConnectedProviders(), pinned), executionRequest, policy,
+        new Map(refreshed.map(entry => [entry.id, entry])), state);
+    } catch {
+      state.errors.push('provider-discovery refresh failed');
+    }
+  }
+  return response ? buildExecutionResult(response.provider, response, state) : noResponse();
 });

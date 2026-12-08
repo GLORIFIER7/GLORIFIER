@@ -1,4 +1,4 @@
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { newId } from './lib/new-id';
 import { Header } from './components/Header';
 import { ModuleErrorBoundary } from './components/ModuleErrorBoundary';
@@ -54,6 +54,12 @@ type AppIdentity = Pick<User, 'uid' | 'email'> & { displayName: string | null; a
 export default function App() {
   const [currentUser, setCurrentUser] = useState<AppIdentity | null>(null);
   const [activeTab, setActiveTab] = useState<string>('overview');
+  const mainContent = useRef<HTMLElement>(null);
+  const navigateToTab = (tab: string) => {
+    setActiveTab(tab);
+    mainContent.current?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
   const validTabs = new Set(['workspace','overview','business_intelligence','geas_architecture','autonomous_core','ai_ceo','integrations','agent_network','discovery','sentinel','connections','scientists','agent_miner','compliance','control','footprints','broker','mobile','token_branding']);
   const [stats, setStats] = useState(initialStats);
   const [footprints, setFootprints] = useState<DataFootprintSource[]>(initialFootprints);
@@ -468,32 +474,40 @@ export default function App() {
     if (!validTabs.has(activeTab)) setActiveTab('overview');
   }, [activeTab]);
 
+  const evidenceNotice = (
+    <aside aria-label="Evidence and sample-data notice" className="mx-auto my-3 w-[calc(100%-2rem)] max-w-7xl rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm leading-relaxed text-amber-100">
+      <strong>Evidence notice:</strong> This site includes live read-only checks, designs, local configuration,
+      and samples. Account access, provider inference, asset custody, balances, payments, revenue,
+      valuation, and external integrations are <strong>NOT VERIFIED</strong> unless that specific function
+      returns current server-backed evidence.
+    </aside>
+  );
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col selection:bg-emerald-500/30 selection:text-emerald-200">
       {/* Platform Navigation Header */}
       <Header
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={navigateToTab}
         pendingOffersCount={pendingOffersCount}
         currentUser={currentUser}
       />
 
-      <aside role="status" aria-label="Evidence and sample-data notice" className="mx-auto mt-3 w-[calc(100%-2rem)] max-w-7xl rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-xs leading-relaxed text-amber-100">
-        <strong>Evidence notice:</strong> This interface combines live read-only checks, architecture and policy views, local configuration, and sample data. A navigation module or configured integration is not proof that a production service is operating. Treat account access, provider inference, asset custody, balances, payments, revenue, valuation, and external integrations as <strong>NOT VERIFIED</strong> unless that specific function returns current server-backed evidence. The Overview reports endpoint results and their limits.
-      </aside>
+      {activeTab !== 'overview' && evidenceNotice}
 
       {/* Main View Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <main ref={mainContent} tabIndex={-1} className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
         <ModuleErrorBoundary key={activeTab}>
         <Suspense fallback={<div role="status" className="rounded-xl border border-slate-800 bg-slate-900 p-6 text-sm text-slate-300">Loading module… live service status has not been checked by this loading state.</div>}>
         {activeTab === 'overview' && (
           <OverviewTab
+            evidenceNotice={evidenceNotice}
             stats={stats}
             footprints={footprints}
             policy={policy}
             onUpdatePolicy={handleUpdatePolicy}
             onToggleFootprint={handleToggleFootprint}
-            onNavigateToTab={setActiveTab}
+            onNavigateToTab={navigateToTab}
             transactions={transactions}
           />
         )}
@@ -502,7 +516,7 @@ export default function App() {
         {activeTab === 'autonomous_core' && <AutonomousCoreWidget />}
         {activeTab === 'ai_ceo' && <AICeoControl />}
         {activeTab === 'integrations' && <IntegrationControl />}
-        {activeTab === 'workspace' && <EngineeringWorkspace onNavigateToTab={setActiveTab} />}
+        {activeTab === 'workspace' && <EngineeringWorkspace onNavigateToTab={navigateToTab} />}
         {activeTab === 'agent_network' && <AgentNetworkDashboard />}
         {activeTab === 'token_branding' && <TokenBrandingBridgeDashboard />}
         {activeTab === 'discovery' && <OpportunityDiscoveryDashboard />}

@@ -74,7 +74,7 @@ import { getPermanentGlorifierStack, validatePermanentStack } from './src/lib/go
 import { getGeasArchitectureManifest, validateGeasArchitectureManifest, evaluateAuthorityChain, attenuateAuthority, createTelemetryEnvelope, getGeasDegradedModeContracts, reconcileGeasArchitecture, persistGeasManifest, persistGeasAuthorityEnvelope, persistGeasTelemetryEnvelope, persistGeasReconciliation, persistGeasFinOpsRecord, initializeGeasReconciliation } from './src/lib/governance/geas-reconciliation';
 import { requireAuthentication, requireOwner, requireOwnerOrInternalService, authenticationStatus, isOwner, isInternalServiceRequest, type AuthenticatedRequest } from './src/lib/auth/backend-auth';
 import { createAuthenticatedPayerIntent } from './src/lib/auth/payer-identity';
-import { shouldBypassApiAuthentication } from './src/lib/auth/protected-api-paths';
+import { isA2AMachineRpcPath, shouldBypassApiAuthentication } from './src/lib/auth/protected-api-paths';
 import { startAutonomousAuthenticationVerificationDaemon, getAutonomousAuthenticationVerificationSnapshot, runAutonomousAuthenticationVerification } from './src/lib/autonomous-auth-verification';
 import { startGlobalVerificationFabric, getGlobalVerificationFabricSnapshot, runGlobalVerificationFabricNow } from './src/lib/global-verification-fabric';
 import { reconcileIntegrationControlPlane, getIntegrationControlSnapshot } from './src/lib/integration-control-plane';
@@ -284,7 +284,7 @@ app.use('/api/a2a/oauth/token', a2aMachineTokenRateLimit);
 app.use('/api', async (req: Request, res: Response, next) => {
   if (shouldBypassApiAuthentication(req.method, req.path || '')) return next();
   // Machine tokens are accepted only on the A2A JSON-RPC endpoint.
-  if (req.method === 'POST' && (req.path || '').replace(/\/+$/, '') === '/a2a/v1') {
+  if (req.method === 'POST' && isA2AMachineRpcPath(req.path || '')) {
     const machineUid = await resolveA2AMachineIdentity(req.get('authorization'));
     if (machineUid) {
       (req as AuthenticatedRequest).auth = { uid: machineUid } as AuthenticatedRequest['auth'];
@@ -4372,7 +4372,7 @@ async function startServer() {
       console.warn('[IntegrationControlPlane] startup reconciliation deferred:', error);
     }
     try {
-      await discoverGlobalProviders('backend-startup');
+      await discoverGlobalProviders('backend-startup', { telemetry: 'automatic' });
       console.log('[ProviderDiscovery] global provider fabric synchronized.');
     } catch (error) {
       console.warn('[ProviderDiscovery] startup discovery deferred:', error);
@@ -4388,7 +4388,7 @@ async function startServer() {
       void reconcileIntegrationControlPlane('scheduled-reconciliation').catch(error => console.warn('[IntegrationControlPlane] scheduled reconciliation deferred:', error));
     }, 5 * 60 * 1000);
     setInterval(() => {
-      void discoverGlobalProviders('scheduled-provider-discovery').catch(error => console.warn('[ProviderDiscovery] scheduled discovery deferred:', error));
+      void discoverGlobalProviders('scheduled-provider-discovery', { telemetry: 'automatic' }).catch(error => console.warn('[ProviderDiscovery] scheduled discovery deferred:', error));
     }, 10 * 60 * 1000);
 
     // Autonomous services retain their existing explicit authorization and safety
