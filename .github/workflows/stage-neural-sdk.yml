@@ -1,0 +1,110 @@
+name: Stage GLORIFIER Neural SDK
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact authorized signed main commit (40 lowercase hex characters)
+        required: true
+        type: string
+      version:
+        description: Exact authorized SDK version
+        required: true
+        type: string
+      archive_sha512:
+        description: Exact authorized SHA-512 of the SDK tarball (128 lowercase hex characters)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: stage-glorifier-neural-sdk
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    if: >-
+      github.repository == 'GLORIFIER7/GLORIFIER' &&
+      github.repository_id == '1377237797' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '32674233' && github.run_attempt == '1' &&
+      vars.NPM_SDK_STAGE_APPROVED_SHA == github.sha &&
+      inputs.expected_sha == github.sha
+    permissions:
+      contents: read
+      id-token: write
+    environment: npm-sdk-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require a verified signature on the authorized commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == '1' ]]
+          curl --disable --fail --silent --show-error --max-time 20 --proto '=https' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header 'Accept: application/vnd.github+json' \
+            --header 'X-GitHub-Api-Version: 2022-11-28' \
+            "https://api.github.com/repos/GLORIFIER7/GLORIFIER/git/commits/$EXPECTED_SHA" |
+            jq -es --arg sha "$EXPECTED_SHA" \
+              'length == 1 and (.[0] | .sha == $sha and .verification.verified == true and .verification.reason == "valid")' \
+              > /dev/null
+      - name: Check out the authorized commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up the pinned Node and npm distribution
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Verify the exact archive and stage it for maintainer approval
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          SDK_VERSION: ${{ inputs.version }}
+          ARCHIVE_SHA512: ${{ inputs.archive_sha512 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
+          [[ "$SDK_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$ARCHIVE_SHA512" =~ ^[0-9a-f]{128}$ ]]
+          [[ -z "${NODE_AUTH_TOKEN:-}" && -z "${NPM_TOKEN:-}" && -z "${NPM_ID_TOKEN:-}" ]]
+          npm_env=()
+          while IFS= read -r -d '' entry; do
+            key="${entry%%=*}"
+            case "${key,,}" in npm_config_*) npm_env+=(-u "$key");; esac
+          done < <(env -0)
+          npm_clean() { env "${npm_env[@]}" npm "$@"; }
+          [[ "$(node --version)" == 'v24.22.3' && "$(npm_clean --version)" == '11.19.1' ]]
+          temp="$(mktemp -d "$RUNNER_TEMP/neural-sdk-stage.XXXXXX")"
+          trap 'rm -rf -- "$temp"' EXIT
+          cd "$temp"
+          touch user.npmrc global.npmrc
+          node --input-type=module - "$GITHUB_WORKSPACE/sdk/javascript/package.json" "$SDK_VERSION" <<'JS'
+          import { readFileSync } from 'node:fs';
+          const manifest = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          if (manifest.name !== '@glorifier7/neural-sdk' ||
+              manifest.version !== process.argv[3] ||
+              manifest.publishConfig?.access !== 'public' ||
+              manifest.publishConfig?.registry !== 'https://registry.npmjs.org') {
+            throw new Error('Unexpected SDK package name, version, access, or registry');
+          }
+          JS
+          npm_clean pack "$GITHUB_WORKSPACE/sdk/javascript" --offline --ignore-scripts \
+            --cache="$temp/cache" --userconfig="$temp/user.npmrc" --globalconfig="$temp/global.npmrc" --json > pack.json
+          archive="$temp/glorifier7-neural-sdk-$SDK_VERSION.tgz"
+          [[ -f "$archive" && ! -L "$archive" ]]
+          printf '%s  %s\n' "$ARCHIVE_SHA512" "$archive" | sha512sum --check --status
+          expected="$(printf '%s\n' package/{LICENSE,README.md,index.d.ts,index.mjs,package.json})"
+          [[ "$(tar -tzf "$archive" | LC_ALL=C sort)" == "$expected" ]]
+          npm_clean stage publish "$archive" --ignore-scripts --provenance --access public \
+            --registry=https://registry.npmjs.org/ --cache="$temp/cache" --userconfig="$temp/user.npmrc" --globalconfig="$temp/global.npmrc"

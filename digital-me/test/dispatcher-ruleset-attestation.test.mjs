@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {createAttestedReadApi,makeRulesetAttestation} from '../src/dispatcher-ruleset-attestation.mjs';
+import {canonicalRulesetMarker,createAttestedReadApi,makeRulesetAttestation} from '../src/dispatcher-ruleset-attestation.mjs';
 const path='/repos/GLORIFIER7/GLORIFIER/rulesets/28293483';
 const sourceSha='a'.repeat(40),runId='123456',now=Date.parse('2026-11-28T11:00:00Z');
 const ruleset={id:28293483,source_type:'Repository',source:'GLORIFIER7/GLORIFIER',target:'branch',enforcement:'active',updated_at:'2026-11-28T10:00:00Z',bypass_actors:[],conditions:{ref_name:{include:['refs/heads/main'],exclude:[]}},rules:[{type:'required_signatures'}]};
@@ -91,4 +91,21 @@ test('negative offsets and day rollover preserve fractional precision',async()=>
 });
 test('malformed offset, unknown offset and impossible local calendar dates are denied',()=>{
  for(const updated_at of ['2026-11-28T20:52:48.235+24:00','2026-11-28T20:52:48.235+07:60','2026-11-28T20:52:48.235-00:00','2026-02-30T20:52:48.235+07:00','2026-11-28T20:52:48.235+07:00\n'])assert.throws(()=>makeRulesetAttestation({ruleset:{...ruleset,updated_at},sourceSha,runId,now}));
+});
+
+
+test('canonical ruleset marker trims only trailing fractional zeros', () => {
+  const seconds = '2026-11-28T10:00:00';
+  for (const [input, expected] of [
+    ['Z', 'Z'],
+    ['.000Z', 'Z'],
+    ['.000000000Z', 'Z'],
+    ['.120Z', '.12Z'],
+    ['.001020000Z', '.00102Z'],
+    ['.123456789Z', '.123456789Z'],
+    ['.120+00:00', '.12Z'],
+  ]) {
+    assert.equal(canonicalRulesetMarker(seconds + input), seconds + expected);
+  }
+  assert.equal(canonicalRulesetMarker(seconds + '.0000000000Z'), null);
 });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   parseOperationalReport,
+  parseOperationalReportResponse,
   summarizeEndpoint,
   summarizeOperationalReportResponse,
   summarizeValuationEvidence,
@@ -161,4 +162,13 @@ test('does not infer database, authentication, neural, or inference readiness be
     authentication: 'NOT PROBED',
     ai: 'NOT EXECUTED',
   });
+});
+
+test('never labels failed or absent HTTP observations as exact counts', () => {
+  for (const status of [null, 302, 401, 403, 429, 500, 503]) {
+    assert.equal(parseOperationalReportResponse(status, validReport), null);
+    assert.notEqual(summarizeOperationalReportResponse(status, validReport).label, 'EXACT COUNTS OBSERVED');
+  }
+  assert.deepEqual(parseOperationalReportResponse(200, validReport), parseOperationalReport(validReport));
+  assert.equal(summarizeOperationalReportResponse(200, validReport).label, 'EXACT COUNTS OBSERVED');
 });
