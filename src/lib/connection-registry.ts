@@ -129,22 +129,23 @@ export async function registerConnectionWithEventAtomically(
 }
 
 /**
- * Withdraw authorization from a connection row only while it still belongs to the given
- * configuration generation (`metadata.configurationGeneration`). A row already written for
- * a newer generation is left untouched. Returns whether a row was withdrawn.
+ * Withdraw authorization from a connection row unless it belongs to the current configuration
+ * generation (`metadata.configurationGeneration`). Rows from any superseded generation, or
+ * with none recorded, are withdrawn; a row written for the current generation is left
+ * untouched. Returns whether a row was withdrawn.
  */
-export async function withdrawConnectionAuthorizationForGeneration(
+export async function withdrawConnectionAuthorizationOutsideGeneration(
   id: string,
-  generation: string,
+  currentGeneration: string,
   metadataPatch: Record<string, unknown>,
 ): Promise<boolean> {
   await initializeConnectionRegistry();
   const r = await getPostgresPool().query(
     `UPDATE connection_registry
         SET status='discovered', metadata = metadata || $3::jsonb, updated_at=NOW()
-      WHERE id=$1 AND status='authorized' AND metadata->>'configurationGeneration' = $2
+      WHERE id=$1 AND status='authorized' AND metadata->>'configurationGeneration' IS DISTINCT FROM $2
       RETURNING id`,
-    [id, generation, JSON.stringify(metadataPatch)],
+    [id, currentGeneration, JSON.stringify(metadataPatch)],
   );
   return r.rows.length > 0;
 }
@@ -201,14 +202,14 @@ export async function requestConnectionApproval(
 
 export async function verifyConnection(id: string, actor = 'connection-manager') {
   await initializeConnectionRegistry();
-  const connection = await getConnection(id);
-  if (!connection) return null;
-  // This endpoint only reviews the registry record; no provider challenge or health check is performed.
-  const status = connection.status;
+  // This endpoint only reviews the registry record; no provider challenge or health check is
+  // performed. Status is left as stored, so a concurrent withdrawal is never written back over.
   const r = await getPostgresPool().query(
-    'UPDATE connection_registry SET status=$2,last_verified_at=NULL,updated_at=NOW() WHERE id=$1 RETURNING *',
-    [id,status]
+    'UPDATE connection_registry SET last_verified_at=NULL,updated_at=NOW() WHERE id=$1 RETURNING *',
+    [id]
   );
+  if (!r.rows[0]) return null;
+  const status = r.rows[0].status;
   await recordConnectionEvent(id,'registry_record_reviewed',actor,{status,providerConnectivityTested:false,verified:false});
   return mapConnection(r.rows[0]);
 }

@@ -16,7 +16,7 @@ globalThis.__providerTelemetryFixture = {
     events.push(entry);
   },
   registerConnectionWithEventAtomically: async () => true,
-  withdrawConnectionAuthorizationForGeneration: async () => false,
+  withdrawConnectionAuthorizationOutsideGeneration: async () => false,
 };
 const hook = registerHooks({
   resolve(specifier, context, next) {
@@ -28,7 +28,7 @@ const hook = registerHooks({
   },
   load(url, context, next) {
     if (url !== 'fixture:provider-telemetry') return next(url, context);
-    return { format: 'module', source: 'export const { registerConnection, recordConnectionEvent, registerConnectionWithEventAtomically, withdrawConnectionAuthorizationForGeneration } = globalThis.__providerTelemetryFixture;', shortCircuit: true };
+    return { format: 'module', source: 'export const { registerConnection, recordConnectionEvent, registerConnectionWithEventAtomically, withdrawConnectionAuthorizationOutsideGeneration } = globalThis.__providerTelemetryFixture;', shortCircuit: true };
   },
 });
 const { discoverGlobalProviders } = await import('./provider-discovery.ts');
