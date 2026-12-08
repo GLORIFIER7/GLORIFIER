@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "repository": "GLORIFIER7/GLORIFIER",
+  "proposal": 1316,
+  "base": "2ccbc86cb03ac7321fc756ff6e31d693d2aad8e1",
+  "head": "6e1687aaa42b9797a0699813fc74f4d68591896b",
+  "paths": [
+    "src/components/GeasArchitectureScientistDashboard.tsx",
+    "src/lib/geas-dashboard-adapter.test.ts",
+    "src/lib/geas-dashboard-adapter.ts"
+  ],
+  "digest": "3213eac32df5b41f93c634ce49062f1cea96cb0242c43c9de56b0f7f22524747"
+}

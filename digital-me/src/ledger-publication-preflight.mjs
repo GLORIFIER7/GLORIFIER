@@ -14,12 +14,12 @@ const iso = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\
 // PostgreSQL JSONB timestamptz may use an explicit offset and omit trailing
 // fractional zeroes. Require a real calendar date and an unambiguous zone.
 function leaseInstant(value) {
-  if (typeof value !== 'string' || value.length > 32) return NaN;
+  if (typeof value !== 'string' || value.length > 32) return Number.NaN;
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
-  if (!match || match[3] === '-00:00') return NaN;
+  if (!match || match[3] === '-00:00') return Number.NaN;
   const fraction = (match[2] ?? '').padEnd(3, '0').slice(0, 3);
   // Validate wall-clock components before applying the explicit offset.
-  if (!iso(`${match[1]}.${fraction}Z`)) return NaN;
+  if (!iso(`${match[1]}.${fraction}Z`)) return Number.NaN;
   // Truncate sub-millisecond precision conservatively for lease expiry.
   return Date.parse(`${match[1]}.${fraction}${match[3]}`);
 }

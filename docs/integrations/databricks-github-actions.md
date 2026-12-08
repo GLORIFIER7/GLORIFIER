@@ -2,6 +2,22 @@
 
 This integration starts with a manual, read-only GitHub Actions authentication check. It does not deploy resources, run jobs, query tables, or modify data.
 
+## App source is separate from GitHub Actions federation
+
+Databricks Apps uses [managed Node.js 22](https://docs.databricks.com/aws/en/dev-tools/databricks-apps/system-env).
+The GLORIFIER repository root requires Node.js >=24.12.0 with strict engine checking.
+Do not deploy the monorepo root on that runtime or relax the root engine policy.
+For a non-commercial connectivity preview only, use the existing GitHub repository
+and the [app source code path](https://docs.databricks.com/aws/en/dev-tools/databricks-apps/deploy)
+`integrations/databricks/release-evidence` at a verified signed revision after review.
+This isolated, dependency-free Node 22 app exposes a health endpoint and public release
+evidence links. It is not the full GLORIFIER runtime and cannot prove live interoperability.
+
+[Free Edition](https://docs.databricks.com/aws/en/getting-started/free-edition-limitations)
+does not expose the account console or account-level APIs. Leave the OIDC check blocked
+for this Free workspace. Do not substitute a personal token, enable automatic deploys,
+or use this preview for commercial or production traffic.
+
 ## 1. GitHub environment
 
 In **Settings → Environments**, create an environment named `databricks-readonly`. Add these environment **variables** (not secrets):

@@ -91,18 +91,32 @@ jobs:
             Object.freeze({path:'docs/operations/20261204_001_digital_me_codex_standing_scope.rollback.sql',before:'4e793d62157a9937e189e418442fde1b3cfe1731',sha256:'b0d0bbbd583abc428c86568f400d4637c7fd78b358a676f3c2c650810f5a8d94'}),
            ]),
           });
+          // Separately approved, exact, expiring source-only #1325 rollback exception.
+          const RECEIPT_ROLLBACK=Object.freeze({
+           pr:1325,base:'197900ac4180d93375c397ef3af597cacd5048cc',
+           head:'47ad6d30eb3d2b30613d4b507a0a64f05122bcc1',
+           review:'dee99dfb45db27a268fef37dbc3c081131f3e7553d4db44c7edb293fa823cfca',
+           expiresAt:'2026-12-07T05:29:00.000Z',
+           files:Object.freeze([
+            Object.freeze({path:'docs/operations/20261206_001_digital_me_codex_merge_receipts.rollback.sql',before:'d56b46ebc4069c88b89df233cff5da7d37e11cab',sha256:'3185cc015e07344937ffe537bbd2695d4f3ba8c5a7c138acb76e73a7872d059d'}),
+           ]),
+          });
+          const rollbackMatches=({pr,base,head,review,paths})=>pr===RECEIPT_ROLLBACK.pr&&base===RECEIPT_ROLLBACK.base&&head===RECEIPT_ROLLBACK.head&&review===RECEIPT_ROLLBACK.review&&eq(paths,RECEIPT_ROLLBACK.files.map(f=>f.path));
           const bootstrapPaths=SQL_BOOTSTRAP.files.map(f=>f.path);
           const isBootstrap=(base,paths)=>base===SQL_BOOTSTRAP.base&&eq(paths,bootstrapPaths);
           export function bootstrapAlive(bootstrap,now=Date.now()){
-           return eq(bootstrap,SQL_BOOTSTRAP)&&Number.isSafeInteger(now)&&now>=0&&now<Date.parse(SQL_BOOTSTRAP.expiresAt);
+           const known=[SQL_BOOTSTRAP,RECEIPT_ROLLBACK].find(scope=>eq(bootstrap,scope));
+           return Boolean(known&&Number.isSafeInteger(now)&&now>=0&&now<Date.parse(known.expiresAt));
           }
           function checkBootstrapClock(c){if(c.sqlBootstrap)ok(bootstrapAlive(c.sqlBootstrap),'SQL_BOOTSTRAP_EXPIRED');}
           export function checkBootstrapManifest(c,files){
            if(!c.sqlBootstrap)return;
            checkBootstrapClock(c);
-           ok(isBootstrap(c.base,c.paths)&&Array.isArray(files)&&files.length===2&&files.every((f,i)=>
-            f.path===SQL_BOOTSTRAP.files[i].path&&f.status==='modified'&&f.before===SQL_BOOTSTRAP.files[i].before&&
-            createHash('sha256').update(Buffer.from(f.contents,'base64')).digest('hex')===SQL_BOOTSTRAP.files[i].sha256),
+           const approved=c.sqlBootstrap;
+           const matches=eq(approved,RECEIPT_ROLLBACK)?rollbackMatches(c):isBootstrap(c.base,c.paths);
+           ok(matches&&Array.isArray(files)&&files.length===approved.files.length&&files.every((f,i)=>
+            f.path===approved.files[i].path&&f.status==='modified'&&f.before===approved.files[i].before&&
+            createHash('sha256').update(Buffer.from(f.contents,'base64')).digest('hex')===approved.files[i].sha256),
            'SQL_BOOTSTRAP_BYTES_DENIED');
           }
           function ownerDispatch(e){
@@ -118,7 +132,7 @@ jobs:
            const a2a1166=pr===1166&&base==='f29bdc736a29e0f267ec13789527fa27b07c93c0'&&head==='107e724f9b9f026c061fefdd203e0e09292ce589'&&review==='e8de222aa9d5b60fc2b3be2a3d0d96de7397fcecd86527f811f1cf7b7ee9626a'&&eq(paths,['scripts/glorifier_a2a_access.py','scripts/test_glorifier_a2a_access.py','src/staging/a2a-staging-core.mjs','src/staging/a2a-staging-worker.mjs','src/staging/a2a-staging.test.mjs']);
            // Owner-reviewed, immutable scope for dependency regression test PR 1209 only.
            const security1209=pr===1209&&base==='268f78f63d9cddc8363534790f0b9c91c1315dda'&&head==='7760f96c0b5468106974cb09804fcf595e6d1357'&&review==='1fce316f4de8e51199a4945836545ef7f57fb6b351a588b86be1462debce4349'&&eq(paths,['scripts/package-manifest-integrity.test.mjs']);
-           const sqlBootstrap=isBootstrap(base,paths)?SQL_BOOTSTRAP:null;
+           const sqlBootstrap=rollbackMatches({pr,base,head,review,paths})?RECEIPT_ROLLBACK:isBootstrap(base,paths)?SQL_BOOTSTRAP:null;
            ok(paths.length<=20&&(paths.every(safe)||a2a1166||security1209||sqlBootstrap)&&new Set(paths).size===paths.length,'PATH_NOT_ALLOWED');
            const cfg={main,base,head,review,pr,paths,...(sqlBootstrap?{sqlBootstrap}:{}),
             branch:'digital-me/proposal-'+digest(sqlBootstrap?{base,files:sqlBootstrap.files}:{base,head,review})};
@@ -126,7 +140,7 @@ jobs:
            return cfg;
           }
           async function mainCheck(c,api){ok(verified(await api(R+'/commits/main'),c.main),'MAIN_STALE_OR_UNSIGNED');}
-          async function proposalCheck(c,api){const p=await api(R+'/pulls/'+c.pr);ok(p?.number===c.pr&&p.state==='open'&&p.head?.sha===c.head&&p.head?.repo?.full_name===REPO&&p.base?.repo?.full_name===REPO&&p.base.ref==='main','PROPOSAL_CHANGED');return p;}
+          async function proposalCheck(c,api){const p=await api(R+'/pulls/'+c.pr);ok(p?.number===c.pr&&p.state==='open'&&p.head?.sha===c.head&&p.head?.repo?.full_name===REPO&&p.base?.repo?.full_name===REPO&&p.base.ref==='main'&&(!eq(c.sqlBootstrap,RECEIPT_ROLLBACK)||p.draft===true),'PROPOSAL_CHANGED');return p;}
           async function entry(api,commit,path){
            const c=await api(R+'/git/commits/'+commit);ok(c?.sha===commit&&sha(c.tree?.sha),'INVALID_TREE');let tree=c.tree.sha;
            const parts=path.split('/');for(let i=0;i<parts.length;i++){
@@ -151,6 +165,7 @@ jobs:
           async function readManifest(c,api){
            checkBootstrapClock(c);
            await mainCheck(c,api);await proposalCheck(c,api);ok(verified(await api(R+'/commits/'+c.base),c.base),'PROPOSAL_BASE_UNSIGNED');
+           if(eq(c.sqlBootstrap,RECEIPT_ROLLBACK))ok(verified(await api(R+'/commits/'+c.head),c.head),'ROLLBACK_SOURCE_UNSIGNED');
            if(c.main!==c.base){const a=await api(R+'/compare/'+c.base+'...'+c.main+'?per_page=1');ok(a?.status==='ahead'&&a.behind_by===0&&a.base_commit?.sha===c.base&&a.merge_base_commit?.sha===c.base,'BASE_NOT_ANCESTOR');}
            const x=await api(R+'/compare/'+c.base+'...'+c.head+'?per_page=100');
            ok(x?.status==='ahead'&&x.behind_by===0&&x.base_commit?.sha===c.base&&x.merge_base_commit?.sha===c.base&&Number.isSafeInteger(x.total_commits)&&x.total_commits>=1&&x.total_commits<=30&&x.ahead_by===x.total_commits&&x.commits?.length===x.total_commits&&x.commits.at(-1)?.sha===c.head&&x.commits.every((v,i)=>sha(v.sha)&&v.parents?.length===1&&v.parents[0].sha===(i?x.commits[i-1].sha:c.base)),'INVALID_PROPOSAL_HISTORY');
@@ -220,6 +235,31 @@ jobs:
           export async function requirePublicationEvidence(c,api){
            ok(await readPublicationEvidence(c,api),'PUBLICATION_EVIDENCE_MISSING');
           }
+          // Legacy source authorization heads were refreshed by a human after publication.
+          // They can only request a fresh protected authorization; never authorize source.
+          const REAUTH_BRANCH_UPDATES=Object.freeze([
+           {proposal:1315,authorization:1317,blob:'66e678dcb16ba367221dd45944e0d110b0eabbe9',
+            original:'2f4a142f3d5e8b16e00e29354f69d59d8ee02ee9',
+            chain:['acd5c3fac5f7d6ccffb2eba09dea092ab368b341']},
+           {proposal:1316,authorization:1318,blob:'9a57575a77f951184f16a6014a972081a6ad5f2b',
+            original:'363e348c3fb55c0493297207c2195f0033996acc',
+            chain:['94fb7d0d1b78732bc513e725ad2a5866237f04d6','31c61669fe328b04efd7a9b727c20c31f654881c']},
+          ]);
+          async function isPinnedBranchUpdate(c,pr,commit,path,expected,api){
+           if(c.supersedes||c.sqlBootstrap)return false;
+           const row=REAUTH_BRANCH_UPDATES.find(x=>x.proposal===c.pr&&x.authorization===pr.number&&
+            x.blob===expected&&x.chain[0]===pr.head.sha);
+           if(!row)return false;
+           for(let i=0;i<row.chain.length;i++){
+            const sha=row.chain[i],item=i===0?commit:await api(R+'/commits/'+sha);
+            if(!verified(item,sha)||item.author?.login!=='zernaeus'||item.author?.id!==362188814||
+             item.parents?.length!==2||item.parents[0].sha!==(row.chain[i+1]??row.original))return false;
+           }
+           const original=await api(R+'/commits/'+row.original);
+           return verified(original,row.original)&&original.author?.login===BOT&&original.parents?.length===1&&
+            original.files?.length===1&&original.files[0].filename===path&&
+            original.files[0].sha===expected&&original.files[0].status==='added';
+          }
           export async function requireIndependentAuthorizationReview(c,api){
            const [first]=await evidenceHistory(c,api);
            ok(first,'AUTHORIZATION_PR_MISSING');
@@ -231,9 +271,10 @@ jobs:
               'AUTHORIZATION_PR_UNVERIFIED');
            const path=evidencePath(c), expected=blob(Buffer.from(JSON.stringify(publicationScope(c),null,2)+'\n'));
            const commit=await api(R+'/commits/'+pr.head.sha);
-           ok(verified(commit,pr.head.sha)&&commit.author?.login===BOT&&commit.files?.length===1&&
-              commit.files[0].filename===path&&commit.files[0].sha===expected&&commit.files[0].status==='added',
-              'AUTHORIZATION_PR_SCOPE_UNVERIFIED');
+           const exact=verified(commit,pr.head.sha)&&commit.author?.login===BOT&&commit.files?.length===1&&
+              commit.files[0].filename===path&&commit.files[0].sha===expected&&commit.files[0].status==='added';
+           if(!exact&&await isPinnedBranchUpdate(c,pr,commit,path,expected,api))throw Error('STALE_PINNED_AUTHORIZATION_BRANCH_UPDATE');
+           ok(exact,'AUTHORIZATION_PR_SCOPE_UNVERIFIED');
            const reviews=await api(R+'/pulls/'+first.number+'/reviews?per_page=100');
            ok(Array.isArray(reviews)&&reviews.length<100,'AUTHORIZATION_REVIEWS_INCOMPLETE');
            const decisions=new Map();
@@ -259,7 +300,7 @@ jobs:
              await review(candidate,api);
              return {candidate,approved:true};
             }catch(error){
-             if(error?.message!=='INDEPENDENT_AUTHORIZATION_REVIEW_REQUIRED')throw error;
+             if(!['INDEPENDENT_AUTHORIZATION_REVIEW_REQUIRED','STALE_PINNED_AUTHORIZATION_BRANCH_UPDATE'].includes(error?.message))throw error;
             }
             const [previous]=await history(candidate,api);
             ok(Number.isSafeInteger(previous?.number)&&previous.number>(candidate.supersedes??0),'EVIDENCE_RECOVERY_HISTORY_INVALID');
@@ -558,6 +599,57 @@ jobs:
            t.mock.restoreAll();t.mock.method(Date,'now',()=>expiry);
            assert.throws(()=>config(exact),/SQL_BOOTSTRAP_EXPIRED/);
            assert.equal(config(env).sqlBootstrap,undefined);
+          });
+          test('receipt rollback permits only one reviewed file, immutable proposal and time window', t=>{
+           const path='docs/operations/20261206_001_digital_me_codex_merge_receipts.rollback.sql';
+           const exact={...env,PROPOSAL_PR:'1325',PROPOSAL_BASE:'197900ac4180d93375c397ef3af597cacd5048cc',
+             PROPOSAL_HEAD:'47ad6d30eb3d2b30613d4b507a0a64f05122bcc1',REVIEW_DIGEST:'dee99dfb45db27a268fef37dbc3c081131f3e7553d4db44c7edb293fa823cfca',PATHS:path};
+           const expiry=Date.parse('2026-12-07T05:29:00.000Z');
+           const clock=t.mock.method(Date,'now',()=>expiry-1);
+           const c=config(exact);
+           assert.equal(c.sqlBootstrap.pr,1325);
+           assert.equal(c.sqlBootstrap.files.length,1);
+           assert.equal(config({...exact,EXPECTED_MAIN:'f'.repeat(40),GITHUB_SHA:'f'.repeat(40)}).branch,c.branch);
+           for(const patch of [{PROPOSAL_PR:'1324'},{PROPOSAL_BASE:base},{PROPOSAL_HEAD:head},
+             {REVIEW_DIGEST:'0'.repeat(64)},{PATHS:path+',src/example.ts'},{PATHS:path+','+path},{GITHUB_RUN_ATTEMPT:'2'}])
+             assert.throws(()=>config({...exact,...patch}));
+           assert.throws(()=>publisher.checkBootstrapManifest(c,[{...c.sqlBootstrap.files[0],status:'modified',contents:'YQ=='}]),/SQL_BOOTSTRAP_BYTES_DENIED/);
+           assert.equal(publisher.bootstrapAlive({...c.sqlBootstrap,expiresAt:'2099-01-01T00:00:00.000Z'},expiry-1),false);
+           clock.mock.mockImplementation(()=>expiry);
+           assert.throws(()=>config(exact),/SQL_BOOTSTRAP_EXPIRED/);
+           assert.equal(config(env).sqlBootstrap,undefined);
+          });
+          test('pinned authorization branch updates require a fresh record and do not grant publication',async()=>{
+           const scopes=[
+            {proposal:1315,auth:1317,head:'3dd17a4f3f72282d0db17c579d3b5d8f93ec05bd',
+             paths:['digital-me/src/dispatcher-scheduler-evidence-recipe.mjs'],digest:'9210eadbb3b1678d371b5c23f6cc6816fc38ad27a248497071f65af16f018285',
+             original:'2f4a142f3d5e8b16e00e29354f69d59d8ee02ee9',chain:['acd5c3fac5f7d6ccffb2eba09dea092ab368b341']},
+            {proposal:1316,auth:1318,head:'6e1687aaa42b9797a0699813fc74f4d68591896b',
+             paths:['src/components/GeasArchitectureScientistDashboard.tsx','src/lib/geas-dashboard-adapter.test.ts','src/lib/geas-dashboard-adapter.ts'],digest:'3213eac32df5b41f93c634ce49062f1cea96cb0242c43c9de56b0f7f22524747',
+             original:'363e348c3fb55c0493297207c2195f0033996acc',chain:['94fb7d0d1b78732bc513e725ad2a5866237f04d6','31c61669fe328b04efd7a9b727c20c31f654881c']}
+           ];
+           for(const t of scopes){
+            const pinned='2ccbc86cb03ac7321fc756ff6e31d693d2aad8e1';
+            const c=config({...env,PROPOSAL_PR:String(t.proposal),PROPOSAL_HEAD:t.head,PROPOSAL_BASE:pinned,PATHS:t.paths.join(','),REVIEW_DIGEST:t.digest});
+            const scope={schemaVersion:1,repository:repo,proposal:t.proposal,base:pinned,head:t.head,paths:t.paths,digest:t.digest};
+            const record='.github/digital-me-authorizations/'+t.proposal+'-'+t.head+'.json';
+            const authBranch='digital-me/authorization-'+digest(scope);
+            const apiFor=(mode='ok')=>async (p,method='GET')=>{
+             assert.equal(method,'GET');
+             if(p.startsWith(root+'/pulls?'))return [{number:t.auth}];
+             if(p===root+'/pulls/'+t.proposal)return {number:t.proposal,state:'open',user:{id:32674233},head:{sha:t.head,repo:{full_name:repo}},base:{ref:'main',repo:{full_name:repo}}};
+             if(p===root+'/pulls/'+t.auth)return {number:t.auth,state:'closed',merged:true,merged_at:'2026-12-06T03:56:19Z',user:{login:'glorifier-digital-me[bot]'},head:{sha:t.chain[0],ref:authBranch,repo:{full_name:repo}},base:{ref:'main',repo:{full_name:repo}}};
+             const commit=p.split('/').at(-1),i=t.chain.indexOf(commit);
+             if(i>=0)return {...verified(commit),author:{login:'zernaeus',id:mode==='author'?1:362188814},parents:[{sha:mode==='ancestry'?main:t.chain[i+1]??t.original},{sha:main}],files:[]};
+             if(commit===t.original)return {...verified(commit),author:{login:mode==='signer'?'other':'glorifier-digital-me[bot]'},parents:[{sha:pinned}],files:[{filename:record,sha:mode==='blob'?main:blob(Buffer.from(JSON.stringify(scope,null,2)+'\n')),status:'added'}]};
+             throw Error('unexpected read '+p);
+            };
+            await assert.rejects(publisher.requireIndependentAuthorizationReview(c,apiFor()),/STALE_PINNED_AUTHORIZATION_BRANCH_UPDATE/);
+            const res=await publisher.selectAuthorization(c,apiFor(),{read:async x=>!x.supersedes,history:async()=>[{number:t.auth}]});
+            assert.deepEqual(res,{candidate:{...c,supersedes:t.auth},approved:false});
+            for(const bad of ['author','ancestry','signer','blob'])
+             await assert.rejects(publisher.requireIndependentAuthorizationReview(c,apiFor(bad)),/AUTHORIZATION_PR_SCOPE_UNVERIFIED/);
+           }
           });
           PUBLISHER_TEST
           node --test publisher.test.mjs
