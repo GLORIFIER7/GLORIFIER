@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inspectCoordinationTask } from '../src/coordination-envelope.mjs';
@@ -145,4 +146,22 @@ test('COORD-REVIEW: exact CLI fails when an otherwise valid event has unverified
     assert.equal(output.sourceReadbackVerified,false);
     assert.equal(output.executionAuthorized,false);
   } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('COORD-RECEIPT: emit an exact source-body digest only after independent GitHub readback', async () => {
+  const { verifyCoordinationTask } = await import('../src/coordination-envelope.mjs');
+  const event = fixture();
+  event.comment.body += ' Café';
+  const good = await verifyCoordinationTask({ env, event, token:'unit-test', ...readback(event) });
+  assert.equal(good.sourceBodySha256, createHash('sha256').update(event.comment.body, 'utf8').digest('hex'));
+  assert.equal(good.executionAuthorized, false);
+  assert.equal(good.independentAgentIdentity, false);
+  assert.ok(!JSON.stringify(good).includes('Café'));
+  assert.ok(!Object.hasOwn(inspectCoordinationTask(env,event), 'sourceBodySha256'));
+
+  const changed = await verifyCoordinationTask({ env, event, token:'unit-test', ...readback(event, records => {
+    records['/issues/comments/' + event.comment.id].body += ' amended';
+  }) });
+  assert.equal(changed.status, 'SOURCE_UNVERIFIED');
+  assert.ok(!Object.hasOwn(changed, 'sourceBodySha256'));
 });
