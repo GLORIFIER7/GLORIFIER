@@ -28,7 +28,7 @@
     "build:server": "esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "test:harness": "node --import tsx/esm --test src/lib/ai/agent-harness.test.ts",
     "test:provider-model-selection": "node --import tsx/esm --test src/lib/ai/registry.model-selection.test.ts",
-    "test:provider-discovery": "node --import tsx/esm --test src/lib/ai/provider-discovery.test.ts",
+    "test:provider-discovery": "node --import tsx/esm --test src/lib/ai/provider-discovery.test.ts src/lib/ai/provider-discovery-telemetry.test.mjs src/lib/glorifier-daemon-discovery.test.mjs",
     "test:gemini-model-policy": "node --import tsx/esm --test src/lib/ai/gemini-model-policy.test.ts",
     "test:architecture": "node --import tsx/esm --test src/lib/governance/architecture-core.test.ts src/lib/nvidia-architecture.test.ts",
     "test:geas-reconciliation": "node --import tsx/esm --test src/lib/governance/geas-reconciliation.test.ts",
