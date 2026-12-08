@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { closeSync, openSync, readSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -83,7 +84,10 @@ export async function verifyCoordinationTask({ env, event, token, fetcher = fetc
   if (comment?.id !== envelope.sourceCommentId || comment.issue_url !== issue.url ||
       !owner(comment.user) || comment.created_at !== expected.time || comment.updated_at !== expected.time ||
       comment.body !== expected.body) return rejected('COMMENT_CHANGED');
-  return { ...envelope, sourceReadbackVerified: true };
+  return {
+    ...envelope, sourceReadbackVerified: true,
+    sourceBodySha256: createHash('sha256').update(comment.body, 'utf8').digest('hex'),
+  };
 }
 
 // Existing GitHub issue_comment workflow only. No ACK, state write, grant, or command dispatch.
