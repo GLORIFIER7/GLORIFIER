@@ -304,7 +304,7 @@ test('COORD-RESERVATION: binds the inserted and existing labels to their respect
   const mission = sampleMission();
   let firstInsert = true;
   const fake = fakeFactory(sql => {
-    if (sql.includes('INSERT INTO')) {
+    if (sql.includes('INSERT INTO public.glorifier_autopilot_missions')) {
       const rows = firstInsert ? [{ payload: structuredClone(mission) }] : [];
       firstInsert = false;
       return { rows };
