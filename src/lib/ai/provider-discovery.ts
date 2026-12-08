@@ -116,15 +116,20 @@ function redactProviderDiagnostic(value: string): string {
   .replace(/((?:authorization\s*:\s*bearer\s+|bearer\s+))[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
  return safe.slice(0, 300);
 }
-/** Replace the userinfo of any `scheme://user:pass@host` token, scanning each token once (no regex backtracking). */
+/**
+ * Replace the userinfo of any `scheme://user:pass@host` token, scanning each token once (no regex
+ * backtracking). The last `@` before any query or fragment ends the userinfo, so a password that
+ * contains `/` is still redacted; an `@` in a path only causes over-redaction.
+ */
 function stripUrlCredentials(message: string): string {
  return message.split(/(\s+)/).map((token) => {
   const separator = token.indexOf('://');
   if (separator <= 0) return token;
   const authorityStart = separator + 3;
-  const slash = token.indexOf('/', authorityStart);
-  const authorityEnd = slash === -1 ? token.length : slash;
-  const at = token.lastIndexOf('@', authorityEnd - 1);
+  const query = token.indexOf('?', authorityStart);
+  const fragment = token.indexOf('#', authorityStart);
+  const bound = Math.min(query === -1 ? token.length : query, fragment === -1 ? token.length : fragment);
+  const at = token.lastIndexOf('@', bound - 1);
   if (at < authorityStart) return token;
   return token.slice(0, authorityStart) + '[REDACTED]' + token.slice(at);
  }).join('');

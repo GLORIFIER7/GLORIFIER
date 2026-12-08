@@ -600,7 +600,7 @@ test('a failed NVIDIA verification write is logged with its cause but without cr
   const databaseUrl = 'postgresql://registry-user:registry-password@db.internal.test:5432/glorifier';
   t.mock.method(Pool.prototype, 'query', async () => ({ rows: [] }));
   t.mock.method(Pool.prototype, 'connect', async () => {
-    throw new Error(`connect ECONNREFUSED while using ${databaseUrl} and postgres://other:other-secret@replica.test/db`);
+    throw new Error(`connect ECONNREFUSED while using ${databaseUrl} and postgres://other:other-secret@replica.test/db redis://cache:slash/secret@cache.test:6379`);
   });
   const warnings: string[] = [];
   t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); });
@@ -614,7 +614,7 @@ test('a failed NVIDIA verification write is logged with its cause but without cr
   const line = warnings.find((entry) => entry.includes('Could not persist NVIDIA inference verification'));
   assert.ok(line, 'the registry failure is reported');
   assert.match(line, /ECONNREFUSED/, 'the cause stays diagnosable');
-  for (const secret of ['registry-password', 'other-secret', databaseUrl]) assert.ok(!line.includes(secret), `no ${secret} in the log`);
+  for (const secret of ['registry-password', 'other-secret', 'slash/secret', databaseUrl]) assert.ok(!line.includes(secret), `no ${secret} in the log`);
 });
 
 test('registry failure redaction stays linear on adversarial error text', async (t) => {
