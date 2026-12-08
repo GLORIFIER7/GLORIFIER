@@ -167,15 +167,22 @@ function observeConfigurationGeneration(d: ProviderDefinition): string {
 // (superseded, or written before generations existed); a row verified for the current
 // configuration stays. Failures are logged, not thrown, so discovery still completes, and
 // the next discovery for the current configuration rewrites the row.
+const SUPERSEDED_WITHDRAWAL_ATTEMPTS = 3;
 async function withdrawSupersededAuthorization(definition: ProviderDefinition): Promise<void> {
- const generation = observeConfigurationGeneration(definition);
  try {
-  await withdrawConnectionAuthorizationOutsideGeneration('provider-' + definition.id, generation, {
-   authorization: 'pending',
-   availability: 'unreachable',
-   inferenceVerified: false,
-   reason: 'Provider configuration changed; authorization recorded for a superseded configuration was withdrawn.',
-  }, () => observeConfigurationGeneration(definition) === generation);
+  // A rollback because the configuration changed again is retried against the newer generation,
+  // so an even older authorization is not left in place. Bounded for continuous rotation.
+  for (let attempt = 0; attempt < SUPERSEDED_WITHDRAWAL_ATTEMPTS; attempt++) {
+   const generation = observeConfigurationGeneration(definition);
+   const outcome = await withdrawConnectionAuthorizationOutsideGeneration('provider-' + definition.id, generation, {
+    authorization: 'pending',
+    availability: 'unreachable',
+    inferenceVerified: false,
+    reason: 'Provider configuration changed; authorization recorded for a superseded configuration was withdrawn.',
+   }, () => observeConfigurationGeneration(definition) === generation);
+   if (outcome !== 'superseded') return;
+  }
+  console.warn('[ProviderDiscovery] NVIDIA configuration kept changing; withdrawing superseded authorization is left to the next discovery.');
  } catch (error) {
   console.warn('[ProviderDiscovery] Could not withdraw superseded NVIDIA authorization from the connection registry:', redactRegistryDiagnostic(error));
  }

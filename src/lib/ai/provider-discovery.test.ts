@@ -595,23 +595,26 @@ test('a rotation while discovery writes an authorized NVIDIA row withdraws it', 
   }
 });
 
-test('a withdrawal rolls back when the configuration changes again before it commits', async (t) => {
+test('a withdrawal rolls back when the configuration changes again, then retries for the newer one', async (t) => {
   const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
   const registry = useOfflineRegistry(t);
   try {
     process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
     process.env.NVIDIA_API_KEY = 'withdraw-race-key-a';
+    let rotated = false;
     registry.hooks.onStatement = (statement) => {
       // C becomes current (and could verify) while the withdrawal computed for B is pending.
-      if (statement === 'WITHDRAW') process.env.NVIDIA_API_KEY = 'withdraw-race-key-c';
+      if (statement === 'WITHDRAW' && !rotated) { rotated = true; process.env.NVIDIA_API_KEY = 'withdraw-race-key-c'; }
     };
     await runStaleNvidiaDiscovery(() => { process.env.NVIDIA_API_KEY = 'withdraw-race-key-b'; });
   } finally {
     registry.hooks.onStatement = undefined;
     restore();
   }
-  assert.deepEqual(registry.transactions.filter((statements) => statements.includes('WITHDRAW')), [['BEGIN', 'WITHDRAW', 'ROLLBACK']],
-    'a withdrawal computed for an older generation never commits');
+  assert.deepEqual(registry.transactions.filter((statements) => statements.includes('WITHDRAW')),
+    [['BEGIN', 'WITHDRAW', 'ROLLBACK'], ['BEGIN', 'WITHDRAW', 'COMMIT']],
+    'the withdrawal for B never commits; it is retried and committed for C');
+  assert.notEqual(registry.withdrawals[0][1], registry.withdrawals[1][1], 'the retry spares the newer generation instead');
 });
 
 test('a failed stale withdrawal is logged and discovery still completes', async (t) => {

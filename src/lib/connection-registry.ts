@@ -133,15 +133,15 @@ export async function registerConnectionWithEventAtomically(
  * generation (`metadata.configurationGeneration`). Rows from any superseded generation, or
  * with none recorded, are withdrawn; a row written for the current generation is left
  * untouched. `stillCurrent` runs while the UPDATE holds the row lock, immediately before
- * COMMIT: when the generation has moved on, the withdrawal rolls back, so it can never
- * withdraw a row verified for a newer generation. Returns whether a row was withdrawn.
+ * COMMIT: when the generation has moved on, the withdrawal rolls back (`superseded`), so it
+ * can never withdraw a row verified for a newer generation; the caller retries with the newer one.
  */
 export async function withdrawConnectionAuthorizationOutsideGeneration(
   id: string,
   currentGeneration: string,
   metadataPatch: Record<string, unknown>,
   stillCurrent: () => boolean,
-): Promise<boolean> {
+): Promise<'withdrawn' | 'unchanged' | 'superseded'> {
   await initializeConnectionRegistry();
   const client = await getPostgresPool().connect();
   try {
@@ -155,10 +155,10 @@ export async function withdrawConnectionAuthorizationOutsideGeneration(
     );
     if (!stillCurrent()) {
       await client.query('ROLLBACK');
-      return false;
+      return 'superseded';
     }
     await client.query('COMMIT');
-    return r.rows.length > 0;
+    return r.rows.length > 0 ? 'withdrawn' : 'unchanged';
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
     throw error;

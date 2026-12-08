@@ -16,7 +16,7 @@ globalThis.__providerTelemetryFixture = {
     events.push(entry);
   },
   registerConnectionWithEventAtomically: async () => true,
-  withdrawConnectionAuthorizationOutsideGeneration: async () => false,
+  withdrawConnectionAuthorizationOutsideGeneration: async () => 'unchanged',
 };
 const hook = registerHooks({
   resolve(specifier, context, next) {
