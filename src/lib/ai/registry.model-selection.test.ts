@@ -74,11 +74,13 @@ test('discovered saved-model preferences are reconciled explicitly', () => {
 });
 
 test('independent compute fallback is denied for pinned provider or unavailable model', () => {
-  assert.equal(isIndependentComputeFallbackAllowed(undefined), true);
-  assert.equal(isIndependentComputeFallbackAllowed('auto'), true);
+  assert.equal(isIndependentComputeFallbackAllowed(undefined), false);
+  assert.equal(isIndependentComputeFallbackAllowed('auto'), false);
+  assert.equal(isIndependentComputeFallbackAllowed('auto', undefined, undefined, { authorized: true, priorOutcome: 'not-dispatched' }), true);
+  assert.equal(isIndependentComputeFallbackAllowed('auto', undefined, undefined, { authorized: true, priorOutcome: 'unconfirmed' }), false);
   assert.equal(isIndependentComputeFallbackAllowed('unknown-model'), false);
   assert.equal(isIndependentComputeFallbackAllowed('auto', 'openai'), false);
   assert.equal(isIndependentComputeFallbackAllowed(undefined, undefined, 'openai'), false);
-  assert.equal(isIndependentComputeFallbackAllowed('all-models'), true);
+  assert.equal(isIndependentComputeFallbackAllowed('all-models'), false);
   assert.equal(isIndependentComputeFallbackAllowed('consensus', 'openai'), false);
 });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { executeThroughProviderRegistry } from './registry.ts';
+import { AIOrchestrator } from './orchestrator.ts';
+import { executeThroughProviderRegistry, getProviderCircuitStatus } from './registry.ts';
 import { discoverGlobalProviders } from './provider-discovery.ts';
 
 const envKeys = [
@@ -14,6 +15,7 @@ const originalEnv = new Map(envKeys.map((key) => [key, process.env[key]] as cons
 const originalFetch = globalThis.fetch;
 const providerRequests: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
 let metaModelListStatus = 200;
+let inferenceFailure: number | Error | 'interrupted' | undefined;
 const messages = [{ role: 'user' as const, content: 'test request' }];
 
 before(() => {
@@ -33,6 +35,13 @@ before(() => {
       });
     }
     if (method === 'POST' && url.endsWith('/chat/completions')) {
+      if (inferenceFailure instanceof Error) throw inferenceFailure;
+      if (inferenceFailure === 'interrupted') {
+        return new Response(new ReadableStream({ start(controller) { controller.error(new Error('interrupted')); } }));
+      }
+      if (typeof inferenceFailure === 'number') {
+        return new Response('transient upstream failure', { status: inferenceFailure });
+      }
       return new Response(JSON.stringify({
         id: 'mock-response',
         choices: [{ message: { content: 'mocked provider response' } }],
@@ -135,4 +144,74 @@ test('revoking authorization blocks a pinned provider without refreshing discove
     assert.equal(result.provider, 'provider-registry-exhausted');
     assert.equal(providerRequests.filter(r => r.method === 'POST').length, beforePosts);
   } finally { process.env.META_AUTHORIZED = 'true'; }
+});
+
+test('ambiguous registry outcomes never trigger another POST, alternate provider or refresh', async (t) => {
+  process.env.OPENAI_API_KEY = 'synthetic-openai-key';
+  process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
+  process.env.OPENAI_MODEL = 'meta-default';
+  process.env.OPENAI_AUTHORIZED = 'true';
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.after(() => {
+    inferenceFailure = undefined;
+    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED']) delete process.env[key];
+  });
+  for (const failure of [408, 500, 502, 503, 504, new DOMException('timeout', 'TimeoutError'), 'interrupted'] as const) {
+    now += 60_000;
+    await discoverGlobalProviders('ambiguous-execution-test', { persistConnections: false });
+    inferenceFailure = failure;
+    const offset = providerRequests.length;
+    const result = await executeThroughProviderRegistry({ preferredProvider: 'meta', model: 'meta-default', messages, policy: { retryTransientFailures: true } });
+    assert.equal(result.response, undefined);
+    assert.deepEqual(providerRequests.slice(offset).map(x => [x.method, x.url]), [
+      ['POST', 'https://meta.example.test/v1/chat/completions'],
+    ]);
+    assert.equal(result.executionOutcome, 'unconfirmed');
+    assert.doesNotMatch(JSON.stringify([result.errors, getProviderCircuitStatus()]), /transient upstream failure/);
+  }
+});
+
+test('an explicit preference does not send a prompt elsewhere when that provider is ineligible', async (t) => {
+  process.env.OPENAI_API_KEY = 'synthetic-openai-key';
+  process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
+  process.env.OPENAI_MODEL = 'meta-default';
+  process.env.OPENAI_AUTHORIZED = 'true';
+  t.after(() => {
+    process.env.META_AUTHORIZED = 'true';
+    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED']) delete process.env[key];
+  });
+  const freshTime = Date.now() + 10 * 60_000;
+  t.mock.method(Date, 'now', () => freshTime);
+  process.env.META_AUTHORIZED = 'false';
+  await discoverGlobalProviders('pre-dispatch-eligibility-test', { persistConnections: false });
+  const offset = providerRequests.length;
+  const result = await executeThroughProviderRegistry({ preferredProvider: 'meta', model: 'meta-default', messages });
+  assert.equal(result.response, undefined);
+  assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 0);
+  assert.equal(result.executionOutcome, 'not-dispatched');
+});
+
+test('an already cancelled registry execution does not dispatch or refresh', async () => {
+  await discoverGlobalProviders('cancelled-execution-test', { persistConnections: false });
+  const offset = providerRequests.length;
+  const result = await executeThroughProviderRegistry({ requiredProvider: 'meta', model: 'meta-default', messages, signal: AbortSignal.abort() });
+  assert.equal(providerRequests.length, offset);
+  assert.equal(result.executionOutcome, 'not-dispatched');
+});
+
+test('orchestrator auto selection sends at most one POST after an uncertain response', async (t) => {
+  process.env.OPENAI_API_KEY = 'synthetic-openai-key';
+  process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
+  process.env.OPENAI_MODEL = 'gpt-test';
+  process.env.OPENAI_AUTHORIZED = 'true';
+  await discoverGlobalProviders('orchestrator-replay-test', { persistConnections: false });
+  inferenceFailure = 503;
+  t.after(() => {
+    inferenceFailure = undefined;
+    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED']) delete process.env[key];
+  });
+  const offset = providerRequests.length;
+  await assert.rejects(new AIOrchestrator().generate({ provider: 'auto', messages }));
+  assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 1);
 });
