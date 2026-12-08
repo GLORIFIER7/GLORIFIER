@@ -18,7 +18,7 @@ function fixture(t) {
     method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'A2A-Version': '1.0' },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }),
   }))).json();
-  return { call, handler, primary, secondary };
+  return { call, handler, primary, secondary, db };
 }
 const textMessage = (messageId, text = 'Review this request', configuration) => ({ message: { role: 'ROLE_USER', messageId, parts: [{ text }] }, ...(configuration === undefined ? {} : { configuration }) });
 const dataMessage = (messageId, data, configuration) => ({ message: { role: 'ROLE_USER', messageId, parts: [{ data }] }, ...(configuration === undefined ? {} : { configuration }) });
@@ -91,4 +91,56 @@ test('correct error codes, owned context continuation and conflicting replays re
   assert.equal((await call('SendMessage',{message:{role:'ROLE_USER',messageId:'media',parts:[{raw:'dGNr',mediaType:'application/x-unsupported'}]}})).error.code,-32005);
   assert.equal((await call('SendMessage',textMessage('root','Changed content'))).error.code,-32602);
   assert.equal((await call('GetTask',{id:root.id},secondary)).error.code,-32001);
+});
+
+test('direct responses include a stable agent context without creating a task', async t => {
+  const {call,db} = fixture(t);
+  const params=dataMessage('direct-context',{operation:'glorifier.staging.respond-message',value:'Status summary'});
+  const first=(await call('SendMessage',params)).result;
+  assert.match(first.message.contextId,/^[0-9a-f-]{36}$/);
+  assert.notEqual(first.message.contextId,first.message.messageId);
+  assert.equal(first.message.taskId,undefined);
+  assert.equal(first.task,undefined);
+  assert.deepEqual((await call('SendMessage',params)).result,first);
+  const row=db.prepare('SELECT message_json FROM direct_messages WHERE replay_key=?').get('direct-context');
+  const old=JSON.parse(row.message_json);
+  delete old.contextId;
+  const legacyJson=JSON.stringify(old);
+  db.prepare('UPDATE direct_messages SET message_json=? WHERE replay_key=?').run(legacyJson,'direct-context');
+  const legacy=(await call('SendMessage',params)).result;
+  assert.deepEqual(legacy.message,{...old,contextId:old.messageId});
+  assert.deepEqual((await call('SendMessage',params)).result,legacy);
+  assert.equal(db.prepare('SELECT message_json FROM direct_messages WHERE replay_key=?').get('direct-context').message_json,legacyJson);
+  assert.equal((await call('ListTasks',{})).result.totalSize,0);
+});
+
+test('context-only follow-ups start tasks in current and legacy direct contexts', async t => {
+  const {call,db,secondary}=fixture(t);
+  for(const form of ['current','legacy']){
+    const request=dataMessage('start-'+form,{operation:'glorifier.staging.respond-message',value:'Status summary'});
+    const issued=(await call('SendMessage',request)).result.message;
+    if(form==='legacy'){
+      const old={...issued};
+      delete old.contextId;
+      db.prepare('UPDATE direct_messages SET message_json=? WHERE replay_key=?').run(JSON.stringify(old),'start-'+form);
+    }
+    const {contextId}=(await call('SendMessage',request)).result.message;
+    assert.equal(contextId,form==='legacy'?issued.messageId:issued.contextId);
+    const follow=textMessage('follow-'+form,'Continue conversation',{returnImmediately:true});
+    follow.message.contextId=contextId;
+    assert.equal((await call('ListTasks',{contextId})).result.totalSize,0);
+    const result=await call('SendMessage',follow);
+    assert.ok(result.result?.task, JSON.stringify(result.error));
+    const task=result.result.task;
+    assert.equal(task.contextId,contextId);
+    assert.equal(task.status.state,'TASK_STATE_SUBMITTED');
+    assert.deepEqual((await call('SendMessage',follow)).result.task,task);
+    assert.equal((await call('GetTask',{id:task.id})).result.contextId,contextId);
+    assert.equal((await call('ListTasks',{contextId})).result.totalSize,1);
+    assert.equal((await call('SendMessage',follow,secondary)).error.code,-32001);
+    assert.equal((await call('SendMessage',{...follow,message:{...follow.message,taskId:contextId}})).error.code,-32001);
+    const taskFollow=textMessage('task-follow-'+form,'Continue specific task',{returnImmediately:true});
+    taskFollow.message.taskId=task.id;
+    assert.equal((await call('SendMessage',taskFollow)).result.task.contextId,contextId);
+  }
 });

@@ -8,6 +8,12 @@ export type WorkerAutopilotMissionAccess = {
   source?: 'owner' | 'internal-service';
 };
 
+export type WorkerAutopilotLeaseFence = {
+  owner: string;
+  expiresAt: string;
+  expectedStatus?: 'planning' | 'executing';
+};
+
 export type WorkerAutopilotPgClient = {
   connect(): Promise<unknown>;
   query(sql: string, values?: unknown[]): Promise<{
@@ -200,6 +206,14 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
   }
 
   async create(mission: AutopilotMission): Promise<AutopilotMission> {
+    return (await this.createWithOutcome(mission)).mission;
+  }
+
+  // A prior row is readback only, never a new reservation. The outcome is
+  // returned only after the existing transaction commits successfully.
+  async createWithOutcome(
+    mission: AutopilotMission,
+  ): Promise<{ outcome: 'inserted' | 'existing'; mission: AutopilotMission }> {
     if (!mission || this.requireOwnRequester(mission.requester, 'mission creation') !== mission.requester) {
       throw new Error('Autopilot mission requester does not match the verified identity.');
     }
@@ -220,7 +234,9 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
           mission.leaseExpiresAt ?? null, mission.createdAt, mission.updatedAt,
         ],
       );
-      if (inserted.rows[0]?.payload) return parseMission(inserted.rows[0].payload);
+      if (inserted.rows[0]?.payload) {
+        return { outcome: 'inserted', mission: parseMission(inserted.rows[0].payload) };
+      }
 
       const existing = await client.query(
         `SELECT payload FROM ${TABLE_NAME}
@@ -231,7 +247,7 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
       if (!existing.rows[0]?.payload) {
         throw new Error('Autopilot mission idempotency conflict could not be reconciled.');
       }
-      return parseMission(existing.rows[0].payload);
+      return { outcome: 'existing', mission: parseMission(existing.rows[0].payload) };
     });
   }
 
@@ -305,12 +321,19 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
     }, true);
   }
 
-  async save(mission: AutopilotMission, expectedVersion: number, leaseFence?: { owner: string; expiresAt: string }): Promise<AutopilotMission | null> {
+  async save(mission: AutopilotMission, expectedVersion: number, leaseFence?: WorkerAutopilotLeaseFence): Promise<AutopilotMission | null> {
     if (!this.allowAll && mission.requester !== this.requester) {
       throw new Error('Autopilot mission update does not match the verified requester context.');
     }
     if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
       throw new Error('Autopilot mission expected version is invalid.');
+    }
+    if (this.source === 'internal-service' && (
+      !leaseFence || (leaseFence.expectedStatus !== 'planning' && leaseFence.expectedStatus !== 'executing') ||
+      typeof leaseFence.owner !== 'string' || !leaseFence.owner.trim() || leaseFence.owner.length > 256 ||
+      typeof leaseFence.expiresAt !== 'string' || !Number.isFinite(Date.parse(leaseFence.expiresAt))
+    )) {
+      throw new Error('Internal-service Autopilot writes require an explicit claimed lease.');
     }
     const next = { ...mission, version: expectedVersion + 1 };
     const payload = JSON.stringify(next);
@@ -327,35 +350,35 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
              lease_expires_at = $7::timestamptz,
              updated_at = $8::timestamptz
          WHERE id = $1 AND requester = $9 AND version = $2
-           ${leaseFence ? "AND status = 'executing' AND lease_owner = $10 AND lease_expires_at = $11::timestamptz AND lease_expires_at > clock_timestamp()" : ''}
+           ${leaseFence ? "AND status = $12 AND lease_owner = $10 AND lease_expires_at = $11::timestamptz AND lease_expires_at > clock_timestamp()" : ''}
          RETURNING payload`,
         [
           mission.id, expectedVersion, next.status, payload,
           next.nextRunAt ?? null, next.leaseOwner ?? null, next.leaseExpiresAt ?? null,
           next.updatedAt, mission.requester,
-          ...(leaseFence ? [leaseFence.owner, leaseFence.expiresAt] : []),
+          ...(leaseFence ? [leaseFence.owner, leaseFence.expiresAt, leaseFence.expectedStatus ?? 'executing'] : []),
         ],
       );
       return result.rows[0]?.payload ? parseMission(result.rows[0].payload) : null;
     });
   }
 
-  async claimNext(workerId: string, leaseMs: number, now: string): Promise<AutopilotMission | null> {
+  async claimNext(workerId: string, leaseMs: number, _now: string): Promise<AutopilotMission | null> {
     this.requireElevatedAccess('mission claiming');
     if (!Number.isSafeInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 30 * 60_000) {
       throw new Error('Autopilot mission lease must be between 30 seconds and 30 minutes.');
     }
-    const requesterClause = this.allowAll ? '' : 'AND requester = $4';
-    const missionRequesterClause = this.allowAll ? '' : 'AND mission.requester = $4';
-    const values = this.allowAll ? [workerId, leaseMs, now] : [workerId, leaseMs, now, this.requester];
+    const requesterClause = this.allowAll ? '' : 'AND requester = $3';
+    const missionRequesterClause = this.allowAll ? '' : 'AND mission.requester = $3';
+    const values = this.allowAll ? [workerId, leaseMs] : [workerId, leaseMs, this.requester];
     return this.withTransaction(async client => {
       const result = await client.query(
         `WITH candidate AS (
            SELECT id
            FROM ${TABLE_NAME}
            WHERE status = 'queued'
-             AND (next_run_at IS NULL OR next_run_at <= $3::timestamptz)
-             AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz)
+             AND (next_run_at IS NULL OR next_run_at <= statement_timestamp())
+             AND (lease_expires_at IS NULL OR lease_expires_at <= statement_timestamp())
              ${requesterClause}
            ORDER BY COALESCE(next_run_at, created_at), created_at
            FOR UPDATE SKIP LOCKED
@@ -367,18 +390,18 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
                  AND jsonb_array_length(mission.payload->'steps') > 0
                THEN 'executing' ELSE 'planning' END,
              version = mission.version + 1,
-             lease_owner = $1,
-             lease_expires_at = $3::timestamptz + ($2::bigint * INTERVAL '1 millisecond'),
-             updated_at = $3::timestamptz,
+             lease_owner = $1::text,
+             lease_expires_at = statement_timestamp() + ($2::bigint * INTERVAL '1 millisecond'),
+             updated_at = statement_timestamp(),
              payload = mission.payload || jsonb_build_object(
                'status', CASE
                  WHEN jsonb_typeof(mission.payload->'steps') = 'array'
                    AND jsonb_array_length(mission.payload->'steps') > 0
                  THEN 'executing' ELSE 'planning' END,
                'version', mission.version + 1,
-               'leaseOwner', $1,
-               'leaseExpiresAt', $3::timestamptz + ($2::bigint * INTERVAL '1 millisecond'),
-               'updatedAt', $3::timestamptz
+               'leaseOwner', $1::text,
+               'leaseExpiresAt', statement_timestamp() + ($2::bigint * INTERVAL '1 millisecond'),
+               'updatedAt', statement_timestamp()
              )
          WHERE mission.id = (SELECT id FROM candidate)
            ${missionRequesterClause}
@@ -389,7 +412,7 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
     });
   }
 
-  async renewLease(id: string, workerId: string, leaseMs: number, now: string): Promise<AutopilotMission | null> {
+  async renewLease(id: string, workerId: string, leaseMs: number, _now: string): Promise<AutopilotMission | null> {
     this.requireElevatedAccess('lease renewal');
     if (!Number.isSafeInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 30 * 60_000) {
       throw new Error('Autopilot mission lease must be between 30 seconds and 30 minutes.');
@@ -398,27 +421,27 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
       const result = await client.query(
         `UPDATE ${TABLE_NAME}
          SET version = version + 1,
-             lease_expires_at = $4::timestamptz + ($3::bigint * INTERVAL '1 millisecond'),
-             updated_at = $4::timestamptz,
+             lease_expires_at = statement_timestamp() + ($3::bigint * INTERVAL '1 millisecond'),
+             updated_at = statement_timestamp(),
              payload = payload || jsonb_build_object(
                'version', version + 1,
-               'leaseExpiresAt', $4::timestamptz + ($3::bigint * INTERVAL '1 millisecond'),
-               'updatedAt', $4::timestamptz
+               'leaseExpiresAt', statement_timestamp() + ($3::bigint * INTERVAL '1 millisecond'),
+               'updatedAt', statement_timestamp()
              )
          WHERE id = $1 AND lease_owner = $2
            AND status IN ('planning', 'executing')
-           AND lease_expires_at > $4::timestamptz
+           AND lease_expires_at > clock_timestamp()
          RETURNING payload`,
-        [id, workerId, leaseMs, now],
+        [id, workerId, leaseMs],
       );
       return result.rows[0]?.payload ? parseMission(result.rows[0].payload) : null;
     });
   }
 
-  async recoverExpired(now: string): Promise<number> {
+  async recoverExpired(_now: string): Promise<number> {
     this.requireElevatedAccess('expired-lease recovery');
-    const requesterClause = this.allowAll ? '' : 'AND requester = $2';
-    const values = this.allowAll ? [now] : [now, this.requester];
+    const requesterClause = this.allowAll ? '' : 'AND requester = $1';
+    const values = this.allowAll ? [] : [this.requester];
     return this.withTransaction(async client => {
       const result = await client.query(
         `UPDATE ${TABLE_NAME}
@@ -426,7 +449,7 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
              version = version + 1,
              lease_owner = NULL,
              lease_expires_at = NULL,
-             updated_at = $1::timestamptz,
+             updated_at = statement_timestamp(),
              payload = jsonb_set(
                jsonb_set(
                  jsonb_set(
@@ -451,11 +474,11 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
                'version', version + 1,
                'leaseOwner', NULL,
                'leaseExpiresAt', NULL,
-               'updatedAt', $1::timestamptz
+               'updatedAt', statement_timestamp()
              )
          WHERE status IN ('planning', 'executing')
            AND lease_expires_at IS NOT NULL
-           AND lease_expires_at <= $1::timestamptz
+           AND lease_expires_at <= statement_timestamp()
            ${requesterClause}
          RETURNING id`,
         values,

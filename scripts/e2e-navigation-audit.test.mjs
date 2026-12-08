@@ -5,21 +5,31 @@ const header = readFileSync(new URL('../src/components/Header.tsx', import.meta.
 const spec = readFileSync(new URL('../tests/e2e/production.spec.ts', import.meta.url), 'utf8');
 const extract = (text) => [...text.matchAll(/'([a-z_]+)'/g)].map(m => m[1]);
 const modules = [...header.matchAll(/\{ id: '([a-z_]+)', label:/g)].map(m => m[1]);
-const sourcePrimary = extract(header.match(/const primaryIds = new Set\((\[[^\]]+\])\)/)?.[1] ?? '');
+const sourcePrimary = extract(header.match(/const PRIMARY_IDS = new Set\((\[[^\]]+\])\)/)?.[1] ?? '');
 const tested = extract(spec.match(/const (?:MODULE_IDS|tabs) = (\[[^\]]+\])/)?.[1] ?? '');
-const testedPrimary = extract(spec.match(/const (?:PRIMARY_MODULE_IDS|primaryTabs) = new Set\((\[[^\]]+\])\)/)?.[1] ?? '');
+const localSpec = readFileSync(new URL('../tests/e2e/homepage-local.spec.ts', import.meta.url), 'utf8');
+const testedPrimary = extract(localSpec.match(/const desktopPrimaryIds = (\[[^\]]+\])/)?.[1] ?? '');
 test('every Header module occurs exactly once in the E2E inventory', () => {
   assert.ok(modules.length > 0);
   assert.equal(new Set(tested).size, tested.length);
   assert.deepEqual([...tested].sort(), [...modules].sort());
 });
-test('primary navigation classification agrees with the Header', () => {
+test('local browser checks pin the desktop navigation classification in the Header', () => {
+  assert.ok(sourcePrimary.length > 0);
+  assert.ok(sourcePrimary.every(id => modules.includes(id)));
   assert.deepEqual([...testedPrimary].sort(), [...sourcePrimary].sort());
 });
-test('mobile uses all module IDs rather than obsolete labels', () => {
+test('production desktop navigation uses the deployed DOM rather than assuming the checkout is live', () => {
+  assert.match(spec, /if \(!await tabButton\.isVisible\(\)\)/);
+  assert.match(spec, /await modules\.getAttribute\('aria-expanded'\)/);
+  assert.match(spec, /await expect\(tabButton\)\.toBeVisible\(\)/);
+});
+
+test('mobile uses all module IDs and supports both deployed selector versions', () => {
   const mobile = spec.split("test('mobile navigation remains usable'")[1] ?? '';
   assert.match(mobile, /for \(const tab of MODULE_IDS\)/);
   assert.match(mobile, /#mobile-navigation/);
+  assert.ok(mobile.includes('#mobile-tab-btn-${tab}, #tab-btn-${tab}'));
   assert.doesNotMatch(mobile, /binance/i);
 });
 test('authentication failure emits status-only diagnostics, with no raw network payload', () => {
@@ -35,6 +45,6 @@ test('authentication icon controls have accessible names and errors are announce
   assert.match(authPanel, /role=\{message.type === 'error' \? 'alert' : 'status'\}/);
 });
 test('navigation exposes the active location and brand text is not a page heading', () => {
-  assert.match(header, /aria-current=\{isActive \? 'page' : undefined\}/);
+  assert.match(header, /aria-current=\{active \? 'page' : undefined\}/);
   assert.doesNotMatch(header, /<h1\b/);
 });
