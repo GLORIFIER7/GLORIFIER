@@ -59,7 +59,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
       ['global-verification', async () => {
         // This fabric already runs and persists provider discovery. A second pass
         // in this daemon cycle repeats the probes and appends duplicate telemetry.
-        const verification = await runGlobalVerificationFabricNow('glorifier-daemon');
+        const verification = await runGlobalVerificationFabricNow('glorifier-daemon', captureMode);
         const providerError = verification.lastErrors.find(error => error.startsWith('provider-discovery: '));
         if (providerError) throw new Error(providerError);
         return verification;

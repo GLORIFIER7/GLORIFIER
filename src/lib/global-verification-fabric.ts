@@ -7,13 +7,24 @@ const INTERVAL_MS = 10 * 60 * 1000;
 let timer: NodeJS.Timeout | null = null;
 let running = false;
 let inFlight: Promise<void> | null = null;
+let inFlightIsAutomatic = false;
 let cycleCount = 0;
 let lastRunAt: string | null = null;
 let nextRunAt: string | null = null;
 let lastErrors: string[] = [];
 
-async function runCycle(reason: string) {
-  if (inFlight) return inFlight;
+type CaptureMode = 'automatic' | 'full';
+
+async function runCycle(reason: string, captureMode: CaptureMode): Promise<void> {
+  const automatic = captureMode === 'automatic';
+  if (inFlight) {
+    if (!automatic && inFlightIsAutomatic) {
+      // A full, authorized capture cannot inherit reduced automatic telemetry.
+      return inFlight.then(() => runCycle(reason, captureMode), () => runCycle(reason, captureMode));
+    }
+    return inFlight;
+  }
+  inFlightIsAutomatic = automatic;
   inFlight = (async () => {
     cycleCount += 1;
     lastRunAt = new Date().toISOString();
@@ -26,7 +37,9 @@ async function runCycle(reason: string) {
     }
 
     try {
-      await discoverGlobalProviders('autonomous-global-verification');
+      await discoverGlobalProviders('autonomous-global-verification', {
+        telemetry: captureMode,
+      });
     } catch (error) {
       errors.push(`provider-discovery: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -49,9 +62,9 @@ async function runCycle(reason: string) {
 export function startGlobalVerificationFabric() {
   if (running) return getGlobalVerificationFabricSnapshot();
   running = true;
-  void runCycle('startup').catch(error => console.warn('[GlobalVerificationFabric] startup cycle deferred:', error));
+  void runCycle('startup', 'automatic').catch(error => console.warn('[GlobalVerificationFabric] startup cycle deferred:', error));
   timer = setInterval(() => {
-    void runCycle('scheduled').catch(error => console.warn('[GlobalVerificationFabric] scheduled cycle deferred:', error));
+    void runCycle('scheduled', 'automatic').catch(error => console.warn('[GlobalVerificationFabric] scheduled cycle deferred:', error));
   }, INTERVAL_MS);
   nextRunAt = new Date(Date.now() + INTERVAL_MS).toISOString();
   console.log('[GlobalVerificationFabric] 24/7 authorized-system verification fabric initialized.');
@@ -96,7 +109,7 @@ export function getGlobalVerificationFabricSnapshot() {
   };
 }
 
-export async function runGlobalVerificationFabricNow(reason = 'authorized-request') {
-  await runCycle(reason);
+export async function runGlobalVerificationFabricNow(reason = 'authorized-request', captureMode: CaptureMode = 'full') {
+  await runCycle(reason, captureMode);
   return getGlobalVerificationFabricSnapshot();
 }
