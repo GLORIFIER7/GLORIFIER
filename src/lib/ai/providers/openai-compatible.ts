@@ -57,6 +57,7 @@ export class OpenAICompatibleProvider implements AIProvider {
     const cleanBaseUrl = stripTrailingSlashes(this.baseUrl);
     const response = await fetch(`${cleanBaseUrl}/chat/completions`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${this.apiKey}`,
