@@ -594,8 +594,14 @@ const handleListTasks: RpcOperation = async (dependencies, id, params) => {
   if ('response' in validated) return validated.response;
   try {
     const page = await dependencies.listTasks(validated.input);
+    const includeArtifacts = params.includeArtifacts === true;
     return rpcResult(id, {
-      tasks: page.tasks.map((task) => toA2ATask(task, params.includeArtifacts === true)),
+      tasks: page.tasks.map((task) => {
+        const view = toA2ATask(task, includeArtifacts);
+        if (includeArtifacts) return view;
+        const { artifacts: _artifacts, ...withoutArtifacts } = view;
+        return withoutArtifacts;
+      }),
       nextPageToken: page.nextPageToken,
       pageSize: page.pageSize,
       totalSize: page.totalSize,
