@@ -25,6 +25,7 @@ export class AnthropicProvider implements AIProvider {
 
     const response = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'content-type': 'application/json',
         'x-api-key': apiKey,
