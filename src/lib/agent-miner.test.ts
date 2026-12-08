@@ -1,10 +1,16 @@
 import { getAgentMinerSnapshot, runAgentMinerCycle, setAgentMinerRunning, setComputeWorkerAuthorization } from './agent-miner';
 import { strict as assert } from 'node:assert';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 // Unit test only: these calls persist miner state through DATABASE_URL, so clear it to
-// keep the test from writing compute authorization to a real database.
+// keep the test from writing compute authorization to a real database. Persistence reads
+// the variable synchronously when each call starts, so restoring it afterwards is safe.
+const previousDatabaseUrl = process.env.DATABASE_URL;
 delete process.env.DATABASE_URL;
+after(() => {
+  if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+  else process.env.DATABASE_URL = previousDatabaseUrl;
+});
 
 // No AGENT_MINER_DAEMON timer is started in this process, so the miner must report that
 // truthfully instead of claiming continuous 24x7 operation.
@@ -38,6 +44,10 @@ test('a cycle completes without claiming work, proof-of-work or revenue', async 
   assert.equal(cycle.workQueued, 0);
   assert.equal(cycle.estimatedRevenueUsd, null);
   assert.equal(cycle.verifiedRevenueUsd, null);
+  assert.deepEqual(cycle.providersUsed, [], 'no provider or compute worker is invoked');
+  assert.ok(cycle.evidence.some(line => /no proof-of-work was executed/.test(line)), 'evidence states no proof-of-work ran');
+  const workOrRevenueLines = cycle.evidence.filter(line => /proof-of-work|revenue/i.test(line));
+  assert.ok(workOrRevenueLines.every(line => /\bno\b/i.test(line)), 'evidence never claims work or revenue');
   assert.equal(getAgentMinerSnapshot().cyclesCompleted, before + 1);
 });
 
