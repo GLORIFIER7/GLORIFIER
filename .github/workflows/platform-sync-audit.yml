@@ -24,6 +24,11 @@ on:
         type: boolean
         required: true
         default: false
+      confirm_auth0_environment_only:
+        description: Confirm the canary secret exists only in the reviewed auth0-m2m-readonly environment
+        type: boolean
+        required: true
+        default: false
   schedule:
     - cron: '37 3 * * *'
 
@@ -42,7 +47,7 @@ concurrency:
     github.event_name == 'workflow_dispatch' &&
     github.actor_id == '32674233' &&
     github.run_attempt == '1' &&
-    (inputs.verify_azure_foundry || inputs.verify_auth0_canary))
+    (inputs.verify_azure_foundry || (inputs.verify_auth0_canary && inputs.confirm_auth0_environment_only)))
     && format('platform-sync-audit-protected-{0}', github.run_id)
     || format('platform-sync-audit-{0}', github.event.pull_request.number || github.ref) }}
   cancel-in-progress: >-
@@ -55,7 +60,7 @@ concurrency:
     github.event_name == 'workflow_dispatch' &&
     github.actor_id == '32674233' &&
     github.run_attempt == '1' &&
-    (inputs.verify_azure_foundry || inputs.verify_auth0_canary))
+    (inputs.verify_azure_foundry || (inputs.verify_auth0_canary && inputs.confirm_auth0_environment_only)))
     }}
 
 jobs:
@@ -165,6 +170,35 @@ jobs:
           fi
           echo 'Read-only Foundry metadata verified; no inference or deployment.' >> "$GITHUB_STEP_SUMMARY"
 
+  auth0-canary-preflight:
+    if: >-
+      ${{ github.repository_id == '1377237797' &&
+          github.repository_owner_id == '32674233' &&
+          github.event.repository.private == false &&
+          github.ref == 'refs/heads/main' &&
+          github.ref_protected &&
+          github.event_name == 'workflow_dispatch' &&
+          github.actor_id == '32674233' &&
+          github.run_attempt == '1' &&
+          inputs.verify_auth0_canary &&
+          inputs.confirm_auth0_environment_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the protected revision without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify environment protection without accessing its secrets
+        run: node scripts/auth0-m2m-canary.mjs --preflight
+
   auth0-machine-canary:
     # No pull-request, scheduled, rerun, or non-owner execution can receive the secret.
     if: >-
@@ -176,7 +210,13 @@ jobs:
           github.event_name == 'workflow_dispatch' &&
           github.actor_id == '32674233' &&
           github.run_attempt == '1' &&
-          inputs.verify_auth0_canary }}
+          inputs.verify_auth0_canary &&
+          inputs.confirm_auth0_environment_only }}
+    needs: auth0-canary-preflight
+    # Provisioning prerequisite: verify by name that AUTH0_CANARY_CLIENT_SECRET is
+    # absent at repository and applicable organization scopes and present only here.
+    # GitHub does not expose secret provenance through the Actions secrets context.
+    # Preflight verifies explicit main-only, required reviewer, and no bypass rules.
     environment: auth0-m2m-readonly
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -184,15 +224,16 @@ jobs:
       contents: read
     steps:
       - name: Checkout without persisted credentials
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Set up Node 24
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
           package-manager-cache: false
       - name: Verify exactly one scoped Auth0 access token
         env:
+          AUTH0_CANARY_CLIENT_ID: ${{ vars.AUTH0_CANARY_CLIENT_ID }}
           AUTH0_CANARY_CLIENT_SECRET: ${{ secrets.AUTH0_CANARY_CLIENT_SECRET }}
         run: node scripts/auth0-m2m-canary.mjs
