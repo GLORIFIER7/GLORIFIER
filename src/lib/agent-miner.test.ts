@@ -14,7 +14,8 @@ test('without a daemon timer the cadence is reported as not configured', () => {
 test('the miner cannot be marked RUNNING without a daemon timer', () => {
   const result = setAgentMinerRunning(true, 'intelligence');
   assert.equal(result.status, 'PAUSED');
-  assert.match(String(result.actionError), /daemon is not configured or running/);
+  const actionError = 'actionError' in result ? result.actionError : undefined;
+  assert.match(String(actionError), /daemon is not configured or running/);
   assert.equal(getAgentMinerSnapshot().status, 'PAUSED');
 });
 
@@ -40,5 +41,6 @@ test('revoking compute authorization disables the compute worker', () => {
   const snapshot = setComputeWorkerAuthorization(false);
   assert.equal(snapshot.mode, 'intelligence');
   const worker = snapshot.providers.find(p => p.id === 'compute-worker');
-  if (worker) assert.equal(worker.enabled, false);
+  assert.ok(worker, 'compute-worker provider must exist');
+  assert.equal(worker.enabled, false);
 });
