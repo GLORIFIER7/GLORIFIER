@@ -4,6 +4,8 @@ import test from 'node:test';
 
 const observed = [];
 const discoveryModes = [];
+const probeModes = [];
+let probeBarrier;
 let discoveryBarrier;
 let providerFailure = false;
 const modules = {
@@ -22,6 +24,13 @@ const modules = {
 globalThis.__discoveryRegression = (name, args) => {
   if (name === 'discoverGlobalProviders') {
     observed.push(args[0]);
+    probeModes.push(args[1]?.telemetry);
+    if (probeBarrier) {
+      const current = probeBarrier;
+      probeBarrier = undefined;
+      current.entered.resolve();
+      return current.release.promise;
+    }
     if (providerFailure) throw new Error('offline provider fixture failure');
   }
   if (name === 'runInternetDiscoveryFabricCycle') {
@@ -109,4 +118,17 @@ test('authorized capture is not swallowed by an in-flight automatic cycle', asyn
   release.resolve();
   await Promise.all([automatic, manual]);
   assert.deepEqual(discoveryModes, ['automatic', 'full']);
+});
+
+test('authorized verification receives full capture even during an automatic probe', async () => {
+  probeModes.length = 0;
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  probeBarrier = { entered, release };
+  const automatic = runGlobalVerificationFabricNow('glorifier-daemon');
+  await entered.promise;
+  const manual = runGlobalVerificationFabricNow('authorized-request');
+  release.resolve();
+  await Promise.all([automatic, manual]);
+  assert.deepEqual(probeModes, ['automatic', 'full']);
 });

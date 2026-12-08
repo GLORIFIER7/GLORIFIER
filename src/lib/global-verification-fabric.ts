@@ -7,13 +7,22 @@ const INTERVAL_MS = 10 * 60 * 1000;
 let timer: NodeJS.Timeout | null = null;
 let running = false;
 let inFlight: Promise<void> | null = null;
+let inFlightIsAutomatic = false;
 let cycleCount = 0;
 let lastRunAt: string | null = null;
 let nextRunAt: string | null = null;
 let lastErrors: string[] = [];
 
 async function runCycle(reason: string) {
-  if (inFlight) return inFlight;
+  const automatic = reason === 'startup' || reason === 'scheduled' || reason === 'glorifier-daemon';
+  if (inFlight) {
+    if (!automatic && inFlightIsAutomatic) {
+      // A full, authorized capture cannot inherit reduced automatic telemetry.
+      return inFlight.then(() => runCycle(reason), () => runCycle(reason));
+    }
+    return inFlight;
+  }
+  inFlightIsAutomatic = automatic;
   inFlight = (async () => {
     cycleCount += 1;
     lastRunAt = new Date().toISOString();
@@ -26,7 +35,9 @@ async function runCycle(reason: string) {
     }
 
     try {
-      await discoverGlobalProviders('autonomous-global-verification');
+      await discoverGlobalProviders('autonomous-global-verification', {
+        telemetry: automatic ? 'automatic' : 'full',
+      });
     } catch (error) {
       errors.push(`provider-discovery: ${error instanceof Error ? error.message : String(error)}`);
     }
