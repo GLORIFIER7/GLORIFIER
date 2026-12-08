@@ -1,6 +1,6 @@
 import { stripTrailingSlashes } from '../linear-string.js';
-import { createHash } from 'node:crypto';
-import { registerConnection, recordConnectionEvent } from '../connection-registry.ts';
+import { createHash, randomUUID } from 'node:crypto';
+import { recordConnectionEvent, registerConnection, registerConnectionWithEventAtomically, withdrawConnectionAuthorizationForGeneration } from '../connection-registry.ts';
 
 export type ProviderAvailability = 'available' | 'unconfigured' | 'quota_exhausted' | 'rate_limited' | 'auth_failure' | 'capability_mismatch' | 'unreachable' | 'error';
 export interface DiscoveredProvider { id:string; name:string; kind:'native'|'openai-compatible'|'router'|'self-hosted'; endpoint:string; configured:boolean; authenticated:boolean; availability:ProviderAvailability; capabilities:string[]; models:string[]; latencyMs:number|null; lastCheckedAt:string|null; cooldownUntil:string|null; reason:string|null; authorization:'configured'|'pending'|'not-configured'; inferenceVerifiedAt?:string|null; }
@@ -121,6 +121,18 @@ function providerConfigurationFingerprint(d: ProviderDefinition): string {
  // The NVIDIA adapter consumes raw configuration values; do not normalize away a change.
  if (d.id === 'nvidia') material.push(...['NVIDIA_API_KEY', 'NVIDIA_BASE_URL', 'NVIDIA_MODEL', 'NVIDIA_AUTHORIZED'].map(key => process.env[key] ?? ''));
  return createHash('sha256').update(material.join('\u0000')).digest('hex');
+}
+// The configuration fingerprint covers the raw API key, so it is never persisted. Registry
+// rows carry a random per-configuration generation instead, which lets a superseded
+// configuration's authorization be withdrawn without touching a newer configuration's row.
+const configurationGenerations = new Map<string, string>();
+function configurationGeneration(fingerprint: string): string {
+ let generation = configurationGenerations.get(fingerprint);
+ if (!generation) {
+  generation = randomUUID();
+  configurationGenerations.set(fingerprint, generation);
+ }
+ return generation;
 }
 function isNvidiaInferenceVerificationFresh(definition: ProviderDefinition): boolean {
  const verifiedAt = inferenceVerifiedAt.get(definition.id);
@@ -261,12 +273,14 @@ async function recordProviderInferenceVerification(definition: ProviderDefinitio
 
  // Keep the persistent connection registry consistent with the successful,
  // explicitly authorized NVIDIA inference evidence. Registry write failures
- // must not erase or misreport the successful provider response.
+ // must not erase or misreport the successful provider response. The authorized
+ // row and its verification event commit together, and only while this exact
+ // configuration is still current; otherwise neither is published.
  if (!process.env.DATABASE_URL) return;
  try {
-  const connectionId = 'provider-nvidia';
-  await registerConnection({
-   id: connectionId,
+  const verificationExpiresAt = new Date(Date.parse(verifiedAt) + NVIDIA_INFERENCE_VERIFICATION_TTL_MS).toISOString();
+  await registerConnectionWithEventAtomically({
+   id: 'provider-nvidia',
    provider: providerId,
    displayName: definition.name,
    authType: 'api_key',
@@ -286,17 +300,20 @@ async function recordProviderInferenceVerification(definition: ProviderDefinitio
     lastInferenceModel: normalizedModel || null,
     inferenceVerified: true,
     inferenceVerifiedAt: verifiedAt,
-    inferenceVerificationExpiresAt: new Date(Date.parse(verifiedAt) + NVIDIA_INFERENCE_VERIFICATION_TTL_MS).toISOString(),
+    inferenceVerificationExpiresAt: verificationExpiresAt,
     authorization: 'configured',
+    configurationGeneration: configurationGeneration(fingerprint),
    },
-  });
-  if (!isCurrent()) return;
-  await recordConnectionEvent(connectionId, 'provider_inference_verified', 'provider-registry', {
-   modelId: normalizedModel || null,
-   verifiedAt,
-   verificationExpiresAt: new Date(Date.parse(verifiedAt) + NVIDIA_INFERENCE_VERIFICATION_TTL_MS).toISOString(),
-   evidence: 'successful inference response after explicit NVIDIA_AUTHORIZED=true configuration',
-  });
+  }, {
+   eventType: 'provider_inference_verified',
+   actor: 'provider-registry',
+   details: {
+    modelId: normalizedModel || null,
+    verifiedAt,
+    verificationExpiresAt,
+    evidence: 'successful inference response after explicit NVIDIA_AUTHORIZED=true configuration',
+   },
+  }, isCurrent);
  } catch {
   console.warn('[ProviderDiscovery] Could not persist NVIDIA inference verification to the connection registry.');
  }
@@ -377,7 +394,20 @@ export async function discoverGlobalProviders(
       : discoveredProvider;
     // An older NVIDIA probe must not overwrite or persist evidence for a newer configuration.
     if (configurationChanged && provider.id === 'nvidia') {
-      reconciledResults.push(provider);
+      // Withdraw an authorized row only if the superseded configuration wrote it; a row
+      // already written for the newer configuration has a different generation and stays.
+      const supersededGeneration = configurationGenerations.get(probeConfigurations.get(provider.id)!);
+      if (options.persistConnections !== false && supersededGeneration) {
+        await withdrawConnectionAuthorizationForGeneration('provider-' + provider.id, supersededGeneration, {
+          authorization: 'pending',
+          availability: 'unreachable',
+          inferenceVerified: false,
+          reason: 'Provider configuration changed; authorization recorded for the superseded configuration was withdrawn.',
+        });
+      }
+      // Report the current configuration's view (a newer verified snapshot, or the
+      // fresh-discovery-required fallback), never the discarded probe's outage.
+      reconciledResults.push(getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === provider.id) ?? provider);
       continue;
     }
     snapshot.set(provider.id, provider);
@@ -397,7 +427,7 @@ export async function discoverGlobalProviders(
       expiresAt: null,
       lastVerifiedAt: provider.lastCheckedAt,
       requiresHumanApproval: true,
-      metadata: { registryType: 'global-provider', kind: provider.kind, endpoint: provider.endpoint, availability: provider.availability, models: provider.models, latencyMs: provider.latencyMs, reason: provider.reason, authorization: provider.authorization },
+      metadata: { registryType: 'global-provider', kind: provider.kind, endpoint: provider.endpoint, availability: provider.availability, models: provider.models, latencyMs: provider.latencyMs, reason: provider.reason, authorization: provider.authorization, configurationGeneration: configurationGeneration(probeConfigurations.get(provider.id)!) },
     });
     await recordProviderProbe(provider, actor, options.telemetry === 'automatic');
   }

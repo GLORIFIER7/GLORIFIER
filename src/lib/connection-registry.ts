@@ -71,12 +71,9 @@ export function initializeConnectionRegistry(): Promise<void> {
   return initializeConnectionRegistryOnce();
 }
 
-export async function registerConnection(input: Omit<ConnectionRecord, 'id'> & { id?: string }) {
-  await initializeConnectionRegistry();
-  const id = input.id || `conn-${crypto.randomUUID()}`;
-  const db = getPostgresPool();
-  const r = await db.query(
-    `INSERT INTO connection_registry
+type ConnectionInput = Omit<ConnectionRecord, 'id'> & { id?: string };
+
+const UPSERT_CONNECTION_SQL = `INSERT INTO connection_registry
       (id,provider,display_name,auth_type,status,scopes,risk,account_ref,expires_at,last_verified_at,requires_human_approval,metadata)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
      ON CONFLICT(id) DO UPDATE SET
@@ -84,10 +81,72 @@ export async function registerConnection(input: Omit<ConnectionRecord, 'id'> & {
        status=EXCLUDED.status, scopes=EXCLUDED.scopes, risk=EXCLUDED.risk, account_ref=EXCLUDED.account_ref,
        expires_at=EXCLUDED.expires_at, last_verified_at=EXCLUDED.last_verified_at,
        requires_human_approval=EXCLUDED.requires_human_approval, metadata=EXCLUDED.metadata, updated_at=NOW()
-     RETURNING *`,
-    [id,input.provider,input.displayName,input.authType,input.status,JSON.stringify(input.scopes),input.risk,input.accountRef||null,input.expiresAt||null,input.lastVerifiedAt||null,input.requiresHumanApproval,JSON.stringify(input.metadata||{})]
-  );
+     RETURNING *`;
+
+const upsertConnectionValues = (id: string, input: ConnectionInput) =>
+  [id,input.provider,input.displayName,input.authType,input.status,JSON.stringify(input.scopes),input.risk,input.accountRef||null,input.expiresAt||null,input.lastVerifiedAt||null,input.requiresHumanApproval,JSON.stringify(input.metadata||{})];
+
+export async function registerConnection(input: ConnectionInput) {
+  await initializeConnectionRegistry();
+  const id = input.id || `conn-${crypto.randomUUID()}`;
+  const db = getPostgresPool();
+  const r = await db.query(UPSERT_CONNECTION_SQL, upsertConnectionValues(id, input));
   return mapConnection(r.rows[0]);
+}
+
+/**
+ * Upsert a connection and record one event in a single transaction. `shouldCommit` runs
+ * immediately before COMMIT: when it returns false, both writes roll back, so stale work
+ * can publish neither the connection row nor its event. Returns whether they committed.
+ */
+export async function registerConnectionWithEventAtomically(
+  input: ConnectionInput,
+  event: { eventType: string; actor: string; details?: Record<string, unknown> },
+  shouldCommit: () => boolean,
+): Promise<boolean> {
+  await initializeConnectionRegistry();
+  const id = input.id || `conn-${crypto.randomUUID()}`;
+  const client = await getPostgresPool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(UPSERT_CONNECTION_SQL, upsertConnectionValues(id, input));
+    await client.query(
+      'INSERT INTO connection_events(id,connection_id,event_type,actor,details) VALUES($1,$2,$3,$4,$5)',
+      [`ce-${crypto.randomUUID()}`, id, event.eventType, event.actor, JSON.stringify(event.details || {})],
+    );
+    if (!shouldCommit()) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+    await client.query('COMMIT');
+    return true;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Withdraw authorization from a connection row only while it still belongs to the given
+ * configuration generation (`metadata.configurationGeneration`). A row already written for
+ * a newer generation is left untouched. Returns whether a row was withdrawn.
+ */
+export async function withdrawConnectionAuthorizationForGeneration(
+  id: string,
+  generation: string,
+  metadataPatch: Record<string, unknown>,
+): Promise<boolean> {
+  await initializeConnectionRegistry();
+  const r = await getPostgresPool().query(
+    `UPDATE connection_registry
+        SET status='discovered', metadata = metadata || $3::jsonb, updated_at=NOW()
+      WHERE id=$1 AND status='authorized' AND metadata->>'configurationGeneration' = $2
+      RETURNING id`,
+    [id, generation, JSON.stringify(metadataPatch)],
+  );
+  return r.rows.length > 0;
 }
 
 export async function listConnections(status?: ConnectionStatus) {
