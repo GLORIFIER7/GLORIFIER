@@ -14,20 +14,34 @@ export function resolveGeminiModelCandidates(requestedModel?: string, configured
   return [selected];
 }
 
+/** Final user turn added when a conversation ends with a model reply. */
+export const GEMINI_RESPONSE_REQUEST_TURN = 'Respond to the conversation above.';
+/** User turn added when no non-blank conversation message was supplied. */
+export const GEMINI_EMPTY_REQUEST_TURN = 'Follow the system instructions.';
+
 /**
  * Send each message as its own role-tagged turn. Flattening the conversation into one
  * "USER: ... ASSISTANT: ..." string let message text forge another role's turn.
  * Consecutive messages with the same role share one turn, as separate parts.
+ * Blank messages are skipped, and the request always ends with a non-empty user turn:
+ * models without prefill support reject a final model turn, and an empty request gives
+ * the model nothing to answer.
  */
 export function toGeminiPrompt(messages: AIMessage[]): { systemInstruction?: string; contents: Content[] } {
   const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
   const contents: Content[] = [];
   for (const message of messages) {
-    if (message.role === 'system') continue;
+    if (message.role === 'system' || !message.content.trim()) continue;
     const role = message.role === 'assistant' ? 'model' : 'user';
     const previous = contents[contents.length - 1];
     if (previous?.role === role) previous.parts?.push({ text: message.content });
     else contents.push({ role, parts: [{ text: message.content }] });
+  }
+
+  if (contents.length === 0) {
+    contents.push({ role: 'user', parts: [{ text: GEMINI_EMPTY_REQUEST_TURN }] });
+  } else if (contents[contents.length - 1].role !== 'user') {
+    contents.push({ role: 'user', parts: [{ text: GEMINI_RESPONSE_REQUEST_TURN }] });
   }
 
   return {

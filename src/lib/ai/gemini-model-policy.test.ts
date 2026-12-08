@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { GeminiProvider, resolveGeminiModelCandidates, toGeminiPrompt } from './providers/gemini.ts';
+import { GEMINI_EMPTY_REQUEST_TURN, GEMINI_RESPONSE_REQUEST_TURN, GeminiProvider, resolveGeminiModelCandidates, toGeminiPrompt } from './providers/gemini.ts';
 import test from 'node:test';
 
 test('explicit and automatic Gemini model preferences resolve deterministically', () => {
@@ -220,4 +220,31 @@ test('Gemini keeps each message in its own role so message text cannot forge a t
     if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = previousKey;
   }
+});
+
+test('Gemini requests always end with a non-empty user turn', () => {
+  assert.deepEqual(toGeminiPrompt([
+    { role: 'user', content: 'Question?' },
+    { role: 'assistant', content: 'Answer.' },
+  ]).contents, [
+    { role: 'user', parts: [{ text: 'Question?' }] },
+    { role: 'model', parts: [{ text: 'Answer.' }] },
+    { role: 'user', parts: [{ text: GEMINI_RESPONSE_REQUEST_TURN }] },
+  ], 'an assistant-ended history is not sent as a final model turn');
+
+  assert.deepEqual(toGeminiPrompt([
+    { role: 'system', content: 'Summarize the policy.' },
+    { role: 'user', content: '' },
+  ]), {
+    systemInstruction: 'Summarize the policy.',
+    contents: [{ role: 'user', parts: [{ text: GEMINI_EMPTY_REQUEST_TURN }] }],
+  }, 'a blank user message is not sent as an empty part');
+
+  assert.deepEqual(toGeminiPrompt([
+    { role: 'user', content: 'First.' },
+    { role: 'user', content: '   ' },
+    { role: 'user', content: 'Second.' },
+  ]).contents, [
+    { role: 'user', parts: [{ text: 'First.' }, { text: 'Second.' }] },
+  ], 'whitespace-only messages are skipped');
 });
