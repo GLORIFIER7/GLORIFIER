@@ -108,6 +108,13 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
   const replay = key => rows(storage,'SELECT * FROM tasks WHERE requester=? AND replay_key=?',requesterAgentId,key)[0];
   const invalidCursor = () => namedError('A2AInvalidPageTokenError','Invalid staging page token');
   const directReplay = key => rows(storage,'SELECT * FROM direct_messages WHERE requester=? AND replay_key=?',requesterAgentId,key)[0];
+  // Direct receipts share the bounded staging quota with tasks. Do not
+  // migrate historical payloads or resolve contexts outside this requester.
+  const ownsDirectContext = id => typeof id==='string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
+    && rows(storage,`SELECT 1 FROM direct_messages WHERE requester=?
+      AND CASE WHEN json_valid(message_json) THEN CASE
+        WHEN json_type(message_json,'$.contextId') IS NULL THEN json_extract(message_json,'$.messageId')
+        ELSE json_extract(message_json,'$.contextId') END END = ? LIMIT 1`,requesterAgentId,id).length===1;
   const conflict = () => namedError('A2AIdempotencyConflictError','Replay payload differs');
   const saveTransition = task => rows(storage,'UPDATE tasks SET task_json=?,list_metadata=? WHERE id=? AND requester=?',
     serializeBounded(task,'Staging task too large'),listMetadata(task),task.id,requesterAgentId);
@@ -132,9 +139,15 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
       return storage.transactionSync(()=>{
         if(replay(input.idempotencyKey))throw conflict();
         const previous=directReplay(input.idempotencyKey);
-        if(previous){if(previous.fingerprint!==fp)throw conflict();return JSON.parse(previous.message_json);}
+        if(previous){
+          if(previous.fingerprint!==fp)throw conflict();
+          const message=JSON.parse(previous.message_json);
+          // Preserve a stable context for replies persisted before this field
+          // was emitted, without rewriting their stored receipt.
+          return message.contextId===undefined?{...message,contextId:message.messageId}:message;
+        }
         checkQuota();
-        const message={messageId:crypto.randomUUID(),role:'ROLE_AGENT',parts:[part]};
+        const message={messageId:crypto.randomUUID(),contextId:crypto.randomUUID(),role:'ROLE_AGENT',parts:[part]};
         rows(storage,'INSERT INTO direct_messages (requester,replay_key,fingerprint,message_json) VALUES (?,?,?,?)',requesterAgentId,input.idempotencyKey,fp,serializeBounded(message,'Staging message too large'));
         return message;
       });
@@ -166,7 +179,10 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
           saveTransition(rejected);
           return rejected;
         }
-        if(input.parentTaskId){const parent=decode(find(input.parentTaskId));if(!parent || parent.parentTaskId)throw Error('Unknown staging context');}
+        if(input.parentTaskId){
+          const parent=decode(find(input.parentTaskId));
+          if(parent ? parent.parentTaskId : !ownsDirectContext(input.parentTaskId))throw Error('Unknown staging context');
+        }
         checkQuota();
         const rendered=renderArtifact(input.input?.parts);
         const task={id:crypto.randomUUID(),requesterAgentId,capability:input.capability,objective:input.objective,status:rendered?'completed':blocking?'blocked':'queued',updatedAt:new Date().toISOString(),parentTaskId:input.parentTaskId??null,...(rendered?{result:{stagingArtifact:rendered}}:{})};
@@ -177,6 +193,7 @@ export function makeTaskDependencies(storage, requesterAgentId, maxTasks=MAX_STA
       });
     },
     getTask:id=>decode(find(id)),
+    hasDirectContext:(id,requester)=>requester===requesterAgentId&&ownsDirectContext(id),
     getTaskForIdempotencyKey:(key,requester)=>requester===requesterAgentId?decode(replay(key)):null,
     cancelTask(id,requester){
       if(requester!==requesterAgentId)return null;

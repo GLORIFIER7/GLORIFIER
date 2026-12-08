@@ -65,3 +65,12 @@ test('exact recipe proof follows the checkout state without rerunning an applied
   const applied=git(fixture,'rev-parse','HEAD');
   assert.deepEqual(await verifyCandidate(fixture,applied),{outcome:'already-applied'});
 });
+
+test('requires both scheduler evidence files to be present as Buffers', () => {
+  const missing = [undefined, undefined];
+  delete missing[0];
+  delete missing[1];
+  assert.throws(() => repairStatus(missing), /REPAIR_FILES_INVALID/);
+  missing[0] = Buffer.from('source only');
+  assert.throws(() => repairStatus(missing), /REPAIR_FILES_INVALID/);
+});
