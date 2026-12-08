@@ -1,0 +1,344 @@
+diff --git a/src/lib/ai/provider-discovery.test.ts b/src/lib/ai/provider-discovery.test.ts
+index bf3b3b4..644829b 100644
+--- a/src/lib/ai/provider-discovery.test.ts
++++ b/src/lib/ai/provider-discovery.test.ts
+@@ -1,6 +1,6 @@
+ import assert from 'node:assert/strict';
+ import { after, before, test } from 'node:test';
+-import { discoverGlobalProviders, getGlobalProviderDiscoveryPolicy, getGlobalProviderDiscoverySnapshot, recordProviderInferenceVerification } from './provider-discovery.ts';
++import { discoverGlobalProviders, getGlobalProviderDiscoveryPolicy, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification } from './provider-discovery.ts';
+ 
+ const environmentKeys = [
+   'QWEN_API_KEY', 'QWEN_BASE_URL', 'META_API_KEY', 'META_BASE_URL', 'META_AUTHORIZED',
+@@ -209,7 +209,7 @@ test('read-only NVIDIA model discovery does not imply inference authorization',
+   assert.ok(nvidia.models.includes('nvidia/test-model'));
+   const before = getGlobalProviderDiscoverySnapshot().find((provider) => provider.id === 'nvidia');
+   assert.equal(before?.authorization, 'pending');
+-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-confirmed-only');
++  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-confirmed-only');
+   const afterInference = getGlobalProviderDiscoverySnapshot().find((provider) => provider.id === 'nvidia');
+   assert.equal(afterInference?.authenticated, true);
+   assert.equal(afterInference?.authorization, 'configured');
+@@ -235,7 +235,7 @@ test('credential rotation invalidates prior NVIDIA inference proof', async () =>
+ });
+ 
+ test('fresh NVIDIA 401 and 403 responses revoke previous inference proof', async () => {
+-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-confirmed-only');
++  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-confirmed-only');
+   nvidiaProbeStatus = 401;
+   await discoverGlobalProviders('provider-discovery-nvidia-401-revocation', { persistConnections: false });
+   let provider = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
+@@ -243,7 +243,7 @@ test('fresh NVIDIA 401 and 403 responses revoke previous inference proof', async
+   assert.equal(provider?.authenticated, false);
+   assert.equal(provider?.authorization, 'pending');
+   assert.equal(provider?.models.includes('nvidia/inference-confirmed-only'), false);
+-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-confirmed-only');
++  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-confirmed-only');
+   nvidiaProbeStatus = 403;
+   await discoverGlobalProviders('provider-discovery-nvidia-403-revocation', { persistConnections: false });
+   provider = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
+@@ -263,7 +263,7 @@ test('provider discovery uses GET only and never invokes inference endpoints', (
+ 
+ test('NVIDIA inference verification expires and requires a fresh authorized inference', async () => {
+   nvidiaProbeStatus = 200;
+-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-freshness-test');
++  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-freshness-test');
+   const maxAge = getGlobalProviderDiscoveryPolicy().nvidiaInferenceVerificationMaxAgeMs;
+   const verified = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
+   assert.equal(verified?.authenticated, true);
+@@ -309,3 +309,38 @@ test('cached discovery is invalidated immediately when authorization, key or end
+     }
+   }
+ });
++
++
++test('a delayed NVIDIA discovery probe cannot overwrite newer verification', async () => {
++  const originalKey = process.env.NVIDIA_API_KEY;
++  const fetcher = globalThis.fetch;
++  let resolveOld!: (response: Response) => void;
++  const oldResponse = new Promise<Response>((resolve) => { resolveOld = resolve; });
++  let requests = 0;
++  try {
++    process.env.NVIDIA_API_KEY = 'old-key';
++    globalThis.fetch = (async (input, init) => {
++      if (new URL(String(input)).hostname !== 'nvidia.example.test') return fetcher(input, init);
++      requests++;
++      return requests === 1 ? oldResponse : Response.json({ data: [{ id: 'nvidia/new-discovered-model' }] });
++    }) as typeof fetch;
++    const oldProbe = discoverGlobalProviders('old-probe', { persistConnections: false });
++    assert.equal(requests, 1);
++    process.env.NVIDIA_API_KEY = 'new-key';
++    await discoverGlobalProviders('new-probe', { persistConnections: false });
++    const verify = captureProviderInferenceVerification('nvidia');
++    assert.ok(verify);
++    await verify('nvidia/verified-model');
++    resolveOld(Response.json({ data: [{ id: 'nvidia/stale-discovered-model' }] }));
++    const stale = (await oldProbe).find((entry) => entry.id === 'nvidia');
++    assert.equal(stale?.authenticated, false);
++    assert.deepEqual(stale?.models, []);
++    const current = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
++    assert.equal(current?.authenticated, true);
++    assert.deepEqual(current?.models, ['nvidia/new-discovered-model', 'nvidia/verified-model']);
++  } finally {
++    globalThis.fetch = fetcher;
++    if (originalKey === undefined) delete process.env.NVIDIA_API_KEY;
++    else process.env.NVIDIA_API_KEY = originalKey;
++  }
++});
+diff --git a/src/lib/ai/provider-discovery.ts b/src/lib/ai/provider-discovery.ts
+index 8c4bd5b..1a9c1c2 100644
+--- a/src/lib/ai/provider-discovery.ts
++++ b/src/lib/ai/provider-discovery.ts
+@@ -117,8 +117,10 @@ function redactProviderDiagnostic(value: string): string {
+  return safe.slice(0, 300);
+ }
+ function providerConfigurationFingerprint(d: ProviderDefinition): string {
+- const material = [endpointFor(d), d.keyEnv ? env(d.keyEnv) : '', env((d.id === 'huggingface' ? 'HF' : d.id.toUpperCase()) + '_AUTHORIZED'), env(d.workspaceIdEnv), env(d.modelEnv)].join('\u0000');
+- return createHash('sha256').update(material).digest('hex');
++ const material = [endpointFor(d), d.keyEnv ? env(d.keyEnv) : '', env((d.id === 'huggingface' ? 'HF' : d.id.toUpperCase()) + '_AUTHORIZED'), env(d.workspaceIdEnv), env(d.modelEnv)];
++ // The NVIDIA adapter consumes raw configuration values; do not normalize away a change.
++ if (d.id === 'nvidia') material.push(...['NVIDIA_API_KEY', 'NVIDIA_BASE_URL', 'NVIDIA_MODEL', 'NVIDIA_AUTHORIZED'].map(key => process.env[key] ?? ''));
++ return createHash('sha256').update(material.join('\u0000')).digest('hex');
+ }
+ function isNvidiaInferenceVerificationFresh(definition: ProviderDefinition): boolean {
+  const verifiedAt = inferenceVerifiedAt.get(definition.id);
+@@ -203,11 +205,25 @@ async function probe(d:ProviderDefinition):Promise<DiscoveredProvider> {
+   return {id:d.id,name:d.name,kind:d.kind,endpoint,configured:true,authenticated:result.response.ok && hasSupportedModelList,availability,capabilities:d.capabilities,models,latencyMs:Date.now()-started,lastCheckedAt:checked,cooldownUntil:null,reason:diagnosticReason,authorization:process.env[(d.id==='huggingface'?'HF':d.id.toUpperCase())+'_AUTHORIZED']==='true'?'configured':'pending'};
+  } catch(error) { return {id:d.id,name:d.name,kind:d.kind,endpoint,configured:true,authenticated:false,availability:'unreachable',capabilities:d.capabilities,models:[],latencyMs:Date.now()-started,lastCheckedAt:checked,cooldownUntil:null,reason:redactProviderDiagnostic(error instanceof Error?error.message:String(error)),authorization:'pending'}; }
+ }
+-export async function recordProviderInferenceVerification(providerId: string, modelId?: string): Promise<void> {
+- if (providerId !== 'nvidia' || env('NVIDIA_AUTHORIZED') !== 'true') return;
++export function captureProviderInferenceVerification(providerId: string): ((modelId?: string) => Promise<void>) | undefined {
++ if (providerId !== 'nvidia' || process.env.NVIDIA_AUTHORIZED !== 'true') return;
+  const definition = definitions.find((candidate) => candidate.id === providerId);
+- if (!definition) return;
+- const current = snapshot.get(providerId) || {
++ if (!definition || !env(definition.keyEnv) || !endpointFor(definition)) return;
++ const fingerprint = providerConfigurationFingerprint(definition);
++ let used = false;
++ return async (modelId) => {
++  if (used) return;
++  used = true;
++  await recordProviderInferenceVerification(definition, fingerprint, modelId);
++ };
++}
++
++async function recordProviderInferenceVerification(definition: ProviderDefinition, fingerprint: string, modelId?: string): Promise<void> {
++ const providerId = definition.id;
++ const isCurrent = () => process.env.NVIDIA_AUTHORIZED === 'true' &&
++  providerConfigurationFingerprint(definition) === fingerprint;
++ if (!isCurrent()) return;
++ const current = (snapshotConfiguration.get(providerId) === fingerprint ? snapshot.get(providerId) : undefined) ?? {
+   id: definition.id,
+   name: definition.name,
+   kind: definition.kind,
+@@ -225,8 +241,8 @@ export async function recordProviderInferenceVerification(providerId: string, mo
+  };
+  const verifiedAt = new Date().toISOString();
+  inferenceVerifiedAt.set(providerId, Date.parse(verifiedAt));
+- inferenceVerifiedConfiguration.set(providerId, providerConfigurationFingerprint(definition));
+- snapshotConfiguration.set(providerId, providerConfigurationFingerprint(definition));
++ inferenceVerifiedConfiguration.set(providerId, fingerprint);
++ snapshotConfiguration.set(providerId, fingerprint);
+  const normalizedModel = typeof modelId === 'string' ? modelId.trim() : '';
+  const models = normalizedModel
+   ? [...new Set([...current.models, normalizedModel])]
+@@ -274,14 +290,15 @@ export async function recordProviderInferenceVerification(providerId: string, mo
+     authorization: 'configured',
+    },
+   });
++  if (!isCurrent()) return;
+   await recordConnectionEvent(connectionId, 'provider_inference_verified', 'provider-registry', {
+    modelId: normalizedModel || null,
+    verifiedAt,
+    verificationExpiresAt: new Date(Date.parse(verifiedAt) + NVIDIA_INFERENCE_VERIFICATION_TTL_MS).toISOString(),
+    evidence: 'successful inference response after explicit NVIDIA_AUTHORIZED=true configuration',
+   });
+- } catch (error) {
+-  console.warn('[ProviderDiscovery] Could not persist NVIDIA inference verification to the connection registry:', error instanceof Error ? error.message : String(error));
++ } catch {
++  console.warn('[ProviderDiscovery] Could not persist NVIDIA inference verification to the connection registry.');
+  }
+ }
+ export function getGlobalProviderDiscoverySnapshot():DiscoveredProvider[] {
+@@ -298,6 +315,15 @@ export function getGlobalProviderDiscoverySnapshot():DiscoveredProvider[] {
+     ...(d.id === 'nvidia' ? { inferenceVerifiedAt: null } : {}),
+    };
+   }
++  if (!configured || snapshotConfiguration.get(d.id) !== providerConfigurationFingerprint(d)) {
++   return {
++    ...stored, endpoint, configured, authenticated:false,
++    availability:configured?'unreachable':'unconfigured',
++    authorization:configured?'pending':'not-configured', models:[],
++    reason:'Provider configuration changed; fresh discovery required.',
++    ...(d.id === 'nvidia' ? { inferenceVerifiedAt: null } : {}),
++   };
++  }
+   if (d.id === 'nvidia' && stored.authenticated && stored.authorization === 'configured'
+     && !isNvidiaInferenceVerificationFresh(d)) {
+    const verifiedAt = inferenceVerifiedAt.get(d.id);
+@@ -314,14 +340,6 @@ export function getGlobalProviderDiscoverySnapshot():DiscoveredProvider[] {
+       : 'NVIDIA provider credential or endpoint is not configured.',
+    };
+   }
+-  if (!configured || snapshotConfiguration.get(d.id) !== providerConfigurationFingerprint(d)) {
+-   return {
+-    ...stored, endpoint, configured, authenticated:false,
+-    availability:configured?'unreachable':'unconfigured',
+-    authorization:configured?'pending':'not-configured', models:[],
+-    reason:'Provider configuration changed; fresh discovery required.',
+-   };
+-  }
+   return stored;
+  });
+ }
+@@ -340,6 +358,7 @@ export async function discoverGlobalProviders(
+       Boolean(definition) &&
+       previous?.authenticated === true &&
+       previous.authorization === 'configured' &&
++      snapshotConfiguration.get(discoveredProvider.id) === probeConfigurations.get(discoveredProvider.id) &&
+       discoveredProvider.availability !== 'auth_failure' &&
+       isNvidiaInferenceVerificationFresh(definition!);
+     const configurationChanged = !definition || probeConfigurations.get(discoveredProvider.id) !== providerConfigurationFingerprint(definition);
+@@ -356,6 +375,11 @@ export async function discoverGlobalProviders(
+           reason: discoveredProvider.availability === 'available' ? null : discoveredProvider.reason,
+         }
+       : discoveredProvider;
++    // An older NVIDIA probe must not overwrite or persist evidence for a newer configuration.
++    if (configurationChanged && provider.id === 'nvidia') {
++      reconciledResults.push(provider);
++      continue;
++    }
+     snapshot.set(provider.id, provider);
+     snapshotConfiguration.set(provider.id, probeConfigurations.get(provider.id)!);
+     reconciledResults.push(provider);
+diff --git a/src/lib/ai/registry-routing.test.ts b/src/lib/ai/registry-routing.test.ts
+index ee13b12..a9630af 100644
+--- a/src/lib/ai/registry-routing.test.ts
++++ b/src/lib/ai/registry-routing.test.ts
+@@ -1,8 +1,9 @@
++import { Pool } from 'pg';
+ import assert from 'node:assert/strict';
+ import { after, before, test } from 'node:test';
+ import { AIOrchestrator } from './orchestrator.ts';
+ import { executeThroughProviderRegistry, getProviderCircuitStatus } from './registry.ts';
+-import { discoverGlobalProviders } from './provider-discovery.ts';
++import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './provider-discovery.ts';
+ 
+ const envKeys = [
+   'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED',
+@@ -215,3 +216,82 @@ test('orchestrator auto selection sends at most one POST after an uncertain resp
+   await assert.rejects(new AIOrchestrator().generate({ provider: 'auto', messages }));
+   assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 1);
+ });
++
++
++test('NVIDIA only verifies the exact configuration that dispatched the successful response', async (t) => {
++  const keys = ['NVIDIA_API_KEY', 'NVIDIA_BASE_URL', 'NVIDIA_MODEL', 'NVIDIA_AUTHORIZED', 'DATABASE_URL'] as const;
++  const originals = keys.map((key) => process.env[key]);
++  const normalFetch = globalThis.fetch;
++  let attemptedRegistryQueries = 0;
++  t.mock.method(Pool.prototype, 'query', async () => {
++    attemptedRegistryQueries++;
++    throw new Error('Registry queries are disabled for this offline fixture');
++  });
++  const cases = [
++    ['NVIDIA_API_KEY', 'new-key'],
++    ['NVIDIA_BASE_URL', 'https://nvidia-b.example.test/v1'],
++    ['NVIDIA_MODEL', 'nvidia/new-model'],
++    ['NVIDIA_AUTHORIZED', 'false'],
++    [null, null],
++  ] as const;
++  try {
++    for (const [key, replacement] of cases) {
++      delete process.env.DATABASE_URL;
++      process.env.NVIDIA_API_KEY = 'test-key';
++      process.env.NVIDIA_BASE_URL = 'https://nvidia-a.example.test/v1';
++      process.env.NVIDIA_MODEL = 'nvidia/fake-model';
++      process.env.NVIDIA_AUTHORIZED = 'true';
++      let posts = 0;
++      let announcePost!: () => void;
++      const started = new Promise<void>((resolve) => { announcePost = resolve; });
++      let finishPost!: (value: Response) => void;
++      const response = new Promise<Response>((resolve) => { finishPost = resolve; });
++      globalThis.fetch = (async (input, init) => {
++        const url = String(input);
++        if (url === 'https://nvidia-a.example.test/v1/models' && (!init?.method || init.method === 'GET')) {
++          return Response.json({ data: [{ id: 'nvidia/fake-model' }, { id: 'nvidia/old-discovery-model' }] });
++        }
++        if (init?.method === 'POST') {
++          assert.equal(url, 'https://nvidia-a.example.test/v1/chat/completions');
++          assert.equal(new Headers(init.headers).get('authorization'), 'Bearer test-key');
++          posts++;
++          announcePost();
++          return response;
++        }
++        return normalFetch(input, init);
++      }) as typeof fetch;
++      await discoverGlobalProviders('nvidia-verification-race-test', { persistConnections: false });
++      const generation = executeThroughProviderRegistry({ requiredProvider: 'nvidia', model: 'nvidia/fake-model', messages });
++      await Promise.race([started, generation.then(() => assert.fail('NVIDIA did not dispatch'))]);
++      const priorQueries = attemptedRegistryQueries;
++      const priorReads = providerRequests.length;
++      if (key !== null) {
++        process.env[key] = replacement;
++        process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
++      }
++      finishPost(Response.json({ id: 'nvidia-offline', choices: [{ message: { content: 'authorized response' } }] }));
++      const result = await generation;
++      assert.equal(result.executionOutcome, 'completed', key ?? 'positive control');
++      assert.equal(posts, 1);
++      assert.equal(providerRequests.length, priorReads);
++      assert.equal(attemptedRegistryQueries, priorQueries);
++      assert.deepEqual(result.attemptedProviders, ['nvidia']);
++      const view = getGlobalProviderDiscoverySnapshot().find((provider) => provider.id === 'nvidia');
++      assert.equal(view?.authenticated, key === null, key ?? 'positive control');
++      assert.equal(view?.authorization, key === null ? 'configured' : 'pending', key ?? 'positive control');
++      if (key !== null) {
++        assert.deepEqual(view?.models, []);
++        assert.equal(view?.inferenceVerifiedAt, null);
++      } else {
++        assert.ok(view?.inferenceVerifiedAt);
++      }
++    }
++  } finally {
++    globalThis.fetch = normalFetch;
++    keys.forEach((key, index) => {
++      const value = originals[index];
++      if (value === undefined) delete process.env[key];
++      else process.env[key] = value;
++    });
++  }
++});
+diff --git a/src/lib/ai/registry.ts b/src/lib/ai/registry.ts
+index 1311782..224f1aa 100644
+--- a/src/lib/ai/registry.ts
++++ b/src/lib/ai/registry.ts
+@@ -2,7 +2,7 @@ import { GeminiProvider } from './providers/gemini';
+ import { AnthropicProvider } from './providers/anthropic';
+ import { OpenAICompatibleProvider } from './providers/openai-compatible';
+ import type { AIProvider, AIProviderId, ProviderRegistryEntry } from './types';
+-import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot, recordProviderInferenceVerification, type DiscoveredProvider } from './provider-discovery';
++import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification, type DiscoveredProvider } from './provider-discovery';
+ import { withLangSmithTrace } from '../observability/langsmith';
+ 
+ const compatibleProviders = [
+@@ -286,6 +286,9 @@ const tryProvider = async (
+   const model = request.model ?? normalizeRequestedModel(provider.models()[0]);
+   if (!model || request.signal?.aborted || !isProviderReadyForInference(provider, model, request.capability)) return undefined;
+ 
++  const recordVerification = captureProviderInferenceVerification(provider.id);
++  if (provider.id === 'nvidia' && !recordVerification) return undefined;
++
+   state.attemptedProviders.push(provider.id);
+   state.providerStatuses[provider.id] = 'connected';
+   // Once the adapter is entered, lack of a usable response cannot prove it
+@@ -298,7 +301,7 @@ const tryProvider = async (
+       state.errors.push(`${provider.id}: unusable response; execution outcome unconfirmed; not retried.`);
+       return undefined;
+     }
+-    await recordProviderInferenceVerification(provider.id, response.model);
++    if (recordVerification) await recordVerification(response.model);
+     providerCooldownUntil.delete(provider.id);
+     providerLastFailure.delete(provider.id);
+     return response;
