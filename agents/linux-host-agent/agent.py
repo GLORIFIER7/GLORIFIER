@@ -13,20 +13,23 @@ import os
 import platform
 import re
 import shutil
+import signal
 import ssl
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 AGENT_VERSION = "1.0.0"
 ALLOWED_ACTIONS = frozenset({"host.info", "memory.info", "disk.info"})
 MAX_RESPONSE_BYTES = 65_536
 REQUEST_TIMEOUT_SECONDS = 8
 DEFAULT_POLL_SECONDS = 15
+SHUTDOWN_GRACE_SECONDS = 12
 
 
 class AgentError(Exception):
@@ -220,10 +223,15 @@ class LinuxHostAgentClient:
         )
 
 
-def run_once(client: LinuxHostAgentClient) -> tuple[bool, bool]:
+def run_once(
+    client: LinuxHostAgentClient,
+    stopping: Callable[[], bool] = lambda: False,
+) -> tuple[bool, bool]:
     client.heartbeat()
+    if stopping():
+        return False, True
     task = client.claim_task()
-    if task is None:
+    if task is None or stopping():
         return False, True
     action = task["action"]
     try:
@@ -253,22 +261,76 @@ def main() -> int:
         print("Configuration error: " + str(exc), file=sys.stderr)
         return 2
 
-    while True:
-        try:
-            processed, succeeded = run_once(client)
-            if processed and succeeded:
-                print("Completed one approved read-only diagnostic task.")
-            elif processed:
-                print("Approved diagnostic task returned a failure receipt.", file=sys.stderr)
+    stop_requested = False
+
+    def request_stop(_signum: int, _frame: Any) -> None:
+        nonlocal stop_requested
+        if not stop_requested:
+            stop_requested = True
+            # A socket timeout is not an overall elapsed deadline. Do not let
+            # repeated stop signals extend the single drain window.
+            signal.alarm(SHUTDOWN_GRACE_SECONDS)
+
+    def stopping() -> bool:
+        return stop_requested
+
+    def run_agent() -> int:
+        while not stopping():
+            try:
+                processed, succeeded = run_once(client, stopping)
+                if processed and succeeded:
+                    print("Completed one approved read-only diagnostic task.")
+                elif processed:
+                    print("Approved diagnostic task returned a failure receipt.", file=sys.stderr)
+                    if args.once:
+                        return 1
+            except AgentError as exc:
+                print("Agent check failed: " + str(exc), file=sys.stderr)
                 if args.once:
                     return 1
-        except AgentError as exc:
-            print("Agent check failed: " + str(exc), file=sys.stderr)
             if args.once:
-                return 1
-        if args.once:
-            return 0
-        time.sleep(args.poll_seconds)
+                return 0
+            # Observe shutdown promptly without raising inside a network call or
+            # re-sending a receipt whose first delivery may already have succeeded.
+            next_poll = time.monotonic() + args.poll_seconds
+            while not stopping():
+                remaining = next_poll - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.25, remaining))
+        return 0
+
+    stop_signals = (signal.SIGTERM, signal.SIGINT)
+    previous_handlers = {
+        signal.SIGALRM: signal.signal(signal.SIGALRM, signal.SIG_DFL),
+    }
+    for sig in stop_signals:
+        previous_handlers[sig] = signal.signal(sig, request_stop)
+
+    try:
+        # Keep the main thread available to arm the process deadline while the
+        # single agent worker can be blocked inside a native resolver call.
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            # The worker inherits a mask that routes stop signals to main.
+            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, stop_signals)
+            try:
+                result = worker.submit(run_agent)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            return result.result()
+    finally:
+        if stop_requested:
+            # Interpreter teardown can flush buffered logs to a blocked pipe.
+            # Drain them while the existing shutdown deadline is still armed.
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    if stream is not None and not stream.closed:
+                        stream.flush()
+                except OSError:
+                    pass
+            signal.alarm(0)
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
 
 
 if __name__ == "__main__":

@@ -44,3 +44,11 @@ jobs:
 
       - name: Verify frontend build output
         run: test -f dist/index.html && test -s dist/index.html
+
+      - name: Install Chromium for isolated homepage checks
+        if: github.event_name != 'push'
+        run: ./node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Verify homepage on the built frontend
+        if: github.event_name != 'push'
+        run: ./node_modules/.bin/playwright test --config playwright.homepage.config.ts

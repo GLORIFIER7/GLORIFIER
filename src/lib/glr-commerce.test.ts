@@ -87,3 +87,98 @@ test('stale FX evidence cannot create a fiat amount', () => {
   assert.equal(quote.fiatReferenceAmount, null);
   assert.equal(quote.quoteStatus, 'STALE_FIAT_RATE');
 });
+
+test('AI summary does not redispatch an ambiguous redemption and preserves payer isolation', async () => {
+  // Register just the actual handler with local fixtures: no server, payment rail,
+  // real database connection, or provider credentials are used by this test.
+  const { readFileSync } = await import('node:fs');
+  const { stripTypeScriptTypes } = await import('node:module');
+  const { runInNewContext } = await import('node:vm');
+  const { createHash } = await import('node:crypto');
+  const { GLR_AI_SUMMARY_SERVICE: service } = await import('./glr-commerce.ts');
+  const source = readFileSync(new URL('../../server.ts', import.meta.url), 'utf8');
+  const start = source.indexOf("app.post('/api/glr-commerce/ai-summary', requireAuthentication,");
+  const end = source.indexOf("app.get('/api/federated-a2a/v3/policy'", start);
+  assert.ok(start >= 0 && end > start);
+  const routeText = stripTypeScriptTypes(source.slice(start, end));
+  const payer = 'synthetic-payer-a';
+  type ResponseFixture = { status(code: number): ResponseFixture; json(result: Record<string, unknown>): void };
+  let handle!: (req: { auth: { uid: string }; body: { intentId: string; prompt: string } }, res: ResponseFixture) => Promise<unknown>;
+  const rows = new Map<string, Record<string, unknown>>();
+  const intents = new Map<string, Record<string, unknown>>();
+  let invocations = 0;
+  let outcome: 'error' | 'unavailable' | 'success' = 'error';
+  const pool = { async query(sql: string, params: unknown[] = []) {
+    const id = String(params[0]);
+    const existing = rows.get(id);
+    if (sql.includes('CREATE TABLE')) return { rows: [] };
+    if (sql.includes('INSERT INTO glorifier_glr_service_redemptions')) {
+      if (existing) return { rows: [] };
+      rows.set(id, { payer_uid: params[1], service_id: params[2], prompt_sha256: params[3], status: 'PROCESSING' });
+      return { rows: [{ intent_id: id }] };
+    }
+    if (sql.includes('SELECT * FROM glorifier_glr_service_redemptions')) return { rows: existing ? [existing] : [] };
+    assert.ok(existing, 'redemption row must already exist');
+    if (sql.includes("SET status='PROCESSING'") && existing.status === 'FAILED') {
+      existing.status = 'PROCESSING';
+      return { rows: [{ intent_id: id }] };
+    }
+    if (sql.includes("SET status='FAILED'")) existing.status = 'FAILED';
+    else if (sql.includes("SET status='SUCCEEDED'")) {
+      Object.assign(existing, { status: 'SUCCEEDED', response_text: params[1], provider: params[2], model: params[3] });
+    } else assert.fail('Unexpected fixture query');
+    return { rows: [] };
+  } };
+  runInNewContext(routeText, {
+    app: { post(_path: string, _auth: unknown, handler: typeof handle) { handle = handler; } },
+    requireAuthentication: Symbol('authenticated fixture'),
+    GLR_AI_SUMMARY_SERVICE: service, createHash,
+    getGLRPaymentIntent: async (id: string) => intents.get(id),
+    getPostgresPool: () => pool,
+    runModelExecution: async () => {
+      invocations++;
+      if (outcome === 'error') throw new Error('synthetic interrupted response');
+      return outcome === 'success'
+        ? { executionStatus: 'success', text: 'fixture summary', provider: 'fixture', modelUsed: 'fixture' }
+        : { executionStatus: 'unavailable', text: '' };
+    },
+    apiError: (res: ResponseFixture, status: number, error: string) => res.status(status).json({ ok: false, error }),
+  }, { contextCodeGeneration: { strings: false, wasm: false } });
+  const payment = (id: string) => intents.set(id, {
+    id, payerAgentId: payer, payeeAgentId: 'glorifier-ai-service', taskRef: service.taskRef,
+    amount: service.priceGLR, rail: 'evm', network: 'eip155:1', status: 'SETTLED',
+    truthStatus: 'VERIFIED', humanAuthorized: true, settlementTxRef: 'fixture-ref',
+  });
+  const request = async (id: string, uid = payer, prompt = 'fixture prompt') => {
+    let status = 200;
+    let body: Record<string, unknown> = {};
+    const res: ResponseFixture = { status(code) { status = code; return res; }, json(data) { body = data; } };
+    await handle({ auth: { uid }, body: { intentId: id, prompt } }, res);
+    return { status, body };
+  };
+
+  for (const mode of ['error', 'unavailable'] as const) {
+    payment(mode);
+    outcome = mode;
+    const baseline = invocations;
+    const first = await request(mode);
+    assert.equal(first.status, 503);
+    assert.equal((await request(mode, 'synthetic-payer-b')).status, 403);
+    assert.equal((await request(mode, payer, 'other fixture input')).status, 409);
+    const replay = await request(mode);
+    assert.equal(invocations, baseline + 1, 'an indeterminate completion must not cause a second invocation');
+    assert.equal(replay.status, 409);
+    assert.equal(first.body.retryable, false);
+    assert.equal(first.body.reconciliationRequired, true);
+    assert.equal(replay.body.retryable, false);
+    assert.equal(replay.body.reconciliationRequired, true);
+  }
+
+  payment('success');
+  outcome = 'success';
+  const baseline = invocations;
+  assert.equal((await request('success')).body.output, 'fixture summary');
+  assert.equal((await request('success')).body.cached, true);
+  assert.equal(invocations, baseline + 1);
+  assert.equal((await request('success', 'synthetic-payer-b')).status, 403);
+});
