@@ -38,9 +38,15 @@ test('a cycle completes without claiming work, proof-of-work or revenue', async 
 });
 
 test('revoking compute authorization disables the compute worker', () => {
-  const snapshot = setComputeWorkerAuthorization(false);
-  assert.equal(snapshot.mode, 'intelligence');
-  const worker = snapshot.providers.find(p => p.id === 'compute-worker');
+  const granted = setComputeWorkerAuthorization(true);
+  const grantedWorker = granted.providers.find(p => p.id === 'compute-worker');
+  assert.ok(grantedWorker, 'compute-worker provider must exist');
+  assert.equal(grantedWorker.enabled, true, 'granting authorization enables the worker');
+  assert.equal(granted.mode, 'authorized-compute');
+
+  const revoked = setComputeWorkerAuthorization(false);
+  const worker = revoked.providers.find(p => p.id === 'compute-worker');
   assert.ok(worker, 'compute-worker provider must exist');
-  assert.equal(worker.enabled, false);
+  assert.equal(worker.enabled, false, 'revoking authorization disables the worker');
+  assert.equal(revoked.mode, 'intelligence');
 });
