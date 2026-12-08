@@ -489,3 +489,27 @@ test('a failed NVIDIA verification write is logged with its cause but without cr
   assert.match(line, /ECONNREFUSED/, 'the cause stays diagnosable');
   for (const secret of ['registry-password', 'other-secret', databaseUrl]) assert.ok(!line.includes(secret), `no ${secret} in the log`);
 });
+
+test('registry failure redaction stays linear on adversarial error text', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  // A long scheme-like run, then a long run with no "@", "/" or whitespace: every start position in the
+  // first run rescans both runs under a backtracking `scheme://userinfo@` regex.
+  const adversarial = 'a'.repeat(30000) + '://' + 'b'.repeat(30000) + ' postgres://user:linear-secret@host.test/db';
+  t.mock.method(Pool.prototype, 'query', async () => ({ rows: [] }));
+  t.mock.method(Pool.prototype, 'connect', async () => { throw new Error(adversarial); });
+  const warnings: string[] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); });
+  const started = performance.now();
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    process.env.NVIDIA_API_KEY = 'linear-redaction-key';
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+  } finally {
+    restore();
+  }
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1000, `redaction took ${Math.round(elapsed)} ms`);
+  const line = warnings.find((entry) => entry.includes('Could not persist NVIDIA inference verification'));
+  assert.ok(line);
+  assert.ok(!line.includes('linear-secret'));
+});
