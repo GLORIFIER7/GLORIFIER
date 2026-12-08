@@ -300,6 +300,23 @@ test('COORD-RESERVATION: distinguishes first insert from identical replay withou
   assert.equal(fake.statements.filter(statement => statement.sql.includes('SELECT payload FROM')).length, 1);
 });
 
+test('COORD-RESERVATION: binds the inserted and existing labels to their respective calls', async () => {
+  const mission = sampleMission();
+  let firstInsert = true;
+  const fake = fakeFactory(sql => {
+    if (sql.includes('INSERT INTO public.glorifier_autopilot_missions')) {
+      const rows = firstInsert ? [{ payload: structuredClone(mission) }] : [];
+      firstInsert = false;
+      return { rows };
+    }
+    if (sql.includes('SELECT payload FROM')) return { rows: [{ payload: structuredClone(mission) }] };
+    return { rows: [] };
+  });
+  const store = new WorkerAutopilotMissionStore(binding, { requester: 'owner-uid' }, fake.factory);
+  assert.equal((await store.createWithOutcome(mission as never)).outcome, 'inserted');
+  assert.equal((await store.createWithOutcome(mission as never)).outcome, 'existing');
+});
+
 test('COORD-RESERVATION: an ambiguous commit cannot return a first-insert outcome', async () => {
   const mission = sampleMission();
   const fake = fakeFactory(sql => {
