@@ -275,3 +275,39 @@ test('an internal-service mission save requires explicit valid lease evidence be
   assert.equal(await store.save(mission, 2, lease), null);
   assert.equal(fake.connected, 1);
 });
+
+test('COORD-RESERVATION: distinguishes first insert from identical replay without a preflight read', async () => {
+  const mission = sampleMission();
+  let inserted = false;
+  const fake = fakeFactory(sql => {
+    if (sql.includes('INSERT INTO public.glorifier_autopilot_missions')) {
+      if (inserted) return { rows: [] };
+      inserted = true;
+      return { rows: [{ payload: structuredClone(mission) }] };
+    }
+    if (sql.includes('SELECT payload FROM public.glorifier_autopilot_missions')) return { rows: [{ payload: structuredClone(mission) }] };
+    return { rows: [] };
+  });
+  const store = new WorkerAutopilotMissionStore(binding, { requester: 'owner-uid' }, fake.factory);
+  const outcomes = await Promise.all([
+    store.createWithOutcome(mission as never), store.createWithOutcome(mission as never),
+  ]);
+  assert.deepEqual(outcomes.map(result => result.outcome).sort(), ['existing', 'inserted']);
+  assert.ok(outcomes.every(result => result.mission.id === mission.id));
+  const writes = fake.statements.filter(statement => statement.sql.includes('INSERT INTO'));
+  assert.equal(writes.length, 2);
+  assert.ok(writes.every(statement => statement.sql.includes('ON CONFLICT (requester, idempotency_key) DO NOTHING')));
+  assert.equal(fake.statements.filter(statement => statement.sql.includes('SELECT payload FROM')).length, 1);
+});
+
+test('COORD-RESERVATION: an ambiguous commit cannot return a first-insert outcome', async () => {
+  const mission = sampleMission();
+  const fake = fakeFactory(sql => {
+    if (sql.includes('INSERT INTO')) return { rows: [{ payload: mission }] };
+    if (sql === 'COMMIT') throw new Error('connection lost during commit');
+    return { rows: [] };
+  });
+  const store = new WorkerAutopilotMissionStore(binding, { requester: 'owner-uid' }, fake.factory);
+  await assert.rejects(store.createWithOutcome(mission as never), /connection lost during commit/);
+  assert.ok(fake.statements.some(statement => statement.sql === 'ROLLBACK'));
+});
