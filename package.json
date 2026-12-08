@@ -49,6 +49,7 @@
     "test:global-collaboration-runtime-evidence": "node --import tsx/esm --test src/lib/global-collaboration-runtime-evidence.test.ts",
     "test:geas-all": "npm run test:geas-reconciliation && npm run test:geas-enterprise-controls && npm run test:geas-scientist && npm run test:global-collaboration-runtime-evidence",
     "test:internet-discovery": "node --import tsx/esm --test src/lib/internet-discovery-fabric.test.ts",
+    "test:ci-coverage-gaps": "node --import tsx/esm --test integrations/databricks/release-evidence/server.test.mjs scripts/anthropic-upstream-inventory.test.mjs scripts/geas-upstream-discovery.test.mjs scripts/octopus-deploy-task-output.test.mjs scripts/package-metadata-validation.test.mjs scripts/run-gemini-collaboration.test.mjs src/lib/a2a-message-media.test.ts src/lib/agent-miner.test.ts src/lib/glr-rpc-verifier-common.test.ts src/lib/integration-control-registry-diagnostics.test.mjs src/lib/internet-discovery-status.test.mjs src/staging/a2a-staging-lifecycle.test.mjs src/staging/a2a-staging-protocol.test.mjs tests/firebase-auth-diagnostics.test.ts",
     "test:model-network": "node --import tsx/esm --test src/lib/model-network.test.ts",
     "test:ai-web-network": "node --import tsx/esm --test src/lib/ai-web-network.test.ts",
     "test:federated-a2a-v3": "node --import tsx/esm --test src/lib/federated-a2a-v3.test.ts",
