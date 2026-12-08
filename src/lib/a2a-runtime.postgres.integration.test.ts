@@ -6,6 +6,7 @@ import {
   A2AIdempotencyConflictError,
   createA2ATaskForProtocol,
   getA2ATaskForIdempotencyKeyForProtocol,
+  getA2ATaskForRequesterProtocol,
   initializeA2ARuntime,
 } from './a2a-runtime.ts';
 
@@ -135,4 +136,134 @@ test('PostgreSQL migrates A2A idempotency and atomically deduplicates concurrent
   });
   assert.notEqual(otherRequester.id, tasks[0].id,
     'the same messageId remains independent across authenticated requesters');
+});
+
+test('disposable PostgreSQL verifies concurrent quota and rollback across two pools', async () => {
+  const connectionString = process.env.A2A_TEST_DATABASE_URL;
+  assert.equal(connectionString, 'postgresql://localhost:5432/glorifier_test');
+  assert.equal(process.env.DATABASE_URL, connectionString);
+  const { Pool } = await import('pg');
+  const { initializeRepositoryProviderBudget, reserveRepositoryProviderRequest } = await import('./ai/repository-provider-budget.ts');
+  const pool = getPostgresPool();
+  const other = new Pool({ connectionString, max: 8 });
+  const ids = ['quota-minute-', 'quota-day-'].map(prefix => prefix + randomUUID());
+  try {
+    await initializeRepositoryProviderBudget();
+    const seconds = Number((await pool.query("SELECT EXTRACT(SECOND FROM clock_timestamp())::float8 AS value")).rows[0].value);
+    if (seconds >= 50) await new Promise(r => setTimeout(r, Math.ceil((60 - seconds) * 1000 + 200)));
+    const batch = (providerId: string, minute: number, dailyTokens: number) => Promise.allSettled(Array.from(
+      { length: 24 }, (_, i) => reserveRepositoryProviderRequest({
+        providerId, pool: i % 2 === 0 ? pool : other, inputTokenUpperBound: 50,
+        limits: { requestsPerMinute: minute, requestsPerDay: 20, maxTokensPerDay: dailyTokens, maxInputTokens: 100, maxOutputTokens: 100 },
+      }),
+    ));
+    const verify = async (providerId:string, minute:number, tokens:number, expected:number, gate:RegExp) => {
+      const outcomes = await batch(providerId,minute,tokens);
+      assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,expected);
+      assert.ok(outcomes.filter(x=>x.status==='rejected').every(x=>gate.test(String(x.reason))));
+      const rows=(await other.query('SELECT window_kind,requests_used,tokens_reserved FROM glorifier_repository_provider_usage WHERE provider_id=$1 ORDER BY window_kind',[providerId])).rows;
+      assert.deepEqual(rows, ['day','minute'].map(window_kind=>({window_kind,requests_used:expected,tokens_reserved:String(expected*150)})));
+    };
+    await verify(ids[0],3,3000,3,/free minute quota is exhausted/);
+    await verify(ids[1],24,300,2,/free day quota is exhausted/);
+    console.log('Real PostgreSQL: independent pools, 24 concurrent reservations per ceiling, persisted rows and rollback totals verified.');
+  } finally {
+    await pool.query('DELETE FROM glorifier_repository_provider_usage WHERE provider_id=ANY($1)', [ids]);
+    await other.end();
+  }
+});
+
+test('disposable PostgreSQL keeps mission lookup scoped to the authenticated requester', async () => {
+  const a = 'a2a-pg-idem-' + randomUUID();
+  const b = 'a2a-pg-idem-' + randomUUID();
+  const key = 'idem-' + randomUUID();
+  const original = await createA2ATaskForProtocol({
+    requesterAgentId:a, capability:'research', objective:'fixture', idempotencyKey:key,
+  });
+  const other = await createA2ATaskForProtocol({
+    requesterAgentId:b, capability:'research', objective:'fixture', idempotencyKey:key,
+  });
+  assert.notEqual(original.id,other.id);
+  assert.equal((await getA2ATaskForRequesterProtocol(original.id,a))?.id,original.id);
+  assert.equal(await getA2ATaskForRequesterProtocol(original.id,b),null);
+  assert.equal(await getA2ATaskForRequesterProtocol(other.id,a),null);
+});
+
+test('disposable PostgreSQL prevents concurrent and post-failure payment redemption replay', async () => {
+  const connectionString = process.env.A2A_TEST_DATABASE_URL;
+  assert.equal(connectionString, 'postgresql://localhost:5432/glorifier_test');
+  assert.equal(process.env.DATABASE_URL, connectionString);
+  const { Pool } = await import('pg');
+  const { readFileSync } = await import('node:fs');
+  const { stripTypeScriptTypes } = await import('node:module');
+  const { createHash } = await import('node:crypto');
+  const { runInNewContext } = await import('node:vm');
+  const { GLR_AI_SUMMARY_SERVICE: service } = await import('./glr-commerce.ts');
+  const pool = getPostgresPool();
+  const other = new Pool({ connectionString });
+  const intentId='synthetic-pg-payment-'+randomUUID();
+  const source=readFileSync(new URL('../../server.ts',import.meta.url),'utf8');
+  const a=source.indexOf("app.post('/api/glr-commerce/ai-summary', requireAuthentication,");
+  const b=source.indexOf("app.get('/api/federated-a2a/v3/policy'",a);
+  assert.ok(a>=0&&b>a);
+  const handlerCode=stripTypeScriptTypes(source.slice(a,b));
+  type ResponseFixture={status(code:number):ResponseFixture;json(body:Record<string,unknown>):void};
+  type Handler=(request:{auth:{uid:string};body:{intentId:string;prompt:string}},response:ResponseFixture)=>Promise<unknown>;
+  let dispatches=0;
+  let signalStarted!:()=>void;
+  let signalFinish!:()=>void;
+  const started=new Promise<void>(r=>{signalStarted=r;});
+  const finish=new Promise<void>(r=>{signalFinish=r;});
+  const makeHandler=(boundary:typeof pool):Handler=>{
+    let handler!:Handler;
+    runInNewContext(handlerCode,{
+      app:{post(_path:string,_auth:unknown,h:Handler){handler=h;}},
+      requireAuthentication:Symbol('synthetic payer'),
+      GLR_AI_SUMMARY_SERVICE:service,createHash,getPostgresPool:()=>boundary,
+      getGLRPaymentIntent:async(id:string)=>id===intentId?{
+        id,payerAgentId:'fixture-a',payeeAgentId:'glorifier-ai-service',taskRef:service.taskRef,amount:service.priceGLR,
+        rail:'evm',network:'eip155:1',status:'SETTLED',truthStatus:'VERIFIED',humanAuthorized:true,settlementTxRef:'mocked-settlement',
+      }:null,
+      runModelExecution:async()=>{
+        dispatches++;
+        signalStarted();
+        await finish;
+        throw new Error('synthetic ambiguous response');
+      },
+      apiError:(res:ResponseFixture,status:number,error:string)=>res.status(status).json({ok:false,error}),
+    },{contextCodeGeneration:{strings:false,wasm:false}});
+    return handler;
+  };
+  const request=async(handler:Handler,uid:string,prompt='fixture summary input')=>{
+    let status=200,body:Record<string,unknown>={};
+    const res:ResponseFixture={status(code){status=code;return res;},json(data){body=data;}};
+    await handler({auth:{uid},body:{intentId,prompt}},res);
+    return {status,body};
+  };
+  let primary:ReturnType<typeof request>|undefined;
+  try {
+    const endpoint=await pool.query('SELECT current_database() AS name');
+    assert.equal(endpoint.rows[0].name,'glorifier_test');
+    primary=request(makeHandler(pool),'fixture-a');
+    await Promise.race([started, primary.then(()=>assert.fail('first execution did not reach synthetic provider'))]);
+    const next=makeHandler(other);
+    assert.equal((await request(next,'fixture-a')).status,409);
+    assert.equal((await request(next,'fixture-b')).status,403);
+    signalFinish();
+    const first=await primary;
+    assert.equal(first.status,503);
+    assert.equal(first.body.retryable,false);
+    const replay=await request(makeHandler(other),'fixture-a');
+    assert.equal(replay.status,409);
+    assert.equal(replay.body.reconciliationRequired,true);
+    assert.equal((await request(next,'fixture-a','different payload')).status,409);
+    const row=await other.query('SELECT status,payer_uid FROM glorifier_glr_service_redemptions WHERE intent_id=$1',[intentId]);
+    assert.deepEqual(row.rows,[{status:'FAILED',payer_uid:'fixture-a'}]);
+    assert.equal(dispatches,1);
+    console.log('Real PostgreSQL: concurrent second request, different payer, changed payload and post-failure replay blocked; one persisted redemption and one mock inference.');
+  } finally {
+    signalFinish();
+    await primary?.catch(()=>{});
+    await other.end();
+  }
 });
