@@ -102,15 +102,16 @@ export const normalizeAnthropicStopReason = (value: unknown): AICompletion =>
   classify(value, ANTHROPIC_STOP_REASONS);
 
 /**
- * Gemini `candidates[0].finishReason`. A continuation token always means generation must
- * continue, whatever reason accompanies it; the token itself is never kept as evidence.
+ * Gemini `candidates[0].finishReason`. An explicit content filter takes precedence over
+ * continuation metadata. A continuation token otherwise prevents normal completion and is never kept as evidence.
  */
 export const normalizeGeminiFinishReason = (value: unknown, continuationToken?: unknown): AICompletion => {
+  const completion = classify(value, GEMINI_FINISH_REASONS);
+  if (completion.reason === 'content_filter') return completion;
   if (typeof continuationToken === 'string' && continuationToken) {
-    const raw = reportedValue(value);
-    return { status: 'incomplete', reason: 'continuation_required', providerReason: raw === null ? null : sanitizeProviderReason(raw) };
+    return { ...completion, status: 'incomplete', reason: 'continuation_required' };
   }
-  return classify(value, GEMINI_FINISH_REASONS);
+  return completion;
 };
 
 const REASON_TEXT: Record<AICompletionReason, string> = {
