@@ -141,11 +141,10 @@ export async function verifyStaging(config, fetcher = fetch) {
   checks.push('direct-message');
   await error('SendMessage',send('media',[{raw:'dGNr',mediaType:'application/x-unsupported'}]),-32005,'MEDIA_ERROR');
   checks.push('unsupported-media');
-  for (const [key,configuration] of [['default',undefined],['blocking',{returnImmediately:false}]]) {
-    const t=await task(send(key,[{text:'No general execution authorized'}],configuration),'TASK_STATE_REJECTED');
-    equal(t.artifacts,[],'BLOCKING_ARTIFACT');equal(await good('GetTask',{id:t.id}),t,'BLOCKING_DURABILITY');
-  }
-  checks.push('blocking-mode');
+  // Default (blocking) intake is checked here; the explicit returnImmediately:false case is
+  // the task-ID-only continuation below, so the run creates no extra receipt for it.
+  const blockingDefault=await task(send('default',[{text:'No general execution authorized'}]),'TASK_STATE_REJECTED');
+  equal(blockingDefault.artifacts,[],'BLOCKING_ARTIFACT');equal(await good('GetTask',{id:blockingDefault.id}),blockingDefault,'BLOCKING_DURABILITY');
   const params=send('root',[{text:'Start isolated context'}],{returnImmediately:true});
   const root=await task(params,'TASK_STATE_SUBMITTED');
   equal((await good('SendMessage',params)).task,root,'TASK_REPLAY');
@@ -161,10 +160,13 @@ export async function verifyStaging(config, fetcher = fetch) {
   await error('SendMessage',send('unknown',[{text:'Unknown context'}],{returnImmediately:true},randomUUID()),-32001,'CONTEXT_REJECTION');
   checks.push('context-and-task-ids');
   // Exercise actual deterministic task behavior, not the official TCK fixtures.
-  // A blocking taskId-only continuation is terminal and needs no extra cancellation.
-  const follow=send('owned-task-only',[{text:'Continue the owned task'}]);
+  // An explicitly blocking taskId-only continuation is terminal and needs no extra
+  // cancellation; it doubles as the explicit returnImmediately:false blocking-mode case.
+  const follow=send('owned-task-only',[{text:'Continue the owned task'}],{returnImmediately:false});
   follow.message.taskId=root.id;
-  await task(follow,'TASK_STATE_REJECTED',root.contextId);
+  const continued=await task(follow,'TASK_STATE_REJECTED',root.contextId);
+  equal(continued.artifacts,[],'BLOCKING_ARTIFACT');equal(await good('GetTask',{id:continued.id}),continued,'BLOCKING_DURABILITY');
+  checks.push('blocking-mode');
   check(record(completedTask),'TERMINAL_PROBE_SETUP');
   await error('CancelTask',{id:completedTask.id},-32002,'TERMINAL_CANCEL');
   const terminal=send('terminal-task',[{text:'Do not continue a terminal task'}]);

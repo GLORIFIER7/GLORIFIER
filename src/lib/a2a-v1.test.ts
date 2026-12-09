@@ -549,11 +549,12 @@ await test('A2A ListTasks rejects rolled-over calendar dates before storage and 
   const list = (statusTimestampAfter: string) => handler({
     jsonrpc: '2.0', id: 1, method: 'ListTasks', params: { statusTimestampAfter },
   });
-  for (const date of ['2026-02-29T00:00:00Z', '2026-04-31T23:00:00-04:00', '1900-02-29T00:00:00Z', '2026-12-31T24:00:00Z']) {
+  for (const date of ['2026-02-29T00:00:00Z', '2026-04-31T23:00:00-04:00', '1900-02-29T00:00:00Z', '2026-12-31T24:00:00Z', '2026-02-29t00:00:00z', '2026-04-30 00:00:00Z', '2026-04-30T00:00:00zz']) {
     assert.equal((await list(date)).error?.code, -32602, date);
   }
   assert.deepEqual(observed, []);
-  const validDates = ['2024-02-29T23:59:59.123+05:45', '2000-02-29T00:00:00Z', '2026-04-30T00:00:00Z'];
+  // RFC 3339 permits lowercase "t" and "z".
+  const validDates = ['2024-02-29T23:59:59.123+05:45', '2000-02-29T00:00:00Z', '2026-04-30T00:00:00Z', '2026-04-30t00:00:00z', '2026-04-30t12:00:00+02:00'];
   for (const date of validDates) assert.equal((await list(date)).error, undefined, date);
   assert.deepEqual(observed, validDates);
 });

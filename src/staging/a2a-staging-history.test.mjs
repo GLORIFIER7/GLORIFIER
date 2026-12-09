@@ -73,7 +73,7 @@ test('page history projections preserve cursor membership and never cross princi
 
 test('invalid limits are rejected before writes; large or unreadable old inputs are not exposed', async t => {
   const {db,call,send} = fixture(t);
-  for(const historyLength of [-1,0.5,null,'2',2**31]) {
+  for(const historyLength of [-1,0.5,2**31,'-1','1.5','02',' 2','x','2147483648',true,{}]) {
     assert.equal((await send('no-write','not recorded',{historyLength})).error.code,-32602);
     assert.equal((await call('ListTasks',{historyLength})).error.code,-32602);
   }
@@ -81,8 +81,25 @@ test('invalid limits are rejected before writes; large or unreadable old inputs 
   const over=(await send('large','z'.repeat(5000),{historyLength:2})).result.task;
   assert.equal(Object.hasOwn(over,'history'),false);
   assert.equal((await call('GetTask',{id:over.id,historyLength:-1})).error.code,-32602);
+  // A limit of 1 needs only the status message already on the task, so it is returned
+  // even when the stored receipt is too large to project.
+  assert.deepEqual((await call('GetTask',{id:over.id,historyLength:1})).result.history,[over.status.message]);
   db.prepare('UPDATE tasks SET fingerprint=? WHERE id=?').run('opaque legacy receipt',over.id);
   assert.equal(Object.hasOwn((await call('GetTask',{id:over.id,historyLength:2})).result,'history'),false);
+  assert.deepEqual((await call('GetTask',{id:over.id,historyLength:1})).result.history,[over.status.message]);
+  const listed=(await call('ListTasks',{historyLength:1})).result.tasks.find(task=>task.id===over.id);
+  assert.deepEqual(listed.history,[over.status.message]);
+});
+
+test('ProtoJSON history limits: null is unset and decimal strings decode as integers', async t => {
+  const {call,send} = fixture(t);
+  const task=(await send('protojson','protojson fixture',{historyLength:'2'})).result.task;
+  assert.equal(task.history.length,2);
+  assert.deepEqual((await call('GetTask',{id:task.id,historyLength:'1'})).result.history,[task.status.message]);
+  assert.equal(Object.hasOwn((await call('GetTask',{id:task.id,historyLength:null})).result,'history'),false);
+  assert.equal(Object.hasOwn((await call('GetTask',{id:task.id,historyLength:'0'})).result,'history'),false);
+  assert.equal((await call('ListTasks',{historyLength:null})).error,undefined);
+  assert.equal((await call('ListTasks',{historyLength:'2147483647'})).error,undefined);
 });
 
 

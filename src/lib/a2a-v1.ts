@@ -530,8 +530,10 @@ const validListContext = (value: unknown): boolean =>
 
 const validTimestamp = (value: unknown): boolean => {
   if (typeof value !== 'string') return false;
-  const parts = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
-  if (!parts || parts[0] !== value) return false;
+  // RFC 3339 allows lowercase "t" and "z"; normalize them before checking and parsing.
+  const normalized = value.replace(/^(\d{4}-\d{2}-\d{2})t/, '$1T').replace(/z$/, 'Z');
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(normalized);
+  if (!parts || parts[0] !== normalized) return false;
   const year = Number(parts[1]);
   const month = Number(parts[2]);
   const day = Number(parts[3]);
@@ -539,7 +541,7 @@ const validTimestamp = (value: unknown): boolean => {
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   const daysInMonth = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
   // Date.parse can normalize an impossible day into the following month.
-  return day <= daysInMonth && Number.isFinite(Date.parse(value));
+  return day <= daysInMonth && Number.isFinite(Date.parse(normalized));
 };
 
 const validateListFilters = (id: RpcId, params: JsonRecord): A2AJsonRpcResponse | undefined => {

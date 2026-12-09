@@ -85,11 +85,19 @@ function addRenderedArtifacts(response,payload,deps){
 // Staging history is an opt-in, bounded projection of one accepted inbound
 // message and the current agent status already on the wire. Do not infer
 // cross-task conversations, old statuses, or history for direct replies.
-function historyLengthFor(payload) {
+function rawHistoryLength(payload) {
   if (!record(payload?.params)) return undefined;
   if (payload.method==='GetTask'||payload.method==='ListTasks') return payload.params.historyLength;
   if (payload.method==='SendMessage'&&record(payload.params.configuration)) return payload.params.configuration.historyLength;
   return undefined;
+}
+// ProtoJSON int32 decoding: null means unset, and a decimal string is a valid encoding of
+// the integer. Anything else that is not a non-negative 32-bit integer is invalid (NaN).
+function historyLengthFor(payload) {
+  const value=rawHistoryLength(payload);
+  if (value===undefined||value===null) return undefined;
+  if (typeof value==='string') return /^(0|[1-9]\d{0,9})$/.test(value)?Number(value):Number.NaN;
+  return value;
 }
 function addTaskHistory(response,payload,deps) {
   const limit=historyLengthFor(payload);
@@ -98,16 +106,22 @@ function addTaskHistory(response,payload,deps) {
   const tasks=listed?response.result.tasks:payload.method==='SendMessage'?[response.result.task]:[response.result];
   const ids=tasks.filter(task=>record(task)&&typeof task.id==='string').map(task=>task.id);
   if(ids.length===0||ids.length>100)return response;
-  const inboundById=deps.getHistoryInputs(ids);
+  // A limit of 1 selects only the status message already on the wire task, so it needs no
+  // stored inbound receipt (which may be absent, legacy, or too large to project).
+  const inboundById=limit===1?new Map():deps.getHistoryInputs(ids);
   let remaining=MAX_HISTORY_PAGE_BYTES;
   const projected=tasks.map(task=>{
     if(!record(task)||!record(task.status?.message))return task;
-    const inbound=inboundById.get(task.id);
-    if(!inbound)return task;
-    const history=[
-      {role:'ROLE_USER',messageId:inbound.messageId,taskId:task.id,contextId:task.contextId,parts:inbound.parts},
-      task.status.message,
-    ].slice(-limit);
+    let history;
+    if(limit===1)history=[task.status.message];
+    else {
+      const inbound=inboundById.get(task.id);
+      if(!inbound)return task;
+      history=[
+        {role:'ROLE_USER',messageId:inbound.messageId,taskId:task.id,contextId:task.contextId,parts:inbound.parts},
+        task.status.message,
+      ].slice(-limit);
+    }
     const size=bytes(JSON.stringify(history)).length;
     if(size>remaining)return task;
     remaining-=size;

@@ -40,10 +40,10 @@ test('independent checks exercise actual isolated RPC handler, SQLite and artifa
   assert.equal(result.checks.length, 11);
   assert.ok(result.checks.includes('history-latest-suffix'));
   assert.ok(result.checks.includes('terminal-and-task-context-contract'));
-  assert.equal(result.requests, 40);
-  assert.equal(result.newReceipts, 10);
+  assert.equal(result.requests, 39);
+  assert.equal(result.newReceipts, 9);
   assert.equal(result.requests, f.calls.length);
-  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, 9);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, 8);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM direct_messages').get().n, 1);
   const fileTask = f.db.prepare("SELECT id FROM tasks WHERE json_extract(task_json,'$.result.stagingArtifact.localFile') IS NOT NULL").get();
   assert.ok(fileTask?.id);
@@ -145,12 +145,12 @@ test('two authenticated principals prove bilateral isolation using the real stag
   assert.equal(result.crossPrincipalIsolation, 'PASS');
   assert.equal(result.officialTck, 'NOT_EVALUATED');
   assert.equal(result.checks.includes('cross-principal-isolation'), true);
-  assert.equal(result.newReceipts, 13);
-  assert.equal(result.requests, 64);
+  assert.equal(result.newReceipts, 12);
+  assert.equal(result.requests, 63);
   assert.equal(result.requests, f.calls.length);
   assert.ok(result.requests <= 64);
   assert.equal(f.db.prepare('SELECT COUNT(DISTINCT requester) AS n FROM tasks').get().n, 2);
-  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, 11);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, 10);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM direct_messages').get().n, 2);
   assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE json_extract(task_json,'$.status')='queued'").get().n, 0);
 });
@@ -263,7 +263,7 @@ test('two consecutive independent runs use fresh identifiers on persistent stagi
   assert.equal(new Set(allIds).size,2,'different direct replies must have different message IDs');
   assert.equal(first.status,'PASS');assert.equal(second.status,'PASS');
   assert.equal(first.officialTck,'NOT_EVALUATED');assert.equal(second.officialTck,'NOT_EVALUATED');
-  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n,18);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n,16);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM direct_messages').get().n,2);
   assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE json_extract(task_json,'$.status')='queued'").get().n,0);
 });
