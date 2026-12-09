@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictError, A2AInvalidPageTokenError, executeA2ATask, getA2AProtocolManifest, listA2ATasks, listA2ATaskPageForProtocol, getA2ATaskForRequesterProtocol, cancelA2ATaskForRequesterProtocol } from './a2a-runtime.ts';
+import { a2aExecutorResultFromRegistry, createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictError, A2AInvalidPageTokenError, executeA2ATask, getA2AProtocolManifest, listA2ATasks, listA2ATaskPageForProtocol, getA2ATaskForRequesterProtocol, cancelA2ATaskForRequesterProtocol } from './a2a-runtime.ts';
 import { test } from 'node:test';
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
@@ -252,6 +252,52 @@ await test('A2A evidence records the served model separately, including for a ty
     assert.equal(stoppedRecord.model, 'anthropic:claude-opus-5');
     assert.equal(stoppedRecord.servedModel, 'claude-opus-5');
     assert.equal(stoppedRecord.servedModelVerification, 'matches');
+  });
+});
+
+await test('registry executions keep served-model evidence at the A2A executor boundary', async () => {
+  const complete = { status: 'complete', reason: 'stop', providerReason: 'STOP' } as const;
+  const truncated = { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'MAX_TOKENS' } as const;
+  assert.deepEqual(a2aExecutorResultFromRegistry({
+    executionOutcome: 'completed',
+    response: { provider: 'gemini', model: 'gemini-3.1-flash-lite', servedModel: 'gemini-2.5-flash', text: 'done', completion: complete },
+  }), {
+    text: 'done',
+    model: 'gemini/gemini-3.1-flash-lite',
+    requestedModel: 'gemini-3.1-flash-lite',
+    servedModel: 'gemini-2.5-flash',
+    completion: complete,
+  });
+  assert.deepEqual(a2aExecutorResultFromRegistry({
+    executionOutcome: 'incomplete',
+    partialResponse: { provider: 'anthropic', model: 'claude-opus-5', servedModel: 'claude-opus-5', text: 'part', completion: truncated },
+    completion: truncated,
+  }), {
+    text: '',
+    model: 'anthropic/claude-opus-5',
+    requestedModel: 'claude-opus-5',
+    servedModel: 'claude-opus-5',
+    partialText: 'part',
+    completion: truncated,
+  });
+  assert.equal(a2aExecutorResultFromRegistry({ executionOutcome: 'unconfirmed' }), null);
+
+  await withA2ATestEnvironment(async () => {
+    // A provider/model label compares by its bare requested id, so equal ids stay `matches`.
+    const task = createA2ATask({
+      requesterAgentId: 'a2a-served-label-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Produce a short artifact',
+      maxAttempts: 1,
+    });
+    const labelled = await executeA2ATask(task, async () => a2aExecutorResultFromRegistry({
+      executionOutcome: 'completed',
+      response: { provider: 'gemini', model: 'gemini-3.1-flash-lite', servedModel: 'gemini-3.1-flash-lite', text: 'done', completion: complete },
+    }));
+    const recorded = labelled.result as Record<string, unknown>;
+    assert.equal(recorded.model, 'gemini/gemini-3.1-flash-lite');
+    assert.equal(recorded.servedModelVerification, 'matches');
   });
 });
 

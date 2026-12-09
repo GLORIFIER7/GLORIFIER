@@ -1,6 +1,6 @@
 import { stripTrailingSlashes } from '../../linear-string.js';
 import type { AIProvider, AIRequest, AIResponse } from '../types';
-import { IncompleteProviderResponseError, normalizeOpenAIFinishReason } from '../completion';
+import { IncompleteProviderResponseError, normalizeOpenAIFinishReason, reportedServedModel } from '../completion';
 
 export interface OpenAICompatibleConfig {
   id: string;
@@ -99,12 +99,15 @@ export class OpenAICompatibleProvider implements AIProvider {
     const text = choice?.message?.content || '';
     const completion = normalizeOpenAIFinishReason(choice?.finish_reason);
     const usage = normalizeOpenAIUsage(data.usage);
+    // The response names the model that served it (often a dated snapshot); evidence only.
+    const servedModel = reportedServedModel(data.model);
     if (completion.status === 'incomplete') {
-      throw new IncompleteProviderResponseError({ provider: this.id, model, completion, partialText: text, requestId: data.id, ...(usage ? { usage } : {}) });
+      throw new IncompleteProviderResponseError({ provider: this.id, model, ...(servedModel ? { servedModel } : {}), completion, partialText: text, requestId: data.id, ...(usage ? { usage } : {}) });
     }
     return {
       provider: this.id,
       model,
+      ...(servedModel ? { servedModel } : {}),
       text,
       requestId: data.id,
       ...(usage ? { usage } : {}),

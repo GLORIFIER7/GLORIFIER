@@ -85,7 +85,7 @@ import { getCryptographicAssetVerificationPolicy, initializeCryptographicAssetVe
 import { initializeMobileDeviceRegistry, registerMobileDevice, getMobileDevice, revokeMobileDevice, recordMobileTelemetry } from './src/lib/mobile/deviceRegistry';
 import { getAgentMinerSnapshot, runAgentMinerCycle, setAgentMinerRunning, setComputeWorkerAuthorization, startAgentMinerDaemon, restoreAgentMinerState } from './src/lib/agent-miner';
 import { initializeAgentMinerState } from './src/lib/agent-miner-state';
-import { initializeA2ARuntime, getA2AProtocolManifest, discoverA2ACapabilities, createA2ATask, getA2ATask, getA2ATaskForProtocol, getA2ATaskForRequesterProtocol, getA2ATaskForIdempotencyKeyForProtocol, createA2ATaskForProtocol, listA2ATasks, listA2ATaskPageForProtocol, cancelA2ATaskForRequesterProtocol, executeA2ATask, verifySignedHandoff, runA2AE2ETest } from './src/lib/a2a-runtime';
+import { initializeA2ARuntime, getA2AProtocolManifest, discoverA2ACapabilities, createA2ATask, getA2ATask, getA2ATaskForProtocol, getA2ATaskForRequesterProtocol, getA2ATaskForIdempotencyKeyForProtocol, createA2ATaskForProtocol, listA2ATasks, listA2ATaskPageForProtocol, cancelA2ATaskForRequesterProtocol, executeA2ATask, verifySignedHandoff, runA2AE2ETest, a2aExecutorResultFromRegistry } from './src/lib/a2a-runtime';
 import { createA2AExpressRouter, configureA2AJsonRpcBodyParsing } from './src/lib/a2a-v1-express';
 import { createA2AMachineAuthRouter, createA2AMachineIdentityResolver, createPostgresA2AMachineClientStore, type A2AMachineAuthDependencies } from './src/lib/a2a-machine-auth';
 import { isAuthorizedA2AExecution } from './src/lib/a2a-v1';
@@ -2861,20 +2861,7 @@ app.post('/api/a2a/e2e-test', requireOwner, async (_req: Request, res: Response)
         messages: [{ role: 'user', content: prompt }],
         capability: providerCapability,
       });
-      if (registryResult.executionOutcome === 'incomplete' && registryResult.partialResponse) {
-        return {
-          text: '',
-          model: `${registryResult.partialResponse.provider}/${registryResult.partialResponse.model}`,
-          partialText: registryResult.partialResponse.text,
-          completion: registryResult.completion,
-        };
-      }
-      if (!registryResult.response?.text?.trim()) return null;
-      return {
-        text: registryResult.response.text,
-        model: `${registryResult.response.provider}/${registryResult.response.model}`,
-        completion: registryResult.response.completion,
-      };
+      return a2aExecutorResultFromRegistry(registryResult);
     });
     return res.status(result.ok ? 200 : 503).json(result);
   } catch (error) {

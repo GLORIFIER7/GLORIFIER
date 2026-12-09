@@ -366,3 +366,39 @@ test('billed tokens of a truncated generation are included in estimated cost', (
   assert.equal(entry?.incompletes, 1);
   assert.equal(entry?.successes, 0);
 });
+
+test('OpenAI-compatible adapters report the served model separately from the requested one', async (t) => {
+  const envKeys = ['GLR_TEST_SERVED_KEY', 'GLR_TEST_SERVED_BASE', 'GLR_TEST_SERVED_MODEL'];
+  const previousEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const key of envKeys) {
+      if (previousEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = previousEnv[key];
+    }
+  });
+  process.env.GLR_TEST_SERVED_KEY = 'test-key';
+  process.env.GLR_TEST_SERVED_BASE = 'https://provider.invalid/v1';
+  let body: Record<string, unknown> = {};
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  const provider = new OpenAICompatibleProvider({
+    id: 'openai', name: 'OpenAI served-model adapter',
+    apiKeyEnv: 'GLR_TEST_SERVED_KEY', baseUrlEnv: 'GLR_TEST_SERVED_BASE', modelEnv: 'GLR_TEST_SERVED_MODEL',
+  });
+  const request = { messages: [{ role: 'user' as const, content: 'x' }], model: 'gpt-4o' };
+
+  body = { id: 'r1', model: 'gpt-4o-2024-08-06', choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] };
+  const dated = await provider.generate(request);
+  assert.equal(dated.model, 'gpt-4o', 'routing still sees the requested model');
+  assert.equal(dated.servedModel, 'gpt-4o-2024-08-06');
+
+  body = { id: 'r2', choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] };
+  assert.equal((await provider.generate(request)).servedModel, undefined, 'missing stays unreported');
+
+  body = { id: 'r3', model: 'gpt-4o-2024-08-06', choices: [{ message: { content: 'part' }, finish_reason: 'length' }] };
+  const error = await provider.generate(request).then(
+    () => assert.fail('a truncated response must not resolve'),
+    (reason: unknown) => reason,
+  );
+  assert.ok(error instanceof IncompleteProviderResponseError);
+  assert.equal(error.servedModel, 'gpt-4o-2024-08-06');
+});
