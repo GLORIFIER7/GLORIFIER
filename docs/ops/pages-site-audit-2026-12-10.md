@@ -4,22 +4,26 @@
 
 Audit of the public Cloudflare Pages site `https://glorifier.pages.dev/` on 2026-12-10 between about 23:00 UTC on 2026-12-09 and 00:00 UTC (06:00–07:00 Asia/Vientiane). The audit environment could not reach the site or its API directly, so live evidence comes from the repository's own scheduled production probes. Frontend behavior was checked against a local build of the deployed commit. This is not a full production certification, and it does not cover signed-in flows.
 
-- Deployed Pages source: `a346cc81de0d28f2a009750c19e333b7114d775d` (`main`, PR #1377 merge); the Cloudflare Pages check for that commit succeeded.
+- Deployed Pages source: `a346cc81de0d28f2a009750c19e333b7114d775d` (`main`, PR #1377 merge).
+  - **VERIFIED:** the Cloudflare Pages check run `148321707282` on that commit succeeded at 2026-12-09 13:09:49 UTC.
+  - **PARTIALLY VERIFIED** that this is the build currently served: `main` had not moved since that check at audit time, but no Cloudflare Pages deployment record was inspected.
 - Local audit: `vite build` of that commit, served with `vite preview`, loaded in headless Chromium at 1366×860 and 390×844 (mobile). Same-origin `/api`, `/auth` and `/mcp` calls were answered with a stub 503, and external requests were blocked and recorded. axe-core 4.10.2 checked accessibility.
 
 ## Results
 
-| Area | Status | Evidence |
-| --- | --- | --- |
-| Worker liveness `/api/health` | **VERIFIED** 200, `worker-ready`, layer `cloudflare-worker` | Infrastructure Health run 48370607227, 2026-12-09 18:10 UTC, head `a346cc8` |
-| Runtime verification `/api/runtime-verification?probeAi=false` | **VERIFIED** 200 for the Worker, site assets and the Neon Hyperdrive exact-count probe; authentication and AI not probed | Same run |
-| Unauthenticated `/api/app-state` | **VERIFIED** 401 (expected) | Same run |
-| Public end-to-end tests | **VERIFIED** 12 contract tests and 3 Playwright production tests passed | Full-Stack E2E run 48309380712, head `a346cc8` |
-| Authenticated end-to-end tests | **NOT VERIFIED** | No dedicated test credentials are configured |
-| Landing page rendering | **VERIFIED (local build)**: no uncaught page errors, no horizontal overflow at either width | Local audit |
-| Accessibility (landing page) | **VERIFIED (local build)**: 0 axe-core violations at either width | Local audit |
-| Brand monitoring | **NOT OBSERVABLE** | Brand Web Monitoring run 48364975882: the scan targets the legacy Railway URL, which requires authentication, and no webhook secret is configured |
-| Optional application endpoint | **NOT VERIFIED** | `GLORIFIER_HEALTH_URL` is not configured |
+Live rows report what the cited run observed at its own time. Those runs predate the audit window, so they describe the deployed commit `a346cc8` as it behaved then, not the state at the time of this audit.
+
+| Area | Status | Observed at (UTC) | Evidence |
+| --- | --- | --- | --- |
+| Worker liveness `/api/health` | **VERIFIED** 200, `worker-ready`, layer `cloudflare-worker` | 2026-12-09 18:10 | Infrastructure Health run 48370607227, head `a346cc8` |
+| Runtime verification `/api/runtime-verification?probeAi=false` | **VERIFIED** 200 for the Worker, site assets and the Neon Hyperdrive exact-count probe; authentication and AI not probed | 2026-12-09 18:10 | Same run |
+| Unauthenticated `/api/app-state` | **VERIFIED** 401 (expected) | 2026-12-09 18:10 | Same run |
+| Public end-to-end tests | **VERIFIED** 12 contract tests and 3 Playwright production tests passed | 2026-12-09 13:10 | Full-Stack E2E run 48309380712, head `a346cc8` |
+| Authenticated end-to-end tests | **NOT VERIFIED** | — | No dedicated test credentials are configured |
+| Landing page rendering | **VERIFIED (local build)**: no uncaught page errors, no horizontal overflow at either width | 2026-12-09 23:30 | Local audit |
+| Accessibility (landing page) | **VERIFIED (local build)**: 0 axe-core violations at either width | 2026-12-09 23:30 | Local audit |
+| Brand monitoring | **NOT OBSERVABLE** | 2026-12-09 17:42 | Brand Web Monitoring run 48364975882: the scan targets the legacy Railway URL, which requires authentication, and no webhook secret is configured |
+| Optional application endpoint | **NOT VERIFIED** | 2026-12-09 18:10 | `GLORIFIER_HEALTH_URL` is not configured |
 
 ## Defect fixed in this change
 
