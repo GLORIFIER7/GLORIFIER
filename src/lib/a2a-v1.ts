@@ -116,6 +116,8 @@ export interface A2AJsonRpcDependencies {
   createDirectMessage?(input: A2ACreateTaskInput): A2ADirectMessage | null | Promise<A2ADirectMessage | null>;
   createTask(input: A2ACreateTaskInput): A2ATaskLike | Promise<A2ATaskLike>;
   getTask(id: string): A2ATaskLike | null | Promise<A2ATaskLike | null>;
+  /** Requester-scoped existence check for server-issued taskless contexts. */
+  hasDirectContext?(id: string, requesterAgentId: string): boolean | Promise<boolean>;
   /** Requester-scoped replay lookup; the create/upsert remains responsible for payload fingerprint validation. */
   getTaskForIdempotencyKey?(key: string, requesterAgentId: string): A2ATaskLike | null | Promise<A2ATaskLike | null>;
   listTasks(input: A2AListTasksInput): A2ATaskListPage | Promise<A2ATaskListPage>;
@@ -268,7 +270,9 @@ function statusFor(task: A2ATaskLike): {
 
 export function toA2ATask(task: A2ATaskLike, includeArtifacts = true) {
   const mapped = statusFor(task);
-  const artifacts = !includeArtifacts || task.result === undefined || task.result === null ? [] : [{
+  // A failed task's result (for example partial output from an incomplete provider response)
+  // is retained internally as evidence but is never published as a task artifact.
+  const artifacts = !includeArtifacts || task.status === 'failed' || task.result === undefined || task.result === null ? [] : [{
     artifactId: task.evidenceId || `artifact-${task.id}`,
     name: 'GLORIFIER task result',
     parts: [{
@@ -445,7 +449,15 @@ const resolveMessageContext = async (
 ): Promise<{ parentTaskId: string | undefined } | { response: A2AJsonRpcResponse }> => {
   if (!referenceTaskId) return { parentTaskId: undefined };
   const existing = await dependencies.getTask(referenceTaskId);
-  if (!isOwnedTask(existing, dependencies.requesterAgentId)) return { response: taskNotFound(id) };
+  if (!isOwnedTask(existing, dependencies.requesterAgentId)) {
+    // A context-only request can start a task in an existing conversation.
+    // An explicit taskId must still resolve to an owned task.
+    if (!existing && !parsed.taskId && parsed.contextId &&
+        await dependencies.hasDirectContext?.(parsed.contextId, dependencies.requesterAgentId)) {
+      return { parentTaskId: parsed.contextId };
+    }
+    return { response: taskNotFound(id) };
+  }
   const contextId = taskContextId(existing);
   if (!matchesContext(contextId, parsed.contextId)) return { response: taskNotFound(id) };
   if (!await permitsContinuation(dependencies, existing, parsed.messageId)) {
@@ -584,8 +596,14 @@ const handleListTasks: RpcOperation = async (dependencies, id, params) => {
   if ('response' in validated) return validated.response;
   try {
     const page = await dependencies.listTasks(validated.input);
+    const includeArtifacts = params.includeArtifacts === true;
     return rpcResult(id, {
-      tasks: page.tasks.map((task) => toA2ATask(task, params.includeArtifacts === true)),
+      tasks: page.tasks.map((task) => {
+        const view = toA2ATask(task, includeArtifacts);
+        if (includeArtifacts) return view;
+        const { artifacts: _artifacts, ...withoutArtifacts } = view;
+        return withoutArtifacts;
+      }),
       nextPageToken: page.nextPageToken,
       pageSize: page.pageSize,
       totalSize: page.totalSize,

@@ -1,6 +1,7 @@
-import { getConnectedProviders, getProvider, listProviders } from './registry';
+import { getConnectedProviders, getProvider, isProviderReadyForInference, listProviders, normalizeRequestedModel } from './registry';
 import type { AIMessage, AIRequest, AIResponse, AIProviderId, AIProvider, ResponseEvaluation } from './types';
-import { averageLatencyMs, providerReliability, recordProviderFailure, recordProviderSuccess, snapshotProviderMetrics } from './metrics';
+import { averageLatencyMs, providerReliability, recordProviderFailure, recordProviderIncomplete, recordProviderSuccess, snapshotProviderMetrics } from './metrics';
+import { isIncompleteProviderResponseError } from './completion';
 import { registerOrObserveModel, getModelTrust, modelCanRun, recordModelSecurityEvent } from './model-trust';
 
 export interface OrchestratorRequest extends AIRequest {
@@ -87,19 +88,9 @@ export function assertAIProviderResponseAttribution(
 export class AIOrchestrator {
   private providerCooldownUntil = new Map<AIProviderId, number>();
   private readonly quotaCooldownMs = 15 * 60_000;
-  private readonly maxFailoverAttempts = 3;
 
   private isExplicitProviderRequest(request: OrchestratorRequest): boolean {
     return Boolean(request.provider && request.provider !== 'auto');
-  }
-
-  private isFailoverEligible(error: unknown): boolean {
-    const message = error instanceof Error ? error.message : String(error);
-    // Never hide deterministic caller/configuration errors behind another provider.
-    if (/\b(400|401|403|404)\b|invalid.?request|invalid.?api.?key|authentication|permission|forbidden/i.test(message)) {
-      return false;
-    }
-    return /\b(408|409|425|429|500|502|503|504)\b|quota|rate.?limit|credit_balance_exhausted|insufficient_quota|timeout|timed out|temporar|overloaded|unavailable|network|ECONN|ENOTFOUND/i.test(message);
   }
 
   private isProviderCoolingDown(providerId: AIProviderId): boolean {
@@ -119,15 +110,21 @@ export class AIOrchestrator {
   }
 
   private async callProvider(provider: AIProvider, request: AIRequest): Promise<AIResponse> {
-    // Rogue-model defense: every observed model is registered and quarantined models cannot execute.
+    request.signal?.throwIfAborted();
+    const model = normalizeRequestedModel(request.model) ?? normalizeRequestedModel(provider.models()[0]);
+    if (!model || !isProviderReadyForInference(provider, model)) {
+      throw new Error('The selected provider or model is not ready for inference.');
+    }
 
     const started = Date.now();
     try {
-      const response = await provider.generate(request);
+      const response = await provider.generate({ ...request, model, disableRetries: true });
+      request.signal?.throwIfAborted();
       if (!response || typeof response !== 'object' || typeof response.provider !== 'string' || typeof response.model !== 'string') {
         throw new Error(`${provider.id} returned an invalid/empty AI response.`);
       }
       assertAIProviderResponseAttribution(provider, response);
+      if (response.model !== model) throw new Error('The provider did not return the selected model.');
       const latencyMs = Date.now() - started;
       response.latencyMs = latencyMs;
       response.evaluation = evaluateResponse(response);
@@ -139,7 +136,10 @@ export class AIOrchestrator {
       recordProviderSuccess(provider.id, latencyMs, response.usage);
       return response;
     } catch (error) {
-      recordProviderFailure(provider.id);
+      // An early-terminated answer is not a provider outage: record its reason, keep the
+      // partial text on the error, and never re-dispatch inference because of it.
+      if (isIncompleteProviderResponseError(error)) recordProviderIncomplete(provider.id, error.completion.reason, error.usage);
+      else recordProviderFailure(provider.id);
       throw error;
     }
   }
@@ -149,52 +149,31 @@ export class AIOrchestrator {
     providerId: AIProviderId;
     modelId: string;
   }> {
+    request.signal?.throwIfAborted();
     const explicitProvider = this.isExplicitProviderRequest(request);
     const connected = explicitProvider ? [getProvider(request.provider as AIProviderId)] : getConnectedProviders();
-    const candidates = selectProviders(connected)
-      .filter((provider) => !this.isProviderCoolingDown(provider.id))
-      .filter((provider) => !request.model || provider.models().includes(request.model));
+    const model = normalizeRequestedModel(request.model);
+    const provider = selectProviders(connected).find(candidate => {
+      const candidateModel = model ?? normalizeRequestedModel(candidate.models()[0]);
+      return Boolean(candidateModel && !this.isProviderCoolingDown(candidate.id)
+        && isProviderReadyForInference(candidate, candidateModel));
+    });
+    if (!provider) throw new Error('No authorized provider is ready for the selected model; no inference dispatched.');
 
-    if (candidates.length === 0) {
-      throw new Error(
-        explicitProvider
-          ? `Requested AI provider ${request.provider} is unavailable, cooling down, or does not expose the requested model.`
-          : 'No eligible AI providers are currently available; execution is DEGRADED rather than silently substituted.'
-      );
-    }
-
-    const errors: string[] = [];
-    const maxAttempts = explicitProvider ? 1 : Math.min(this.maxFailoverAttempts, candidates.length);
-
-    for (let index = 0; index < maxAttempts; index += 1) {
-      const provider = candidates[index];
-      try {
-        const result = await this.callProvider(provider, request);
-        if (request.evaluate !== false && !result.evaluation?.passed) {
-          errors.push(`${provider.id}: response quality check failed`);
-          // A quality failure is not an infrastructure failure; do not silently
-          // substitute another provider for a response that may require review.
-          break;
-        }
-        // callProvider verifies the response against this concrete adapter before
-        // returning. Preserve that trusted identity across automatic failover.
-        return { response: result, providerId: provider.id, modelId: result.model };
-      } catch (error) {
-        this.markProviderUnavailable(provider.id, error);
-        const message = error instanceof Error ? error.message : String(error);
-        errors.push(`${provider.id}: ${message}`);
-
-        // Controlled failover: only auto-routing may move to another provider,
-        // and only for transient/capacity/quota/network failures.
-        if (explicitProvider || !this.isFailoverEligible(error)) break;
+    try {
+      const response = await this.callProvider(provider, { ...request, model });
+      if (request.evaluate !== false && !response.evaluation?.passed) {
+        throw new Error('Provider response quality check failed.');
       }
+      return { response, providerId: provider.id, modelId: response.model };
+    } catch (error) {
+      request.signal?.throwIfAborted();
+      // Surface incomplete output with its partial text and termination evidence; it is
+      // neither a success nor a reason to cool down, retry or switch providers.
+      if (isIncompleteProviderResponseError(error)) throw error;
+      this.markProviderUnavailable(provider.id, error);
+      throw new Error('The selected provider did not produce a verified response; no retry or alternate provider was used.');
     }
-
-    throw new Error(
-      explicitProvider
-        ? `Requested AI provider failed; no implicit provider fallback was performed. ${errors.join(' | ')}`
-        : `Controlled provider failover exhausted. No eligible provider produced a verified response. ${errors.join(' | ')}`
-    );
   }
 
   async generate(request: OrchestratorRequest): Promise<AIResponse> {
@@ -202,20 +181,19 @@ export class AIOrchestrator {
   }
 
   async collaborate(messages: AIMessage[], providerIds?: AIProviderId[]): Promise<AIResponse[]> {
-    const providers = selectProviders(providerIds?.length ? providerIds.map(getProvider) : getConnectedProviders());
+    if (!Array.isArray(providerIds) || !providerIds.length) return [];
+    const providers = [...new Set(providerIds)].map(getProvider);
     const results = await Promise.allSettled(providers.map((provider) => this.callProvider(provider, { messages })));
     return results.filter((result): result is PromiseFulfilledResult<AIResponse> => result.status === 'fulfilled').map((result) => result.value);
   }
 
   async resilientGenerate(request: OrchestratorRequest): Promise<AIResponse> {
-    // Backward-compatible entry point. Failover is governed exclusively by
-    // generate(): explicit providers never fall through; auto-routing may make
-    // bounded, sequential failover attempts only for eligible failures.
+    // Backward-compatible method name; this is a single inference dispatch.
     return this.generate(request);
   }
 
-  async consensus(request: OrchestratorRequest, maxProviders = 3) {
-    const providers = selectProviders(getConnectedProviders()).slice(0, Math.max(1, Math.min(5, maxProviders)));
+  async consensus(request: OrchestratorRequest) {
+    const providers = this.isExplicitProviderRequest(request) ? [getProvider(request.provider as AIProviderId)] : [];
     const results = await Promise.allSettled(providers.map((provider) => this.callProvider(provider, request)));
     const responses = results.filter((r): r is PromiseFulfilledResult<AIResponse> => r.status === 'fulfilled').map((r) => r.value);
     const normalized = responses.map((r) => r.text.trim().replace(/\\s+/g, ' '));

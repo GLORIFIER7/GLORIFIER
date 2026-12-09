@@ -25,7 +25,9 @@ const environmentPatterns = {
     { family: 'rhel', pattern: /\b(?:rhel|red\s+hat\s+enterprise\s+linux)[-\s]?(\d+(?:\.\d+)*)\b/gi },
     { family: 'amazon-linux', pattern: /\bamazon\s+linux(?:[-\s]?(\d+(?:\.\d+)*))?\b/gi },
     { family: 'arch-linux', pattern: /\barch\s+linux\b/gi },
-    { family: 'opensuse', pattern: /\bopensuse(?:\s+(?:leap|tumbleweed))?\b/gi },
+    { family: 'opensuse-leap', pattern: /\bopensuse[-\s]+leap(?:[-\s]+(\d+(?:\.\d+)*))?\b/gi },
+    { family: 'opensuse-tumbleweed', pattern: /\bopensuse[-\s]+tumbleweed(?:[-\s]+(\d+(?:\.\d+)*))?\b/gi },
+    { family: 'opensuse', pattern: /\bopensuse\b(?![-\s]+(?:leap|tumbleweed)\b)(?:[-\s]+(\d+(?:\.\d+)*))?\b/gi },
     { family: 'suse', pattern: /\bsuse\s+linux\s+enterprise(?:[-\s]?(\d+(?:\.\d+)*))?\b/gi },
     { family: 'linux', pattern: /\blinux\b/gi },
     { family: 'windows', pattern: /\bwindows(?:\s+server)?(?:[-\s]?(\d{4}|1[01]|\d|latest))?\b/gi },
@@ -90,7 +92,7 @@ function extractEnvironmentIdentity(value) {
 
   identity.platforms = [...new Set(identity.platforms)];
   const specificLinuxDistribution = identity.platforms.some((platform) =>
-    /^(?:ubuntu|debian|alpine|fedora|centos|rhel|amazon-linux|arch-linux|opensuse|suse):/.test(platform),
+    /^(?:ubuntu|debian|alpine|fedora|centos|rhel|amazon-linux|arch-linux|opensuse(?:-leap|-tumbleweed)?|suse):/.test(platform),
   );
   if (specificLinuxDistribution) {
     identity.platforms = identity.platforms.filter((platform) => platform !== 'linux:');
@@ -175,19 +177,20 @@ export function hasEvidenceForDeclaredTargetEnvironment(
       ? declared.platforms.every((platform) => {
           if (platform === 'linux:') {
             return evidence.platforms.some((observed) =>
-              /^(?:linux|ubuntu|debian|alpine|fedora|centos|rhel|amazon-linux|arch-linux|opensuse|suse):/.test(observed),
+              /^(?:linux|ubuntu|debian|alpine|fedora|centos|rhel|amazon-linux|arch-linux|opensuse(?:-leap|-tumbleweed)?|suse):/.test(observed),
             );
           }
           if (platform === 'unix:') {
             return evidence.platforms.some((observed) =>
-              /^(?:linux|ubuntu|debian|alpine|fedora|centos|rhel|amazon-linux|arch-linux|opensuse|suse|macos|darwin|freebsd|openbsd|netbsd):/.test(observed),
+              /^(?:linux|ubuntu|debian|alpine|fedora|centos|rhel|amazon-linux|arch-linux|opensuse(?:-leap|-tumbleweed)?|suse|macos|darwin|freebsd|openbsd|netbsd):/.test(observed),
             );
           }
           const [family, version] = platform.split(':');
           return evidence.platforms.some((observed) => {
             const [observedFamily, observedVersion] = observed.split(':');
-            return observedFamily === family &&
-              (!version || !observedVersion || versionMatches(version, observedVersion));
+            const sameFamily = observedFamily === family ||
+              (family === 'opensuse' && observedFamily.startsWith('opensuse-'));
+            return sameFamily && (!version || versionMatches(version, observedVersion));
           });
         })
       : !targetNamesPlatform;

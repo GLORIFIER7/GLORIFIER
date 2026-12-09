@@ -1,3 +1,5 @@
+import type { AICompletion } from './completion';
+
 export type AIProviderId = 'openai' | 'gemini' | 'meta' | string;
 export type AIProviderStatus = 'connected' | 'disconnected' | 'error' | 'unavailable';
 
@@ -16,6 +18,8 @@ export interface AIResponse {
   availability?: 'available' | 'unavailable';
   unavailableReason?: 'quota_exhausted' | 'rate_limited' | 'provider_error' | 'not_configured';
   usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number; };
+  /** How the provider ended generation; only `complete` proves a finished answer. */
+  completion?: AICompletion;
 }
 
 export interface AIProvider {

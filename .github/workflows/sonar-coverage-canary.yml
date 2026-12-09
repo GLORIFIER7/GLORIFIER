@@ -1,0 +1,113 @@
+name: Sonar coverage import canary
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact authorized signed main revision
+        required: true
+        type: string
+      ci_run_id:
+        description: Successful GLORIFIER CI push run that produced that revision's LCOV
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: sonar-coverage-import-canary
+  cancel-in-progress: false
+
+jobs:
+  import:
+    if: >-
+      github.repository == 'GLORIFIER7/GLORIFIER' &&
+      github.repository_id == '1377237797' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '32674233' && github.run_attempt == '1' &&
+      vars.SONAR_COVERAGE_CANARY_APPROVED_SHA == github.sha &&
+      inputs.expected_sha == github.sha
+    environment: sonar-coverage-canary
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Verify the signed revision and successful evidence producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$CI_RUN_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+          repo_api=https://api.github.com/repos/GLORIFIER7/GLORIFIER
+          get() {
+            curl --disable --fail --silent --show-error --max-time 20 --proto '=https' \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header 'Accept: application/vnd.github+json' "$repo_api/$1"
+          }
+          # A stale dispatch must not replace the current main project analysis.
+          get 'git/ref/heads/main' | jq -es --arg sha "$EXPECTED_SHA" '
+            length == 1 and (.[0] | .ref == "refs/heads/main"
+              and .object.type == "commit" and .object.sha == $sha)' >/dev/null
+          get "commits/$EXPECTED_SHA" | jq -es --arg sha "$EXPECTED_SHA" '
+            length == 1 and (.[0] | .sha == $sha and .commit.verification.verified == true
+              and .commit.verification.reason == "valid")' >/dev/null
+          get "actions/runs/$CI_RUN_ID" | jq -es --arg sha "$EXPECTED_SHA" --arg id "$CI_RUN_ID" '
+            length == 1 and (.[0] | (.id|tostring) == $id and .workflow_id == 364904712
+              and .event == "push" and .status == "completed" and .conclusion == "success"
+              and .head_branch == "main" and .head_sha == $sha
+              and .head_repository.id == 1377237797 and .repository.id == 1377237797)' >/dev/null
+
+      - name: Check out the authorized commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download only the exact CI report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sonar-collector-coverage-${{ github.sha }}
+          path: ${{ runner.temp }}/sonar-coverage-input
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run_id }}
+
+      - name: Verify the coverage archive before exposing the scan credential
+        env:
+          REPORT_DIR: ${{ runner.temp }}/sonar-coverage-input
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          cd "$REPORT_DIR"
+          expected="$(printf '%s\n' lcov.info lcov.info.sha256 revision.txt)"
+          [[ "$(find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)" == "$expected" ]]
+          for file in lcov.info lcov.info.sha256 revision.txt; do
+            [[ -f "$file" && ! -L "$file" ]]
+          done
+          cmp -s revision.txt <(printf '%s\n' "$GITHUB_SHA")
+          cmp -s lcov.info.sha256 <(sha256sum lcov.info)
+          awk '
+            /^SF:/ { sources++; if ($0 != "SF:scripts/sonar-exact-evidence.mjs") invalid=1 }
+            /^LF:/ { lines++; if ($0 !~ /^LF:[1-9][0-9]*$/) invalid=1; found=substr($0,4)+0 }
+            /^LH:/ { hits++; if ($0 !~ /^LH:[1-9][0-9]*$/) invalid=1; hit=substr($0,4)+0 }
+            /^end_of_record$/ { records++ }
+            END { exit !(sources==1 && lines==1 && hits==1 && records==1 && !invalid && hit>=1 && hit<=found) }
+          ' lcov.info
+
+      - name: Submit analysis to the existing GLORIFIER Sonar project
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_COVERAGE_CANARY_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
+        with:
+          scannerVersion: 8.5.0.16571
+          args: >-
+            -Dsonar.organization=glorifier7-1
+            -Dsonar.projectKey=GLORIFIER7_GLORIFIER2
+            -Dsonar.scm.revision=${{ github.sha }}
+            "-Dsonar.javascript.lcov.reportPaths=${{ runner.temp }}/sonar-coverage-input/lcov.info"

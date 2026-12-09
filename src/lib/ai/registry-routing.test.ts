@@ -1,7 +1,11 @@
+import { Pool } from 'pg';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { executeThroughProviderRegistry } from './registry.ts';
-import { discoverGlobalProviders } from './provider-discovery.ts';
+import { AIOrchestrator } from './orchestrator.ts';
+import { executeThroughProviderRegistry, getProviderCircuitStatus } from './registry.ts';
+import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './provider-discovery.ts';
+import { IncompleteProviderResponseError } from './completion.ts';
+import { snapshotProviderMetrics } from './metrics.ts';
 
 const envKeys = [
   'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED',
@@ -14,6 +18,9 @@ const originalEnv = new Map(envKeys.map((key) => [key, process.env[key]] as cons
 const originalFetch = globalThis.fetch;
 const providerRequests: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
 let metaModelListStatus = 200;
+let inferenceFailure: number | Error | 'interrupted' | undefined;
+let inferenceFinishReason: string | undefined;
+let onInference: (() => void) | undefined;
 const messages = [{ role: 'user' as const, content: 'test request' }];
 
 before(() => {
@@ -33,9 +40,17 @@ before(() => {
       });
     }
     if (method === 'POST' && url.endsWith('/chat/completions')) {
+      onInference?.();
+      if (inferenceFailure instanceof Error) throw inferenceFailure;
+      if (inferenceFailure === 'interrupted') {
+        return new Response(new ReadableStream({ start(controller) { controller.error(new Error('interrupted')); } }));
+      }
+      if (typeof inferenceFailure === 'number') {
+        return new Response('transient upstream failure', { status: inferenceFailure });
+      }
       return new Response(JSON.stringify({
         id: 'mock-response',
-        choices: [{ message: { content: 'mocked provider response' } }],
+        choices: [{ message: { content: 'mocked provider response' }, ...(inferenceFinishReason ? { finish_reason: inferenceFinishReason } : {}) }],
         usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
@@ -135,4 +150,216 @@ test('revoking authorization blocks a pinned provider without refreshing discove
     assert.equal(result.provider, 'provider-registry-exhausted');
     assert.equal(providerRequests.filter(r => r.method === 'POST').length, beforePosts);
   } finally { process.env.META_AUTHORIZED = 'true'; }
+});
+
+test('ambiguous registry outcomes never trigger another POST, alternate provider or refresh', async (t) => {
+  process.env.OPENAI_API_KEY = 'synthetic-openai-key';
+  process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
+  process.env.OPENAI_MODEL = 'meta-default';
+  process.env.OPENAI_AUTHORIZED = 'true';
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.after(() => {
+    inferenceFailure = undefined;
+    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED']) delete process.env[key];
+  });
+  for (const failure of [408, 500, 502, 503, 504, new DOMException('timeout', 'TimeoutError'), 'interrupted'] as const) {
+    now += 60_000;
+    await discoverGlobalProviders('ambiguous-execution-test', { persistConnections: false });
+    inferenceFailure = failure;
+    const offset = providerRequests.length;
+    const result = await executeThroughProviderRegistry({ preferredProvider: 'meta', model: 'meta-default', messages, policy: { retryTransientFailures: true } });
+    assert.equal(result.response, undefined);
+    assert.deepEqual(providerRequests.slice(offset).map(x => [x.method, x.url]), [
+      ['POST', 'https://meta.example.test/v1/chat/completions'],
+    ]);
+    assert.equal(result.executionOutcome, 'unconfirmed');
+    assert.doesNotMatch(JSON.stringify([result.errors, getProviderCircuitStatus()]), /transient upstream failure/);
+  }
+});
+
+test('an explicit preference does not send a prompt elsewhere when that provider is ineligible', async (t) => {
+  process.env.OPENAI_API_KEY = 'synthetic-openai-key';
+  process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
+  process.env.OPENAI_MODEL = 'meta-default';
+  process.env.OPENAI_AUTHORIZED = 'true';
+  t.after(() => {
+    process.env.META_AUTHORIZED = 'true';
+    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED']) delete process.env[key];
+  });
+  const freshTime = Date.now() + 10 * 60_000;
+  t.mock.method(Date, 'now', () => freshTime);
+  process.env.META_AUTHORIZED = 'false';
+  await discoverGlobalProviders('pre-dispatch-eligibility-test', { persistConnections: false });
+  const offset = providerRequests.length;
+  const result = await executeThroughProviderRegistry({ preferredProvider: 'meta', model: 'meta-default', messages });
+  assert.equal(result.response, undefined);
+  assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 0);
+  assert.equal(result.executionOutcome, 'not-dispatched');
+});
+
+test('an already cancelled registry execution does not dispatch or refresh', async () => {
+  await discoverGlobalProviders('cancelled-execution-test', { persistConnections: false });
+  const offset = providerRequests.length;
+  const result = await executeThroughProviderRegistry({ requiredProvider: 'meta', model: 'meta-default', messages, signal: AbortSignal.abort() });
+  assert.equal(providerRequests.length, offset);
+  assert.equal(result.executionOutcome, 'not-dispatched');
+});
+
+test('orchestrator auto selection sends at most one POST after an uncertain response', async (t) => {
+  process.env.OPENAI_API_KEY = 'synthetic-openai-key';
+  process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
+  process.env.OPENAI_MODEL = 'gpt-test';
+  process.env.OPENAI_AUTHORIZED = 'true';
+  await discoverGlobalProviders('orchestrator-replay-test', { persistConnections: false });
+  inferenceFailure = 503;
+  t.after(() => {
+    inferenceFailure = undefined;
+    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED']) delete process.env[key];
+  });
+  const offset = providerRequests.length;
+  await assert.rejects(new AIOrchestrator().generate({ provider: 'auto', messages }));
+  assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 1);
+});
+
+
+test('a truncated registry response is preserved as partial output, never as a completed answer', async (t) => {
+  // Earlier tests leave meta in a circuit cooldown measured on a mocked clock.
+  const later = Date.now() + 6 * 60 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  await discoverGlobalProviders('incomplete-registry-test', { persistConnections: false });
+  t.after(() => { inferenceFinishReason = undefined; });
+  inferenceFinishReason = 'length';
+  const offset = providerRequests.length;
+  const result = await executeThroughProviderRegistry({ requiredProvider: 'meta', model: 'meta-default', messages, policy: { retryTransientFailures: true } });
+  assert.equal(result.executionOutcome, 'incomplete');
+  assert.equal(result.response, undefined, 'partial output is never offered as a finished response');
+  assert.equal(result.partialResponse?.text, 'mocked provider response', 'usable partial content is preserved');
+  assert.deepEqual(result.completion, { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' });
+  assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 1, 'no additional inference is dispatched');
+  assert.match(result.errors.join('\n'), /response incomplete \(output token limit reached \[length\]\); partial output preserved; not retried/);
+  assert.equal(getProviderCircuitStatus().find((entry) => entry.id === 'meta')?.circuit, 'available', 'an early stop is not an outage');
+
+  inferenceFinishReason = 'stop';
+  const complete = await executeThroughProviderRegistry({ requiredProvider: 'meta', model: 'meta-default', messages });
+  assert.equal(complete.executionOutcome, 'completed');
+  assert.equal(complete.response?.completion?.status, 'complete');
+  assert.equal(complete.partialResponse, undefined);
+});
+
+test('cancelling while a truncated response settles neither cools the provider down nor releases output', async (t) => {
+  const later = Date.now() + 6 * 60 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  await discoverGlobalProviders('incomplete-cancel-test', { persistConnections: false });
+  const controller = new AbortController();
+  t.after(() => { inferenceFinishReason = undefined; onInference = undefined; });
+  inferenceFinishReason = 'length';
+  onInference = () => controller.abort();
+  const result = await executeThroughProviderRegistry({ requiredProvider: 'meta', model: 'meta-default', messages, signal: controller.signal });
+  assert.equal(result.response, undefined);
+  assert.equal(result.partialResponse, undefined, 'a cancelled caller receives no partial output');
+  assert.match(result.errors.join('\n'), /cancelled after an incomplete response/);
+  assert.equal(getProviderCircuitStatus().find((entry) => entry.id === 'meta')?.circuit, 'available', 'no cooldown for an answered request');
+});
+
+test('orchestrator surfaces a truncated response as an incomplete error with its partial text', async (t) => {
+  // Earlier tests leave meta in a circuit cooldown measured on a mocked clock.
+  const later = Date.now() + 6 * 60 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  await discoverGlobalProviders('incomplete-orchestrator-test', { persistConnections: false });
+  t.after(() => { inferenceFinishReason = undefined; });
+  inferenceFinishReason = 'length';
+  const orchestrator = new AIOrchestrator();
+  const offset = providerRequests.length;
+  const error = await orchestrator.generate({ provider: 'meta', model: 'meta-default', messages }).then(
+    () => assert.fail('a truncated response must not resolve as a result'),
+    (reason: unknown) => reason,
+  );
+  assert.ok(error instanceof IncompleteProviderResponseError);
+  assert.equal(error.partialText, 'mocked provider response');
+  assert.equal(error.completion.reason, 'max_output_tokens');
+  assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 1);
+  const metrics = orchestrator.metrics();
+  assert.equal(metrics.cooldowns.length, 0, 'no provider cooldown is applied');
+  const meta = snapshotProviderMetrics().find((entry) => entry.provider === 'meta');
+  assert.ok((meta?.incompletes ?? 0) >= 1, 'the early stop is recorded in provider telemetry');
+  assert.equal(meta?.lastIncompleteReason, 'max_output_tokens');
+});
+
+test('NVIDIA only verifies the exact configuration that dispatched the successful response', async (t) => {
+  const keys = ['NVIDIA_API_KEY', 'NVIDIA_BASE_URL', 'NVIDIA_MODEL', 'NVIDIA_AUTHORIZED', 'DATABASE_URL'] as const;
+  const originals = keys.map((key) => process.env[key]);
+  const normalFetch = globalThis.fetch;
+  let attemptedRegistryQueries = 0;
+  t.mock.method(Pool.prototype, 'query', async () => {
+    attemptedRegistryQueries++;
+    throw new Error('Registry queries are disabled for this offline fixture');
+  });
+  const cases = [
+    ['NVIDIA_API_KEY', 'new-key'],
+    ['NVIDIA_BASE_URL', 'https://nvidia-b.example.test/v1'],
+    ['NVIDIA_MODEL', 'nvidia/new-model'],
+    ['NVIDIA_AUTHORIZED', 'false'],
+    [null, null],
+  ] as const;
+  try {
+    for (const [key, replacement] of cases) {
+      delete process.env.DATABASE_URL;
+      process.env.NVIDIA_API_KEY = 'test-key';
+      process.env.NVIDIA_BASE_URL = 'https://nvidia-a.example.test/v1';
+      process.env.NVIDIA_MODEL = 'nvidia/fake-model';
+      process.env.NVIDIA_AUTHORIZED = 'true';
+      let posts = 0;
+      let announcePost!: () => void;
+      const started = new Promise<void>((resolve) => { announcePost = resolve; });
+      let finishPost!: (value: Response) => void;
+      const response = new Promise<Response>((resolve) => { finishPost = resolve; });
+      globalThis.fetch = (async (input, init) => {
+        const url = String(input);
+        if (url === 'https://nvidia-a.example.test/v1/models' && (!init?.method || init.method === 'GET')) {
+          return Response.json({ data: [{ id: 'nvidia/fake-model' }, { id: 'nvidia/old-discovery-model' }] });
+        }
+        if (init?.method === 'POST') {
+          assert.equal(url, 'https://nvidia-a.example.test/v1/chat/completions');
+          assert.equal(new Headers(init.headers).get('authorization'), 'Bearer test-key');
+          posts++;
+          announcePost();
+          return response;
+        }
+        return normalFetch(input, init);
+      }) as typeof fetch;
+      await discoverGlobalProviders('nvidia-verification-race-test', { persistConnections: false });
+      const generation = executeThroughProviderRegistry({ requiredProvider: 'nvidia', model: 'nvidia/fake-model', messages });
+      await Promise.race([started, generation.then(() => assert.fail('NVIDIA did not dispatch'))]);
+      const priorQueries = attemptedRegistryQueries;
+      const priorReads = providerRequests.length;
+      if (key !== null) {
+        process.env[key] = replacement;
+        process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+      }
+      finishPost(Response.json({ id: 'nvidia-offline', choices: [{ message: { content: 'authorized response' } }] }));
+      const result = await generation;
+      assert.equal(result.executionOutcome, 'completed', key ?? 'positive control');
+      assert.equal(posts, 1);
+      assert.equal(providerRequests.length, priorReads);
+      assert.equal(attemptedRegistryQueries, priorQueries);
+      assert.deepEqual(result.attemptedProviders, ['nvidia']);
+      const view = getGlobalProviderDiscoverySnapshot().find((provider) => provider.id === 'nvidia');
+      assert.equal(view?.authenticated, key === null, key ?? 'positive control');
+      assert.equal(view?.authorization, key === null ? 'configured' : 'pending', key ?? 'positive control');
+      if (key !== null) {
+        assert.deepEqual(view?.models, []);
+        assert.equal(view?.inferenceVerifiedAt, null);
+      } else {
+        assert.ok(view?.inferenceVerifiedAt);
+      }
+    }
+  } finally {
+    globalThis.fetch = normalFetch;
+    keys.forEach((key, index) => {
+      const value = originals[index];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    });
+  }
 });

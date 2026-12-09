@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "repository": "GLORIFIER7/GLORIFIER",
+  "proposal": 1315,
+  "base": "2ccbc86cb03ac7321fc756ff6e31d693d2aad8e1",
+  "head": "3dd17a4f3f72282d0db17c579d3b5d8f93ec05bd",
+  "paths": [
+    "digital-me/src/dispatcher-scheduler-evidence-recipe.mjs"
+  ],
+  "digest": "9210eadbb3b1678d371b5c23f6cc6816fc38ad27a248497071f65af16f018285"
+}

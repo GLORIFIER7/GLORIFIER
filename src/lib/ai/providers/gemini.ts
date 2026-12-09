@@ -1,5 +1,6 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, type Content } from '@google/genai';
 import type { AIMessage, AIProvider, AIRequest, AIResponse } from '../types';
+import { IncompleteProviderResponseError, normalizeGeminiFinishReason } from '../completion';
 
 /** Return only the explicitly requested or configured model; never auto-substitute. */
 export function resolveGeminiModelCandidates(requestedModel?: string, configuredModel?: string): string[] {
@@ -14,16 +15,53 @@ export function resolveGeminiModelCandidates(requestedModel?: string, configured
   return [selected];
 }
 
-function toPrompt(messages: AIMessage[]): { systemInstruction?: string; contents: string } {
+const nonNegativeCount = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+
+/**
+ * Gemini bills thinking tokens as output but reports them apart from candidate tokens.
+ * Either part may be absent; undefined only when neither is reported.
+ */
+export function billableGeminiOutputTokens(candidatesTokenCount: unknown, thoughtsTokenCount: unknown): number | undefined {
+  const candidates = nonNegativeCount(candidatesTokenCount);
+  const thoughts = nonNegativeCount(thoughtsTokenCount);
+  if (candidates === undefined && thoughts === undefined) return undefined;
+  return (candidates ?? 0) + (thoughts ?? 0);
+}
+
+/** Final user turn added when a conversation ends with a model reply. */
+export const GEMINI_RESPONSE_REQUEST_TURN = 'Respond to the conversation above.';
+/** User turn added when no non-blank conversation message was supplied. */
+export const GEMINI_EMPTY_REQUEST_TURN = 'Follow the system instructions.';
+
+/**
+ * Send each message as its own role-tagged turn. Flattening the conversation into one
+ * "USER: ... ASSISTANT: ..." string let message text forge another role's turn.
+ * Consecutive messages with the same role share one turn, as separate parts.
+ * Blank messages are skipped, and the request always ends with a non-empty user turn:
+ * models without prefill support reject a final model turn, and an empty request gives
+ * the model nothing to answer.
+ */
+export function toGeminiPrompt(messages: AIMessage[]): { systemInstruction?: string; contents: Content[] } {
   const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
-  const conversation = messages
-    .filter((m) => m.role !== 'system')
-    .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
-    .join('\n\n');
+  const contents: Content[] = [];
+  for (const message of messages) {
+    if (message.role === 'system' || !message.content.trim()) continue;
+    const role = message.role === 'assistant' ? 'model' : 'user';
+    const previous = contents[contents.length - 1];
+    if (previous?.role === role) previous.parts?.push({ text: message.content });
+    else contents.push({ role, parts: [{ text: message.content }] });
+  }
+
+  if (contents.length === 0) {
+    contents.push({ role: 'user', parts: [{ text: GEMINI_EMPTY_REQUEST_TURN }] });
+  } else if (contents[contents.length - 1].role !== 'user') {
+    contents.push({ role: 'user', parts: [{ text: GEMINI_RESPONSE_REQUEST_TURN }] });
+  }
 
   return {
     systemInstruction: system || undefined,
-    contents: conversation,
+    contents,
   };
 }
 
@@ -31,13 +69,15 @@ export class GeminiProvider implements AIProvider {
   id = 'gemini' as const;
   name = 'Google Gemini';
 
-  private client: GoogleGenAI | null = null;
+  private credentialClient: { apiKey: string; client: GoogleGenAI } | null = null;
 
   private getClient() {
-    if (!this.client && process.env.GEMINI_API_KEY) {
-      this.client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (this.credentialClient?.apiKey !== apiKey) {
+      this.credentialClient = null;
+      if (apiKey) this.credentialClient = { apiKey, client: new GoogleGenAI({ apiKey }) };
     }
-    return this.client;
+    return this.credentialClient?.client ?? null;
   }
 
   status() {
@@ -52,64 +92,62 @@ export class GeminiProvider implements AIProvider {
     const client = this.getClient();
     if (!client) throw new Error('Gemini is not configured. Set GEMINI_API_KEY.');
 
-    const fallbackModels = resolveGeminiModelCandidates(request.model, process.env.GEMINI_MODEL);
-
-    const prompt = toPrompt(request.messages);
-
-    let lastError: any = null;
-    for (const model of fallbackModels) {
-      for (let attempt = 0; attempt < (request.disableRetries ? 1 : 2); attempt++) {
-        try {
-          const response = await client.models.generateContent({
-            model,
-            contents: prompt.contents,
-            config: {
-              ...(request.signal ? { abortSignal: request.signal } : {}),
-              systemInstruction: prompt.systemInstruction,
-              ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
-              ...(request.maxTokens === undefined ? {} : { maxOutputTokens: request.maxTokens }),
-            },
-          });
-
-          return {
-            provider: this.id,
-            model,
-            text: response.text || '',
-          };
-        } catch (err: any) {
-          lastError = err;
-          if (request.signal?.aborted) break;
-          const errMsg = err?.message || String(err);
-          const status = err?.status || err?.code || (errMsg.includes('503') ? 503 : (errMsg.includes('429') ? 429 : 0));
-          const isQuota = status === 429 || errMsg.includes('Quota exceeded') || errMsg.includes('RESOURCE_EXHAUSTED');
-          const isUnavailable = status === 503 || errMsg.includes('high demand') || errMsg.includes('UNAVAILABLE') || errMsg.includes('overloaded');
-
-          if (isQuota) {
-            break;
-          }
-
-          if (isUnavailable && attempt === 0 && !request.disableRetries) {
-            // Brief backoff before next attempt
-            await new Promise((r) => setTimeout(r, 600));
-            continue;
-          }
-
-          if (isUnavailable) {
-            break;
-          }
-          throw err;
-        }
+    const [model] = resolveGeminiModelCandidates(request.model, process.env.GEMINI_MODEL);
+    const prompt = toGeminiPrompt(request.messages);
+    try {
+      // One governed invocation owns one upstream dispatch. In particular, a
+      // retry or SDK continuation can consume quota after an ambiguous result.
+      const response = await client.models.generateContent({
+        model,
+        contents: prompt.contents,
+        config: {
+          automaticContinuation: false,
+          httpOptions: {
+            retryOptions: { attempts: 1 },
+            fetch: (input, init) => globalThis.fetch(input, { ...init, redirect: 'error' }),
+          },
+          ...(request.signal ? { abortSignal: request.signal } : {}),
+          systemInstruction: prompt.systemInstruction,
+          ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+          ...(request.maxTokens === undefined ? {} : { maxOutputTokens: request.maxTokens }),
+        },
+      });
+      const candidate = response.candidates?.[0];
+      const completion = normalizeGeminiFinishReason(candidate?.finishReason, candidate?.continuationToken);
+      const text = response.text || '';
+      const usage = response.usageMetadata ? {
+        inputTokens: response.usageMetadata.promptTokenCount,
+        // Thinking tokens are billed as output alongside the visible candidate tokens.
+        outputTokens: billableGeminiOutputTokens(
+          response.usageMetadata.candidatesTokenCount,
+          response.usageMetadata.thoughtsTokenCount,
+        ),
+        totalTokens: response.usageMetadata.totalTokenCount,
+      } : undefined;
+      if (completion.status === 'incomplete') {
+        // Never follow a continuation or re-dispatch: keep the partial text as evidence only.
+        throw new IncompleteProviderResponseError({
+          provider: this.id,
+          model,
+          completion,
+          partialText: text,
+          ...(response.responseId ? { requestId: response.responseId } : {}),
+          ...(usage ? { usage } : {}),
+        });
       }
+      return { provider: this.id, model, text, completion, ...(response.responseId ? { requestId: response.responseId } : {}), ...(usage ? { usage } : {}) };
+    } catch (error) {
+      if (error instanceof IncompleteProviderResponseError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      const quotaStatus = typeof error === 'object' && error !== null
+        && (('status' in error && error.status === 429) || ('code' in error && error.code === 429));
+      if (quotaStatus || /quota|resource_exhausted|rate.?limit/i.test(message)) {
+        throw Object.assign(new Error(`Gemini unavailable: quota exhausted or rate limited (429). ${message}`), {
+          providerAvailability: 'unavailable',
+          unavailableReason: 'quota_exhausted',
+        });
+      }
+      throw error;
     }
-
-    const finalError: any = lastError || new Error('Gemini generation failed');
-    const message = finalError?.message || String(finalError);
-    if (finalError && (finalError.status === 429 || finalError.code === 429 || /quota|resource_exhausted|rate.?limit/i.test(message))) {
-      const unavailable = new Error(`Gemini unavailable: quota exhausted or rate limited (429). ${message}`);
-      (unavailable as any).providerAvailability = 'unavailable';
-      (unavailable as any).unavailableReason = 'quota_exhausted';
-      throw unavailable;
-    }
-    throw finalError;
   }
 }

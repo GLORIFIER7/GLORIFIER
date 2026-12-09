@@ -1,5 +1,64 @@
 # Issue #471: consolidated governed dispatcher integration candidate
 
+## Current review: Neon Codex prerequisites only (2026-12-06)
+
+**This is an activation approval request, not an execution record.** The read-only preflight in [#1034](https://github.com/GLORIFIER7/GLORIFIER/issues/1034#issuecomment-7452595112) verified the existing mission/grant baseline and a dispatcher without owner membership. It found no Codex standing-scope column, claim fence, admission readback policy, receipt objects, or independently controlled verifier login. This section supersedes historical activation instructions below for this database change.
+
+Review is limited to these two already-chosen migrations and their exact rollback files. This record is inert: it changes no workflow or connection. A reviewer should approve or reject the live application explicitly, rather than treating approval of either historical source PR as permission to change production.
+
+```json
+{
+  "schemaVersion": 1,
+  "status": "proposed-not-authorized",
+  "repository": "GLORIFIER7/GLORIFIER",
+  "reviewedBaselineSha": "55f66aea5d5f6efd4091f97569917f5a3719d5f7",
+  "operation": "install-codex-db-prerequisites-only",
+  "target": {
+    "provider": "neon",
+    "project": "glorifier-ai",
+    "branch": "main",
+    "database": "glorifier"
+  },
+  "maximumAdditionalCostUsd": "0.00",
+  "applyInOrder": [
+    {
+      "sourcePullRequest": 1283,
+      "originalAppSignedHead": "8cb09ace7343bbed44d42a7c341df59b39aa8b2a",
+      "migration": "database/migrations/20261204_001_digital_me_codex_standing_scope.sql",
+      "blob": "3c810ecbf8494e14d2b9730043ad65bbd5d53ffd",
+      "rollback": "docs/operations/20261204_001_digital_me_codex_standing_scope.rollback.sql",
+      "rollbackBlob": "7b330ac8ebd71b0043d850ecc9f8b0f0fb6e6bc2"
+    },
+    {
+      "sourcePullRequest": 1293,
+      "signedMerge": "b9fd94a638e8cee9833916e97b08bc96b69ddfa3",
+      "migration": "database/migrations/20261205_001_digital_me_codex_admission_readback.sql",
+      "blob": "aceec51dbed4568d818a9fcaf11e6540e581230c",
+      "rollback": "docs/operations/20261205_001_digital_me_codex_admission_readback.rollback.sql",
+      "rollbackBlob": "eff9a10c6b0559e42f26c7d2fd8cba7029dd7e12"
+    }
+  ],
+  "excluded": [
+    "receipt schema and its rollback",
+    "new or changed database credentials or role memberships",
+    "standing policy rows or execution grants",
+    "scheduler and recipe activation",
+    "production deploy or autonomous acceptance claim"
+  ]
+}
+```
+
+### Protected execution gates
+
+1. Record independent approval of the exact activation record and pass the protected checks. Verify GitHub-signed main retains these four exact blobs and the approval applies to this target, order, and limited scope. The final #1283 PR approval was on a later human branch refresh, not the original App-authored head; the exact source bytes have App provenance, but live approval must be fresh.
+2. Before any DDL, verify the provider target by immutable IDs against the protected preflight record, confirm the $0 plan and usable capacity, and recheck the actual legacy catalog baseline. Require the existing, authorized schema-owner administration identity, never the dispatcher, and rule out partially applied or conflicting objects. Keep Codex execution disabled and verify no active task is affected. Any unknown or mismatch stops the change.
+3. If eligible, apply only the verified #1283 migration and then #1293, using their own transactions and a client configured to stop on errors. After step 1, verify the standing-scope column, Codex validator, and claim fence. After step 2, verify the scoped admission readback policy and confirm no receipt object or standing grant was introduced. Stop on drift or failure; report the exact applied prefix, never count a partial result as complete. A rollback is separately gated on actual state and safe evidence retention; never run it automatically.
+4. Record signed GitHub source and approval, target, timestamp, catalog-only post-checks, and actual spend in #1034. The receipt migration and an independently controlled receipt-only identity require their own protected review. Do not report unattended execution from prerequisite activation.
+
+### Historical integration material
+
+The original candidate and its old upload/scheduler instructions below are kept for provenance only; they are not instructions to create another workflow, re-upload code, or enable runtime.
+
 Prepared against signed main `7acbdab893cdd092518fdc117577c8f41c30c594` after PR #1117. Do not overwrite the merged receipt recipe, mission dispatcher, or its provenance regression. The receipt-limit defect intentionally remains available for the actual autonomous repair demonstration.
 
 ## Integration

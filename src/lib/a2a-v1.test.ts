@@ -45,6 +45,25 @@ const createTestHandler = () => {
   return { created, existing, handler };
 };
 
+await test('A2A protocol never publishes a failed task result as an artifact', () => {
+  const base = {
+    id: 'a2a-task-failed-partial',
+    requesterAgentId: 'requester',
+    capability: 'research',
+    objective: 'long report',
+    updatedAt: '2026-12-09T00:00:00.000Z',
+  };
+  const failed = toA2ATask({
+    ...base,
+    status: 'failed',
+    result: { partialArtifact: 'half a report', completionStatus: 'incomplete' },
+    error: 'Provider response was incomplete',
+  } as A2ATaskLike);
+  assert.deepEqual(failed.artifacts, [], 'partial output stays internal evidence, not an artifact');
+  const completed = toA2ATask({ ...base, status: 'completed', result: { artifact: 'full report' }, evidenceId: 'ev-1' } as A2ATaskLike);
+  assert.equal(completed.artifacts.length, 1);
+});
+
 await test('A2A v1 Agent Card advertises a valid protocol and requires owner approval', () => {
   const card = buildA2AAgentCard('https://glorifier.glorifier.workers.dev', '0.2.1', true);
   const defaultCard = buildA2AAgentCard('https://glorifier.glorifier.workers.dev');
@@ -476,9 +495,9 @@ await test('A2A ListTasks returns a bounded requester-scoped page with stable re
     contextId: 'a2a-context',
     statuses: ['running', 'degraded'],
   });
-  const result = page.result as { tasks: Array<{ status: { state: string }; artifacts: unknown[] }>; nextPageToken: string; pageSize: number; totalSize: number };
+  const result = page.result as { tasks: Array<{ status: { state: string } }>; nextPageToken: string; pageSize: number; totalSize: number };
   assert.equal(result.tasks[0].status.state, 'TASK_STATE_WORKING');
-  assert.deepEqual(result.tasks[0].artifacts, [], 'list results omit artifacts unless requested');
+  assert.equal(Object.hasOwn(result.tasks[0], 'artifacts'), false, 'list results omit the artifacts field unless requested');
   assert.equal(result.nextPageToken, 'next-cursor');
   assert.equal(result.pageSize, 2);
   assert.equal(result.totalSize, 3);
@@ -488,6 +507,30 @@ await test('A2A ListTasks returns a bounded requester-scoped page with stable re
     params: { pageSize: 101 },
   });
   assert.equal((invalid.error as { code: number }).code, -32602);
+});
+
+await test('A2A ListTasks only includes the artifacts field for explicit opt-in', async () => {
+  const withOutput = baseTask({ result: 'literal artifact' });
+  const withoutOutput = baseTask({ id: 'no-artifact', result: undefined });
+  const handler = createA2AJsonRpcHandler({
+    requesterAgentId: 'verified-user-42',
+    createTask: () => { throw new Error('not used'); },
+    getTask: () => withOutput,
+    listTasks: (input) => ({ tasks: [withOutput, withoutOutput], nextPageToken: '', pageSize: input.pageSize, totalSize: 2 }),
+  });
+
+  for (const params of [{}, { includeArtifacts: false }, { includeArtifacts: true }]) {
+    const response = await handler({ jsonrpc: '2.0', id: 1, method: 'ListTasks', params });
+    assert.equal(response.error, undefined);
+    const { tasks } = response.result as { tasks: Array<{ artifacts?: unknown[] }> };
+    assert.equal(tasks.length, 2);
+    const optedIn = params.includeArtifacts === true;
+    assert.deepEqual(tasks.map((task) => Object.hasOwn(task, 'artifacts')), [optedIn, optedIn]);
+    if (optedIn) {
+      assert.deepEqual(tasks[0].artifacts, toA2ATask(withOutput).artifacts);
+      assert.deepEqual(tasks[1].artifacts, []);
+    }
+  }
 });
 
 await test('A2A ListTasks rejects inherited object keys before calling persistence', async () => {

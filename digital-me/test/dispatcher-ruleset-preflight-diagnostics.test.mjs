@@ -70,7 +70,7 @@ test('real evidence verifier separates live static proof from missing ordinary r
  const {makeRulesetAttestation,createAttestedReadApi}=await import('../src/dispatcher-ruleset-attestation.mjs');
  const full={...ruleset,target:'branch',enforcement:'active',conditions:{ref_name:{include:['refs/heads/main'],exclude:[]}},rules:[
   {type:'required_signatures'},{type:'non_fast_forward'},{type:'deletion'},
-  {type:'pull_request',parameters:{required_approving_review_count:1,dismiss_stale_reviews_on_push:true,require_code_owner_review:true,required_review_thread_resolution:true}},
+  {type:'pull_request',parameters:{required_approving_review_count:1,dismiss_stale_reviews_on_push:true,require_last_push_approval:true,require_code_owner_review:true,required_review_thread_resolution:true}},
   {type:'required_status_checks',parameters:{strict_required_status_checks_policy:true,required_status_checks:['Required CI','CodeQL (python, none)','CodeQL (javascript-typescript, none)','npm-security','Dependency Review','validate-and-build'].map(context=>({context,integration_id:15368}))}},
   {type:'code_scanning',parameters:{code_scanning_tools:[{tool:'CodeQL',security_alerts_threshold:'high_or_higher',alerts_threshold:'errors'}]}},
   {type:'code_quality',parameters:{severity:'all'}}]};
@@ -121,7 +121,7 @@ test('real preflight accepts observed GitHub offset representation without autho
  const {makeRulesetAttestation,createAttestedReadApi}=await import('../src/dispatcher-ruleset-attestation.mjs');
  const full={...ruleset,updated_at:'2026-11-28T20:52:48.235+07:00',created_at:'2026-11-28T20:52:48.100+07:00',target:'branch',enforcement:'active',conditions:{ref_name:{include:['refs/heads/main'],exclude:[]}},rules:[
   {type:'required_signatures'},{type:'non_fast_forward'},{type:'deletion'},
-  {type:'pull_request',parameters:{required_approving_review_count:1,dismiss_stale_reviews_on_push:true,require_code_owner_review:true,required_review_thread_resolution:true}},
+  {type:'pull_request',parameters:{required_approving_review_count:1,dismiss_stale_reviews_on_push:true,require_last_push_approval:true,require_code_owner_review:true,required_review_thread_resolution:true}},
   {type:'required_status_checks',parameters:{strict_required_status_checks_policy:true,required_status_checks:['Required CI','CodeQL (python, none)','CodeQL (javascript-typescript, none)','npm-security','Dependency Review','validate-and-build'].map(context=>({context,integration_id:15368}))}},
   {type:'code_scanning',parameters:{code_scanning_tools:[{tool:'CodeQL',security_alerts_threshold:'high_or_higher',alerts_threshold:'errors'}]}},
   {type:'code_quality',parameters:{severity:'all'}}]};

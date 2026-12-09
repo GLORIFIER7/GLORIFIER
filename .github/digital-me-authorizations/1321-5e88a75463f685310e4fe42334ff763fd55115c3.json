@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "repository": "GLORIFIER7/GLORIFIER",
+  "proposal": 1321,
+  "base": "6168a1f12ba51ed8e40c227e0c392ed468674be8",
+  "head": "5e88a75463f685310e4fe42334ff763fd55115c3",
+  "paths": [
+    "digital-me/src/codex-neon-receipt-verifier.mjs",
+    "digital-me/src/dispatcher-merge-reconciliation.mjs",
+    "digital-me/test/codex-neon-receipt-verifier.test.mjs"
+  ],
+  "digest": "d8dcc0c291f3d2dba6e634d097b3f3ee968e0e91034fa339ed71e2a4057e7174"
+}

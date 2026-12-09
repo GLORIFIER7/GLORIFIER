@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { discoverGlobalProviders, getGlobalProviderDiscoveryPolicy, getGlobalProviderDiscoverySnapshot, recordProviderInferenceVerification } from './provider-discovery.ts';
+import { Pool } from 'pg';
+import { discoverGlobalProviders, getGlobalProviderDiscoveryPolicy, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification } from './provider-discovery.ts';
 
 const environmentKeys = [
   'QWEN_API_KEY', 'QWEN_BASE_URL', 'META_API_KEY', 'META_BASE_URL', 'META_AUTHORIZED',
@@ -209,7 +210,7 @@ test('read-only NVIDIA model discovery does not imply inference authorization', 
   assert.ok(nvidia.models.includes('nvidia/test-model'));
   const before = getGlobalProviderDiscoverySnapshot().find((provider) => provider.id === 'nvidia');
   assert.equal(before?.authorization, 'pending');
-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-confirmed-only');
+  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-confirmed-only');
   const afterInference = getGlobalProviderDiscoverySnapshot().find((provider) => provider.id === 'nvidia');
   assert.equal(afterInference?.authenticated, true);
   assert.equal(afterInference?.authorization, 'configured');
@@ -235,7 +236,7 @@ test('credential rotation invalidates prior NVIDIA inference proof', async () =>
 });
 
 test('fresh NVIDIA 401 and 403 responses revoke previous inference proof', async () => {
-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-confirmed-only');
+  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-confirmed-only');
   nvidiaProbeStatus = 401;
   await discoverGlobalProviders('provider-discovery-nvidia-401-revocation', { persistConnections: false });
   let provider = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
@@ -243,7 +244,7 @@ test('fresh NVIDIA 401 and 403 responses revoke previous inference proof', async
   assert.equal(provider?.authenticated, false);
   assert.equal(provider?.authorization, 'pending');
   assert.equal(provider?.models.includes('nvidia/inference-confirmed-only'), false);
-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-confirmed-only');
+  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-confirmed-only');
   nvidiaProbeStatus = 403;
   await discoverGlobalProviders('provider-discovery-nvidia-403-revocation', { persistConnections: false });
   provider = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
@@ -263,7 +264,7 @@ test('provider discovery uses GET only and never invokes inference endpoints', (
 
 test('NVIDIA inference verification expires and requires a fresh authorized inference', async () => {
   nvidiaProbeStatus = 200;
-  await recordProviderInferenceVerification('nvidia', 'nvidia/inference-freshness-test');
+  await captureProviderInferenceVerification('nvidia')?.('nvidia/inference-freshness-test');
   const maxAge = getGlobalProviderDiscoveryPolicy().nvidiaInferenceVerificationMaxAgeMs;
   const verified = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
   assert.equal(verified?.authenticated, true);
@@ -308,4 +309,378 @@ test('cached discovery is invalidated immediately when authorization, key or end
       if (old === undefined) delete process.env[key]; else process.env[key] = old;
     }
   }
+});
+
+
+test('a delayed NVIDIA discovery probe cannot overwrite newer verification', async () => {
+  const originalKey = process.env.NVIDIA_API_KEY;
+  const fetcher = globalThis.fetch;
+  let resolveOld!: (response: Response) => void;
+  const oldResponse = new Promise<Response>((resolve) => { resolveOld = resolve; });
+  let requests = 0;
+  try {
+    process.env.NVIDIA_API_KEY = 'old-key';
+    globalThis.fetch = (async (input, init) => {
+      if (new URL(String(input)).hostname !== 'nvidia.example.test') return fetcher(input, init);
+      requests++;
+      return requests === 1 ? oldResponse : Response.json({ data: [{ id: 'nvidia/new-discovered-model' }] });
+    }) as typeof fetch;
+    const oldProbe = discoverGlobalProviders('old-probe', { persistConnections: false });
+    assert.equal(requests, 1);
+    process.env.NVIDIA_API_KEY = 'new-key';
+    await discoverGlobalProviders('new-probe', { persistConnections: false });
+    const verify = captureProviderInferenceVerification('nvidia');
+    assert.ok(verify);
+    await verify('nvidia/verified-model');
+    resolveOld(Response.json({ data: [{ id: 'nvidia/stale-discovered-model' }] }));
+    const stale = (await oldProbe).find((entry) => entry.id === 'nvidia');
+    const current = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
+    assert.equal(current?.authenticated, true);
+    assert.deepEqual(current?.models, ['nvidia/new-discovered-model', 'nvidia/verified-model']);
+    // The discarded probe reports the newer verified state, not a synthetic outage.
+    assert.deepEqual(stale, current, 'a discarded stale probe returns the current configuration view');
+    assert.ok(!stale?.models.includes('nvidia/stale-discovered-model'));
+  } finally {
+    globalThis.fetch = fetcher;
+    if (originalKey === undefined) delete process.env.NVIDIA_API_KEY;
+    else process.env.NVIDIA_API_KEY = originalKey;
+  }
+});
+
+// Offline stand-in for the connection registry tables: records statements instead of
+// reaching a database, and echoes upserted rows back so registerConnection can map them.
+function useOfflineRegistry(t: { mock: { method: (...args: any[]) => unknown } }) {
+  const transactions: string[][] = [];
+  const upserts: Array<{ id: string; status: string; generation: string | undefined }> = [];
+  const withdrawals: unknown[][] = [];
+  const label = (sql: string) => /^\s*(BEGIN|COMMIT|ROLLBACK)/i.test(sql) ? sql.trim().toUpperCase()
+    : /INSERT INTO connection_registry/.test(sql) ? 'UPSERT'
+    : /INSERT INTO connection_events/.test(sql) ? 'EVENT'
+    : /UPDATE connection_registry/.test(sql) ? 'WITHDRAW'
+    : 'OTHER';
+  const hooks: { onStatement?: (label: string, values: unknown[]) => void; failWithdrawal?: Error } = {};
+  const handle = (sql: string, values: unknown[] = []) => {
+    hooks.onStatement?.(label(sql), values);
+    if (/INSERT INTO connection_registry/.test(sql)) {
+      const metadata = JSON.parse(String(values[11]));
+      upserts.push({ id: String(values[0]), status: String(values[4]), generation: metadata.configurationGeneration });
+      return { rows: [{ id: values[0], provider: values[1], display_name: values[2], auth_type: values[3], status: values[4], scopes: JSON.parse(String(values[5])), risk: values[6], requires_human_approval: true, metadata }] };
+    }
+    if (/UPDATE connection_registry/.test(sql)) {
+      if (hooks.failWithdrawal) throw hooks.failWithdrawal;
+      assert.match(sql, /IS DISTINCT FROM \$2/, 'withdrawal spares only the current generation');
+      withdrawals.push(values);
+    }
+    return { rows: [] };
+  };
+  t.mock.method(Pool.prototype, 'query', async (sql: string, values?: unknown[]) => handle(sql, values));
+  t.mock.method(Pool.prototype, 'connect', async () => {
+    const statements: string[] = [];
+    transactions.push(statements);
+    return {
+      query: async (sql: string, values?: unknown[]) => {
+        statements.push(label(sql));
+        return handle(sql, values);
+      },
+      release: () => undefined,
+    };
+  });
+  return { transactions, upserts, withdrawals, hooks };
+}
+
+function withEnvironment(keys: string[]) {
+  const saved = new Map(keys.map((key) => [key, process.env[key]] as const));
+  return () => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+}
+
+test('NVIDIA verification commits its registry row and event together, only while the configuration is current', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  const registry = useOfflineRegistry(t);
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    process.env.NVIDIA_API_KEY = 'transaction-key-a';
+    const current = captureProviderInferenceVerification('nvidia');
+    assert.ok(current);
+    await current('nvidia/test-model');
+
+    process.env.NVIDIA_API_KEY = 'transaction-key-b';
+    const rotated = captureProviderInferenceVerification('nvidia');
+    assert.ok(rotated);
+    // The credential rotates after the writes are staged but before the commit decision.
+    registry.hooks.onStatement = (statement) => {
+      if (statement === 'EVENT') process.env.NVIDIA_API_KEY = 'transaction-key-c';
+    };
+    await rotated('nvidia/test-model');
+  } finally {
+    registry.hooks.onStatement = undefined;
+    restore();
+  }
+  assert.deepEqual(registry.transactions, [
+    ['BEGIN', 'UPSERT', 'EVENT', 'COMMIT'],
+    ['BEGIN', 'UPSERT', 'EVENT', 'ROLLBACK'],
+  ], 'a superseded configuration publishes neither the authorized row nor its verification event');
+});
+
+test('a stale NVIDIA probe withdraws authorization outside the current configuration only', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  const registry = useOfflineRegistry(t);
+  const fetcher = globalThis.fetch;
+  let releaseStale!: (response: Response) => void;
+  const staleResponse = new Promise<Response>((resolve) => { releaseStale = resolve; });
+  let nvidiaRequests = 0;
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    globalThis.fetch = (async (input, init) => {
+      if (new URL(String(input)).hostname !== 'nvidia.example.test') return fetcher(input, init);
+      nvidiaRequests++;
+      return nvidiaRequests === 1 ? staleResponse : Response.json({ data: [{ id: 'nvidia/test-model' }] });
+    }) as typeof fetch;
+
+    process.env.NVIDIA_API_KEY = 'generation-old-key';
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+    const oldGeneration = registry.upserts.at(-1)?.generation;
+    assert.ok(oldGeneration, 'the verified row records its configuration generation');
+
+    const staleDiscovery = discoverGlobalProviders('stale-probe-generation-test');
+    assert.equal(nvidiaRequests, 1);
+    process.env.NVIDIA_API_KEY = 'generation-new-key';
+    await discoverGlobalProviders('current-probe-generation-test');
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+    const newGeneration = registry.upserts.at(-1)?.generation;
+    assert.ok(newGeneration);
+    assert.notEqual(newGeneration, oldGeneration);
+    assert.equal(registry.withdrawals.length, 0, 'nothing is withdrawn before the stale probe returns');
+
+    const upsertsBeforeRelease = registry.upserts.length;
+    releaseStale(Response.json({ data: [{ id: 'nvidia/stale-model' }] }));
+    const stale = (await staleDiscovery).find((entry) => entry.id === 'nvidia');
+    const nvidiaUpsertsAfterRelease = registry.upserts.slice(upsertsBeforeRelease).filter((entry) => entry.id === 'provider-nvidia');
+    assert.deepEqual(nvidiaUpsertsAfterRelease, [], 'the stale probe does not re-persist the superseded configuration');
+    assert.equal(registry.withdrawals.length, 1);
+    const [connectionId, generation, patch] = registry.withdrawals[0];
+    assert.equal(connectionId, 'provider-nvidia');
+    assert.equal(generation, newGeneration, 'the row verified for the current configuration is spared');
+    assert.equal(JSON.parse(String(patch)).authorization, 'pending');
+    assert.equal(stale?.authenticated, true, 'the stale call reports the current verified configuration');
+  } finally {
+    globalThis.fetch = fetcher;
+    restore();
+  }
+});
+
+// Starts an NVIDIA discovery whose probe waits until released, then runs `during` before releasing it.
+async function runStaleNvidiaDiscovery(during: () => Promise<void> | void) {
+  const fetcher = globalThis.fetch;
+  let release!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => { release = resolve; });
+  let first = true;
+  globalThis.fetch = (async (input, init) => {
+    if (new URL(String(input)).hostname !== 'nvidia.example.test') return fetcher(input, init);
+    if (first) { first = false; return pending; }
+    return Response.json({ data: [{ id: 'nvidia/test-model' }] });
+  }) as typeof fetch;
+  try {
+    const discovery = discoverGlobalProviders('stale-probe');
+    await during();
+    release(Response.json({ data: [{ id: 'nvidia/stale-model' }] }));
+    return await discovery;
+  } finally {
+    globalThis.fetch = fetcher;
+  }
+}
+
+test('a stale probe withdraws an older authorization after more than one rotation', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  const registry = useOfflineRegistry(t);
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    process.env.NVIDIA_API_KEY = 'rotation-key-a';
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+    const generationA = registry.upserts.at(-1)?.generation;
+    process.env.NVIDIA_API_KEY = 'rotation-key-b';
+    // Rotates again to C while the probe for B is still in flight; B never persisted anything.
+    await runStaleNvidiaDiscovery(() => { process.env.NVIDIA_API_KEY = 'rotation-key-c'; });
+    assert.equal(registry.withdrawals.length, 1, 'the row verified for A is withdrawn');
+    const withdrawnOutside = registry.withdrawals[0][1];
+    assert.notEqual(withdrawnOutside, generationA);
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+    assert.equal(registry.upserts.at(-1)?.generation, withdrawnOutside, 'only the current configuration C is spared');
+  } finally {
+    restore();
+  }
+});
+
+test('evidence captured before a configuration change is rejected after the change is reverted', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'NVIDIA_AUTHORIZED', 'DATABASE_URL']);
+  const registry = useOfflineRegistry(t);
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    process.env.NVIDIA_API_KEY = 'restored-key';
+    const dispatchedBeforeDisable = captureProviderInferenceVerification('nvidia');
+    assert.ok(dispatchedBeforeDisable);
+    process.env.NVIDIA_AUTHORIZED = 'false';
+    getGlobalProviderDiscoverySnapshot();
+    process.env.NVIDIA_AUTHORIZED = 'true';
+    await dispatchedBeforeDisable('nvidia/test-model');
+    assert.deepEqual(registry.transactions, [], 'the earlier dispatch publishes nothing');
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+    assert.deepEqual(registry.transactions, [['BEGIN', 'UPSERT', 'EVENT', 'COMMIT']], 'a fresh dispatch still verifies');
+  } finally {
+    restore();
+  }
+});
+
+test('inference proof does not survive an observed disable and re-enable of the same settings', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'NVIDIA_AUTHORIZED', 'DATABASE_URL']);
+  const registry = useOfflineRegistry(t);
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    process.env.NVIDIA_API_KEY = 'reenable-key';
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+    assert.equal(getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia')?.authenticated, true);
+    process.env.NVIDIA_AUTHORIZED = 'false';
+    getGlobalProviderDiscoverySnapshot();
+    process.env.NVIDIA_AUTHORIZED = 'true';
+    assert.equal(getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia')?.authenticated, false, 'the snapshot asks for fresh inference');
+    const upsertsBefore = registry.upserts.length;
+    await discoverGlobalProviders('reenable-refresh');
+    const nvidiaRows = registry.upserts.slice(upsertsBefore).filter((entry) => entry.id === 'provider-nvidia');
+    assert.ok(nvidiaRows.length > 0 && nvidiaRows.every((entry) => entry.status !== 'authorized'), 'a refresh does not republish the old proof');
+  } finally {
+    restore();
+  }
+});
+
+test('a rotation while the verification commit is in flight withdraws the committed row', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  const registry = useOfflineRegistry(t);
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    process.env.NVIDIA_API_KEY = 'commit-race-key-a';
+    registry.hooks.onStatement = (statement) => {
+      if (statement === 'COMMIT') process.env.NVIDIA_API_KEY = 'commit-race-key-b';
+    };
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+  } finally {
+    registry.hooks.onStatement = undefined;
+    restore();
+  }
+  assert.deepEqual(registry.transactions, [['BEGIN', 'UPSERT', 'EVENT', 'COMMIT'], ['BEGIN', 'WITHDRAW', 'COMMIT']]);
+  assert.equal(registry.withdrawals.length, 1);
+  assert.notEqual(registry.withdrawals[0][1], registry.upserts.at(-1)?.generation, 'the committed row is outside the current generation');
+});
+
+test('a rotation while discovery writes an authorized NVIDIA row withdraws it', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  const registry = useOfflineRegistry(t);
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    process.env.NVIDIA_API_KEY = 'discovery-race-key-a';
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+    registry.hooks.onStatement = (statement, values) => {
+      if (statement === 'UPSERT' && values[0] === 'provider-nvidia' && values[4] === 'authorized') process.env.NVIDIA_API_KEY = 'discovery-race-key-b';
+    };
+    const results = await discoverGlobalProviders('discovery-write-race');
+    assert.equal(registry.upserts.filter((entry) => entry.id === 'provider-nvidia').at(-1)?.status, 'authorized', 'the authorized row was written');
+    assert.equal(registry.withdrawals.length, 1, 'and then withdrawn');
+    assert.equal(results.find((entry) => entry.id === 'nvidia')?.authenticated, false, 'the result reports the current configuration');
+  } finally {
+    registry.hooks.onStatement = undefined;
+    restore();
+  }
+});
+
+test('a withdrawal rolls back when the configuration changes again, then retries for the newer one', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  const registry = useOfflineRegistry(t);
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    process.env.NVIDIA_API_KEY = 'withdraw-race-key-a';
+    let rotated = false;
+    registry.hooks.onStatement = (statement) => {
+      // C becomes current (and could verify) while the withdrawal computed for B is pending.
+      if (statement === 'WITHDRAW' && !rotated) { rotated = true; process.env.NVIDIA_API_KEY = 'withdraw-race-key-c'; }
+    };
+    await runStaleNvidiaDiscovery(() => { process.env.NVIDIA_API_KEY = 'withdraw-race-key-b'; });
+  } finally {
+    registry.hooks.onStatement = undefined;
+    restore();
+  }
+  assert.deepEqual(registry.transactions.filter((statements) => statements.includes('WITHDRAW')),
+    [['BEGIN', 'WITHDRAW', 'ROLLBACK'], ['BEGIN', 'WITHDRAW', 'COMMIT']],
+    'the withdrawal for B never commits; it is retried and committed for C');
+  assert.notEqual(registry.withdrawals[0][1], registry.withdrawals[1][1], 'the retry spares the newer generation instead');
+});
+
+test('a failed stale withdrawal is logged and discovery still completes', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  const registry = useOfflineRegistry(t);
+  const warnings: string[] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); });
+  try {
+    process.env.DATABASE_URL = 'postgresql://registry:withdraw-secret@db.internal.test/glorifier';
+    process.env.NVIDIA_API_KEY = 'withdraw-failure-key-a';
+    registry.hooks.failWithdrawal = new Error(`update failed on ${process.env.DATABASE_URL}`);
+    const upsertsBefore = registry.upserts.length;
+    const results = await runStaleNvidiaDiscovery(() => { process.env.NVIDIA_API_KEY = 'withdraw-failure-key-b'; });
+    assert.ok(results.some((entry) => entry.id === 'nvidia'), 'discovery returns the NVIDIA view');
+    assert.ok(registry.upserts.slice(upsertsBefore).some((entry) => entry.id === 'provider-ollama'), 'providers after NVIDIA are still persisted');
+    const line = warnings.find((entry) => entry.includes('Could not withdraw superseded NVIDIA authorization'));
+    assert.ok(line, 'the cleanup failure is reported');
+    assert.ok(!line.includes('withdraw-secret'), 'without credentials');
+  } finally {
+    registry.hooks.failWithdrawal = undefined;
+    restore();
+  }
+});
+
+test('a failed NVIDIA verification write is logged with its cause but without credentials', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  const databaseUrl = 'postgresql://registry-user:registry-password@db.internal.test:5432/glorifier';
+  t.mock.method(Pool.prototype, 'query', async () => ({ rows: [] }));
+  t.mock.method(Pool.prototype, 'connect', async () => {
+    throw new Error(`connect ECONNREFUSED while using ${databaseUrl} and postgres://other:other-secret@replica.test/db redis://cache:slash/secret@cache.test:6379`);
+  });
+  const warnings: string[] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); });
+  try {
+    process.env.DATABASE_URL = databaseUrl;
+    process.env.NVIDIA_API_KEY = 'diagnostic-key';
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+  } finally {
+    restore();
+  }
+  const line = warnings.find((entry) => entry.includes('Could not persist NVIDIA inference verification'));
+  assert.ok(line, 'the registry failure is reported');
+  assert.match(line, /ECONNREFUSED/, 'the cause stays diagnosable');
+  for (const secret of ['registry-password', 'other-secret', 'slash/secret', databaseUrl]) assert.ok(!line.includes(secret), `no ${secret} in the log`);
+});
+
+test('registry failure redaction stays linear on adversarial error text', async (t) => {
+  const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
+  // A long scheme-like run, then a long run with no "@", "/" or whitespace: every start position in the
+  // first run rescans both runs under a backtracking `scheme://userinfo@` regex.
+  const adversarial = 'a'.repeat(30000) + '://' + 'b'.repeat(30000) + ' postgres://user:linear-secret@host.test/db';
+  t.mock.method(Pool.prototype, 'query', async () => ({ rows: [] }));
+  t.mock.method(Pool.prototype, 'connect', async () => { throw new Error(adversarial); });
+  const warnings: string[] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); });
+  const started = performance.now();
+  try {
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    process.env.NVIDIA_API_KEY = 'linear-redaction-key';
+    await captureProviderInferenceVerification('nvidia')!('nvidia/test-model');
+  } finally {
+    restore();
+  }
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1000, `redaction took ${Math.round(elapsed)} ms`);
+  const line = warnings.find((entry) => entry.includes('Could not persist NVIDIA inference verification'));
+  assert.ok(line);
+  assert.ok(!line.includes('linear-secret'));
 });

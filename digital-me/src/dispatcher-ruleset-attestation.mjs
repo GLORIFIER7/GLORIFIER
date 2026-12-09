@@ -21,7 +21,10 @@ export function canonicalRulesetMarker(value){
   }
   const utc=new Date(seconds-minutes*60000).toISOString();
   if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/.test(utc))return null;
-  const fraction=(m[2]??'').replace(/0+$/,'');
+  const digits=m[2]??'';
+  let end=digits.length;
+  while(end>0&&digits[end-1]==='0')end--;
+  const fraction=digits.slice(0,end);
   return utc.slice(0,19)+(fraction?'.'+fraction:'')+'Z';
 }
 const marker=r=>canonicalRulesetMarker(r?.updated_at)!==null;

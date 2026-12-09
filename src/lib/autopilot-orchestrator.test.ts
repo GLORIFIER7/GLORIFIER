@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
+import { autopilotAnalysisFailure, createAutopilotLeaseFence, selectAutopilotWaveFailure, settleAutopilotWave, createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
 import { authorizeCapability } from './capability-authorization.ts';
+import { findProviderCompletionRejection, ProviderCompletionRejectedError } from './ai/completion.ts';
 import { evaluateGeasPolicy } from './governance/geas-policy-engine.ts';
 
 test('Autopilot accepts only bounded read-only plans using known capabilities', () => {
@@ -572,4 +573,102 @@ test('Autopilot tool analysis serializes prompt and readback as one untrusted JS
   const payload = JSON.parse(formatted.slice(formatted.indexOf('\n') + 1));
   assert.deepEqual(payload, { prompt, options });
   assert.equal(payload.options.result.content, 'Readback text with "quotes".');
+});
+
+
+test('Autopilot scheduler uses distinct bounded lease owners for separate cycles', () => {
+  const first = createAutopilotCycleLeaseOwner();
+  const second = createAutopilotCycleLeaseOwner();
+  assert.match(first, /^glorifier-autopilot-orchestrator:[0-9a-f-]{36}$/);
+  assert.match(second, /^glorifier-autopilot-orchestrator:[0-9a-f-]{36}$/);
+  assert.notEqual(first, second);
+  assert.ok(first.length < 256 && second.length < 256);
+});
+
+test('an A2A analysis rejected as not proven complete fails as a typed, output-free completion rejection', () => {
+  const incomplete = autopilotAnalysisFailure({
+    id: 'task-1',
+    status: 'failed',
+    error: 'Provider response was incomplete (output token limit reached [length]); partial output preserved; not retried.',
+    result: { partialArtifact: 'partial analysis text', completionStatus: 'incomplete', completionReason: 'max_output_tokens', providerFinishReason: 'length' },
+  });
+  assert.ok(incomplete instanceof ProviderCompletionRejectedError, 'mission control must see a final, non-replayable outcome');
+  assert.deepEqual(findProviderCompletionRejection(incomplete), { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' });
+  assert.doesNotMatch(String(incomplete.message), /partial analysis text/);
+
+  const unknown = autopilotAnalysisFailure({
+    id: 'task-2',
+    status: 'failed',
+    result: { unverifiedArtifact: 'unverified text', completionStatus: 'unknown', completionReason: 'unreported', providerFinishReason: null },
+  });
+  assert.equal(findProviderCompletionRejection(unknown)?.status, 'unknown');
+
+  // Failures without completion evidence (e.g. no eligible provider) stay ordinary errors.
+  const unavailable = autopilotAnalysisFailure({ id: 'task-3', status: 'failed', error: 'No configured provider available for this agent task' });
+  assert.equal(findProviderCompletionRejection(unavailable), undefined);
+  assert.match(unavailable.message, /task-3 did not complete: No configured provider available/);
+});
+
+test('a completion rejection in a parallel wave is recorded whatever the step order', () => {
+  const ordinary = new Error('github.read_file: path not found');
+  const rejected = autopilotAnalysisFailure({
+    id: 'task-analysis',
+    status: 'failed',
+    result: { completionStatus: 'incomplete', completionReason: 'max_output_tokens', providerFinishReason: 'length' },
+  });
+  for (const reasons of [[ordinary, rejected], [rejected, ordinary]]) {
+    const recorded = selectAutopilotWaveFailure(reasons);
+    assert.equal(recorded, rejected, 'the terminal rejection is never masked by a sibling failure');
+    assert.equal(findProviderCompletionRejection(recorded)?.reason, 'max_output_tokens');
+  }
+  // Without a completion rejection, the existing first-failure behavior is unchanged.
+  const second = new Error('second failure');
+  assert.equal(selectAutopilotWaveFailure([ordinary, second]), ordinary);
+  assert.equal(selectAutopilotWaveFailure(['plain reason']).message, 'plain reason');
+  assert.equal(selectAutopilotWaveFailure([undefined]).message, 'Autopilot graph step failed.');
+});
+
+test('a latched completion rejection survives a sibling save or heartbeat failure', async () => {
+  const rejected = autopilotAnalysisFailure({
+    id: 'task-analysis',
+    status: 'failed',
+    result: { completionStatus: 'unknown', completionReason: 'unreported', providerFinishReason: null },
+  });
+  const saveError = new Error('mission ledger version conflict');
+  await assert.rejects(
+    settleAutopilotWave([rejected], async () => { throw saveError; }),
+    (error: unknown) => error === rejected,
+    'the terminal rejection, not the save error, classifies the mission',
+  );
+  // Without a completion rejection the persistence error is reported unchanged.
+  const ordinary = new Error('github.read_file: path not found');
+  await assert.rejects(settleAutopilotWave([ordinary], async () => { throw saveError; }), (error: unknown) => error === saveError);
+  // Siblings are persisted before the wave failure is thrown; a clean wave throws nothing.
+  const persisted: string[] = [];
+  await assert.rejects(settleAutopilotWave([ordinary, rejected], async () => { persisted.push('sibling'); }), (error: unknown) => error === rejected);
+  assert.deepEqual(persisted, ['sibling']);
+  await settleAutopilotWave([], async () => { persisted.push('clean'); });
+  assert.deepEqual(persisted, ['sibling', 'clean']);
+});
+
+test('the dispatch fence reads the durable lease, so a stale worker with a healthy heartbeat starts no inference', async () => {
+  const now = '2026-11-13T08:05:00.000Z';
+  let ledger: Record<string, unknown> = { id: 'mission-1', status: 'executing', leaseOwner: 'worker-1', leaseExpiresAt: '2026-11-13T08:10:00.000Z' };
+  const store = { get: async () => ledger as never };
+  const fence = createAutopilotLeaseFence(store, 'mission-1', 'worker-1', () => now);
+  assert.equal((await fence()).id, 'mission-1', 'the current lease holder may dispatch');
+
+  let providerCalls = 0;
+  const dispatch = async () => { await fence(); providerCalls += 1; };
+  // Recovery cleared the expired lease and requeued the mission; the stale worker's local
+  // heartbeat has not noticed yet.
+  ledger = { ...ledger, status: 'queued', leaseOwner: undefined, leaseExpiresAt: undefined };
+  await assert.rejects(dispatch(), /lease was lost/);
+  // Another worker has since claimed the mission.
+  ledger = { ...ledger, status: 'executing', leaseOwner: 'worker-2', leaseExpiresAt: '2026-11-13T08:15:00.000Z' };
+  await assert.rejects(dispatch(), /lease was lost/);
+  // An expired lease that nobody has cleared yet also fails closed.
+  ledger = { ...ledger, leaseOwner: 'worker-1', leaseExpiresAt: '2026-11-13T08:04:59.000Z' };
+  await assert.rejects(dispatch(), /lease was lost/);
+  assert.equal(providerCalls, 0);
 });

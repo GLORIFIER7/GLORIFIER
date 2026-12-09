@@ -10,7 +10,7 @@ const changes=[{path:'digital-me/src/example.mjs',before:'3367afdbbf91e638efe983
 const digest=hash(JSON.stringify(changes)),branch='digital-me/repair-'+hash(base+id+digest), fence={base,missionId:id,digest};
 function fixture(){
  const checks=['Required CI','CodeQL (python, none)','CodeQL (javascript-typescript, none)','npm-security','Dependency Review','validate-and-build'];
- const rules={id:28293483,enforcement:'active',bypass_actors:[],target:'branch',conditions:{ref_name:{include:['refs/heads/main'],exclude:[]}},rules:[{type:'required_signatures'},{type:'non_fast_forward'},{type:'deletion'},{type:'pull_request',parameters:{required_approving_review_count:1,dismiss_stale_reviews_on_push:true,require_code_owner_review:true,required_review_thread_resolution:true}},{type:'required_status_checks',parameters:{strict_required_status_checks_policy:true,required_status_checks:checks.map(context=>({context,integration_id:15368}))}},{type:'code_scanning',parameters:{code_scanning_tools:[{tool:'CodeQL',security_alerts_threshold:'high_or_higher',alerts_threshold:'errors'}]}},{type:'code_quality',parameters:{severity:'all'}}]};
+ const rules={id:28293483,enforcement:'active',bypass_actors:[],target:'branch',conditions:{ref_name:{include:['refs/heads/main'],exclude:[]}},rules:[{type:'required_signatures'},{type:'non_fast_forward'},{type:'deletion'},{type:'pull_request',parameters:{required_approving_review_count:1,dismiss_stale_reviews_on_push:true,require_last_push_approval:true,require_code_owner_review:true,required_review_thread_resolution:true}},{type:'required_status_checks',parameters:{strict_required_status_checks_policy:true,required_status_checks:checks.map(context=>({context,integration_id:15368}))}},{type:'code_scanning',parameters:{code_scanning_tools:[{tool:'CodeQL',security_alerts_threshold:'high_or_higher',alerts_threshold:'errors'}]}},{type:'code_quality',parameters:{severity:'all'}}]};
  const commit={sha:head,author:{login:bot,id:359913464},committer:{login:'web-flow',id:19864447},parents:[{sha:base}],commit:{verification:{verified:true,reason:'valid',signature:'-----BEGIN PGP SIGNATURE-----',payload:'author '+bot+' <359913464+'+bot+'@users.noreply.github.com> 123 +0000\ncommitter GitHub <noreply@github.com> 123 +0000\n\nmessage'}},files:changes.map(f=>({filename:f.path,sha:f.after,status:'modified'}))};
  const pr={number:9,state:'open',draft:true,user:{login:bot,id:359913464},merge_commit_sha:merge,base:{ref:'main',sha:base,repo:{full_name:repo}},head:{ref:branch,sha:head,repo:{full_name:repo}}};
  const association={number:9,base:{sha:base,ref:'main',repo:{id:1377237797}},head:{sha:head,ref:branch,repo:{id:1377237797}}};
@@ -114,6 +114,24 @@ test('governance failure codes distinguish configuration from commit signatures'
   [s=>s.rules.rules[6].parameters.severity='none','CODE_QUALITY_POLICY'],
   [s=>s.main.commit.verification.verified=false,'MAIN_SIGNATURE_INVALID'],
  ]){const {state,e}=fixture();change(state);await assert.rejects(e.readMain(),{message:'DISPATCHER_GITHUB_EVIDENCE_DENIED',code});}
+});
+
+for(const [label,value] of [
+ ['missing',undefined],['disabled',false],['null',null],['string','true'],
+ ['number',1],['object',{}],['array',[]],
+])test('last-push approval rejects '+label+' and stops before main readback',async()=>{
+ const {state,e,calls}=fixture();
+ const approval=state.rules.rules.find(r=>r.type==='pull_request').parameters;
+ if(value===undefined)delete approval.require_last_push_approval;
+ else approval.require_last_push_approval=value;
+ await assert.rejects(e.readMain(),{message:'DISPATCHER_GITHUB_EVIDENCE_DENIED',code:'REQUIRED_APPROVAL'});
+ assert.deepEqual(calls,[root+'/rulesets/28293483']);
+});
+test('last-push approval accepts boolean true and verifies the signed main',async()=>{
+ const {state,e}=fixture();
+ const approval=state.rules.rules.find(r=>r.type==='pull_request').parameters;
+ approval.require_last_push_approval=true;
+ assert.deepEqual(await e.readMain(),{sha:base,verified:true,reason:'valid'});
 });
 
 test('missing or null governance rule parameters fail closed with explicit denial codes',async()=>{
