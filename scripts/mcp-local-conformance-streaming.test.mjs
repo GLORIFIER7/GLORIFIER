@@ -13,10 +13,18 @@ import test from 'node:test';
 const route = `
 let release;
 let cancelled = false;
+let pendingRequest = "not-started";
 export async function githubMcpRoute(request) {
   const path = new URL(request.url).pathname;
   if (path === '/release') { release?.(); return new Response('released'); }
   if (path === '/cancelled') return new Response(String(cancelled));
+  if (path === '/pending-status') return new Response(pendingRequest);
+  if (path === '/pending') {
+    pendingRequest = "waiting";
+    await new Promise(resolve => request.signal.addEventListener('abort', resolve, { once: true }));
+    pendingRequest = "aborted";
+    return new Response('aborted');
+  }
   if (path === '/empty') return new Response(null, { status: 204 });
   if (path === '/json') return Response.json({ ok: true });
   const encoder = new TextEncoder();
@@ -118,6 +126,28 @@ test('client disconnect cancels the upstream stream', async t => {
     await new Promise(resolve => setTimeout(resolve, 25));
   }
   assert.fail('Upstream stream was not cancelled');
+});
+
+test('client disconnect aborts the route before response headers exist', async t => {
+  const base = await startHarness(t);
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  const request = fetch(`${base}/pending`, { signal: abort.signal });
+  const finished = request.catch(error => error.name);
+  const waitForState = async (expected) => {
+    const deadline = Date.now() + 1000;
+    let last;
+    do {
+      last = await (await boundedFetch(`${base}/pending-status`)).text();
+      if (last === expected) return;
+      await new Promise(resolve => setTimeout(resolve, 15));
+    } while (Date.now() < deadline);
+    assert.equal(last, expected);
+  };
+  await waitForState('waiting');
+  abort.abort();
+  assert.equal(await finished, 'AbortError');
+  await waitForState('aborted');
 });
 
 test('preserves ordinary JSON and empty responses', async t => {
