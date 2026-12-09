@@ -71,12 +71,9 @@ export function initializeConnectionRegistry(): Promise<void> {
   return initializeConnectionRegistryOnce();
 }
 
-export async function registerConnection(input: Omit<ConnectionRecord, 'id'> & { id?: string }) {
-  await initializeConnectionRegistry();
-  const id = input.id || `conn-${crypto.randomUUID()}`;
-  const db = getPostgresPool();
-  const r = await db.query(
-    `INSERT INTO connection_registry
+type ConnectionInput = Omit<ConnectionRecord, 'id'> & { id?: string };
+
+const UPSERT_CONNECTION_SQL = `INSERT INTO connection_registry
       (id,provider,display_name,auth_type,status,scopes,risk,account_ref,expires_at,last_verified_at,requires_human_approval,metadata)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
      ON CONFLICT(id) DO UPDATE SET
@@ -84,10 +81,90 @@ export async function registerConnection(input: Omit<ConnectionRecord, 'id'> & {
        status=EXCLUDED.status, scopes=EXCLUDED.scopes, risk=EXCLUDED.risk, account_ref=EXCLUDED.account_ref,
        expires_at=EXCLUDED.expires_at, last_verified_at=EXCLUDED.last_verified_at,
        requires_human_approval=EXCLUDED.requires_human_approval, metadata=EXCLUDED.metadata, updated_at=NOW()
-     RETURNING *`,
-    [id,input.provider,input.displayName,input.authType,input.status,JSON.stringify(input.scopes),input.risk,input.accountRef||null,input.expiresAt||null,input.lastVerifiedAt||null,input.requiresHumanApproval,JSON.stringify(input.metadata||{})]
-  );
+     RETURNING *`;
+
+const upsertConnectionValues = (id: string, input: ConnectionInput) =>
+  [id,input.provider,input.displayName,input.authType,input.status,JSON.stringify(input.scopes),input.risk,input.accountRef||null,input.expiresAt||null,input.lastVerifiedAt||null,input.requiresHumanApproval,JSON.stringify(input.metadata||{})];
+
+export async function registerConnection(input: ConnectionInput) {
+  await initializeConnectionRegistry();
+  const id = input.id || `conn-${crypto.randomUUID()}`;
+  const db = getPostgresPool();
+  const r = await db.query(UPSERT_CONNECTION_SQL, upsertConnectionValues(id, input));
   return mapConnection(r.rows[0]);
+}
+
+/**
+ * Upsert a connection and record one event in a single transaction. `shouldCommit` runs
+ * immediately before COMMIT: when it returns false, both writes roll back, so stale work
+ * can publish neither the connection row nor its event. Returns whether they committed.
+ */
+export async function registerConnectionWithEventAtomically(
+  input: ConnectionInput,
+  event: { eventType: string; actor: string; details?: Record<string, unknown> },
+  shouldCommit: () => boolean,
+): Promise<boolean> {
+  await initializeConnectionRegistry();
+  const id = input.id || `conn-${crypto.randomUUID()}`;
+  const client = await getPostgresPool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(UPSERT_CONNECTION_SQL, upsertConnectionValues(id, input));
+    await client.query(
+      'INSERT INTO connection_events(id,connection_id,event_type,actor,details) VALUES($1,$2,$3,$4,$5)',
+      [`ce-${crypto.randomUUID()}`, id, event.eventType, event.actor, JSON.stringify(event.details || {})],
+    );
+    if (!shouldCommit()) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+    await client.query('COMMIT');
+    return true;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Withdraw authorization from a connection row unless it belongs to the current configuration
+ * generation (`metadata.configurationGeneration`). Rows from any superseded generation, or
+ * with none recorded, are withdrawn; a row written for the current generation is left
+ * untouched. `stillCurrent` runs while the UPDATE holds the row lock, immediately before
+ * COMMIT: when the generation has moved on, the withdrawal rolls back (`superseded`), so it
+ * can never withdraw a row verified for a newer generation; the caller retries with the newer one.
+ */
+export async function withdrawConnectionAuthorizationOutsideGeneration(
+  id: string,
+  currentGeneration: string,
+  metadataPatch: Record<string, unknown>,
+  stillCurrent: () => boolean,
+): Promise<'withdrawn' | 'unchanged' | 'superseded'> {
+  await initializeConnectionRegistry();
+  const client = await getPostgresPool().connect();
+  try {
+    await client.query('BEGIN');
+    const r = await client.query(
+      `UPDATE connection_registry
+          SET status='discovered', metadata = metadata || $3::jsonb, updated_at=NOW()
+        WHERE id=$1 AND status='authorized' AND metadata->>'configurationGeneration' IS DISTINCT FROM $2
+        RETURNING id`,
+      [id, currentGeneration, JSON.stringify(metadataPatch)],
+    );
+    if (!stillCurrent()) {
+      await client.query('ROLLBACK');
+      return 'superseded';
+    }
+    await client.query('COMMIT');
+    return r.rows.length > 0 ? 'withdrawn' : 'unchanged';
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function listConnections(status?: ConnectionStatus) {
@@ -142,14 +219,14 @@ export async function requestConnectionApproval(
 
 export async function verifyConnection(id: string, actor = 'connection-manager') {
   await initializeConnectionRegistry();
-  const connection = await getConnection(id);
-  if (!connection) return null;
-  // This endpoint only reviews the registry record; no provider challenge or health check is performed.
-  const status = connection.status;
+  // This endpoint only reviews the registry record; no provider challenge or health check is
+  // performed. Status is left as stored, so a concurrent withdrawal is never written back over.
   const r = await getPostgresPool().query(
-    'UPDATE connection_registry SET status=$2,last_verified_at=NULL,updated_at=NOW() WHERE id=$1 RETURNING *',
-    [id,status]
+    'UPDATE connection_registry SET last_verified_at=NULL,updated_at=NOW() WHERE id=$1 RETURNING *',
+    [id]
   );
+  if (!r.rows[0]) return null;
+  const status = r.rows[0].status;
   await recordConnectionEvent(id,'registry_record_reviewed',actor,{status,providerConnectivityTested:false,verified:false});
   return mapConnection(r.rows[0]);
 }

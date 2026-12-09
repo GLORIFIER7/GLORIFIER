@@ -233,6 +233,9 @@ jobs:
       - name: Gemini explicit model policy regression tests
         run: npm run test:gemini-model-policy
 
+      - name: Tests not covered by any other CI step
+        run: npm run test:ci-coverage-gaps
+
       - name: Shared authenticated AI council client tests
         run: npm run test:model-council-client
 
