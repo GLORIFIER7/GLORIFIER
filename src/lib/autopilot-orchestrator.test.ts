@@ -17,6 +17,63 @@ test('Autopilot accepts only bounded read-only plans using known capabilities', 
   assert.deepEqual(plan[1].toolArguments, { state: 'open', per_page: 5 });
 });
 
+test('Autopilot coalesces exact commit-pinned parallel reads and rewires dependent steps', () => {
+  const ref = 'a346cc81de0d28f2a009750c19e333b7114d775d';
+  const plan = validateAutopilotPlan(JSON.stringify({ steps: [
+    { id: 'base', capability: 'github.get_repository', objective: 'Read repository identity.', dependsOn: [] },
+    { id: 'first', capability: 'github.read_file', objective: 'Read the exact source.',
+      arguments: { path: 'src/lib/service.ts', ref }, dependsOn: ['base'] },
+    { id: 'same', capability: 'GITHUB.READ_FILE', objective: ' Read the exact source. ',
+      arguments: { ref, path: 'src/lib/service.ts' }, dependsOn: ['base'] },
+    { id: 'next', capability: 'github.read_file', objective: 'Read the README.',
+      arguments: { path: 'README.md' }, dependsOn: ['same', 'first'] },
+  ] }));
+  assert.deepEqual(plan.map(step => [step.id, step.dependsOn]), [
+    ['base', []], ['first', ['base']], ['next', ['first']],
+  ]);
+});
+
+test('Autopilot keeps distinct read purposes, arguments and sequential observations', () => {
+  const inspect = (id: string, dependsOn: string[], objective = 'Check current result.', ref = 'a'.repeat(40)) => ({
+    id, dependsOn, objective, capability: 'github.read_file', arguments: { path: 'README.md', ref },
+  });
+  const plan = validateAutopilotPlan(JSON.stringify({ steps: [
+    inspect('first', []),
+    inspect('after', ['first']),
+    inspect('separate-purpose', [], 'Check a distinct property.'),
+    inspect('different-source', [], 'Check current result.', 'b'.repeat(40)),
+  ] }));
+  assert.deepEqual(plan.map(step => step.id), ['first', 'after', 'separate-purpose', 'different-source']);
+});
+
+test('Autopilot does not coalesce branch, shortened SHA, or live list reads', () => {
+  const reads = [{ capability: 'github.read_file', arguments: { path: 'README.md', ref: 'main' } },
+    { capability: 'github.read_file', arguments: { path: 'README.md', ref: 'a346cc8' } },
+    { capability: 'github.list_pull_requests', arguments: { state: 'open' } }];
+  const plan = validateAutopilotPlan(JSON.stringify({ steps: reads.flatMap((read, index) =>
+    [0, 1].map(copy => ({ ...read, id: `read-${index}-${copy}`, objective: 'Read.', dependsOn: [] }))) }));
+  assert.equal(plan.length, 6);
+});
+
+test('Autopilot never folds a duplicate source read into a write-bearing plan', () => {
+  const branch = 'autopilot/mission-123';
+  const hash = 'a'.repeat(64);
+  const inspection = { capability: 'github.read_file', objective: 'Read exact source.',
+    arguments: { path: 'src/lib/service.ts', ref: branch }, dependsOn: ['branch'] };
+  assert.throws(() => validateAutopilotPlan(JSON.stringify({ steps: [
+    { id: 'branch', capability: 'github.create_branch', objective: 'Create isolated branch.',
+      arguments: { branch, base_ref: 'main' }, dependsOn: [] },
+    { id: 'read', ...inspection },
+    { id: 'duplicate', ...inspection },
+    { id: 'write', capability: 'github.update_file', objective: 'Apply the minimal repair.',
+      arguments: { branch, path: 'src/lib/service.ts', content: 'export const fixed = true;',
+        message: 'fix: repair service', expectedContentSha256: hash }, dependsOn: ['duplicate'] },
+    { id: 'draft', capability: 'github.create_pull_request', objective: 'Open a review draft.',
+      arguments: { branch, title: 'Fix service behavior', body: 'Verification plan.' }, dependsOn: ['write'] },
+  ] }), { expectedBranch: branch, allowWrites: true, expectedSourceHashes: { 'src/lib/service.ts': hash } }),
+  /inspect each target file/);
+});
+
 test('Autopilot accepts a fenced JSON response but normalizes the plan', () => {
   const plan = validateAutopilotPlan('```json\n{"steps":[{"id":"research","capability":"github.read_file","objective":"Read repository README.","arguments":{"path":"README.md","ref":"main"}}]}\n```');
   assert.equal(plan[0].capability, 'github.read_file');

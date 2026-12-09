@@ -353,6 +353,28 @@ export function getAutopilotMaintenanceBranchName(missionId: string): string {
   return normalizeAutopilotWriteBranch(`autopilot/mission-${slug}`);
 }
 
+/** Collapse identical, commit-pinned reads before durable planning. A mutable ref,
+ * different objective, or different dependency fence may require a fresh observation.
+ */
+function coalesceCommitPinnedReads(plan: Array<PlannedStep & { dependsOn: string[] }>): PlannedStep[] {
+  const firstByWork = new Map<string, string>();
+  const aliases = new Map<string, string>();
+  for (const step of plan) {
+    const ref = step.toolArguments?.ref;
+    if (step.effect !== 'read-only' || step.capability !== 'github.read_file' ||
+        typeof ref !== 'string' || !/^[0-9a-f]{40}$/.test(ref)) continue;
+    const key = JSON.stringify([step.toolArguments, step.objective, [...step.dependsOn].sort()]);
+    const first = firstByWork.get(key);
+    if (first === undefined) firstByWork.set(key, step.id);
+    else aliases.set(step.id, first);
+  }
+  if (!aliases.size) return plan;
+  return normalizeAutopilotGraph(plan.flatMap(step => aliases.has(step.id) ? [] : [{
+    ...step,
+    dependsOn: [...new Set(step.dependsOn.map(id => aliases.get(id) ?? id))],
+  }]));
+}
+
 export function validateAutopilotPlan(
   text: string,
   options: { expectedBranch?: string; allowWrites?: boolean; inspectedPaths?: string[]; expectedSourceHashes?: Record<string, string> } = {},
@@ -489,7 +511,8 @@ export function validateAutopilotPlan(
       }
     }
   }
-  return plan;
+  // Never collapse reads from a repair plan: each write needs its own validated source precondition.
+  return writeSteps.length > 0 ? plan : coalesceCommitPinnedReads(plan);
 }
 
 export function authorizeRepositoryProviderInference(
