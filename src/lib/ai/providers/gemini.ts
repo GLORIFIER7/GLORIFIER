@@ -1,5 +1,6 @@
 import { GoogleGenAI, type Content } from '@google/genai';
 import type { AIMessage, AIProvider, AIRequest, AIResponse } from '../types';
+import { IncompleteProviderResponseError, normalizeGeminiFinishReason } from '../completion';
 
 /** Return only the explicitly requested or configured model; never auto-substitute. */
 export function resolveGeminiModelCandidates(requestedModel?: string, configuredModel?: string): string[] {
@@ -12,6 +13,20 @@ export function resolveGeminiModelCandidates(requestedModel?: string, configured
     ? requested
     : selectedConfigured || 'gemini-3.1-flash-lite';
   return [selected];
+}
+
+const nonNegativeCount = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+
+/**
+ * Gemini bills thinking tokens as output but reports them apart from candidate tokens.
+ * Either part may be absent; undefined only when neither is reported.
+ */
+export function billableGeminiOutputTokens(candidatesTokenCount: unknown, thoughtsTokenCount: unknown): number | undefined {
+  const candidates = nonNegativeCount(candidatesTokenCount);
+  const thoughts = nonNegativeCount(thoughtsTokenCount);
+  if (candidates === undefined && thoughts === undefined) return undefined;
+  return (candidates ?? 0) + (thoughts ?? 0);
 }
 
 /** Final user turn added when a conversation ends with a model reply. */
@@ -98,12 +113,31 @@ export class GeminiProvider implements AIProvider {
         },
       });
       const candidate = response.candidates?.[0];
-      if (candidate?.finishReason === 'CONTINUATION'
-        || (candidate?.finishReason === undefined && candidate?.continuationToken)) {
-        throw new Error('Gemini returned an incomplete response requiring continuation.');
+      const completion = normalizeGeminiFinishReason(candidate?.finishReason, candidate?.continuationToken);
+      const text = response.text || '';
+      const usage = response.usageMetadata ? {
+        inputTokens: response.usageMetadata.promptTokenCount,
+        // Thinking tokens are billed as output alongside the visible candidate tokens.
+        outputTokens: billableGeminiOutputTokens(
+          response.usageMetadata.candidatesTokenCount,
+          response.usageMetadata.thoughtsTokenCount,
+        ),
+        totalTokens: response.usageMetadata.totalTokenCount,
+      } : undefined;
+      if (completion.status === 'incomplete') {
+        // Never follow a continuation or re-dispatch: keep the partial text as evidence only.
+        throw new IncompleteProviderResponseError({
+          provider: this.id,
+          model,
+          completion,
+          partialText: text,
+          ...(response.responseId ? { requestId: response.responseId } : {}),
+          ...(usage ? { usage } : {}),
+        });
       }
-      return { provider: this.id, model, text: response.text || '' };
+      return { provider: this.id, model, text, completion, ...(response.responseId ? { requestId: response.responseId } : {}), ...(usage ? { usage } : {}) };
     } catch (error) {
+      if (error instanceof IncompleteProviderResponseError) throw error;
       const message = error instanceof Error ? error.message : String(error);
       const quotaStatus = typeof error === 'object' && error !== null
         && (('status' in error && error.status === 429) || ('code' in error && error.code === 429));

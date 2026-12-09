@@ -1,4 +1,5 @@
 import type { AIProvider, AIRequest, AIResponse } from '../types';
+import { IncompleteProviderResponseError, normalizeAnthropicStopReason } from '../completion';
 
 export class AnthropicProvider implements AIProvider {
   id = 'anthropic' as const;
@@ -46,16 +47,16 @@ export class AnthropicProvider implements AIProvider {
     }
 
     const data = await response.json() as any;
-    return {
-      provider: this.id,
-      model,
-      text: (data.content || []).filter((item: any) => item.type === 'text').map((item: any) => item.text).join(''),
-      requestId: data.id,
-      usage: {
-        inputTokens: data.usage?.input_tokens,
-        outputTokens: data.usage?.output_tokens,
-        totalTokens: (data.usage?.input_tokens || 0) + (data.usage?.output_tokens || 0),
-      },
+    const text = (data.content || []).filter((item: any) => item.type === 'text').map((item: any) => item.text).join('');
+    const usage = {
+      inputTokens: data.usage?.input_tokens,
+      outputTokens: data.usage?.output_tokens,
+      totalTokens: (data.usage?.input_tokens || 0) + (data.usage?.output_tokens || 0),
     };
+    const completion = normalizeAnthropicStopReason(data.stop_reason);
+    if (completion.status === 'incomplete') {
+      throw new IncompleteProviderResponseError({ provider: this.id, model, completion, partialText: text, requestId: data.id, usage });
+    }
+    return { provider: this.id, model, text, requestId: data.id, usage, completion };
   }
 }

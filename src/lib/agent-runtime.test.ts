@@ -15,6 +15,7 @@ import {
   filterAgentTasksByRequester,
   resolveAgentTaskRequester,
   agentManifest,
+  agentTaskInferencePatch,
 } from './agent-runtime.ts';
 import type { PostgresAgentStateStore } from './agent-state-store.ts';
 import { test } from 'node:test';
@@ -331,4 +332,60 @@ assert.equal(mapConnectionStatusToAgentStatus('active'), 'discovered',
 assert.equal(mapConnectionStatusToAgentStatus(undefined), 'discovered');
 
 console.log('agent runtime persistence fallback tests: PASS');
+});
+
+test('an incomplete provider response fails the agent task with its partial output; it is never completed', () => {
+  const failed = agentTaskInferencePatch({
+    text: '',
+    model: 'gpt-fixture',
+    partialText: 'partial agent artifact',
+    completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' },
+  });
+  assert.equal(failed.status, 'failed');
+  assert.deepEqual(failed.result, {
+    providerModel: 'gpt-fixture',
+    partialArtifact: 'partial agent artifact',
+    completionStatus: 'incomplete',
+    completionReason: 'max_output_tokens',
+    providerFinishReason: 'length',
+  });
+  assert.ok('error' in failed && /incomplete \(output token limit reached \[length\]\).*not retried/.test(failed.error));
+  assert.equal('artifact' in failed.result, false, 'partial output is never stored as a finished artifact');
+
+  const completed = agentTaskInferencePatch({
+    text: 'finished artifact',
+    model: 'gpt-fixture',
+    completion: { status: 'complete', reason: 'stop', providerReason: 'stop' },
+  });
+  assert.equal(completed.status, 'completed');
+  assert.deepEqual(completed.result, {
+    providerModel: 'gpt-fixture',
+    artifact: 'finished artifact',
+    completionStatus: 'complete',
+    completionReason: 'stop',
+    providerFinishReason: 'stop',
+  });
+
+  // An unreported stop is not accepted as finished either: the text is kept as unverified.
+  const unverified = agentTaskInferencePatch({
+    text: 'unverified agent artifact',
+    model: 'gpt-fixture',
+    completion: { status: 'unknown', reason: 'unreported', providerReason: null },
+  });
+  assert.equal(unverified.status, 'failed');
+  assert.deepEqual(unverified.result, {
+    providerModel: 'gpt-fixture',
+    unverifiedArtifact: 'unverified agent artifact',
+    completionStatus: 'unknown',
+    completionReason: 'unreported',
+    providerFinishReason: null,
+  });
+  assert.equal('artifact' in unverified.result, false);
+  assert.ok('error' in unverified && /did not report a normal stop \(no termination reason reported\).*not retried/.test(unverified.error));
+
+  // No completion evidence (e.g. a legacy executor) keeps the existing result shape.
+  assert.deepEqual(agentTaskInferencePatch({ text: 'legacy', model: 'm' }), {
+    status: 'completed',
+    result: { providerModel: 'm', artifact: 'legacy' },
+  });
 });
