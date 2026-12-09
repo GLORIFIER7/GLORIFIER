@@ -187,9 +187,18 @@ export function createGithubEvidence({api,resolveManifest}={}){
  async function readMergedReceipt({missionId,base,head,pr,digest:hash,sourceSha,recipeId='dispatcher-receipt-limit'}={}){
   const recipe=getDispatcherRepairRecipe(recipeId);
   requireThat(recipe&&/^mission-coding-[a-f0-9]{64}$/.test(missionId??'')&&sha(base)&&sha(head)&&base!==head&&sha(sourceSha)&&positive(pr)&&/^[a-f0-9]{64}$/.test(hash??''));
+  if(recipeId==='dispatcher-receipt-limit')requireThat(hash==='6063d9806958746c1f97a97575f4423a35ad2265dfb6b74e52e3d202bce7e330');
+  requireThat((await readMain()).sha===sourceSha);
+  const branch='digital-me/repair-'+digest(base+missionId+hash);
+  const match=p=>p?.number===pr&&p.user?.login===BOT&&p.user.id===BOT_ID&&p.base?.ref==='main'&&p.base.sha===base&&p.base.repo?.id===REPOSITORY_ID&&p.head?.sha===head&&p.head.ref===branch&&p.head.repo?.id===REPOSITORY_ID;
+  const pull=await api(ROOT+'/pulls/'+pr);requireThat(match(pull));
+  if(pull.merged!==true){requireThat(pull.merged===false&&['open','closed'].includes(pull.state));return {status:pull.state==='open'?'PENDING':'CLOSED_UNMERGED'};}
+  const mergeSha=pull.merge_commit_sha,mergedAt=pull.merged_at,stamp=Date.parse(mergedAt);
+  requireThat(pull.state==='closed'&&pull.draft===false&&sha(mergeSha)&&mergeSha!==base&&mergeSha!==head&&Number.isFinite(stamp));
+  // Pending or closed-unmerged PRs cannot certify completion. Derive historical
+  // content only after the scoped PR reports a merge; keep every proof gate below.
   let expected;
   if(recipeId==='dispatcher-receipt-limit'){
-   requireThat(hash==='6063d9806958746c1f97a97575f4423a35ad2265dfb6b74e52e3d202bce7e330');
    expected=[['digital-me/src/mission-dispatcher.mjs','95cc9c89bf26641ac278a64dd53e3717268a0175'],['digital-me/test/dispatcher-provenance.test.mjs','17e8f4fcdcbb6ff70e7e7bb4532853ebc83f6adb']];
   }else{
    const source=[];
@@ -209,13 +218,6 @@ export function createGithubEvidence({api,resolveManifest}={}){
    requireThat(manifest.digest===hash&&Array.isArray(manifest.changes)&&manifest.changes.length===recipe.recipePaths.length&&manifest.changes.every((f,i)=>f.path===recipe.recipePaths[i]&&f.before===beforeBlobs[i]&&sha(f.after)&&f.after!==f.before));
    expected=manifest.changes.map(f=>[f.path,f.after]);
   }
-  requireThat((await readMain()).sha===sourceSha);
-  const branch='digital-me/repair-'+digest(base+missionId+hash);
-  const match=p=>p?.number===pr&&p.user?.login===BOT&&p.user.id===BOT_ID&&p.base?.ref==='main'&&p.base.sha===base&&p.base.repo?.id===REPOSITORY_ID&&p.head?.sha===head&&p.head.ref===branch&&p.head.repo?.id===REPOSITORY_ID;
-  const pull=await api(ROOT+'/pulls/'+pr);requireThat(match(pull));
-  if(pull.merged!==true){requireThat(pull.merged===false&&['open','closed'].includes(pull.state));return {status:pull.state==='open'?'PENDING':'CLOSED_UNMERGED'};}
-  const mergeSha=pull.merge_commit_sha,mergedAt=pull.merged_at,stamp=Date.parse(mergedAt);
-  requireThat(pull.state==='closed'&&pull.draft===false&&sha(mergeSha)&&mergeSha!==base&&mergeSha!==head&&Number.isFinite(stamp));
   // Exact protected history only; rebased or amended changes are not certified.
   const filesMatch=c=>Array.isArray(c?.files)&&c.files.length===expected.length&&expected.every(([path,blob])=>c.files.some(f=>f?.filename===path&&f.sha===blob&&f.status==='modified'));
   const commit=await api(ROOT+'/commits/'+head),merged=await api(ROOT+'/commits/'+mergeSha);

@@ -103,7 +103,7 @@ async function main(env){
     if(!runtimeProofs.has(recipeId))runtimeProofs.set(recipeId,withCheckout(path=>verifyReconciledRuntime(path,{sourceSha,recipeId})));
     return (await runtimeProofs.get(recipeId))===true&&(await evidence.readMain()).sha===sourceSha;
   };
-  const reconciliation=await reconcileMergedMissions({rows:awaiting.map(r=>r.payload),store,now:Date.now(),sourceSha:base,workerId,readMerge:evidence.readMergedReceipt,verifyRuntime});
+  const reconciliation=await reconcileMergedMissions({rows:awaiting.map(r=>r.payload),store,now:Date.now(),sourceSha:base,workerId,readMerge:evidence.readMergedReceipt,verifyRuntime,measureResources:true});
   const reviewRemediation=await pickReviewRemediation({awaiting:awaiting.map(row=>row.payload),
     eligible:eligible.map(row=>row.payload),base,api,readMain:evidence.readMain,getAuthorization});
   if(reviewRemediation){

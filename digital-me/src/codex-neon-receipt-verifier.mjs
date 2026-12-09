@@ -1,5 +1,6 @@
 // Called only by a separately controlled verifier, never by the dispatcher.
 // The narrowly privileged SQL functions own the transaction and enforce the login.
+import {performance} from 'node:perf_hooks';
 import {preflightCodexMergeReceipt} from './dispatcher-merge-reconciliation.mjs';
 
 const outcome=status=>Object.freeze({status});
@@ -46,7 +47,32 @@ export async function recoverCodexMergeReceipt({readbackClient,intent}){
   }catch{return outcome('indeterminate');}
 }
 
-export async function verifyAndFinalizeCodexReceipt({
+// The optional independently controlled telemetry sink observes this verifier
+// attempt only. It is not a receipt, a retry signal, or an authority to write.
+// Verifier wall time includes wait time; total compute, cost, and energy are
+// unknown here. A recovered commit may already have been observed elsewhere.
+export async function verifyAndFinalizeCodexReceipt(options){
+  const report=options?.reportSustainabilityMeasurement;
+  if(typeof report!=='function')return finalizeCodexReceipt(options);
+  const started=performance.now();
+  let result;
+  try{
+    result=await finalizeCodexReceipt(options);
+    return result;
+  }finally{
+    const status=result?.status??'unconfirmed',recorded=status==='recorded';
+    const measurement=Object.freeze({
+      schemaVersion:1,scope:'independent-codex-receipt-verifier',
+      status,newIndependentlyVerifiedOutcomes:recorded?1:0,
+      receiptKey:recorded?result.missionId+':'+result.version:null,
+      verifierElapsedMs:performance.now()-started,
+      energyWh:null,costUsd:null,computeSeconds:null,
+    });
+    void Promise.resolve().then(()=>report(measurement)).catch(()=>{});
+  }
+}
+
+async function finalizeCodexReceipt({
   client,missionId,now,sourceSha,readMerge,verifyRuntime,readbackClient,retainIntent,reportFinalizationDiagnostic,
 }){
   if(typeof missionId!=='string'||!/^mission-coding-[a-f0-9]{64}$/.test(missionId)||

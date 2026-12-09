@@ -66,8 +66,10 @@ export async function preflightCodexMergeReceipt({observed,readMission,now,sourc
     mergeSha:proof.mergeSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,checkIds:proof.checkIds});
 }
 
-export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId,readMerge,verifyRuntime}){
+export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId,readMerge,verifyRuntime,measureResources=false}){
   requireThat(Array.isArray(rows)&&rows.length<=100&&Number.isSafeInteger(now)&&now>0&&sha(sourceSha)&&/^github-run-\d+$/.test(workerId)&&typeof store?.get==='function'&&typeof store?.save==='function'&&typeof readMerge==='function'&&typeof verifyRuntime==='function');
+  const start=measureResources===true?process.hrtime.bigint():null;
+  const cpuStart=start===null?null:process.cpuUsage();
   let reconciled=0,pending=0,rejected=0;
   for(const observed of rows){
     // A denied historic receipt must not starve unrelated missions. No raw
@@ -89,5 +91,15 @@ export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId
       requireThat(saved.version===row.version+1&&saved.status==='completed'&&saved.dispatcher?.mergeSha===proof.mergeSha);reconciled++;
     }catch{rejected++;}
   }
-  return {reconciled,pending,rejected};
+  const result={reconciled,pending,rejected};
+  if(start===null)return result;
+  // Scope: this reconciliation batch. CPU only covers the Node process, not
+  // child processes or provider work. Record no extra rows and no task IDs.
+  const elapsedMs=Number(process.hrtime.bigint()-start)/1e6;
+  const cpu=process.cpuUsage(cpuStart),nodeCpuMicros=cpu.user+cpu.system;
+  return {...result,resourceWork:{scope:'legacy-protected-merge-reconciliation',
+    elapsedMs,nodeCpuMicros,protectedRuntimeOutcomes:reconciled,
+    elapsedMsPerProtectedRuntimeOutcome:reconciled>0?elapsedMs/reconciled:null,
+    nodeCpuMicrosPerProtectedRuntimeOutcome:reconciled>0?nodeCpuMicros/reconciled:null,
+    wholeTaskEnergyWh:null,actualBilledUsd:null}};
 }
