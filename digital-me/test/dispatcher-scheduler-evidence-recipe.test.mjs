@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {cpSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {cpSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {isReviewedDispatcherRecipe} from '../src/dispatcher-recipe-catalog.mjs';
 import {inspectDispatcherRecipes} from '../src/dispatcher-repair-recipes.mjs';
-import {deriveRepair,readRepairFiles,repairStatus,recipeId,recipePaths,verifyCandidate} from '../src/dispatcher-scheduler-evidence-recipe.mjs';
+import {deriveRepair,pinnedProofAssets,readRepairFiles,repairStatus,recipeId,recipePaths,verifyCandidate} from '../src/dispatcher-scheduler-evidence-recipe.mjs';
 
 const cwd=fileURLToPath(new URL('../..',import.meta.url));
 const git=(path,...args)=>execFileSync('/usr/bin/git',args,{cwd:path,encoding:'utf8',env:{
@@ -29,7 +30,7 @@ test('exact recipe proof follows the checkout state without rerunning an applied
   const base=git(cwd,'rev-parse','HEAD');
   const {state}=inspectDispatcherRecipes(cwd,base).find(row=>row.recipeId===recipeId);
   if(state==='unavailable'||state==='unrecognized-source'){
-    await assert.rejects(verifyCandidate(cwd,base),state==='unavailable'?/SOURCE_FILE_CHANGED/:/REPAIR_RULE_DENIED/);
+    await assert.rejects(verifyCandidate(cwd,base),state==='unavailable'?/SOURCE_FILE_CHANGED|PACKAGE_SCOPE_CHANGED/:/REPAIR_RULE_DENIED/);
     t.diagnostic('Exact pilot inputs drifted; candidate creation is denied without disabling the scheduler.');
     return;
   }
@@ -64,6 +65,58 @@ test('exact recipe proof follows the checkout state without rerunning an applied
   git(fixture,'-c','core.hooksPath=/dev/null','-c','commit.gpgSign=false','commit','-qm','Test fixture only');
   const applied=git(fixture,'rev-parse','HEAD');
   assert.deepEqual(await verifyCandidate(fixture,applied),{outcome:'already-applied'});
+});
+
+// package.json changes with every dependency bump; only its module scope may reach the proof.
+function scopeFixture(t,{manifest,extra={}}={}){
+  const fixture=mkdtempSync(join(tmpdir(),'scheduler-evidence-scope-'));
+  t.after(()=>rmSync(fixture,{recursive:true,force:true}));
+  const put=(p,bytes)=>{mkdirSync(dirname(join(fixture,p)),{recursive:true});writeFileSync(join(fixture,p),bytes);};
+  git(fixture,'init','-q');
+  for(const p of [...Object.keys(pinnedProofAssets),...recipePaths])put(p,readFileSync(join(cwd,p)));
+  put('package.json',manifest??readFileSync(join(cwd,'package.json')));
+  for(const [p,bytes] of Object.entries(extra))put(p,bytes);
+  git(fixture,'add','-A');
+  git(fixture,'-c','core.hooksPath=/dev/null','-c','commit.gpgSign=false','commit','-qm','Test fixture only');
+  return {fixture,head:git(fixture,'rev-parse','HEAD')};
+}
+const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
+const moduleManifest=extra=>JSON.stringify({name:'fixture',type:'module',...extra},null,2)+'\n';
+
+test('a dependency-only package.json change does not disable the recipe', async t=>{
+  const drifted=Object.entries(pinnedProofAssets).filter(([p,hash])=>sha256(readFileSync(join(cwd,p)))!==hash);
+  let state;
+  try{state=repairStatus(recipePaths.map(p=>readFileSync(join(cwd,p))));}catch{state='unrecognized-source';}
+  if(drifted.length||state==='unrecognized-source'){
+    t.skip('Exact pinned proof inputs drifted; this check needs the reviewed bytes.');
+    return;
+  }
+  const {fixture,head}=scopeFixture(t,{manifest:moduleManifest({dependencies:{'left-pad':'9.9.9'},scripts:{test:'unrelated'}})});
+  const files=readRepairFiles(fixture,head);
+  assert.equal(repairStatus(files),state);
+  assert.deepEqual(await verifyCandidate(fixture,head),state==='already-applied'?{outcome:'already-applied'}
+    :{outcome:'candidate-created',candidateDigest:deriveRepair(files).digest});
+});
+
+test('a changed module scope or pinned proof input fails closed', t=>{
+  const cases=[
+    [{manifest:moduleManifest({type:'commonjs'})},/PACKAGE_SCOPE_CHANGED/],
+    [{manifest:JSON.stringify({name:'fixture'})},/PACKAGE_SCOPE_CHANGED/],
+    [{manifest:'{"type":"module",'},/PACKAGE_SCOPE_CHANGED/],
+    [{manifest:'["module"]'},/PACKAGE_SCOPE_CHANGED/],
+    [{extra:{'scripts/package.json':'{"type":"commonjs"}'}},/PACKAGE_SCOPE_CHANGED/],
+    [{extra:{'digital-me/package.json':'{"type":"commonjs"}'}},/PACKAGE_SCOPE_CHANGED/],
+    [{extra:{'digital-me/src/package.json':'{}'}},/PACKAGE_SCOPE_CHANGED/],
+    [{extra:{'.github/workflows/governed-repair-intake.yml':'changed: true\n'}},/SOURCE_FILE_CHANGED/],
+    [{extra:{'digital-me/src/security-finding-sync.mjs':'export {};\n'}},/SOURCE_FILE_CHANGED/],
+  ];
+  for(const [options,error] of cases){
+    const {fixture,head}=scopeFixture(t,options);
+    assert.throws(()=>readRepairFiles(fixture,head),error,JSON.stringify(options).slice(0,80));
+  }
+  const {fixture,head}=scopeFixture(t);
+  writeFileSync(join(fixture,'package.json'),moduleManifest({type:'commonjs'}));
+  assert.throws(()=>readRepairFiles(fixture,head),/SOURCE_FILE_CHANGED/,'uncommitted manifest edits are not trusted');
 });
 
 test('requires both scheduler evidence files to be present as Buffers', () => {
