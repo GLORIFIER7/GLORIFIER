@@ -262,3 +262,59 @@ test('operator diagnostics cannot block exact readback or trigger another write'
     assert.equal(events,1);assert.equal(reads,1);assert.equal(t.writes(),1);
   }
 });
+
+test('measures the independent verifier and counts only a newly recorded exact receipt',async()=>{
+  const recorded=verifierFixture(),replayed=verifierFixture(),events=[];
+  const reportSustainabilityMeasurement=event=>events.push(event);
+  replayed.f.finish=()=>({rows:[{receipt:{...ack,status:'already-recorded'}}]});
+  assert.equal((await verifyAndFinalizeCodexReceipt({...recorded.f,reportSustainabilityMeasurement})).status,'recorded');
+  assert.equal((await verifyAndFinalizeCodexReceipt({...replayed.f,reportSustainabilityMeasurement})).status,'already-recorded');
+  assert.equal(events.length,2);
+  assert.deepEqual(events.map(({status,newIndependentlyVerifiedOutcomes,receiptKey})=>
+    [status,newIndependentlyVerifiedOutcomes,receiptKey]),[
+    ['recorded',1,missionId+':'+(version+1)],['already-recorded',0,null],
+  ]);
+  for(const event of events){
+    assert.equal(event.schemaVersion,1);
+    assert.equal(event.scope,'independent-codex-receipt-verifier');
+    assert.ok(Number.isFinite(event.verifierElapsedMs)&&event.verifierElapsedMs>=0);
+    assert.equal(event.energyWh,null);
+    assert.equal(event.costUsd,null);
+    assert.equal(event.computeSeconds,null);
+    assert.ok(Object.isFrozen(event));
+  }
+  assert.equal(recorded.writes(),1);
+  assert.equal(replayed.writes(),1);
+});
+
+test('recovered, pending and unconfirmed attempts measure work without incrementing independent successes',async()=>{
+  const recovered=verifierFixture(),pending=verifierFixture(),unconfirmed=verifierFixture(),events=[];
+  const reportSustainabilityMeasurement=event=>events.push(event);
+  recovered.f.finish=failure;
+  recovered.f.retainIntent=async()=>true;
+  recovered.f.readbackClient={query:async()=>({rows:[{receipt:ack}]})};
+  pending.f.mission=()=>null;
+  unconfirmed.f.finish=()=>({rows:[{receipt:{...ack,head:base,status:'recorded'}}]});
+  assert.deepEqual(await verifyAndFinalizeCodexReceipt({...recovered.f,reportSustainabilityMeasurement}),ack);
+  assert.deepEqual(await verifyAndFinalizeCodexReceipt({...pending.f,reportSustainabilityMeasurement}),{status:'pending'});
+  await assert.rejects(verifyAndFinalizeCodexReceipt({...unconfirmed.f,reportSustainabilityMeasurement}),
+    /RECEIPT_UNCONFIRMED/);
+  assert.deepEqual(events.map(({status,newIndependentlyVerifiedOutcomes,receiptKey})=>
+    [status,newIndependentlyVerifiedOutcomes,receiptKey]),[
+    ['committed',0,null],['pending',0,null],['unconfirmed',0,null],
+  ]);
+  assert.equal(recovered.writes(),1);
+  assert.equal(pending.writes(),0);
+  assert.equal(unconfirmed.writes(),1);
+});
+
+test('sustainability reporting cannot block the exact receipt or initiate another write',async()=>{
+  for(const report of [
+    ()=>{throw Error('private sink failure');},async()=>{throw Error('private sink rejection');},
+    ()=>new Promise(()=>{}),
+  ]){
+    const t=verifierFixture();
+    assert.equal((await verifyAndFinalizeCodexReceipt({...t.f,reportSustainabilityMeasurement:report})).status,'recorded');
+    assert.equal(t.writes(),1);
+  }
+});

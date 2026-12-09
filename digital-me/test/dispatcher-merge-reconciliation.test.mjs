@@ -75,3 +75,26 @@ test('standing grant reconciliation binds the exact approved repair and mission'
     assert.equal((await reconcileMergedMissions(f.deps)).reconciled,expected);
   }
 });
+
+test('measures reconciliation work even without a verified protected outcome',async()=>{
+  const f=fixture();
+  f.deps.readMerge=async()=>({status:'PENDING'});
+  const before=await reconcileMergedMissions({...f.deps,measureResources:true});
+  assert.equal(before.resourceWork.protectedRuntimeOutcomes,0);
+  assert.equal(before.resourceWork.elapsedMsPerProtectedRuntimeOutcome,null);
+  assert.ok(Number.isFinite(before.resourceWork.elapsedMs));
+  assert.ok(Number.isFinite(before.resourceWork.nodeCpuMicros));
+  assert.equal(before.resourceWork.nodeCpuMicrosPerProtectedRuntimeOutcome,null);
+  assert.equal(before.resourceWork.wholeTaskEnergyWh,null);
+  assert.equal(before.resourceWork.actualBilledUsd,null);
+  const accepted=fixture();
+  const first=await reconcileMergedMissions({...accepted.deps,measureResources:true});
+  assert.equal(first.resourceWork.protectedRuntimeOutcomes,1);
+  assert.equal(first.resourceWork.elapsedMsPerProtectedRuntimeOutcome,first.resourceWork.elapsedMs);
+  assert.equal(first.resourceWork.nodeCpuMicrosPerProtectedRuntimeOutcome,first.resourceWork.nodeCpuMicros);
+  const replay=await reconcileMergedMissions({...accepted.deps,measureResources:true});
+  assert.equal(replay.resourceWork.protectedRuntimeOutcomes,0);
+  const conflict=fixture();
+  conflict.deps.store.save=async()=>null;
+  assert.equal((await reconcileMergedMissions({...conflict.deps,measureResources:true})).resourceWork.protectedRuntimeOutcomes,0);
+});
