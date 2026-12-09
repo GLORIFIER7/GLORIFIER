@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { decidePreToolUse } from './agent-policy.mjs';
 
@@ -118,7 +119,6 @@ test('permits individual local validation commands without shell operators', () 
     'npx --no-install tsc --noEmit',
     'tsx src/lib/asset-registry-seed.test.ts',
     'npm run build',
-    'rg policy src',
     'git log --oneline -5',
     'git diff --stat',
     'git rev-parse --show-toplevel',
@@ -130,7 +130,7 @@ test('permits individual local validation commands without shell operators', () 
 
 test('allows read-only inspection and ordinary focused validation commands', () => {
   for (const command of [
-    'git status --short', 'git diff --check', 'npm run test:architecture',
+    'git status --short', 'git diff --name-only', 'npm run test:architecture',
     'uv run --locked pytest tests/test_policy.py',
   ]) {
     assert.equal(decidePreToolUse({
@@ -232,7 +232,7 @@ test('hash and shell read accept regular checkout files without expanding secret
     writeFileSync(path.join(root, 'api.pem'), 'not-a-real-key');
     symlinkSync('api.pem', path.join(root, 'alias.md'));
     const call = (command) => decidePreToolUse({ tool_name: 'Bash', tool_input: { command }, cwd: root });
-    for (const command of ['sha256sum -- package.json', 'cat package.json']) assert.equal(call(command), null, command);
+    for (const command of ['sha256sum -- package.json']) assert.equal(call(command), null, command);
     for (const command of [
       'sha256sum package.json', 'sha256sum -- api.pem', 'sha256sum -- alias.md',
       'sha256sum -- /etc/passwd', 'sha256sum -- ../package.json', 'sha256sum -- .git/config',
@@ -248,9 +248,67 @@ test('project hooks resolve from the project root and preserve permission prompt
   const settings = JSON.parse(readFileSync(new URL('../settings.json', import.meta.url), 'utf8'));
   assert.equal(settings.hooks.PreToolUse.length, 3);
   for (const entry of settings.hooks.PreToolUse) {
-    assert.equal(entry.hooks[0].command, 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/agent-policy.mjs"');
+    assert.equal(entry.hooks[0].command, 'node');
+    assert.deepEqual(entry.hooks[0].args, ['${CLAUDE_PROJECT_DIR}/.claude/hooks/agent-policy.mjs']);
+    assert.equal(entry.hooks[0].onFailure, 'block');
   }
   assert.equal(settings.permissions.ask.length, 2);
   assert.ok(settings.permissions.deny.includes('Bash(gh pr merge*)'));
   assert.equal(settings.disableAllHooks, undefined);
+});
+
+test('shell inspection cannot search a tree or expose content through Git', () => {
+  const call = (command) => decidePreToolUse({ tool_name: 'Bash', tool_input: { command }, cwd });
+  for (const command of ['git diff --stat', 'git diff --name-only', 'git log --oneline -5', 'ls']) {
+    assert.equal(call(command), null, command);
+  }
+  for (const command of [
+    'git grep marker', 'git grep marker .env', 'git grep marker .github/workflows/ci.yml',
+    'rg marker', 'rg marker src', 'git show HEAD', 'git diff', 'git diff --check',
+    'git log', 'ls ../', 'ls -al', 'ls /tmp',
+  ]) assert.equal(call(command)?.hookSpecificOutput?.permissionDecision, 'deny', command);
+});
+
+test('all shell content readers use the same regular-file boundary', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'glorifier-inspect-'));
+  try {
+    mkdirSync(path.join(root, 'src'));
+    mkdirSync(path.join(root, '.claude'));
+    writeFileSync(path.join(root, 'src', 'public.mjs'), 'export const marker = 1;');
+    writeFileSync(path.join(root, '.env'), 'synthetic fixture');
+    writeFileSync(path.join(root, '.claude', 'settings.json'), '{}');
+    symlinkSync('../.env', path.join(root, 'src', 'alias.mjs'));
+    linkSync(path.join(root, '.env'), path.join(root, 'src', 'linked.mjs'));
+    const call = (command) => decidePreToolUse({ tool_name: 'Bash', tool_input: { command }, cwd: root });
+    for (const prefix of ['cat', 'sha256sum --', 'node --check', 'rg --no-config --fixed-strings -- marker']) {
+      assert.equal(call(prefix + ' src/public.mjs'), null, prefix);
+      for (const p of ['src/alias.mjs', 'src/linked.mjs', '.env', '.claude/settings.json',
+        'src', 'src/*.mjs', 'src/../public.mjs', '../outside.mjs', '/tmp/outside.mjs']) {
+        assert.equal(call(prefix + ' ' + p)?.hookSpecificOutput?.permissionDecision, 'deny', prefix + ' ' + p);
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('standalone hook fails closed on bad input and survives a clean cwd', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'glorifier-hook-'));
+  try {
+    const hook = path.resolve(import.meta.dirname, 'agent-policy.mjs');
+    const invoke = (input) => spawnSync(process.execPath, [hook], {
+      cwd: root, env: {}, input, encoding: 'utf8',
+    });
+    const malformed = invoke('{');
+    assert.equal(malformed.status, 0);
+    assert.equal(JSON.parse(malformed.stdout).hookSpecificOutput.permissionDecision, 'deny');
+    const denied = invoke(JSON.stringify({ tool_name: 'Bash', cwd: root, tool_input: { command: 'git grep marker' } }));
+    assert.equal(denied.status, 0);
+    assert.equal(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision, 'deny');
+    const allowed = invoke(JSON.stringify({ tool_name: 'Bash', cwd: root, tool_input: { command: 'pwd' } }));
+    assert.equal(allowed.status, 0);
+    assert.equal(allowed.stdout, '');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
