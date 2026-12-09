@@ -3,7 +3,7 @@ import { a2aExecutorResultFromRegistry, createA2ATask, createA2ATaskWithIdempote
 import { test } from 'node:test';
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
-import { IncompleteProviderResponseError } from './ai/completion.ts';
+import { IncompleteProviderResponseError, servedModelEvidence } from './ai/completion.ts';
 
 const withA2ATestEnvironment = async (run: () => Promise<void>): Promise<void> => {
   const previousDatabaseUrl = process.env.DATABASE_URL;
@@ -697,4 +697,14 @@ await test('A2A execution never retries a provider after a successful result who
       query.mock.restore();
     }
   });
+});
+
+await test('served-model evidence normalizes the model part of a provider-qualified request', () => {
+  // A provider:model value whose model part carries Gemini's resource prefix still matches.
+  assert.deepEqual(servedModelEvidence('gemini:models/gemini-2.5-flash', 'gemini-2.5-flash'),
+    { servedModel: 'gemini-2.5-flash', servedModelVerification: 'matches' });
+  assert.deepEqual(servedModelEvidence('models/gemini-2.5-flash', 'models/gemini-2.5-flash'),
+    { servedModel: 'models/gemini-2.5-flash', servedModelVerification: 'matches' });
+  assert.equal(servedModelEvidence('gemini:models/gemini-3.1-flash-lite', 'gemini-2.5-flash').servedModelVerification, 'differs');
+  assert.equal(servedModelEvidence('gemini-2.5-flash', '   ').servedModelVerification, 'unreported');
 });

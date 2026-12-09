@@ -194,8 +194,9 @@ export function servedModelEvidence(requestedModel: string, servedModel: string 
   if (!served) return { servedModel: null, servedModelVerification: 'unreported' };
   const requested = comparableModelId(requestedModel);
   const reported = comparableModelId(served);
+  // Normalize the model part after removing a provider qualifier, so `gemini:models/x` is `x`.
   const prefixed = /^[a-z0-9][a-z0-9-]*:(.+)$/.exec(requested);
-  const matches = requested === reported || (prefixed !== null && prefixed[1] === reported);
+  const matches = requested === reported || (prefixed !== null && comparableModelId(prefixed[1]) === reported);
   return { servedModel: served, servedModelVerification: matches ? 'matches' : 'differs' };
 }
 
