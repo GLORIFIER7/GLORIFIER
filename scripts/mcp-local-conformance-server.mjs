@@ -61,6 +61,10 @@ const readRequestBody = async (request) => {
 };
 
 const server = createServer(async (incoming, outgoing) => {
+  const client = new AbortController();
+  outgoing.once('close', () => {
+    if (!outgoing.writableFinished) client.abort();
+  });
   try {
     const method = String(incoming.method || 'GET').toUpperCase();
     if (isFetchUnsupportedMethod(method)) {
@@ -90,11 +94,16 @@ const server = createServer(async (incoming, outgoing) => {
     const request = new Request(url, {
       method,
       headers,
+      signal: client.signal,
       ...(rawBody === undefined ? {} : { body: rawBody }),
     });
     // The repository is public. Do not forward any credential from the CI job
     // into code controlled by the pull request.
     const response = await githubMcpRoute(request, localRateLimiter);
+    if (client.signal.aborted) {
+      await response.body?.cancel();
+      return;
+    }
 
     response.headers.forEach((value, name) => outgoing.setHeader(name, value));
     outgoing.writeHead(response.status);
