@@ -1,6 +1,10 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
+    "ask": [
+      "Bash(git fetch --no-tags --no-recurse-submodules https://github.com/GLORIFIER7/GLORIFIER.git refs/heads/main)",
+      "Bash(npm ci --offline --ignore-scripts --no-audit --no-fund)"
+    ],
     "deny": [
       "Bash(git push --force*)",
       "Bash(git push --force-with-lease*)",
@@ -31,7 +35,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/agent-policy.mjs"
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/agent-policy.mjs\""
           }
         ]
       },
@@ -40,7 +44,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/agent-policy.mjs"
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/agent-policy.mjs\""
           }
         ]
       },
@@ -49,7 +53,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/agent-policy.mjs"
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/agent-policy.mjs\""
           }
         ]
       }
