@@ -156,3 +156,16 @@ test('quoted ProtoJSON decimal and exponent history limits preserve exact intege
     assert.equal((await call('ListTasks',{historyLength})).error.code,-32602);
   }
 });
+
+test('long quoted history limits decode in linear time',async t=>{
+  const {call,send}=fixture(t);
+  const task=(await send('long-limit','long limit fixture')).result.task;
+  // A long internal zero run made the trailing-zero strip retry every position
+  // (quadratic); about 60k digits took seconds per decode before the fix.
+  const zeros='0'.repeat(60000);
+  const started=performance.now();
+  assert.equal((await call('ListTasks',{historyLength:'1'+zeros+'1'})).error.code,-32602);
+  assert.deepEqual((await call('GetTask',{id:task.id,historyLength:'1'+zeros+'e-60000'})).result.history,[task.status.message]);
+  assert.equal((await call('ListTasks',{historyLength:'2.'+zeros+'1'})).error.code,-32602);
+  assert.ok(performance.now()-started<1000,'long quoted limits must not take quadratic time');
+});

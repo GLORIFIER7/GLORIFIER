@@ -100,7 +100,11 @@ function decodeHistoryLengthString(value) {
   const [,whole,fraction='',exponent='0']=match;
   const coefficient=(whole+fraction).replace(/^0+/,'');
   if(!coefficient)return 0;
-  const significant=coefficient.replace(/0+$/,'');
+  // Scan trailing zeros linearly: an unanchored /0+$/ retries from every
+  // position of a long internal zero run, which is quadratic in request size.
+  let end=coefficient.length;
+  while(coefficient.charCodeAt(end-1)===48)end--;
+  const significant=coefficient.slice(0,end);
   const shift=Number(exponent)-fraction.length+(coefficient.length-significant.length);
   if(!Number.isSafeInteger(shift)||shift<0||significant.length+shift>10)return Number.NaN;
   return Number(significant+'0'.repeat(shift));
