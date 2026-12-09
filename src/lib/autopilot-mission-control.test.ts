@@ -510,7 +510,7 @@ test('Autopilot recovery reconciles a lost-lease analysis against its durable A2
   const lookups: Array<[string, string]> = [];
   const rejectedResult = await recoverAutopilotMissionsWithSafeRetry(rejected.store, '2026-11-13T08:10:00.000Z', async (requester, key) => {
     lookups.push([requester, key]);
-    return { result: { unverifiedArtifact: 'text', completionStatus: 'unknown', completionReason: 'unreported', providerFinishReason: null } };
+    return { status: 'failed', result: { unverifiedArtifact: 'text', completionStatus: 'unknown', completionReason: 'unreported', providerFinishReason: null } };
   });
   assert.deepEqual(lookups, [[AUTOPILOT_ANALYSIS_REQUESTER, autopilotAnalysisIdempotencyKey(rejected.stepKey, 1)]]);
   assert.deepEqual(rejectedResult, { quarantined: 1, requeued: 0 });
@@ -528,12 +528,74 @@ test('Autopilot recovery reconciles a lost-lease analysis against its durable A2
   // No record, or a completed analysis, keeps the existing bounded read-only retry.
   for (const [key, record] of [
     ['recovery-clear-001', null],
-    ['recovery-complete-001', { result: { artifact: 'done', completionStatus: 'complete', completionReason: 'stop', providerFinishReason: 'stop' } }],
+    ['recovery-complete-001', { status: 'completed', result: { artifact: 'done', completionStatus: 'complete', completionReason: 'stop', providerFinishReason: 'stop' } }],
   ] as const) {
     const clear = await plan(key);
     assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(clear.store, '2026-11-13T08:10:00.000Z', async () => record), { quarantined: 1, requeued: 1 });
     assert.equal((await getAutopilotMission(clear.store, clear.missionId, 'owner'))?.status, 'queued');
   }
+
+  // An analysis that has not settled may still dispatch or record a rejection: no requeue
+  // until it settles, and a rejection recorded later blocks the mission on the next pass.
+  const inFlight = await plan('recovery-in-flight-001');
+  let priorRecord: { status: string; result?: unknown } = { status: 'running' };
+  const firstPass = await recoverAutopilotMissionsWithSafeRetry(inFlight.store, '2026-11-13T08:10:00.000Z', async () => priorRecord);
+  assert.deepEqual(firstPass, { quarantined: 1, requeued: 0 });
+  assert.equal((await getAutopilotMission(inFlight.store, inFlight.missionId, 'owner'))?.status, 'reconciliation-required');
+  priorRecord = { status: 'failed', result: { partialArtifact: 'p', completionStatus: 'incomplete', completionReason: 'max_output_tokens', providerFinishReason: 'length' } };
+  const secondPass = await recoverAutopilotMissionsWithSafeRetry(inFlight.store, '2026-11-13T08:20:00.000Z', async () => priorRecord);
+  assert.deepEqual(secondPass, { quarantined: 0, requeued: 0 });
+  assert.equal((await getAutopilotMission(inFlight.store, inFlight.missionId, 'owner'))?.status, 'blocked');
+});
+
+test('Autopilot recovery records a durable rejection even for missions that may not be retried', async () => {
+  const rejection = async () => ({
+    status: 'failed',
+    result: { completionStatus: 'incomplete', completionReason: 'max_output_tokens', providerFinishReason: 'length' },
+  });
+
+  // A second read-only attempt is past the retry limit.
+  const exhaustedStore = new MemoryMissionStore();
+  await createAutopilotMission(exhaustedStore, {
+    requester: 'owner',
+    idempotencyKey: 'recovery-second-attempt-001',
+    objective: 'Read the current public repository metadata.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  const claimed = await claimNextAutopilotMission(exhaustedStore, 'worker-1', 300_000, '2026-11-13T08:01:00.000Z');
+  const planned = await recordAutopilotMissionPlan(exhaustedStore, claimed!.id, claimed!.version, 'worker-1', [
+    { id: 'repo', capability: 'github.get_repository', objective: 'Read repo metadata.', effect: 'read-only', toolArguments: {} },
+  ], '2026-11-13T08:02:00.000Z');
+  await claimAutopilotMissionStep(exhaustedStore, planned.id, 'repo', 'worker-1', undefined, '2026-11-13T08:03:00.000Z');
+  assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(exhaustedStore, '2026-11-13T08:10:00.000Z', async () => null), { quarantined: 1, requeued: 1 });
+  await claimNextAutopilotMission(exhaustedStore, 'worker-2', 300_000, '2026-11-13T08:11:00.000Z');
+  const second = await claimAutopilotMissionStep(exhaustedStore, planned.id, 'repo', 'worker-2', undefined, '2026-11-13T08:12:00.000Z');
+  assert.equal(second.mission.steps[0].attemptCount, 2);
+  const keys: string[] = [];
+  assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(exhaustedStore, '2026-11-13T08:20:00.000Z', async (_requester, key) => {
+    keys.push(key);
+    return rejection();
+  }), { quarantined: 1, requeued: 0 });
+  assert.deepEqual(keys, [autopilotAnalysisIdempotencyKey(second.mission.steps[0].idempotencyKey, 2)]);
+  const blocked = await getAutopilotMission(exhaustedStore, planned.id, 'owner');
+  assert.equal(blocked?.status, 'blocked');
+  assert.equal(blocked?.steps[0].status, 'reconciliation-required', 'the interrupted step keeps its status for manual reconciliation');
+
+  // A mission with a non-read-only step is never retried automatically, but is still blocked.
+  const writeStore = new MemoryMissionStore();
+  await createAutopilotMission(writeStore, {
+    requester: 'owner',
+    idempotencyKey: 'recovery-write-step-001',
+    objective: 'Inspect a public repository.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  const writeClaim = await claimNextAutopilotMission(writeStore, 'worker-1', 300_000, '2026-11-13T08:01:00.000Z');
+  const writePlan = await recordAutopilotMissionPlan(writeStore, writeClaim!.id, writeClaim!.version, 'worker-1', [
+    { id: 'inspect', capability: 'engineering', objective: 'Inspect a public repository.', effect: 'reversible' },
+  ], '2026-11-13T08:02:00.000Z');
+  await claimAutopilotMissionStep(writeStore, writePlan.id, 'inspect', 'worker-1', undefined, '2026-11-13T08:03:00.000Z');
+  assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(writeStore, '2026-11-13T08:10:00.000Z', rejection), { quarantined: 1, requeued: 0 });
+  assert.equal((await getAutopilotMission(writeStore, writePlan.id, 'owner'))?.status, 'blocked');
 });
 
 test('Autopilot records planning failures with one bounded retry and quarantines execution failures', async () => {

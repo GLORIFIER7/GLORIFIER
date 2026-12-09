@@ -768,7 +768,10 @@ export const autopilotAnalysisIdempotencyKey = (stepIdempotencyKey: string, atte
   `${stepIdempotencyKey}:attempt:${attempt}`;
 
 /** Reads the durable A2A task for one analysis attempt, or null when none was recorded. */
-export type AutopilotAnalysisLookup = (requesterAgentId: string, idempotencyKey: string) => Promise<{ result?: unknown } | null>;
+export type AutopilotAnalysisLookup = (requesterAgentId: string, idempotencyKey: string) => Promise<{ status?: string; result?: unknown } | null>;
+
+/** A2A task states after which the attempt can no longer dispatch or record anything new. */
+const SETTLED_ANALYSIS_STATUSES = new Set(['completed', 'failed', 'canceled']);
 
 const lookupDurableAnalysis: AutopilotAnalysisLookup = async (requesterAgentId, idempotencyKey) => {
   const { getA2ATaskForIdempotencyKeyForProtocol } = await import('./a2a-runtime');
@@ -778,7 +781,8 @@ const lookupDurableAnalysis: AutopilotAnalysisLookup = async (requesterAgentId, 
 /**
  * Reconcile the last analysis attempt of every interrupted step against its durable A2A
  * record. A recorded completion rejection means inference already ran (the worker may have
- * lost its lease before blocking the mission); a failed lookup means it cannot be ruled out.
+ * lost its lease before blocking the mission). A failed lookup, or an attempt that has not
+ * settled yet (it may still dispatch or record a rejection), means it cannot be ruled out.
  */
 async function reconcileInterruptedAnalyses(
   mission: AutopilotMission,
@@ -788,8 +792,10 @@ async function reconcileInterruptedAnalyses(
     if (step.status !== 'reconciliation-required' || !step.attemptCount) continue;
     try {
       const prior = await lookup(AUTOPILOT_ANALYSIS_REQUESTER, autopilotAnalysisIdempotencyKey(step.idempotencyKey, step.attemptCount));
-      const evidence = completionFromEvidence(prior?.result);
+      if (!prior) continue;
+      const evidence = completionFromEvidence(prior.result);
       if (evidence && evidence.status !== 'complete') return 'rejected';
+      if (!prior.status || !SETTLED_ANALYSIS_STATUSES.has(prior.status)) return 'unverifiable';
     } catch {
       return 'unverifiable';
     }
@@ -820,16 +826,9 @@ export async function recoverAutopilotMissionsWithSafeRetry(
     if (mission.status !== 'reconciliation-required' || mission.steps.length === 0) continue;
     const uncertain = mission.steps.filter(step => step.status === 'reconciliation-required' || step.status === 'pending');
     if (uncertain.length === 0) continue;
-    const safeToRetry = mission.steps.every(step => {
-      if (step.effect !== 'read-only' || !isSupportedGithubCapability(step.capability)) return false;
-      if (step.status === 'completed') return step.verification?.status === 'verified';
-      return (step.status === 'pending' || step.status === 'reconciliation-required') &&
-        (step.attemptCount ?? 0) < 2;
-    });
-    if (!safeToRetry) continue;
-
+    // A recorded completion rejection is terminal whatever the retry rules say, so it is
+    // resolved first; without proof that none exists, the mission stays quarantined.
     const analyses = await reconcileInterruptedAnalyses(mission, lookupAnalysis);
-    // Without proof that no rejected analysis exists, the mission stays quarantined.
     if (analyses === 'unverifiable') continue;
     if (analyses === 'rejected') {
       await store.save({
@@ -843,6 +842,14 @@ export async function recoverAutopilotMissionsWithSafeRetry(
       }, mission.version);
       continue;
     }
+
+    const safeToRetry = mission.steps.every(step => {
+      if (step.effect !== 'read-only' || !isSupportedGithubCapability(step.capability)) return false;
+      if (step.status === 'completed') return step.verification?.status === 'verified';
+      return (step.status === 'pending' || step.status === 'reconciliation-required') &&
+        (step.attemptCount ?? 0) < 2;
+    });
+    if (!safeToRetry) continue;
 
     const steps = mission.steps.map(step => step.status === 'reconciliation-required'
       ? { ...step, status: 'pending' as const, error: undefined }

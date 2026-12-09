@@ -1024,6 +1024,9 @@ export async function processNextAutopilotMission(
           maxAttempts: 1,
         });
         const completed = await executeA2ATask(task, async (prompt, options) => {
+          // Fence the dispatch: a worker that has lost its lease must not start inference that
+          // lease recovery may already be reconciling.
+          heartbeat?.assertHealthy();
           const currentPolicy = getAutopilotRepositoryContributorPolicy();
           if (!currentPolicy.authorized || currentPolicy.eligibleProviders.length === 0) {
             throw new Error('A2A analysis blocked because no currently attested free repository provider is eligible.');
