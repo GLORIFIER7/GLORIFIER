@@ -119,10 +119,11 @@ export async function verifyStaging(config, fetcher = fetch) {
       completedTask=t;
       const {history:full,...fullTask}=await good('GetTask',{id:t.id,historyLength:2});
       equal(fullTask,t,'ARTIFACT_DURABILITY');
-      check(record(t.status?.message),'HISTORY_STATUS');
+      const statusMessage=t.status?.message;
+      check(record(statusMessage),'HISTORY_STATUS');
       equal(full,[
         {role:'ROLE_USER',messageId:params.message.messageId,taskId:t.id,contextId:t.contextId,parts:params.message.parts},
-        t.status.message,
+        statusMessage,
       ],'HISTORY_FULL');
       const {history:recent,...recentTask}=await good('GetTask',{id:t.id,historyLength:1});
       equal(recentTask,t,'ARTIFACT_DURABILITY');
