@@ -91,13 +91,24 @@ function rawHistoryLength(payload) {
   if (payload.method==='SendMessage'&&record(payload.params.configuration)) return payload.params.configuration.historyLength;
   return undefined;
 }
-// ProtoJSON int32 decoding: null means unset, and a decimal string is a valid encoding of
-// the integer. Anything else that is not a non-negative 32-bit integer is invalid (NaN).
+// ProtoJSON accepts quoted decimal and exponent notation. Decode these strings
+// exactly before the non-negative int32 check; Number alone can round a
+// fractional decimal to an integer or underflow a nonzero value to zero.
+function decodeHistoryLengthString(value) {
+  const match=/^(0|[1-9]\d*)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(value);
+  if(!match||match[0]!==value)return Number.NaN;
+  const [,whole,fraction='',exponent='0']=match;
+  const coefficient=(whole+fraction).replace(/^0+/,'');
+  if(!coefficient)return 0;
+  const significant=coefficient.replace(/0+$/,'');
+  const shift=Number(exponent)-fraction.length+(coefficient.length-significant.length);
+  if(!Number.isSafeInteger(shift)||shift<0||significant.length+shift>10)return Number.NaN;
+  return Number(significant+'0'.repeat(shift));
+}
 function historyLengthFor(payload) {
   const value=rawHistoryLength(payload);
   if (value===undefined||value===null) return undefined;
-  if (typeof value==='string') return /^(0|[1-9]\d{0,9})$/.test(value)?Number(value):Number.NaN;
-  return value;
+  return typeof value==='string'?decodeHistoryLengthString(value):value;
 }
 function addTaskHistory(response,payload,deps) {
   const limit=historyLengthFor(payload);

@@ -137,3 +137,22 @@ test('history never surfaces replay or admission fields from the stored receipt'
     assert.ok(!wire.includes(fragment));
   }
 });
+
+test('quoted ProtoJSON decimal and exponent history limits preserve exact integer semantics',async t=>{
+  const {call,send}=fixture(t);
+  const response = await send('quoted-exponent','numeric encoding fixture',{historyLength:'2e0'});
+  assert.equal(response.error,undefined);
+  const task=response.result.task;
+  assert.equal(task.history.length,2);
+  for(const historyLength of ['1e0','10e-1','1.00','0.1e+1']) {
+    assert.deepEqual((await call('GetTask',{id:task.id,historyLength})).result.history,[task.status.message]);
+  }
+  for(const historyLength of ['2.147483647e9','20.00E-1']) {
+    assert.equal((await call('ListTasks',{historyLength})).result.tasks[0].history.length,2);
+  }
+  assert.equal(Object.hasOwn((await call('GetTask',{id:task.id,historyLength:'0.0e9'})).result,'history'),false);
+  for(const historyLength of ['1.00000000000000000001','1e-999','1e999','2.147483648e9','1e','0x2','2e0\n']) {
+    assert.equal((await call('GetTask',{id:task.id,historyLength})).error.code,-32602);
+    assert.equal((await call('ListTasks',{historyLength})).error.code,-32602);
+  }
+});
