@@ -270,9 +270,8 @@ function statusFor(task: A2ATaskLike): {
 
 export function toA2ATask(task: A2ATaskLike, includeArtifacts = true) {
   const mapped = statusFor(task);
-  // A failed task's result (for example partial output from an incomplete provider response)
-  // is retained internally as evidence but is never published as a task artifact.
-  const artifacts = !includeArtifacts || task.status === 'failed' || task.result === undefined || task.result === null ? [] : [{
+  // Only completed tasks publish artifacts; failed/incomplete partial output stays internal.
+  const artifacts = !includeArtifacts || task.status !== 'completed' || task.result === undefined || task.result === null ? [] : [{
     artifactId: task.evidenceId || `artifact-${task.id}`,
     name: 'GLORIFIER task result',
     parts: [{
