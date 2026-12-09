@@ -170,7 +170,11 @@ test('Gemini MAX_TOKENS output is incomplete partial text; only STOP is complete
     process.env.GEMINI_API_KEY = 'test-gemini-key';
     globalThis.fetch = async () => {
       requests += 1;
-      return Response.json({ candidates: [{ content: { role: 'model', parts: [{ text: 'Truncated analys' }] }, finishReason }] });
+      return Response.json({
+        responseId: 'gemini-response-1',
+        usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 4, totalTokenCount: 9 },
+        candidates: [{ content: { role: 'model', parts: [{ text: 'Truncated analys' }] }, finishReason }],
+      });
     };
     const request = { messages: [{ role: 'user' as const, content: 'Summarize.' }], model: 'gemini-3.1-flash-lite', maxTokens: 4 };
     const error = await new GeminiProvider().generate(request).then(
@@ -180,6 +184,8 @@ test('Gemini MAX_TOKENS output is incomplete partial text; only STOP is complete
     assert.ok(error instanceof IncompleteProviderResponseError);
     assert.equal(error.partialText, 'Truncated analys');
     assert.equal(error.completion.reason, 'max_output_tokens');
+    assert.equal(error.requestId, 'gemini-response-1', 'the response can be correlated');
+    assert.deepEqual(error.usage, { inputTokens: 5, outputTokens: 4, totalTokens: 9 }, 'billed tokens are kept');
     assert.equal(requests, 1, 'no continuation or retry is dispatched');
 
     finishReason = 'STOP';

@@ -110,6 +110,29 @@ test('provider termination reasons normalize to one provider-neutral completion 
   assert.equal(unrecognized.providerReason, 'eos_token__script_', 'provider values are sanitized before telemetry');
   assert.equal(normalizeOpenAIFinishReason('x'.repeat(500)).providerReason?.length, 64);
   assert.equal(normalizeOpenAIFinishReason('constructor').status, 'unknown', 'prototype names are not table hits');
+
+  // Classification uses the exact provider value; only the evidence copy is sanitized.
+  const spaced = normalizeAnthropicStopReason('end turn');
+  assert.equal(spaced.status, 'unknown', 'a lossy rewrite never becomes a recognized normal stop');
+  assert.equal(spaced.providerReason, 'end_turn');
+  assert.equal(normalizeOpenAIFinishReason(' stop ').status, 'complete', 'surrounding whitespace is not a different value');
+  // OpenRouter reports an upstream interruption as `error`.
+  assert.deepEqual(normalizeOpenAIFinishReason('error'), { status: 'incomplete', reason: 'provider_error', providerReason: 'error' });
+  // A Gemini continuation token always means more generation is required.
+  assert.deepEqual(normalizeGeminiFinishReason('STOP', 'continuation-token'), { status: 'incomplete', reason: 'continuation_required', providerReason: 'STOP' });
+});
+
+test('text produced with a content-filter stop is withheld, keeping only the status and reason', async () => {
+  await withOpenAITestAdapter({ message: { content: 'filtered text' }, finish_reason: 'content_filter' }, async (provider) => {
+    const error = await provider.generate({ messages: [{ role: 'user', content: 'x' }] }).then(
+      () => assert.fail('a filtered response must not resolve'),
+      (reason: unknown) => reason,
+    );
+    assert.ok(error instanceof IncompleteProviderResponseError);
+    assert.equal(error.partialText, '', 'filtered text is never released as partial output');
+    assert.equal(error.partialTextWithheld, true);
+    assert.equal(error.completion.reason, 'content_filter');
+  });
 });
 
 const withOpenAITestAdapter = async (

@@ -141,6 +141,30 @@ await test('an executor that throws a typed incomplete response is not retried a
   });
 });
 
+await test('a provider result without a reported normal stop does not complete an A2A task', async () => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'a2a-completion-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Produce an artifact for a handoff',
+      maxAttempts: 3,
+    });
+    let calls = 0;
+    const result = await executeA2ATask(task, async () => {
+      calls += 1;
+      return { text: 'unproven artifact', model: 'test-model', completion: { status: 'unknown', reason: 'unreported', providerReason: null } };
+    });
+    assert.equal(calls, 1, 'not retried');
+    assert.equal(result.status, 'failed', 'unproven completion cannot issue evidence or feed a handoff');
+    assert.equal(result.evidenceId, undefined);
+    const recorded = result.result as Record<string, unknown>;
+    assert.equal(recorded.unverifiedArtifact, 'unproven artifact');
+    assert.equal(recorded.artifact, undefined);
+    assert.match(String(result.error), /did not report a normal stop/);
+  });
+});
+
 await test('a complete provider response completes the A2A task with its completion evidence', async () => {
   await withA2ATestEnvironment(async () => {
     const task = createA2ATask({

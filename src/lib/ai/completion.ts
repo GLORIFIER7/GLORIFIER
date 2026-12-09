@@ -15,6 +15,7 @@ export type AICompletionReason =
   | 'content_filter'
   | 'tool_use'
   | 'continuation_required'
+  | 'provider_error'
   | 'other'
   | 'unreported';
 
@@ -26,21 +27,27 @@ export interface AICompletion {
 }
 
 /** Keep upstream termination values safe for logs, traces and stored evidence. */
-const sanitizeProviderReason = (value: unknown): string | null => {
+const sanitizeProviderReason = (value: string): string => value.slice(0, 64).replace(/[^A-Za-z0-9_.-]/g, '_');
+
+/** The provider's reported value, trimmed; null when it reported none. */
+const reportedValue = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  if (!trimmed) return null;
-  return trimmed.slice(0, 64).replace(/[^A-Za-z0-9_.-]/g, '_');
+  return trimmed ? trimmed : null;
 };
 
+// Match the provider's exact value; sanitize only the copy kept as evidence, so a lossy
+// rewrite (for example "end turn" -> "end_turn") can never turn into a recognized stop.
 const classify = (
-  raw: string | null,
+  value: unknown,
   table: Record<string, [AICompletionStatus, AICompletionReason]>,
 ): AICompletion => {
+  const raw = reportedValue(value);
   if (raw === null) return { status: 'unknown', reason: 'unreported', providerReason: null };
+  const providerReason = sanitizeProviderReason(raw);
   const known = Object.prototype.hasOwnProperty.call(table, raw) ? table[raw] : undefined;
-  if (!known) return { status: 'unknown', reason: 'other', providerReason: raw };
-  return { status: known[0], reason: known[1], providerReason: raw };
+  if (!known) return { status: 'unknown', reason: 'other', providerReason };
+  return { status: known[0], reason: known[1], providerReason };
 };
 
 // A tool-call stop is classified incomplete on purpose: GLORIFIER adapters send no tool
@@ -52,6 +59,8 @@ const OPENAI_FINISH_REASONS: Record<string, [AICompletionStatus, AICompletionRea
   content_filter: ['incomplete', 'content_filter'],
   tool_calls: ['incomplete', 'tool_use'],
   function_call: ['incomplete', 'tool_use'],
+  // OpenRouter reports generation interrupted by an upstream error.
+  error: ['incomplete', 'provider_error'],
 };
 
 const ANTHROPIC_STOP_REASONS: Record<string, [AICompletionStatus, AICompletionReason]> = {
@@ -86,19 +95,22 @@ const GEMINI_FINISH_REASONS: Record<string, [AICompletionStatus, AICompletionRea
 
 /** OpenAI-compatible chat completions `choices[0].finish_reason`. */
 export const normalizeOpenAIFinishReason = (value: unknown): AICompletion =>
-  classify(sanitizeProviderReason(value), OPENAI_FINISH_REASONS);
+  classify(value, OPENAI_FINISH_REASONS);
 
 /** Anthropic Messages `stop_reason`. */
 export const normalizeAnthropicStopReason = (value: unknown): AICompletion =>
-  classify(sanitizeProviderReason(value), ANTHROPIC_STOP_REASONS);
+  classify(value, ANTHROPIC_STOP_REASONS);
 
-/** Gemini `candidates[0].finishReason`; a continuation token without a reason still needs continuation. */
+/**
+ * Gemini `candidates[0].finishReason`. A continuation token always means generation must
+ * continue, whatever reason accompanies it; the token itself is never kept as evidence.
+ */
 export const normalizeGeminiFinishReason = (value: unknown, continuationToken?: unknown): AICompletion => {
-  const raw = sanitizeProviderReason(value);
-  if (raw === null && typeof continuationToken === 'string' && continuationToken) {
-    return { status: 'incomplete', reason: 'continuation_required', providerReason: null };
+  if (typeof continuationToken === 'string' && continuationToken) {
+    const raw = reportedValue(value);
+    return { status: 'incomplete', reason: 'continuation_required', providerReason: raw === null ? null : sanitizeProviderReason(raw) };
   }
-  return classify(raw, GEMINI_FINISH_REASONS);
+  return classify(value, GEMINI_FINISH_REASONS);
 };
 
 const REASON_TEXT: Record<AICompletionReason, string> = {
@@ -108,6 +120,7 @@ const REASON_TEXT: Record<AICompletionReason, string> = {
   content_filter: 'stopped by a content filter',
   tool_use: 'stopped for a tool call',
   continuation_required: 'requiring continuation',
+  provider_error: 'interrupted by a provider error',
   other: 'unrecognized termination',
   unreported: 'no termination reason reported',
 };
@@ -131,7 +144,10 @@ export class IncompleteProviderResponseError extends Error {
   readonly provider: AIProviderId;
   readonly model: string;
   readonly completion: AICompletion;
+  /** Partial output; empty when withheld because a content filter stopped generation. */
   readonly partialText: string;
+  /** True when filtered text was withheld instead of being released as partial output. */
+  readonly partialTextWithheld: boolean;
   readonly requestId?: string;
   readonly usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
 
@@ -151,7 +167,10 @@ export class IncompleteProviderResponseError extends Error {
     this.provider = input.provider;
     this.model = input.model;
     this.completion = input.completion;
-    this.partialText = input.partialText;
+    // Text produced alongside a content-filter stop has had no release decision, so it is
+    // never exposed or stored as partial output; only the status and reason are kept.
+    this.partialTextWithheld = input.completion.reason === 'content_filter' && input.partialText.length > 0;
+    this.partialText = input.completion.reason === 'content_filter' ? '' : input.partialText;
     if (input.requestId !== undefined) this.requestId = input.requestId;
     if (input.usage !== undefined) this.usage = input.usage;
   }

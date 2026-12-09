@@ -101,11 +101,23 @@ export class GeminiProvider implements AIProvider {
       const candidate = response.candidates?.[0];
       const completion = normalizeGeminiFinishReason(candidate?.finishReason, candidate?.continuationToken);
       const text = response.text || '';
+      const usage = response.usageMetadata ? {
+        inputTokens: response.usageMetadata.promptTokenCount,
+        outputTokens: response.usageMetadata.candidatesTokenCount,
+        totalTokens: response.usageMetadata.totalTokenCount,
+      } : undefined;
       if (completion.status === 'incomplete') {
         // Never follow a continuation or re-dispatch: keep the partial text as evidence only.
-        throw new IncompleteProviderResponseError({ provider: this.id, model, completion, partialText: text });
+        throw new IncompleteProviderResponseError({
+          provider: this.id,
+          model,
+          completion,
+          partialText: text,
+          ...(response.responseId ? { requestId: response.responseId } : {}),
+          ...(usage ? { usage } : {}),
+        });
       }
-      return { provider: this.id, model, text, completion };
+      return { provider: this.id, model, text, completion, ...(response.responseId ? { requestId: response.responseId } : {}), ...(usage ? { usage } : {}) };
     } catch (error) {
       if (error instanceof IncompleteProviderResponseError) throw error;
       const message = error instanceof Error ? error.message : String(error);

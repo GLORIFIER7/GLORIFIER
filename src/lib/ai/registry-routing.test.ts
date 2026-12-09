@@ -20,6 +20,7 @@ const providerRequests: Array<{ method: string; url: string; body?: Record<strin
 let metaModelListStatus = 200;
 let inferenceFailure: number | Error | 'interrupted' | undefined;
 let inferenceFinishReason: string | undefined;
+let onInference: (() => void) | undefined;
 const messages = [{ role: 'user' as const, content: 'test request' }];
 
 before(() => {
@@ -39,6 +40,7 @@ before(() => {
       });
     }
     if (method === 'POST' && url.endsWith('/chat/completions')) {
+      onInference?.();
       if (inferenceFailure instanceof Error) throw inferenceFailure;
       if (inferenceFailure === 'interrupted') {
         return new Response(new ReadableStream({ start(controller) { controller.error(new Error('interrupted')); } }));
@@ -243,6 +245,21 @@ test('a truncated registry response is preserved as partial output, never as a c
   assert.equal(complete.executionOutcome, 'completed');
   assert.equal(complete.response?.completion?.status, 'complete');
   assert.equal(complete.partialResponse, undefined);
+});
+
+test('cancelling while a truncated response settles neither cools the provider down nor releases output', async (t) => {
+  const later = Date.now() + 6 * 60 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  await discoverGlobalProviders('incomplete-cancel-test', { persistConnections: false });
+  const controller = new AbortController();
+  t.after(() => { inferenceFinishReason = undefined; onInference = undefined; });
+  inferenceFinishReason = 'length';
+  onInference = () => controller.abort();
+  const result = await executeThroughProviderRegistry({ requiredProvider: 'meta', model: 'meta-default', messages, signal: controller.signal });
+  assert.equal(result.response, undefined);
+  assert.equal(result.partialResponse, undefined, 'a cancelled caller receives no partial output');
+  assert.match(result.errors.join('\n'), /cancelled after an incomplete response/);
+  assert.equal(getProviderCircuitStatus().find((entry) => entry.id === 'meta')?.circuit, 'available', 'no cooldown for an answered request');
 });
 
 test('orchestrator surfaces a truncated response as an incomplete error with its partial text', async (t) => {

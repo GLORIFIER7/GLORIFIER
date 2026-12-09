@@ -842,6 +842,27 @@ function incompleteExecutionFields(execution: { executionStatus: string; partial
   };
 }
 
+type ModelExecutionResult = Awaited<ReturnType<typeof runModelExecution>>;
+
+/** Per-provider outcome for multi-provider endpoints; partial text never enters analysis fields. */
+function settledExecutionDiagnostics(settled: PromiseSettledResult<ModelExecutionResult>) {
+  if (settled.status !== 'fulfilled') return { executionStatus: 'failed' };
+  const execution = settled.value;
+  return {
+    executionStatus: execution.executionStatus,
+    ...(execution.executionStatus === 'incomplete'
+      ? { partialText: execution.partialText ?? '', ...completionEvidence(execution.completion) }
+      : {}),
+  };
+}
+
+function unavailableOrIncompleteLabel(name: string, settled: PromiseSettledResult<ModelExecutionResult>): string {
+  if (settled.status === 'fulfilled' && settled.value.executionStatus === 'incomplete') {
+    return `${name} response incomplete (${completionEvidence(settled.value.completion).completionReason}); not used`;
+  }
+  return `${name} provider unavailable`;
+}
+
 async function runModelExecution({
   model,
   preferredProvider,
@@ -1351,7 +1372,8 @@ Format response with formal USPTO caption, status of claims, amendments (if any)
         error: 'The configured AI provider returned no content. No fallback legal analysis was fabricated.',
         content: null,
         provider: execution.provider || null,
-        modelUsed: execution.modelUsed || null
+        modelUsed: execution.modelUsed || null,
+        ...incompleteExecutionFields(execution)
       });
     }
 
@@ -1419,7 +1441,8 @@ async function handleComplianceScientistRequest(req: Request, res: Response) {
     if (!content) {
       return res.status(503).json({
         success: false,
-        error: 'The configured model provider returned no text. No analysis was generated; no legal conclusion, compliance status, or operational action is verified.'
+        error: 'The configured model provider returned no text. No analysis was generated; no legal conclusion, compliance status, or operational action is verified.',
+        ...incompleteExecutionFields(execution)
       });
     }
 
@@ -1732,7 +1755,8 @@ ${codeSnippet || '// No code snippet provided'}`;
       return res.status(503).json({
         success: false,
         error: 'No provider-backed analysis is available.',
-        providerStatus: 'NOT VERIFIED — no synthetic model response or patch was generated.'
+        providerStatus: 'NOT VERIFIED — no synthetic model response or patch was generated.',
+        providerCompletion: { openai: settledExecutionDiagnostics(gptRes), gemini: settledExecutionDiagnostics(geminiRes) }
       });
     }
 
@@ -1752,6 +1776,7 @@ ${codeSnippet || '// No code snippet provided'}`;
       ],
       verifiedSafe: false,
       safetyStatus: 'NOT VERIFIED — provider analysis is not a patch safety test',
+      providerCompletion: { openai: settledExecutionDiagnostics(gptRes), gemini: settledExecutionDiagnostics(geminiRes) },
       timestamp: new Date().toISOString()
     });
   } catch (err: any) {
@@ -1840,16 +1865,17 @@ ${conversationHistory.length > 0 ? `\nPrior Session Notes:\n${JSON.stringify(con
     if (!gptText && !geminiText) {
       return res.status(503).json({
         error: 'No verified AI provider response is currently available.',
-        providerStatus: 'OpenAI and/or Gemini may be unavailable or quota-limited; no synthetic response was generated.'
+        providerStatus: 'OpenAI and/or Gemini may be unavailable, quota-limited or incomplete; no synthetic response was generated.',
+        providerCompletion: { openai: settledExecutionDiagnostics(gptRes), gemini: settledExecutionDiagnostics(geminiRes) }
       });
     }
 
     const gptLabel = gptText && gptRes.status === 'fulfilled'
       ? `OpenAI (${gptRes.value.modelUsed})`
-      : 'OpenAI provider unavailable';
+      : unavailableOrIncompleteLabel('OpenAI', gptRes);
     const geminiLabel = geminiText && geminiRes.status === 'fulfilled'
       ? `Gemini (${geminiRes.value.modelUsed})`
-      : 'Gemini provider unavailable';
+      : unavailableOrIncompleteLabel('Gemini', geminiRes);
     const jointArtifact = `### Provider Collaboration Output
 **Task:** ${userGoal}
 **Domain:** ${chosenDomain}
@@ -1876,6 +1902,7 @@ ${geminiText || 'No verified Gemini-provider response was available.'}`;
       ],
       consensusScore: null,
       consensusStatus: 'NOT MEASURED — provider agreement has not been independently tested',
+      providerCompletion: { openai: settledExecutionDiagnostics(gptRes), gemini: settledExecutionDiagnostics(geminiRes) },
       timestamp: new Date().toISOString()
     });
   } catch (err: any) {

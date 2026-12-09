@@ -313,7 +313,12 @@ const tryProvider = async (
     providerLastFailure.delete(provider.id);
     return response;
   } catch (error) {
-    if (isIncompleteProviderResponseError(error) && !request.signal?.aborted) {
+    if (isIncompleteProviderResponseError(error) && request.signal?.aborted) {
+      // The caller cancelled; the provider still answered, so this is not an outage.
+      state.errors.push(`${provider.id}: request cancelled after an incomplete response; not retried.`);
+      return undefined;
+    }
+    if (isIncompleteProviderResponseError(error)) {
       // The provider answered but ended early. Keep the partial text as evidence, do not
       // cool the provider down, record no inference verification, and never re-dispatch.
       state.incomplete = error;

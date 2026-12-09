@@ -959,20 +959,24 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
     };
   }
   if (!result) throw new Error('No configured provider available for this agent task');
-  if (result.completion?.status === 'incomplete') {
-    // The provider ended early. Inference already ran, so this attempt is final: keep the
-    // partial output and termination evidence, never report success, and never retry.
+  if (result.completion && result.completion.status !== 'complete') {
+    // A provider-backed result must prove a normal stop before it can complete a task, issue
+    // evidence or feed a handoff. Inference already ran, so this attempt is final: keep the
+    // output and termination evidence, never report success, and never retry.
+    const incomplete = result.completion.status === 'incomplete';
     return {
       ...task,
       status: 'failed',
       result: {
         agentId: target,
         model: result.model,
-        partialArtifact: result.partialText ?? result.text,
+        ...(incomplete ? { partialArtifact: result.partialText ?? result.text } : { unverifiedArtifact: result.text }),
         ...completionEvidence(result.completion),
         handoffId: handoff.handoffId,
       },
-      error: `Provider response was incomplete (${describeCompletion(result.completion)}); partial output preserved; not retried.`,
+      error: incomplete
+        ? `Provider response was incomplete (${describeCompletion(result.completion)}); partial output preserved; not retried.`
+        : `Provider did not report a normal stop (${describeCompletion(result.completion)}); the result was not accepted as complete; not retried.`,
       updatedAt: new Date().toISOString(),
     };
   }
