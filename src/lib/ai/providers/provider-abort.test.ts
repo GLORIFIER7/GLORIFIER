@@ -118,8 +118,23 @@ test('provider termination reasons normalize to one provider-neutral completion 
   assert.equal(normalizeOpenAIFinishReason(' stop ').status, 'complete', 'surrounding whitespace is not a different value');
   // OpenRouter reports an upstream interruption as `error`.
   assert.deepEqual(normalizeOpenAIFinishReason('error'), { status: 'incomplete', reason: 'provider_error', providerReason: 'error' });
-  // A Gemini continuation token always means more generation is required.
+  // A Gemini continuation token prevents normal completion.
   assert.deepEqual(normalizeGeminiFinishReason('STOP', 'continuation-token'), { status: 'incomplete', reason: 'continuation_required', providerReason: 'STOP' });
+});
+
+test('Gemini content filtering takes precedence over continuation metadata', () => {
+  for (const finishReason of ['SAFETY', 'PROHIBITED_CONTENT']) {
+    const completion = normalizeGeminiFinishReason(finishReason, 'synthetic-continuation');
+    const error = new IncompleteProviderResponseError({
+      provider: 'gemini',
+      model: 'gemini-fixture',
+      completion,
+      partialText: 'fixture output',
+    });
+    assert.deepEqual(error.completion, { status: 'incomplete', reason: 'content_filter', providerReason: finishReason });
+    assert.equal(error.partialText, '');
+    assert.equal(error.partialTextWithheld, true);
+  }
 });
 
 test('text produced with a content-filter stop is withheld, keeping only the status and reason', async () => {
