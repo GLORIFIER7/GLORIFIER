@@ -20,6 +20,8 @@ import { executeAutopilotToolStep, normalizeGithubToolInvocation } from './autop
 import { isAllowedAutopilotWritePath, normalizeAutopilotWriteBranch } from './autopilot-github-write';
 import { hasGithubAppWriteConfiguration, type GithubAppWriterIdentity } from './github-app-auth';
 import {
+  AUTOPILOT_ANALYSIS_REQUESTER,
+  autopilotAnalysisIdempotencyKey,
   claimNextAutopilotMission,
   recordAutopilotMissionPlan,
   claimAutopilotMissionStep,
@@ -176,6 +178,23 @@ export function autopilotAnalysisFailure(task: { id: string; status: string; err
 export function selectAutopilotWaveFailure(reasons: readonly unknown[]): Error {
   const chosen = reasons.find(reason => findProviderCompletionRejection(reason) !== undefined) ?? reasons[0];
   return chosen instanceof Error ? chosen : new Error(String(chosen || 'Autopilot graph step failed.'));
+}
+
+/**
+ * Persist a settled wave's successful siblings, then throw its failure. The failure is
+ * chosen before anything is saved: if it is a completion rejection, it is thrown even when
+ * persisting a sibling (or the heartbeat) fails, because only it makes the mission terminal.
+ */
+export async function settleAutopilotWave(failureReasons: readonly unknown[], persistFulfilled: () => Promise<void>): Promise<void> {
+  const waveFailure = failureReasons.length > 0 ? selectAutopilotWaveFailure(failureReasons) : undefined;
+  const terminal = waveFailure && findProviderCompletionRejection(waveFailure) ? waveFailure : undefined;
+  try {
+    await persistFulfilled();
+  } catch (persistError) {
+    if (terminal) throw terminal;
+    throw persistError;
+  }
+  if (waveFailure) throw waveFailure;
 }
 
 export function isAutopilotInferenceAuthorized(env: Record<string, string | undefined> = process.env): boolean {
@@ -988,7 +1007,7 @@ export async function processNextAutopilotMission(
         const execution = await executeAutopilotToolStep(step.capability, step.toolArguments ?? {});
         heartbeat?.assertHealthy();
         const task = await createA2ATaskForProtocol({
-          requesterAgentId: 'ai-ceo',
+          requesterAgentId: AUTOPILOT_ANALYSIS_REQUESTER,
           capability: 'analyze.code',
           objective: `Analyze the GitHub source-readback-verified operation result for mission step ${step.id}. Separate observed fields, verified repository changes, interpretation, limitations, and recommendations. A verified branch or draft PR is not a merged change or deployment.`,
           input: {
@@ -1001,7 +1020,7 @@ export async function processNextAutopilotMission(
             executionSha256: execution.executionSha256,
             independentVerification: execution.verification,
           },
-          idempotencyKey: `${step.idempotencyKey}:attempt:${attemptCount}`,
+          idempotencyKey: autopilotAnalysisIdempotencyKey(step.idempotencyKey, attemptCount),
           maxAttempts: 1,
         });
         const completed = await executeA2ATask(task, async (prompt, options) => {
@@ -1026,52 +1045,50 @@ export async function processNextAutopilotMission(
       }));
 
       const failures = outcomes.filter((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
-      for (const outcome of outcomes) {
-        if (outcome.status !== 'fulfilled') continue;
-        const { step, execution, completed } = outcome.value;
-        heartbeat?.assertHealthy();
-        await pauseHeartbeat();
-        const latest = await assertLeaseOwned();
-        const verifiedEvidence = {
-          status: 'verified' as const,
-          verifierId: execution.verification.verifierId,
-          sourceUrl: execution.verification.sourceUrl,
-          verifiedAt: execution.verification.verifiedAt,
-          sourceSha256: execution.verification.sourceSha256,
-          executionSha256: execution.verification.executionSha256,
-        };
-        const saved = await completeAutopilotMissionStep(
-          store,
-          planned.id,
-          step.id,
-          latest.version,
-          leaseOwner,
-          [
-            `github-adapter://${execution.toolName}/${execution.executionSha256}`,
-            `github-verification://${verifiedEvidence.verifierId}/${verifiedEvidence.sourceSha256}`,
-            `a2a-artifact://${completed.id}/${completed.evidenceId}`,
-          ],
-          clock(),
-          verifiedEvidence,
-        );
-        results.push({
-          stepId: step.id,
-          toolName: execution.toolName,
-          status: completed.status,
-          executionSha256: execution.executionSha256,
-          verifierId: execution.verification.verifierId,
-          sourceUrl: execution.verification.sourceUrl,
-          writerIdentity: execution.writerIdentity,
-        });
-        if (saved.status !== 'completed') resumeHeartbeat();
-      }
-
-      // Wait for every in-flight operation before entering reconciliation. Any
-      // successful siblings have already been durably completed above; uncertain
-      // or failed siblings are quarantined by the existing mission failure path.
-      if (failures.length > 0) {
-        throw selectAutopilotWaveFailure(failures.map(failure => failure.reason));
-      }
+      // Successful siblings are durably completed first; a failed or uncertain sibling is then
+      // quarantined by the mission failure path. A completion rejection is latched before any
+      // sibling is saved, so neither a save nor a heartbeat error can mask it.
+      await settleAutopilotWave(failures.map(failure => failure.reason), async () => {
+        for (const outcome of outcomes) {
+          if (outcome.status !== 'fulfilled') continue;
+          const { step, execution, completed } = outcome.value;
+          heartbeat?.assertHealthy();
+          await pauseHeartbeat();
+          const latest = await assertLeaseOwned();
+          const verifiedEvidence = {
+            status: 'verified' as const,
+            verifierId: execution.verification.verifierId,
+            sourceUrl: execution.verification.sourceUrl,
+            verifiedAt: execution.verification.verifiedAt,
+            sourceSha256: execution.verification.sourceSha256,
+            executionSha256: execution.verification.executionSha256,
+          };
+          const saved = await completeAutopilotMissionStep(
+            store,
+            planned.id,
+            step.id,
+            latest.version,
+            leaseOwner,
+            [
+              `github-adapter://${execution.toolName}/${execution.executionSha256}`,
+              `github-verification://${verifiedEvidence.verifierId}/${verifiedEvidence.sourceSha256}`,
+              `a2a-artifact://${completed.id}/${completed.evidenceId}`,
+            ],
+            clock(),
+            verifiedEvidence,
+          );
+          results.push({
+            stepId: step.id,
+            toolName: execution.toolName,
+            status: completed.status,
+            executionSha256: execution.executionSha256,
+            verifierId: execution.verification.verifierId,
+            sourceUrl: execution.verification.sourceUrl,
+            writerIdentity: execution.writerIdentity,
+          });
+          if (saved.status !== 'completed') resumeHeartbeat();
+        }
+      });
     }
     await pauseHeartbeat();
     const finalMission = await store.get(planned.id);

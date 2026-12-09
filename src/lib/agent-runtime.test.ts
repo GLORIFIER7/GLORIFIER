@@ -366,6 +366,23 @@ test('an incomplete provider response fails the agent task with its partial outp
     providerFinishReason: 'stop',
   });
 
+  // An unreported stop is not accepted as finished either: the text is kept as unverified.
+  const unverified = agentTaskInferencePatch({
+    text: 'unverified agent artifact',
+    model: 'gpt-fixture',
+    completion: { status: 'unknown', reason: 'unreported', providerReason: null },
+  });
+  assert.equal(unverified.status, 'failed');
+  assert.deepEqual(unverified.result, {
+    providerModel: 'gpt-fixture',
+    unverifiedArtifact: 'unverified agent artifact',
+    completionStatus: 'unknown',
+    completionReason: 'unreported',
+    providerFinishReason: null,
+  });
+  assert.equal('artifact' in unverified.result, false);
+  assert.ok('error' in unverified && /did not report a normal stop \(no termination reason reported\).*not retried/.test(unverified.error));
+
   // No completion evidence (e.g. a legacy executor) keeps the existing result shape.
   assert.deepEqual(agentTaskInferencePatch({ text: 'legacy', model: 'm' }), {
     status: 'completed',

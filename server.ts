@@ -3109,29 +3109,31 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
 
   const inferencePatch = agentTaskInferencePatch(result);
   if (inferencePatch.status === 'failed') {
-    // Inference ran but ended early: keep the partial output and termination evidence on the
-    // task, never mark it completed, and never retry.
+    // Inference ran but did not prove a normal stop: keep its output and termination
+    // evidence on the task, never mark it completed, and never retry.
+    const inferenceStatus = inferencePatch.result.completionStatus === 'incomplete' ? 'incomplete' : 'unverified';
     try {
       const failedTask = await updateAgentTask(task.id, inferencePatch);
       if (!failedTask) {
         return res.status(503).json({
           ok: false,
           taskId: task.id,
-          inferenceStatus: 'incomplete',
+          inferenceStatus,
           taskStatePersistence: 'missing',
-          ...inferencePatch.result,
-          error: 'The provider response was incomplete, and the task record was not found for the failure update.',
+          result: inferencePatch.result,
+          error: 'The provider response was not proven complete, and the task record was not found for the failure update; the result above was not persisted.',
         });
       }
-      return res.status(503).json({ ok: false, task: failedTask, inferenceStatus: 'incomplete' });
+      return res.status(503).json({ ok: false, task: failedTask, inferenceStatus });
     } catch (error) {
-      console.error('[AgentTask] Could not persist incomplete-response failure:', error);
+      console.error('[AgentTask] Could not persist the not-proven-complete failure:', error instanceof Error ? error.message : String(error));
       return res.status(503).json({
         ok: false,
         taskId: task.id,
-        inferenceStatus: 'incomplete',
+        inferenceStatus,
         taskStatePersistence: 'failed',
-        error: 'The provider response was incomplete and the failure state could not be persisted.',
+        result: inferencePatch.result,
+        error: 'The provider response was not proven complete, and the failure state could not be persisted; the result above was not persisted.',
       });
     }
   }

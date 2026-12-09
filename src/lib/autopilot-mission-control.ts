@@ -3,7 +3,7 @@ import { getPostgresPool } from './db/postgres';
 import { getA2ARuntimeStatus } from './a2a-runtime';
 import { aiOrchestrator } from './ai/orchestrator';
 import { getProviderEndpointUrl } from './ai/registry';
-import { findProviderCompletionRejection } from './ai/completion';
+import { completionFromEvidence, findProviderCompletionRejection } from './ai/completion';
 import { getRepositoryFreeContributorPolicy, normalizeRepositoryProviderEndpoint } from './ai/repository-contributor-policy.mjs';
 import { hasGithubAppWriteConfiguration } from './github-app-auth';
 import { MAX_GRAPH_NODES, MAX_LEGACY_MISSION_STEPS, normalizeAutopilotGraph } from './autopilot-graph';
@@ -762,6 +762,41 @@ export async function completeAutopilotMissionStep(
   }, currentTime);
 }
 
+/** Requester and per-attempt key of the A2A analysis task dispatched for a mission step. */
+export const AUTOPILOT_ANALYSIS_REQUESTER = 'ai-ceo';
+export const autopilotAnalysisIdempotencyKey = (stepIdempotencyKey: string, attempt: number): string =>
+  `${stepIdempotencyKey}:attempt:${attempt}`;
+
+/** Reads the durable A2A task for one analysis attempt, or null when none was recorded. */
+export type AutopilotAnalysisLookup = (requesterAgentId: string, idempotencyKey: string) => Promise<{ result?: unknown } | null>;
+
+const lookupDurableAnalysis: AutopilotAnalysisLookup = async (requesterAgentId, idempotencyKey) => {
+  const { getA2ATaskForIdempotencyKeyForProtocol } = await import('./a2a-runtime');
+  return getA2ATaskForIdempotencyKeyForProtocol(requesterAgentId, idempotencyKey);
+};
+
+/**
+ * Reconcile the last analysis attempt of every interrupted step against its durable A2A
+ * record. A recorded completion rejection means inference already ran (the worker may have
+ * lost its lease before blocking the mission); a failed lookup means it cannot be ruled out.
+ */
+async function reconcileInterruptedAnalyses(
+  mission: AutopilotMission,
+  lookup: AutopilotAnalysisLookup,
+): Promise<'clear' | 'rejected' | 'unverifiable'> {
+  for (const step of mission.steps) {
+    if (step.status !== 'reconciliation-required' || !step.attemptCount) continue;
+    try {
+      const prior = await lookup(AUTOPILOT_ANALYSIS_REQUESTER, autopilotAnalysisIdempotencyKey(step.idempotencyKey, step.attemptCount));
+      const evidence = completionFromEvidence(prior?.result);
+      if (evidence && evidence.status !== 'complete') return 'rejected';
+    } catch {
+      return 'unverifiable';
+    }
+  }
+  return 'clear';
+}
+
 export async function recoverAutopilotMissions(store: AutopilotMissionStore, now = new Date().toISOString()): Promise<number> {
   return store.recoverExpired(timestamp(now));
 }
@@ -773,6 +808,7 @@ export async function recoverAutopilotMissions(store: AutopilotMissionStore, now
 export async function recoverAutopilotMissionsWithSafeRetry(
   store: AutopilotMissionStore,
   now = new Date().toISOString(),
+  lookupAnalysis: AutopilotAnalysisLookup = lookupDurableAnalysis,
 ): Promise<{ quarantined: number; requeued: number }> {
   const currentTime = timestamp(now);
   const quarantined = await store.recoverExpired(currentTime);
@@ -791,6 +827,22 @@ export async function recoverAutopilotMissionsWithSafeRetry(
         (step.attemptCount ?? 0) < 2;
     });
     if (!safeToRetry) continue;
+
+    const analyses = await reconcileInterruptedAnalyses(mission, lookupAnalysis);
+    // Without proof that no rejected analysis exists, the mission stays quarantined.
+    if (analyses === 'unverifiable') continue;
+    if (analyses === 'rejected') {
+      await store.save({
+        ...mission,
+        status: 'blocked',
+        leaseOwner: undefined,
+        leaseExpiresAt: undefined,
+        nextRunAt: undefined,
+        updatedAt: currentTime,
+        lastError: 'Recovery found a provider response rejected as not proven complete for an interrupted analysis; inference already ran, so the mission is blocked instead of replayed.',
+      }, mission.version);
+      continue;
+    }
 
     const steps = mission.steps.map(step => step.status === 'reconciliation-required'
       ? { ...step, status: 'pending' as const, error: undefined }

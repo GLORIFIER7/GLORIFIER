@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { autopilotAnalysisFailure, selectAutopilotWaveFailure, createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
+import { autopilotAnalysisFailure, selectAutopilotWaveFailure, settleAutopilotWave, createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
 import { authorizeCapability } from './capability-authorization.ts';
 import { findProviderCompletionRejection, ProviderCompletionRejectedError } from './ai/completion.ts';
 import { evaluateGeasPolicy } from './governance/geas-policy-engine.ts';
@@ -626,4 +626,27 @@ test('a completion rejection in a parallel wave is recorded whatever the step or
   assert.equal(selectAutopilotWaveFailure([ordinary, second]), ordinary);
   assert.equal(selectAutopilotWaveFailure(['plain reason']).message, 'plain reason');
   assert.equal(selectAutopilotWaveFailure([undefined]).message, 'Autopilot graph step failed.');
+});
+
+test('a latched completion rejection survives a sibling save or heartbeat failure', async () => {
+  const rejected = autopilotAnalysisFailure({
+    id: 'task-analysis',
+    status: 'failed',
+    result: { completionStatus: 'unknown', completionReason: 'unreported', providerFinishReason: null },
+  });
+  const saveError = new Error('mission ledger version conflict');
+  await assert.rejects(
+    settleAutopilotWave([rejected], async () => { throw saveError; }),
+    (error: unknown) => error === rejected,
+    'the terminal rejection, not the save error, classifies the mission',
+  );
+  // Without a completion rejection the persistence error is reported unchanged.
+  const ordinary = new Error('github.read_file: path not found');
+  await assert.rejects(settleAutopilotWave([ordinary], async () => { throw saveError; }), (error: unknown) => error === saveError);
+  // Siblings are persisted before the wave failure is thrown; a clean wave throws nothing.
+  const persisted: string[] = [];
+  await assert.rejects(settleAutopilotWave([ordinary, rejected], async () => { persisted.push('sibling'); }), (error: unknown) => error === rejected);
+  assert.deepEqual(persisted, ['sibling']);
+  await settleAutopilotWave([], async () => { persisted.push('clean'); });
+  assert.deepEqual(persisted, ['sibling', 'clean']);
 });

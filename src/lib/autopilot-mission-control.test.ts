@@ -10,6 +10,8 @@ import {
   completeAutopilotMissionStep,
   recoverAutopilotMissions,
   recoverAutopilotMissionsWithSafeRetry,
+  AUTOPILOT_ANALYSIS_REQUESTER,
+  autopilotAnalysisIdempotencyKey,
   renewAutopilotMissionLease,
   recordAutopilotMissionFailure,
   getAutopilotMission,
@@ -484,6 +486,54 @@ test('Autopilot blocks an executing mission whose analysis was rejected as incom
   assert.deepEqual(recovered, { quarantined: 0, requeued: 0 }, 'the read-only step is not requeued for another analysis');
   assert.equal((await getAutopilotMission(store, planned.id, 'owner'))?.status, 'blocked');
   assert.equal(await claimNextAutopilotMission(store, 'worker-2', 300_000, '2026-11-13T08:11:00.000Z'), null);
+});
+
+test('Autopilot recovery reconciles a lost-lease analysis against its durable A2A record before any replay', async () => {
+  const plan = async (key: string) => {
+    const store = new MemoryMissionStore();
+    await createAutopilotMission(store, {
+      requester: 'owner',
+      idempotencyKey: key,
+      objective: 'Read the current public repository metadata.',
+      now: '2026-11-13T08:00:00.000Z',
+    });
+    const claimed = await claimNextAutopilotMission(store, 'worker-1', 300_000, '2026-11-13T08:01:00.000Z');
+    const planned = await recordAutopilotMissionPlan(store, claimed!.id, claimed!.version, 'worker-1', [
+      { id: 'repo', capability: 'github.get_repository', objective: 'Read repo metadata.', effect: 'read-only', toolArguments: {} },
+    ], '2026-11-13T08:02:00.000Z');
+    const started = await claimAutopilotMissionStep(store, planned.id, 'repo', 'worker-1', undefined, '2026-11-13T08:03:00.000Z');
+    return { store, missionId: planned.id, stepKey: started.mission.steps[0].idempotencyKey };
+  };
+
+  // The worker's A2A analysis was rejected, but its lease expired before it blocked the mission.
+  const rejected = await plan('recovery-rejected-001');
+  const lookups: Array<[string, string]> = [];
+  const rejectedResult = await recoverAutopilotMissionsWithSafeRetry(rejected.store, '2026-11-13T08:10:00.000Z', async (requester, key) => {
+    lookups.push([requester, key]);
+    return { result: { unverifiedArtifact: 'text', completionStatus: 'unknown', completionReason: 'unreported', providerFinishReason: null } };
+  });
+  assert.deepEqual(lookups, [[AUTOPILOT_ANALYSIS_REQUESTER, autopilotAnalysisIdempotencyKey(rejected.stepKey, 1)]]);
+  assert.deepEqual(rejectedResult, { quarantined: 1, requeued: 0 });
+  assert.equal((await getAutopilotMission(rejected.store, rejected.missionId, 'owner'))?.status, 'blocked');
+  assert.equal(await claimNextAutopilotMission(rejected.store, 'worker-2', 300_000, '2026-11-13T08:11:00.000Z'), null);
+
+  // A failed lookup cannot rule out a rejection, so the mission stays quarantined.
+  const unverifiable = await plan('recovery-unverifiable-001');
+  const unverifiableResult = await recoverAutopilotMissionsWithSafeRetry(unverifiable.store, '2026-11-13T08:10:00.000Z', async () => {
+    throw new Error('a2a store unavailable');
+  });
+  assert.deepEqual(unverifiableResult, { quarantined: 1, requeued: 0 });
+  assert.equal((await getAutopilotMission(unverifiable.store, unverifiable.missionId, 'owner'))?.status, 'reconciliation-required');
+
+  // No record, or a completed analysis, keeps the existing bounded read-only retry.
+  for (const [key, record] of [
+    ['recovery-clear-001', null],
+    ['recovery-complete-001', { result: { artifact: 'done', completionStatus: 'complete', completionReason: 'stop', providerFinishReason: 'stop' } }],
+  ] as const) {
+    const clear = await plan(key);
+    assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(clear.store, '2026-11-13T08:10:00.000Z', async () => record), { quarantined: 1, requeued: 1 });
+    assert.equal((await getAutopilotMission(clear.store, clear.missionId, 'owner'))?.status, 'queued');
+  }
 });
 
 test('Autopilot records planning failures with one bounded retry and quarantines execution failures', async () => {
