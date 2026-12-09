@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runSpecialistCouncil, isStandingMissionRequestAuthorized, SpecialistCouncilInputError } from './specialist-council.ts';
 import { aiOrchestrator, assertAIProviderResponseAttribution } from './orchestrator';
+import { IncompleteProviderResponseError, findIncompleteProviderResponseError } from './completion.ts';
 
 test('automatic provider responses must match the actual provider adapter and an advertised model', () => {
   const provider = { id: 'gemini' as const, models: () => ['gemini-free-test'] };
@@ -24,6 +25,29 @@ const providerSelections = [
   { providerId: 'gemini' as const, modelId: 'gemini-free-test' },
   { providerId: 'nvidia' as const, modelId: 'nvidia-free-test' },
 ];
+
+test('a truncated specialist response keeps its typed cause through council aggregation', async () => {
+  const error = await runSpecialistCouncil({
+    objective: 'Review GLORIFIER provider boundaries.',
+    roles,
+    providerSelections,
+    generateProvider: async (selection) => {
+      if (selection.providerId === 'nvidia') {
+        throw new IncompleteProviderResponseError({
+          provider: selection.providerId,
+          model: selection.modelId,
+          partialText: 'partial specialist finding',
+          completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' },
+        });
+      }
+      return { provider: selection.providerId, model: selection.modelId, text: 'A complete specialist finding about provider boundaries.', latencyMs: 5 } as never;
+    },
+  }).then(() => assert.fail('a council with a truncated specialist must not succeed'), (reason: unknown) => reason);
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /provider response not proven complete/);
+  assert.doesNotMatch(error.message, /partial specialist finding/, 'partial text stays out of the aggregate message');
+  assert.equal(findIncompleteProviderResponseError(error)?.completion.reason, 'max_output_tokens');
+});
 
 test('routes eligible Anthropic Claude through the Specialist Council as software architect', async () => {
   const assigned = { providerId: 'anthropic' as const, modelId: 'claude-free-model' };

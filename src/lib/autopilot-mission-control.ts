@@ -3,7 +3,7 @@ import { getPostgresPool } from './db/postgres';
 import { getA2ARuntimeStatus } from './a2a-runtime';
 import { aiOrchestrator } from './ai/orchestrator';
 import { getProviderEndpointUrl } from './ai/registry';
-import { isIncompleteProviderResponseError } from './ai/completion';
+import { findIncompleteProviderResponseError } from './ai/completion';
 import { getRepositoryFreeContributorPolicy, normalizeRepositoryProviderEndpoint } from './ai/repository-contributor-policy.mjs';
 import { hasGithubAppWriteConfiguration } from './github-app-auth';
 import { MAX_GRAPH_NODES, MAX_LEGACY_MISSION_STEPS, normalizeAutopilotGraph } from './autopilot-graph';
@@ -485,7 +485,7 @@ export async function recordAutopilotMissionFailure(
     const planningAttempts = (mission.planningAttempts ?? 0) + 1;
     // An incomplete or unproven provider response means inference already ran; replaying
     // planning would dispatch more inference, so it blocks instead of retrying.
-    const retryAllowed = planningAttempts < 2 && !isIncompleteProviderResponseError(error);
+    const retryAllowed = planningAttempts < 2 && !findIncompleteProviderResponseError(error);
     const nextRunAt = retryAllowed
       ? new Date(Date.parse(currentTime) + 60_000).toISOString()
       : undefined;

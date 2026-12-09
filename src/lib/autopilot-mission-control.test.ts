@@ -436,6 +436,29 @@ test('Autopilot does not replay planning after an incomplete provider response',
   assert.match(String(failure?.lastError), /incomplete response \(output token limit reached \[length\]\)/);
 });
 
+test('Autopilot does not replay planning when a council failure carries an incomplete response', async () => {
+  const store = new MemoryMissionStore();
+  const created = await createAutopilotMission(store, {
+    requester: 'owner',
+    idempotencyKey: 'planning-council-incomplete-001',
+    objective: 'Plan a bounded public repository inspection.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  await claimNextAutopilotMission(store, 'worker-1', 120_000, '2026-11-13T08:01:00.000Z');
+  const council = new Error('Repository free-tier council blocked: 1 of 2 guarded provider/model calls failed (gemini:free); rejected response: provider response not proven complete.', {
+    cause: new IncompleteProviderResponseError({
+      provider: 'gemini',
+      model: 'free',
+      partialText: 'secret partial findings',
+      completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'MAX_TOKENS' },
+    }),
+  });
+  const failure = await recordAutopilotMissionFailure(store, created.id, 'worker-1', council, '2026-11-13T08:01:30.000Z');
+  assert.equal(failure?.status, 'blocked', 'the council is not rerun');
+  assert.equal(failure?.nextRunAt, undefined);
+  assert.doesNotMatch(String(failure?.lastError), /secret partial findings/, 'partial text never enters the mission error');
+});
+
 test('Autopilot records planning failures with one bounded retry and quarantines execution failures', async () => {
   const store = new MemoryMissionStore();
   const created = await createAutopilotMission(store, {

@@ -241,6 +241,43 @@ test('early stops are recorded without lowering provider reliability', () => {
   assert.equal(providerReliability(provider), 1);
 });
 
+test('OpenAI-compatible wire usage is normalized and a truncated generation is costed', async (t) => {
+  const previous = process.env.OPENAI_OUTPUT_COST_PER_1K;
+  process.env.OPENAI_OUTPUT_COST_PER_1K = '2';
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENAI_OUTPUT_COST_PER_1K;
+    else process.env.OPENAI_OUTPUT_COST_PER_1K = previous;
+  });
+  await withOpenAITestAdapter({ message: { content: 'cut off' }, finish_reason: 'length' }, async (provider) => {
+    const error = await provider.generate({ messages: [{ role: 'user', content: 'x' }] }).then(
+      () => assert.fail('a truncated response must not resolve'),
+      (reason: unknown) => reason,
+    );
+    assert.ok(error instanceof IncompleteProviderResponseError);
+    assert.deepEqual(error.usage, { inputTokens: undefined, outputTokens: undefined, totalTokens: 7 });
+  });
+  const previousFetch = globalThis.fetch;
+  const envKeys = ['GLR_TEST_USAGE_KEY', 'GLR_TEST_USAGE_BASE'];
+  t.after(() => { globalThis.fetch = previousFetch; for (const key of envKeys) delete process.env[key]; });
+  process.env.GLR_TEST_USAGE_KEY = 'test-key';
+  process.env.GLR_TEST_USAGE_BASE = 'https://provider.invalid/v1';
+  globalThis.fetch = (async () => Response.json({
+    id: 'usage-response',
+    choices: [{ message: { content: 'cut off' }, finish_reason: 'length' }],
+    usage: { prompt_tokens: 3, completion_tokens: 500, total_tokens: 503 },
+  })) as typeof fetch;
+  const provider = `completion-wire-cost-${Date.now()}`;
+  const error = await new OpenAICompatibleProvider({
+    id: provider, name: 'wire usage adapter', apiKeyEnv: 'GLR_TEST_USAGE_KEY', baseUrlEnv: 'GLR_TEST_USAGE_BASE', modelEnv: 'GLR_TEST_USAGE_MODEL',
+  }).generate({ messages: [{ role: 'user', content: 'x' }], model: 'm' }).then(() => assert.fail('must not resolve'), (reason: unknown) => reason);
+  assert.ok(error instanceof IncompleteProviderResponseError);
+  assert.deepEqual(error.usage, { inputTokens: 3, outputTokens: 500, totalTokens: 503 });
+  recordProviderIncomplete(provider, error.completion.reason, error.usage);
+  const entry = snapshotProviderMetrics().find((item) => item.provider === provider);
+  assert.equal(entry?.estimatedCostUsd, 1, '500 output tokens at 2 per 1K are counted');
+  assert.equal(entry?.successes, 0);
+});
+
 test('billed tokens of a truncated generation are included in estimated cost', (t) => {
   const previous = process.env.OPENAI_OUTPUT_COST_PER_1K;
   process.env.OPENAI_OUTPUT_COST_PER_1K = '2';

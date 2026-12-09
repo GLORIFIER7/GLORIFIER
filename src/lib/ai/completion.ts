@@ -179,6 +179,16 @@ export class IncompleteProviderResponseError extends Error {
 export const isIncompleteProviderResponseError = (error: unknown): error is IncompleteProviderResponseError =>
   error instanceof IncompleteProviderResponseError;
 
+/** Find an incomplete-response rejection carried directly or as a (bounded) `cause` chain. */
+export const findIncompleteProviderResponseError = (error: unknown): IncompleteProviderResponseError | undefined => {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current; depth += 1) {
+    if (current instanceof IncompleteProviderResponseError) return current;
+    current = typeof current === 'object' ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return undefined;
+};
+
 /**
  * Autonomous execution (structured plans, tool-call payloads, task results acted on without
  * a human) requires positive proof of completion: incomplete and unknown are both rejected.

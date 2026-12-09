@@ -165,6 +165,35 @@ await test('a provider result without a reported normal stop does not complete a
   });
 });
 
+await test('a thrown autonomous-gate rejection with unknown completion fails the task and keeps its text', async () => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'a2a-completion-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Analyze a repository operation',
+      maxAttempts: 3,
+    });
+    let calls = 0;
+    const result = await executeA2ATask(task, async () => {
+      calls += 1;
+      throw new IncompleteProviderResponseError({
+        provider: 'openrouter',
+        model: 'free-model',
+        partialText: 'analysis without a finish reason',
+        completion: { status: 'unknown', reason: 'unreported', providerReason: null },
+        use: 'autonomous mission planning or tool execution',
+      });
+    });
+    assert.equal(calls, 1);
+    assert.equal(result.status, 'failed', 'a rejected unknown completion never becomes a completed task');
+    assert.equal(result.evidenceId, undefined);
+    const recorded = result.result as Record<string, unknown>;
+    assert.equal(recorded.unverifiedArtifact, 'analysis without a finish reason');
+    assert.equal(recorded.completionStatus, 'unknown');
+  });
+});
+
 await test('a complete provider response completes the A2A task with its completion evidence', async () => {
   await withA2ATestEnvironment(async () => {
     const task = createA2ATask({

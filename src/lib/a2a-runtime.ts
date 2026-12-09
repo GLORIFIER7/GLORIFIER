@@ -970,7 +970,9 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
       result: {
         agentId: target,
         model: result.model,
-        ...(incomplete ? { partialArtifact: result.partialText ?? result.text } : { unverifiedArtifact: result.text }),
+        ...(incomplete
+          ? { partialArtifact: result.partialText ?? result.text }
+          : { unverifiedArtifact: result.partialText ?? result.text }),
         ...completionEvidence(result.completion),
         handoffId: handoff.handoffId,
       },

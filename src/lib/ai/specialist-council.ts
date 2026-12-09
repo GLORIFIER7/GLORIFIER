@@ -1,4 +1,5 @@
 import { aiOrchestrator } from './orchestrator';
+import { findIncompleteProviderResponseError } from './completion';
 import { buildRepositoryCouncilAssignments } from './repository-contributor-policy.mjs';
 import type { AIMessage, AIProviderId, AIResponse } from './types';
 
@@ -306,6 +307,12 @@ export async function runSpecialistCouncil(request: CouncilRequest) {
       if (message.includes('returned unexpected provider/model')) safeFailureKinds.add('unexpected provider/model attribution');
       if (message.includes('returned incomplete provider/model metadata')) safeFailureKinds.add('incomplete provider/model metadata');
     }
+    // Keep a typed completion rejection as the cause, so mission control can see that
+    // inference already ran and must not be replayed. Partial text never enters the message.
+    const incompleteCause = failedCalls
+      .map(({ response }) => response.status === 'rejected' ? findIncompleteProviderResponseError(response.reason) : undefined)
+      .find((cause) => cause !== undefined);
+    if (incompleteCause) safeFailureKinds.add('provider response not proven complete');
     const failureDetail = safeFailureKinds.size > 0
       ? '; rejected response: ' + [...safeFailureKinds].join(', ')
       : '';
@@ -319,6 +326,7 @@ export async function runSpecialistCouncil(request: CouncilRequest) {
       failurePrefix + ': ' + failedCalls.length +
       ' of ' + executionUnits.length + ' ' + callDescription + ' failed (' + failedUnits + ')' +
       failureDetail + '.',
+      incompleteCause ? { cause: incompleteCause } : undefined,
     );
   }
 
