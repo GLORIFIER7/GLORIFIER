@@ -43,6 +43,9 @@ const classify = (
   return { status: known[0], reason: known[1], providerReason: raw };
 };
 
+// A tool-call stop is classified incomplete on purpose: GLORIFIER adapters send no tool
+// definitions and AIResponse carries no tool-call payload, so such a turn has no usable final
+// text, and a requested tool call must never reach autonomous execution through this path.
 const OPENAI_FINISH_REASONS: Record<string, [AICompletionStatus, AICompletionReason]> = {
   stop: ['complete', 'stop'],
   length: ['incomplete', 'max_output_tokens'],
@@ -114,8 +117,8 @@ export const describeCompletion = (completion: AICompletion): string =>
 
 /** Bounded, credential-free evidence for traces, task records and telemetry. */
 export const completionEvidence = (completion?: AICompletion) => ({
-  completionStatus: completion?.status ?? 'unknown' as AICompletionStatus,
-  completionReason: completion?.reason ?? 'unreported' as AICompletionReason,
+  completionStatus: (completion?.status ?? 'unknown') as AICompletionStatus,
+  completionReason: (completion?.reason ?? 'unreported') as AICompletionReason,
   providerFinishReason: completion?.providerReason ?? null,
 });
 

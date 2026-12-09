@@ -3,6 +3,7 @@ import { createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictErro
 import { test } from 'node:test';
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { IncompleteProviderResponseError } from './ai/completion.ts';
 
 const withA2ATestEnvironment = async (run: () => Promise<void>): Promise<void> => {
   const previousDatabaseUrl = process.env.DATABASE_URL;
@@ -109,6 +110,34 @@ await test('an incomplete provider response fails the A2A task once, keeping par
     assert.equal(recorded.providerFinishReason, 'length');
     assert.match(String(result.error), /incomplete \(output token limit reached \[length\]\); partial output preserved; not retried/);
     assert.equal(result.evidenceId, undefined);
+  });
+});
+
+await test('an executor that throws a typed incomplete response is not retried and keeps its partial output', async () => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'a2a-completion-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Analyze a repository operation',
+      maxAttempts: 3,
+    });
+    let calls = 0;
+    const result = await executeA2ATask(task, async () => {
+      calls += 1;
+      throw new IncompleteProviderResponseError({
+        provider: 'openrouter',
+        model: 'free-model',
+        partialText: 'partial analysis',
+        completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' },
+      });
+    });
+    assert.equal(calls, 1, 'the typed early stop is final, not a generic retryable failure');
+    assert.equal(result.status, 'failed');
+    const recorded = result.result as Record<string, unknown>;
+    assert.equal(recorded.partialArtifact, 'partial analysis');
+    assert.equal(recorded.model, 'openrouter:free-model');
+    assert.equal(recorded.completionReason, 'max_output_tokens');
   });
 });
 

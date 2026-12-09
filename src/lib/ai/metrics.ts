@@ -40,21 +40,30 @@ export function recordProviderSuccess(
   item.totalLatencyMs += latencyMs;
   item.lastLatencyMs = latencyMs;
   item.lastUsedAt = new Date().toISOString();
+  item.estimatedCostUsd += estimateCostUsd(provider, usage);
+}
 
+function estimateCostUsd(provider: AIProviderId, usage?: { inputTokens?: number; outputTokens?: number }): number {
   const input = usage?.inputTokens || 0;
   const output = usage?.outputTokens || 0;
   const inputRate = rate(provider === 'gemini' ? 'GEMINI_INPUT_COST_PER_1K' : provider === 'meta' ? 'META_INPUT_COST_PER_1K' : 'OPENAI_INPUT_COST_PER_1K');
   const outputRate = rate(provider === 'gemini' ? 'GEMINI_OUTPUT_COST_PER_1K' : provider === 'meta' ? 'META_OUTPUT_COST_PER_1K' : 'OPENAI_OUTPUT_COST_PER_1K');
-  item.estimatedCostUsd += (input / 1000) * inputRate + (output / 1000) * outputRate;
+  return (input / 1000) * inputRate + (output / 1000) * outputRate;
 }
 
 /** The provider answered but ended early; record the termination without counting a success. */
-export function recordProviderIncomplete(provider: AIProviderId, reason: AICompletionReason) {
+export function recordProviderIncomplete(
+  provider: AIProviderId,
+  reason: AICompletionReason,
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number },
+) {
   const item = get(provider);
   item.requests += 1;
   item.incompletes += 1;
   item.lastIncompleteReason = reason;
   item.lastUsedAt = new Date().toISOString();
+  // A truncated generation is still billed: account for its tokens like any other answer.
+  item.estimatedCostUsd += estimateCostUsd(provider, usage);
 }
 
 export function recordProviderFailure(provider: AIProviderId) {

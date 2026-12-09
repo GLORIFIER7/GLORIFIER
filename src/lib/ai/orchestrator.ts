@@ -138,7 +138,7 @@ export class AIOrchestrator {
     } catch (error) {
       // An early-terminated answer is not a provider outage: record its reason, keep the
       // partial text on the error, and never re-dispatch inference because of it.
-      if (isIncompleteProviderResponseError(error)) recordProviderIncomplete(provider.id, error.completion.reason);
+      if (isIncompleteProviderResponseError(error)) recordProviderIncomplete(provider.id, error.completion.reason, error.usage);
       else recordProviderFailure(provider.id);
       throw error;
     }

@@ -985,7 +985,7 @@ export async function processNextAutopilotMission(
             },
             { role: 'user', content: formatAutopilotUntrustedContext('tool-analysis', { prompt, options }) },
           ], 0.1, planned.id);
-          return { text: response.text, model: `${response.provider}:${response.model}` };
+          return { text: response.text, model: `${response.provider}:${response.model}`, completion: response.completion };
         });
         if (completed.status !== 'completed' || !completed.evidenceId) {
           throw new Error(`A2A analytical task ${task.id} did not complete: ${completed.error || completed.status}.`);

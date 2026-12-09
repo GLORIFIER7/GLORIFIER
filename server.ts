@@ -2532,6 +2532,19 @@ app.post('/api/glr-commerce/ai-summary', requireAuthentication, async (req: Requ
         `UPDATE glorifier_glr_service_redemptions SET status='FAILED',updated_at=NOW() WHERE intent_id=$1 AND status='PROCESSING'`,
         [intent.id]
       );
+      if (execution.executionStatus === 'incomplete') {
+        // The provider ran and ended early. Return its partial output, labeled, on this
+        // response; it is not a finished summary, and the payment stays on the existing
+        // reconciliation path (the redemption record schema is unchanged).
+        return res.status(503).json({
+          ok: false,
+          ...incompleteExecutionFields(execution),
+          error: 'AI summary ended before completion; partial output is returned separately and is not a finished summary. This payment will not be retried automatically.',
+          retryable: false,
+          reconciliationRequired: true,
+          paymentIntentId: intent.id,
+        });
+      }
       return res.status(503).json({
         ok: false,
         error: 'AI summary outcome could not be confirmed; this payment will not be retried automatically',

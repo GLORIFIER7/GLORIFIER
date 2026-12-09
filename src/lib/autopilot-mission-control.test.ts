@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { IncompleteProviderResponseError } from './ai/completion.ts';
 import { test } from 'node:test';
 import {
   AutopilotMissionValidationError,
@@ -412,6 +413,27 @@ test('Autopilot renews only an active lease owned by the worker', async () => {
   assert.equal(renewed?.leaseExpiresAt, '2026-11-13T08:04:00.000Z');
   assert.equal(await renewAutopilotMissionLease(store, created.id, 'intruder', 120_000, '2026-11-13T08:02:30.000Z'), null);
   assert.equal(await renewAutopilotMissionLease(store, created.id, 'worker-1', 120_000, '2026-11-13T08:05:00.000Z'), null);
+});
+
+test('Autopilot does not replay planning after an incomplete provider response', async () => {
+  const store = new MemoryMissionStore();
+  const created = await createAutopilotMission(store, {
+    requester: 'owner',
+    idempotencyKey: 'planning-incomplete-001',
+    objective: 'Plan a bounded public repository inspection.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  await claimNextAutopilotMission(store, 'worker-1', 120_000, '2026-11-13T08:01:00.000Z');
+  const failure = await recordAutopilotMissionFailure(store, created.id, 'worker-1', new IncompleteProviderResponseError({
+    provider: 'openrouter',
+    model: 'free-model',
+    partialText: '{"steps":[',
+    completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' },
+  }), '2026-11-13T08:01:30.000Z');
+  assert.equal(failure?.status, 'blocked', 'inference already ran; planning is not dispatched again');
+  assert.equal(failure?.planningAttempts, 1);
+  assert.equal(failure?.nextRunAt, undefined);
+  assert.match(String(failure?.lastError), /incomplete response \(output token limit reached \[length\]\)/);
 });
 
 test('Autopilot records planning failures with one bounded retry and quarantines execution failures', async () => {

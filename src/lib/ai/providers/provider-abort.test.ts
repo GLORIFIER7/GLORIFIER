@@ -9,7 +9,7 @@ import {
   normalizeGeminiFinishReason,
   normalizeOpenAIFinishReason,
 } from '../completion.ts';
-import { providerReliability, recordProviderIncomplete, recordProviderSuccess } from '../metrics.ts';
+import { providerReliability, recordProviderIncomplete, recordProviderSuccess, snapshotProviderMetrics } from '../metrics.ts';
 
 test('OpenAI-compatible provider forwards exact model and caller abort signal', async () => {
   const envKeys = ['GLR_TEST_OPENAI_KEY', 'GLR_TEST_OPENAI_BASE', 'GLR_TEST_OPENAI_MODEL'];
@@ -216,4 +216,19 @@ test('early stops are recorded without lowering provider reliability', () => {
   recordProviderIncomplete(provider, 'max_output_tokens');
   recordProviderIncomplete(provider, 'content_filter');
   assert.equal(providerReliability(provider), 1);
+});
+
+test('billed tokens of a truncated generation are included in estimated cost', (t) => {
+  const previous = process.env.OPENAI_OUTPUT_COST_PER_1K;
+  process.env.OPENAI_OUTPUT_COST_PER_1K = '2';
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENAI_OUTPUT_COST_PER_1K;
+    else process.env.OPENAI_OUTPUT_COST_PER_1K = previous;
+  });
+  const provider = `completion-cost-${Date.now()}`;
+  recordProviderIncomplete(provider, 'max_output_tokens', { outputTokens: 500 });
+  const entry = snapshotProviderMetrics().find((item) => item.provider === provider);
+  assert.equal(entry?.estimatedCostUsd, 1);
+  assert.equal(entry?.incompletes, 1);
+  assert.equal(entry?.successes, 0);
 });

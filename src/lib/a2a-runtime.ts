@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { completionEvidence, describeCompletion, type AICompletion } from './ai/completion';
+import { completionEvidence, describeCompletion, isIncompleteProviderResponseError, type AICompletion } from './ai/completion';
 import { getPostgresPool } from './db/postgres';
 import { listAgentCards, routeAgentCapability } from './agent-runtime';
 
@@ -944,7 +944,20 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
   const handoff = createSignedHandoff(task, target, task.input);
   const verified = verifySignedHandoff(handoff);
   if (!verified.valid) throw new Error(`Handoff rejected: ${verified.reason}`);
-  const result = await executor(buildExecutionPrompt(task, target), { taskId: task.id, agentId: target, capability: task.capability });
+  let result: A2AExecutorResult | null;
+  try {
+    result = await executor(buildExecutionPrompt(task, target), { taskId: task.id, agentId: target, capability: task.capability });
+  } catch (error) {
+    if (!isIncompleteProviderResponseError(error)) throw error;
+    // A typed early stop thrown by an executor is the same final outcome as an incomplete
+    // result: keep its partial output and evidence instead of entering the retry loop.
+    result = {
+      text: '',
+      model: `${error.provider}:${error.model}`,
+      partialText: error.partialText,
+      completion: error.completion,
+    };
+  }
   if (!result) throw new Error('No configured provider available for this agent task');
   if (result.completion?.status === 'incomplete') {
     // The provider ended early. Inference already ran, so this attempt is final: keep the
@@ -1006,6 +1019,8 @@ const executeClaimedTask = async (task: A2ATask, executor: A2AExecutor): Promise
       await recordProviderFailure(task, attempt, error);
       continue;
     }
+    // Any returned attempt is final, including a failed incomplete one: inference already
+    // ran, so it is committed and never retried.
     return commitCompletedExecution(task, completedTask);
   }
   return task;
