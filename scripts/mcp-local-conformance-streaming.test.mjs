@@ -51,7 +51,7 @@ async function startHarness(t) {
   const port = reservation.address().port;
   await new Promise(resolve => reservation.close(resolve));
   const child = spawn(process.execPath, ['--experimental-strip-types', join(directory, 'scripts/mcp-local-conformance-server.mjs')], {
-    env: { MCP_LOCAL_CONFORMANCE_PORT: String(port) },
+    env: { ...process.env, MCP_LOCAL_CONFORMANCE_PORT: String(port) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let errors = '';
