@@ -1,5 +1,6 @@
 import { stripTrailingSlashes } from '../../linear-string.js';
 import type { AIProvider, AIRequest, AIResponse } from '../types';
+import { IncompleteProviderResponseError, normalizeOpenAIFinishReason } from '../completion';
 
 export interface OpenAICompatibleConfig {
   id: string;
@@ -80,12 +81,19 @@ export class OpenAICompatibleProvider implements AIProvider {
     }
 
     const data = await response.json() as any;
+    const choice = data.choices?.[0];
+    const text = choice?.message?.content || '';
+    const completion = normalizeOpenAIFinishReason(choice?.finish_reason);
+    if (completion.status === 'incomplete') {
+      throw new IncompleteProviderResponseError({ provider: this.id, model, completion, partialText: text, requestId: data.id, usage: data.usage });
+    }
     return {
       provider: this.id,
       model,
-      text: data.choices?.[0]?.message?.content || '',
+      text,
       requestId: data.id,
       usage: data.usage,
+      completion,
     };
   }
 }

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { completionEvidence, describeCompletion, type AICompletion } from './ai/completion';
 import { getPostgresPool } from './db/postgres';
 import { listAgentCards, routeAgentCapability } from './agent-runtime';
 
@@ -849,7 +850,12 @@ export const verifySignedHandoff = (handoff: A2AHandoff) => {
   }
 };
 
-type A2AExecutor = (prompt: string, options?: Record<string, unknown>) => Promise<{ text: string; model: string } | null>;
+/**
+ * An executor returns the provider's text and model, plus its completion evidence when known.
+ * An `incomplete` completion carries only partial text: the task is never marked completed.
+ */
+type A2AExecutorResult = { text: string; model: string; completion?: AICompletion; partialText?: string };
+type A2AExecutor = (prompt: string, options?: Record<string, unknown>) => Promise<A2AExecutorResult | null>;
 type ExecutionClaim = { claimed: true; task: A2ATask } | { claimed: false; task: A2ATask };
 
 const markTaskRunning = (task: A2ATask, updatedAt: string, attempts = 1): void => {
@@ -940,10 +946,33 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
   if (!verified.valid) throw new Error(`Handoff rejected: ${verified.reason}`);
   const result = await executor(buildExecutionPrompt(task, target), { taskId: task.id, agentId: target, capability: task.capability });
   if (!result) throw new Error('No configured provider available for this agent task');
+  if (result.completion?.status === 'incomplete') {
+    // The provider ended early. Inference already ran, so this attempt is final: keep the
+    // partial output and termination evidence, never report success, and never retry.
+    return {
+      ...task,
+      status: 'failed',
+      result: {
+        agentId: target,
+        model: result.model,
+        partialArtifact: result.partialText ?? result.text,
+        ...completionEvidence(result.completion),
+        handoffId: handoff.handoffId,
+      },
+      error: `Provider response was incomplete (${describeCompletion(result.completion)}); partial output preserved; not retried.`,
+      updatedAt: new Date().toISOString(),
+    };
+  }
   return {
     ...task,
     status: 'completed',
-    result: { agentId: target, model: result.model, artifact: result.text, handoffId: handoff.handoffId },
+    result: {
+      agentId: target,
+      model: result.model,
+      artifact: result.text,
+      handoffId: handoff.handoffId,
+      ...(result.completion ? completionEvidence(result.completion) : {}),
+    },
     evidenceId: `a2a-evidence-${crypto.randomUUID()}`,
     error: undefined,
     updatedAt: new Date().toISOString(),
@@ -999,7 +1028,7 @@ const readExecutionResult = (result: unknown): { agentId?: string; handoffId?: s
 };
 
 export const runA2AE2ETest = async (
-  executor: (prompt: string, options?: Record<string, unknown>) => Promise<{ text: string; model: string } | null>,
+  executor: A2AExecutor,
 ) => {
   const startedAt = new Date().toISOString();
   const root = createA2ATask({

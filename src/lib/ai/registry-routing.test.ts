@@ -4,6 +4,8 @@ import { after, before, test } from 'node:test';
 import { AIOrchestrator } from './orchestrator.ts';
 import { executeThroughProviderRegistry, getProviderCircuitStatus } from './registry.ts';
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './provider-discovery.ts';
+import { IncompleteProviderResponseError } from './completion.ts';
+import { snapshotProviderMetrics } from './metrics.ts';
 
 const envKeys = [
   'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED',
@@ -17,6 +19,7 @@ const originalFetch = globalThis.fetch;
 const providerRequests: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
 let metaModelListStatus = 200;
 let inferenceFailure: number | Error | 'interrupted' | undefined;
+let inferenceFinishReason: string | undefined;
 const messages = [{ role: 'user' as const, content: 'test request' }];
 
 before(() => {
@@ -45,7 +48,7 @@ before(() => {
       }
       return new Response(JSON.stringify({
         id: 'mock-response',
-        choices: [{ message: { content: 'mocked provider response' } }],
+        choices: [{ message: { content: 'mocked provider response' }, ...(inferenceFinishReason ? { finish_reason: inferenceFinishReason } : {}) }],
         usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
@@ -217,6 +220,54 @@ test('orchestrator auto selection sends at most one POST after an uncertain resp
   assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 1);
 });
 
+
+test('a truncated registry response is preserved as partial output, never as a completed answer', async (t) => {
+  // Earlier tests leave meta in a circuit cooldown measured on a mocked clock.
+  const later = Date.now() + 6 * 60 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  await discoverGlobalProviders('incomplete-registry-test', { persistConnections: false });
+  t.after(() => { inferenceFinishReason = undefined; });
+  inferenceFinishReason = 'length';
+  const offset = providerRequests.length;
+  const result = await executeThroughProviderRegistry({ requiredProvider: 'meta', model: 'meta-default', messages, policy: { retryTransientFailures: true } });
+  assert.equal(result.executionOutcome, 'incomplete');
+  assert.equal(result.response, undefined, 'partial output is never offered as a finished response');
+  assert.equal(result.partialResponse?.text, 'mocked provider response', 'usable partial content is preserved');
+  assert.deepEqual(result.completion, { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' });
+  assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 1, 'no additional inference is dispatched');
+  assert.match(result.errors.join('\n'), /response incomplete \(output token limit reached \[length\]\); partial output preserved; not retried/);
+  assert.equal(getProviderCircuitStatus().find((entry) => entry.id === 'meta')?.circuit, 'available', 'an early stop is not an outage');
+
+  inferenceFinishReason = 'stop';
+  const complete = await executeThroughProviderRegistry({ requiredProvider: 'meta', model: 'meta-default', messages });
+  assert.equal(complete.executionOutcome, 'completed');
+  assert.equal(complete.response?.completion?.status, 'complete');
+  assert.equal(complete.partialResponse, undefined);
+});
+
+test('orchestrator surfaces a truncated response as an incomplete error with its partial text', async (t) => {
+  // Earlier tests leave meta in a circuit cooldown measured on a mocked clock.
+  const later = Date.now() + 6 * 60 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  await discoverGlobalProviders('incomplete-orchestrator-test', { persistConnections: false });
+  t.after(() => { inferenceFinishReason = undefined; });
+  inferenceFinishReason = 'length';
+  const orchestrator = new AIOrchestrator();
+  const offset = providerRequests.length;
+  const error = await orchestrator.generate({ provider: 'meta', model: 'meta-default', messages }).then(
+    () => assert.fail('a truncated response must not resolve as a result'),
+    (reason: unknown) => reason,
+  );
+  assert.ok(error instanceof IncompleteProviderResponseError);
+  assert.equal(error.partialText, 'mocked provider response');
+  assert.equal(error.completion.reason, 'max_output_tokens');
+  assert.equal(providerRequests.slice(offset).filter(x => x.method === 'POST').length, 1);
+  const metrics = orchestrator.metrics();
+  assert.equal(metrics.cooldowns.length, 0, 'no provider cooldown is applied');
+  const meta = snapshotProviderMetrics().find((entry) => entry.provider === 'meta');
+  assert.ok((meta?.incompletes ?? 0) >= 1, 'the early stop is recorded in provider telemetry');
+  assert.equal(meta?.lastIncompleteReason, 'max_output_tokens');
+});
 
 test('NVIDIA only verifies the exact configuration that dispatched the successful response', async (t) => {
   const keys = ['NVIDIA_API_KEY', 'NVIDIA_BASE_URL', 'NVIDIA_MODEL', 'NVIDIA_AUTHORIZED', 'DATABASE_URL'] as const;

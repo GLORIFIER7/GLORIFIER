@@ -1,6 +1,7 @@
 import { getConnectedProviders, getProvider, isProviderReadyForInference, listProviders, normalizeRequestedModel } from './registry';
 import type { AIMessage, AIRequest, AIResponse, AIProviderId, AIProvider, ResponseEvaluation } from './types';
-import { averageLatencyMs, providerReliability, recordProviderFailure, recordProviderSuccess, snapshotProviderMetrics } from './metrics';
+import { averageLatencyMs, providerReliability, recordProviderFailure, recordProviderIncomplete, recordProviderSuccess, snapshotProviderMetrics } from './metrics';
+import { isIncompleteProviderResponseError } from './completion';
 import { registerOrObserveModel, getModelTrust, modelCanRun, recordModelSecurityEvent } from './model-trust';
 
 export interface OrchestratorRequest extends AIRequest {
@@ -135,7 +136,10 @@ export class AIOrchestrator {
       recordProviderSuccess(provider.id, latencyMs, response.usage);
       return response;
     } catch (error) {
-      recordProviderFailure(provider.id);
+      // An early-terminated answer is not a provider outage: record its reason, keep the
+      // partial text on the error, and never re-dispatch inference because of it.
+      if (isIncompleteProviderResponseError(error)) recordProviderIncomplete(provider.id, error.completion.reason);
+      else recordProviderFailure(provider.id);
       throw error;
     }
   }
@@ -164,6 +168,9 @@ export class AIOrchestrator {
       return { response, providerId: provider.id, modelId: response.model };
     } catch (error) {
       request.signal?.throwIfAborted();
+      // Surface incomplete output with its partial text and termination evidence; it is
+      // neither a success nor a reason to cool down, retry or switch providers.
+      if (isIncompleteProviderResponseError(error)) throw error;
       this.markProviderUnavailable(provider.id, error);
       throw new Error('The selected provider did not produce a verified response; no retry or alternate provider was used.');
     }

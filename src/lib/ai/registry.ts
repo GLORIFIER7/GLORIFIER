@@ -4,6 +4,7 @@ import { OpenAICompatibleProvider } from './providers/openai-compatible';
 import type { AIProvider, AIProviderId, ProviderRegistryEntry } from './types';
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification, type DiscoveredProvider } from './provider-discovery';
 import { withLangSmithTrace } from '../observability/langsmith';
+import { completionEvidence, describeCompletion, IncompleteProviderResponseError, isIncompleteProviderResponseError, type AICompletion } from './completion';
 
 const compatibleProviders = [
   { id: 'openai', name: 'OpenAI', apiKeyEnv: 'OPENAI_API_KEY', baseUrlEnv: 'OPENAI_BASE_URL', modelEnv: 'OPENAI_MODEL', defaultBaseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4o' },
@@ -201,11 +202,16 @@ export const DEFAULT_PROVIDER_EXECUTION_POLICY: ProviderExecutionPolicy = {
   retryTransientFailures: false,
 };
 
-export type ProviderExecutionOutcome = 'not-dispatched' | 'unconfirmed' | 'completed';
+export type ProviderExecutionOutcome = 'not-dispatched' | 'unconfirmed' | 'incomplete' | 'completed';
 
 export interface ProviderExecutionResult {
   executionOutcome: ProviderExecutionOutcome;
+  /** Present only for a response that may be used as a finished answer. */
   response?: import('./types').AIResponse;
+  /** Partial output of an incomplete response, kept as evidence; never a finished answer. */
+  partialResponse?: import('./types').AIResponse;
+  /** Provider-neutral termination evidence for the dispatched inference, when known. */
+  completion?: AICompletion;
   provider: string;
   attemptedProviders: string[];
   errors: string[];
@@ -217,6 +223,7 @@ interface ProviderExecutionState {
   errors: string[];
   providerStatuses: Record<string, 'connected' | 'unavailable' | 'error'>;
   attempts: number;
+  incomplete?: IncompleteProviderResponseError;
 }
 
 const isDiscoveryUnavailable = (entry: DiscoveredProvider | undefined): boolean =>
@@ -306,6 +313,13 @@ const tryProvider = async (
     providerLastFailure.delete(provider.id);
     return response;
   } catch (error) {
+    if (isIncompleteProviderResponseError(error) && !request.signal?.aborted) {
+      // The provider answered but ended early. Keep the partial text as evidence, do not
+      // cool the provider down, record no inference verification, and never re-dispatch.
+      state.incomplete = error;
+      state.errors.push(`${provider.id}: response incomplete (${describeCompletion(error.completion)}); partial output preserved; not retried.`);
+      return undefined;
+    }
     handleProviderFailure(provider, error, state);
     return undefined;
   }
@@ -325,8 +339,19 @@ const buildExecutionResult = (
   response: import('./types').AIResponse | undefined,
   state: ProviderExecutionState,
 ): ProviderExecutionResult => ({
-  executionOutcome: response ? 'completed' : state.attempts > 0 ? 'unconfirmed' : 'not-dispatched',
+  executionOutcome: response ? 'completed' : state.incomplete ? 'incomplete' : state.attempts > 0 ? 'unconfirmed' : 'not-dispatched',
   ...(response ? { response } : {}),
+  ...(state.incomplete ? {
+    partialResponse: {
+      provider: state.incomplete.provider,
+      model: state.incomplete.model,
+      text: state.incomplete.partialText,
+      completion: state.incomplete.completion,
+      ...(state.incomplete.requestId !== undefined ? { requestId: state.incomplete.requestId } : {}),
+      ...(state.incomplete.usage !== undefined ? { usage: state.incomplete.usage } : {}),
+    },
+    completion: state.incomplete.completion,
+  } : response?.completion ? { completion: response.completion } : {}),
   provider,
   attemptedProviders: state.attemptedProviders,
   errors: state.errors,
@@ -377,6 +402,10 @@ export const summarizeProviderRegistryTrace = (result: ProviderExecutionResult):
       && ['connected', 'unavailable', 'error'].includes(status))
     .map(([provider, status]) => [provider, status])),
   executionOutcome: result.executionOutcome,
+  ...(result.completion ? {
+    completionStatus: completionEvidence(result.completion).completionStatus,
+    completionReason: completionEvidence(result.completion).completionReason,
+  } : {}),
   errorCount: result.errors.length,
 });
 
@@ -454,5 +483,6 @@ export const executeThroughProviderRegistry = async (
       state.errors.push('provider-discovery refresh failed');
     }
   }
-  return response ? buildExecutionResult(response.provider, response, state) : noResponse();
+  if (response) return buildExecutionResult(response.provider, response, state);
+  return state.incomplete ? buildExecutionResult(state.incomplete.provider, undefined, state) : noResponse();
 });

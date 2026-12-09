@@ -1,9 +1,13 @@
 import type { AIProviderId } from './types';
+import type { AICompletionReason } from './completion';
 
 export interface ProviderMetrics {
   requests: number;
   successes: number;
   failures: number;
+  /** Responses the provider ended before a normal stop; not successes and not availability failures. */
+  incompletes: number;
+  lastIncompleteReason?: AICompletionReason;
   totalLatencyMs: number;
   lastLatencyMs?: number;
   estimatedCostUsd: number;
@@ -15,7 +19,7 @@ const metrics = new Map<AIProviderId, ProviderMetrics>();
 function get(id: AIProviderId): ProviderMetrics {
   const current = metrics.get(id);
   if (current) return current;
-  const fresh = { requests: 0, successes: 0, failures: 0, totalLatencyMs: 0, estimatedCostUsd: 0 };
+  const fresh = { requests: 0, successes: 0, failures: 0, incompletes: 0, totalLatencyMs: 0, estimatedCostUsd: 0 };
   metrics.set(id, fresh);
   return fresh;
 }
@@ -44,6 +48,15 @@ export function recordProviderSuccess(
   item.estimatedCostUsd += (input / 1000) * inputRate + (output / 1000) * outputRate;
 }
 
+/** The provider answered but ended early; record the termination without counting a success. */
+export function recordProviderIncomplete(provider: AIProviderId, reason: AICompletionReason) {
+  const item = get(provider);
+  item.requests += 1;
+  item.incompletes += 1;
+  item.lastIncompleteReason = reason;
+  item.lastUsedAt = new Date().toISOString();
+}
+
 export function recordProviderFailure(provider: AIProviderId) {
   const item = get(provider);
   item.requests += 1;
@@ -53,8 +66,10 @@ export function recordProviderFailure(provider: AIProviderId) {
 
 export function providerReliability(provider: AIProviderId): number {
   const item = get(provider);
-  if (!item.requests) return 0.5;
-  return item.successes / item.requests;
+  // An early-terminated answer says nothing about availability, so it is excluded here.
+  const decided = item.successes + item.failures;
+  if (!decided) return 0.5;
+  return item.successes / decided;
 }
 
 export function averageLatencyMs(provider: AIProviderId): number {

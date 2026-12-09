@@ -2,6 +2,7 @@ import { stripOuterCodeFence } from './linear-string.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { aiCeoPolicy } from './ai-ceo';
 import { aiOrchestrator } from './ai/orchestrator';
+import { assertCompleteForAutonomousExecution } from './ai/completion';
 import { getProviderEndpointUrl } from './ai/registry';
 import { runSpecialistCouncil } from './ai/specialist-council';
 import { getRepositoryFreeContributorPolicy, isSafeRepositoryContributionInput, isRepositoryMissionPublicContentApproved, normalizeRepositoryProviderEndpoint } from './ai/repository-contributor-policy.mjs';
@@ -134,7 +135,7 @@ async function generateRepositoryFreeProvider(
   // Quota reservation can await the database. Recheck owner approval after
   // that await and immediately before handing content to the provider adapter.
   assertMissionPublicContentApproval();
-  return aiOrchestrator.generate({
+  const response = await aiOrchestrator.generate({
     provider: currentSelection.providerId,
     model: currentSelection.modelId,
     messages,
@@ -143,6 +144,10 @@ async function generateRepositoryFreeProvider(
     disableRetries: true,
     evaluate: true,
   });
+  // Every autopilot response feeds structured plans or tool steps executed without a
+  // human, so it must be proven complete; unreported termination is rejected too.
+  assertCompleteForAutonomousExecution(response, 'autonomous mission planning or tool execution');
+  return response;
 }
 
 export function isAutopilotInferenceAuthorized(env: Record<string, string | undefined> = process.env): boolean {
