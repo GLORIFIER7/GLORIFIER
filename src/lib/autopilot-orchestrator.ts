@@ -168,6 +168,16 @@ export function autopilotAnalysisFailure(task: { id: string; status: string; err
     : new Error(message);
 }
 
+/**
+ * The error recorded for a wave with failed steps. A completion rejection wins over ordinary
+ * errors whatever the plan order, because it is the one that makes the mission terminal;
+ * dropping it would let recovery replay an analysis whose inference already ran.
+ */
+export function selectAutopilotWaveFailure(reasons: readonly unknown[]): Error {
+  const chosen = reasons.find(reason => findProviderCompletionRejection(reason) !== undefined) ?? reasons[0];
+  return chosen instanceof Error ? chosen : new Error(String(chosen || 'Autopilot graph step failed.'));
+}
+
 export function isAutopilotInferenceAuthorized(env: Record<string, string | undefined> = process.env): boolean {
   return env.GLORIFIER_ENABLE_INFERENCE === 'true'
     && env.GLORIFIER_ALLOW_EXTERNAL_DATA_EGRESS === 'true'
@@ -1060,10 +1070,7 @@ export async function processNextAutopilotMission(
       // successful siblings have already been durably completed above; uncertain
       // or failed siblings are quarantined by the existing mission failure path.
       if (failures.length > 0) {
-        const firstFailure = failures[0].reason;
-        throw firstFailure instanceof Error
-          ? firstFailure
-          : new Error(String(firstFailure || 'Autopilot graph step failed.'));
+        throw selectAutopilotWaveFailure(failures.map(failure => failure.reason));
       }
     }
     await pauseHeartbeat();

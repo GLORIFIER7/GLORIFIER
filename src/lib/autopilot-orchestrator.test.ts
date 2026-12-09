@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { autopilotAnalysisFailure, createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
+import { autopilotAnalysisFailure, selectAutopilotWaveFailure, createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
 import { authorizeCapability } from './capability-authorization.ts';
 import { findProviderCompletionRejection, ProviderCompletionRejectedError } from './ai/completion.ts';
 import { evaluateGeasPolicy } from './governance/geas-policy-engine.ts';
@@ -607,4 +607,23 @@ test('an A2A analysis rejected as not proven complete fails as a typed, output-f
   const unavailable = autopilotAnalysisFailure({ id: 'task-3', status: 'failed', error: 'No configured provider available for this agent task' });
   assert.equal(findProviderCompletionRejection(unavailable), undefined);
   assert.match(unavailable.message, /task-3 did not complete: No configured provider available/);
+});
+
+test('a completion rejection in a parallel wave is recorded whatever the step order', () => {
+  const ordinary = new Error('github.read_file: path not found');
+  const rejected = autopilotAnalysisFailure({
+    id: 'task-analysis',
+    status: 'failed',
+    result: { completionStatus: 'incomplete', completionReason: 'max_output_tokens', providerFinishReason: 'length' },
+  });
+  for (const reasons of [[ordinary, rejected], [rejected, ordinary]]) {
+    const recorded = selectAutopilotWaveFailure(reasons);
+    assert.equal(recorded, rejected, 'the terminal rejection is never masked by a sibling failure');
+    assert.equal(findProviderCompletionRejection(recorded)?.reason, 'max_output_tokens');
+  }
+  // Without a completion rejection, the existing first-failure behavior is unchanged.
+  const second = new Error('second failure');
+  assert.equal(selectAutopilotWaveFailure([ordinary, second]), ordinary);
+  assert.equal(selectAutopilotWaveFailure(['plain reason']).message, 'plain reason');
+  assert.equal(selectAutopilotWaveFailure([undefined]).message, 'Autopilot graph step failed.');
 });
