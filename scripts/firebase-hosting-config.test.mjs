@@ -8,6 +8,8 @@ const fixturePaths = {
   hosting: { path: '../firebase.json', json: true },
   firestoreRules: { path: '../firestore.rules', json: false },
   collaborationModal: { path: '../src/components/AllAiCollaborationModal.tsx', json: false },
+  appShell: { path: '../src/App.tsx', json: false },
+  firebaseClient: { path: '../src/lib/firebase.ts', json: false },
   indexHtml: { path: '../index.html', json: false },
   startupStatus: { path: '../public/startup-status.js', json: false },
   bootCss: { path: '../public/boot.css', json: false },
@@ -117,6 +119,19 @@ test('Firebase CLI deploys the repository-owned Firestore rules with owner check
   assert.ok(userMatch, 'a /users/{userId} rules block must exist');
   assert.match(userMatch, /allow read: if isOwner\(userId\);/);
   assert.match(userMatch, /allow create, update: if isOwner\(userId\) && isValidId\(userId\);/);
+});
+
+test('page load does not issue a Firestore read that the default-deny rules always reject', () => {
+  // Every visitor used to read test/connection on startup. No rule allows that path, so the
+  // read was always denied and its catch only recognised "offline", hiding the denial.
+  const firestoreRules = fixture('firestoreRules');
+  const appShell = fixture('appShell');
+  const firebaseClient = fixture('firebaseClient');
+  assert.equal(extractNamedMatchBlock(firestoreRules, '\\/test\\/\\{[^}]+\\}'), null,
+    'the rules grant nothing under /test, so a startup probe there cannot succeed');
+  assert.doesNotMatch(appShell, /testFirestoreConnection/);
+  assert.doesNotMatch(firebaseClient, /testFirestoreConnection|getDocFromServer/);
+  assert.doesNotMatch(firebaseClient, /doc\(\s*db\s*,\s*['"]test['"]/);
 });
 
 test('Cloudflare Worker Firebase verification targets the registered project and requires its API key as a secret', () => {
