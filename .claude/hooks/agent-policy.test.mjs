@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { decidePreToolUse } from './agent-policy.mjs';
 
 const cwd = path.resolve('/workspace/repository');
@@ -208,4 +209,48 @@ test('force-flag variants retain the specific force-push denial', () => {
     assert.equal(decision?.hookSpecificOutput?.permissionDecision, 'deny', command);
     assert.match(decision?.hookSpecificOutput?.permissionDecisionReason || '', /Force-push/, command);
   }
+});
+
+test('bounded local preparation allows only the exact fetch and offline install forms', () => {
+  const call = (command) => decidePreToolUse({ tool_name: 'Bash', tool_input: { command }, cwd });
+  const fetch = 'git fetch --no-tags --no-recurse-submodules https://github.com/GLORIFIER7/GLORIFIER.git refs/heads/main';
+  const install = 'npm ci --offline --ignore-scripts --no-audit --no-fund';
+  for (const command of [fetch, install]) assert.equal(call(command), null, command);
+  for (const command of [
+    fetch.replace('github.com', 'example.invalid'), fetch + ' --force', fetch + '; git reset --hard',
+    'git fetch origin main', 'git rebase FETCH_HEAD', 'git add -- CLAUDE.md',
+    'git commit -S -m change', 'git push origin HEAD:main', 'gh pr create',
+    install.replace(' --offline', ''), install.replace(' --ignore-scripts', ''),
+    install + ' --prefix /tmp', install + ' --script-shell=/bin/sh',
+  ]) assert.equal(call(command)?.hookSpecificOutput?.permissionDecision, 'deny', command);
+});
+
+test('hash and shell read accept regular checkout files without expanding secret access', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'glorifier-policy-'));
+  try {
+    writeFileSync(path.join(root, 'package.json'), '{}');
+    writeFileSync(path.join(root, 'api.pem'), 'not-a-real-key');
+    symlinkSync('api.pem', path.join(root, 'alias.md'));
+    const call = (command) => decidePreToolUse({ tool_name: 'Bash', tool_input: { command }, cwd: root });
+    for (const command of ['sha256sum -- package.json', 'cat package.json']) assert.equal(call(command), null, command);
+    for (const command of [
+      'sha256sum package.json', 'sha256sum -- api.pem', 'sha256sum -- alias.md',
+      'sha256sum -- /etc/passwd', 'sha256sum -- ../package.json', 'sha256sum -- .git/config',
+      'sha256sum -- *', 'sha256sum -- package.json > check.txt',
+      'cat /etc/passwd', 'cat alias.md', 'cat api.pem', 'cat ../package.json',
+    ]) assert.equal(call(command)?.hookSpecificOutput?.permissionDecision, 'deny', command);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('project hooks resolve from the project root and preserve permission prompting', () => {
+  const settings = JSON.parse(readFileSync(new URL('../settings.json', import.meta.url), 'utf8'));
+  assert.equal(settings.hooks.PreToolUse.length, 3);
+  for (const entry of settings.hooks.PreToolUse) {
+    assert.equal(entry.hooks[0].command, 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/agent-policy.mjs"');
+  }
+  assert.equal(settings.permissions.ask.length, 2);
+  assert.ok(settings.permissions.deny.includes('Bash(gh pr merge*)'));
+  assert.equal(settings.disableAllHooks, undefined);
 });

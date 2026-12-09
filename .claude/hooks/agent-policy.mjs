@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const PROTECTED_PATHS = [
@@ -45,6 +46,10 @@ const BLOCKED_COMMANDS = [
 // In particular, never allow shell redirection, pipelines, command substitution,
 // inline interpreters or arbitrary scripts to bypass protected file-edit tools.
 const SAFE_BASH_COMMANDS = [
+  // Fetch only the public upstream's main; no checkout, merge, rebase or push.
+  /^git fetch --no-tags --no-recurse-submodules https:\/\/github\.com\/GLORIFIER7\/GLORIFIER\.git refs\/heads\/main$/,
+  // Use a prepopulated cache; lifecycle scripts, audit and funding calls stay off.
+  /^npm ci --offline --ignore-scripts --no-audit --no-fund$/,
   /^pwd$/,
   /^git status(?: --short)?$/,
   /^git diff(?: --check| --stat| --name-only)?$/,
@@ -65,7 +70,6 @@ const SAFE_BASH_COMMANDS = [
   /^npx --no-install tsc --noEmit$/,
   /^rg [A-Za-z0-9_./@-]+(?: [A-Za-z0-9_./@-]+)*$/,
   /^ls(?: -[al]+| [A-Za-z0-9_./@-]+)*$/,
-  /^cat [A-Za-z0-9_./@-]+$/,
 ];
 
 // Match only the final filename, with bounded scans rather than greedy regex
@@ -133,6 +137,27 @@ function normalizeTarget(rawPath, cwd) {
   return { relative: relative === '' ? '.' : relative };
 }
 
+// No flags, stdin, symlinks, path escapes, or credential/metadata paths in
+// the shell file-reader and checksum lanes.
+function inspectBashFile(command, cwd) {
+  const match = /^(?:sha256sum --|cat) ([A-Za-z0-9_][A-Za-z0-9_./@-]*)$/.exec(command);
+  if (!match) return false;
+  const supplied = match[1];
+  if (supplied.split('/').some((part) => !part || part === '.' || part === '..')) return false;
+  const target = normalizeTarget(supplied, cwd);
+  if (target.error || isSensitiveCredentialFilename(target.relative) ||
+      SENSITIVE_READ_PATHS.some((pattern) => pattern.test(target.relative)) ||
+      target.relative.split('/').some((part) => /^\.(?:git|hg|svn)$/i.test(part))) return false;
+  try {
+    const root = realpathSync(cwd);
+    const expected = path.join(root, target.relative);
+    const actual = realpathSync(expected);
+    return actual === expected && statSync(actual).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export function decidePreToolUse(event) {
   if (!event || typeof event !== 'object') return deny('Invalid Claude Code hook input; refusing the tool call.');
   const toolName = event.tool_name;
@@ -166,8 +191,8 @@ export function decidePreToolUse(event) {
       entry.matches.test(command) && (!entry.requiresForceFlag || isForceFlagPresent(command)),
     );
     if (blocked) return deny(blocked.reason);
-    if (!SAFE_BASH_COMMANDS.some((pattern) => pattern.test(command.trim()))) {
-      return deny('This shell command is not an approved read-only inspection or local validation command. Use reviewed file-edit tools or obtain owner authorization.');
+    if (!SAFE_BASH_COMMANDS.some((pattern) => pattern.test(command.trim())) && !inspectBashFile(command.trim(), cwd)) {
+      return deny('This command is outside the approved inspection, validation, or synchronization forms. Prepare protected changes for owner-controlled review; do not retry through another tool.');
     }
     return null;
   }
