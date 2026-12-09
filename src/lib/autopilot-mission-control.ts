@@ -3,6 +3,7 @@ import { getPostgresPool } from './db/postgres';
 import { getA2ARuntimeStatus } from './a2a-runtime';
 import { aiOrchestrator } from './ai/orchestrator';
 import { getProviderEndpointUrl } from './ai/registry';
+import { completionFromEvidence, findProviderCompletionRejection } from './ai/completion';
 import { getRepositoryFreeContributorPolicy, normalizeRepositoryProviderEndpoint } from './ai/repository-contributor-policy.mjs';
 import { hasGithubAppWriteConfiguration } from './github-app-auth';
 import { MAX_GRAPH_NODES, MAX_LEGACY_MISSION_STEPS, normalizeAutopilotGraph } from './autopilot-graph';
@@ -480,9 +481,13 @@ export async function recordAutopilotMissionFailure(
     .replace(/(api[_-]?key|token|secret|password)\\s*[:=]\\s*[^\\s,;]+/gi, '$1=[REDACTED]')
     .slice(0, 2_000);
 
+  // An incomplete or unproven provider response means inference already ran; replaying it
+  // would dispatch more inference, so such a failure is terminal for planning and execution.
+  const completionRejected = findProviderCompletionRejection(error) !== undefined;
+
   if (mission.status === 'planning' && mission.steps.length === 0) {
     const planningAttempts = (mission.planningAttempts ?? 0) + 1;
-    const retryAllowed = planningAttempts < 2;
+    const retryAllowed = planningAttempts < 2 && !completionRejected;
     const nextRunAt = retryAllowed
       ? new Date(Date.parse(currentTime) + 60_000).toISOString()
       : undefined;
@@ -499,8 +504,11 @@ export async function recordAutopilotMissionFailure(
   const steps = mission.steps.map(step => step.status === 'running'
     ? { ...step, status: 'reconciliation-required' as const, error: safeMessage }
     : step);
+  // Interrupted steps keep their reconciliation status, but a completion rejection blocks
+  // the mission so lease recovery (which only requeues reconciliation-required missions)
+  // never replays the analysis.
   return saveMission(store, mission, {
-    status: 'reconciliation-required',
+    status: completionRejected ? 'blocked' : 'reconciliation-required',
     verificationState: 'reconciliation-required',
     steps,
     leaseOwner: undefined,
@@ -754,6 +762,73 @@ export async function completeAutopilotMissionStep(
   }, currentTime);
 }
 
+/** Requester and per-attempt key of the A2A analysis task dispatched for a mission step. */
+export const AUTOPILOT_ANALYSIS_REQUESTER = 'ai-ceo';
+export const autopilotAnalysisIdempotencyKey = (stepIdempotencyKey: string, attempt: number): string =>
+  `${stepIdempotencyKey}:attempt:${attempt}`;
+
+/** A durable A2A analysis record, as far as recovery needs it. */
+export type AutopilotAnalysisRecord = { id?: string; status?: string; result?: unknown };
+
+/** Reads the durable A2A task for one analysis attempt, or null when none was recorded. */
+export type AutopilotAnalysisLookup = (requesterAgentId: string, idempotencyKey: string) => Promise<AutopilotAnalysisRecord | null>;
+
+/**
+ * Atomically cancels a still-queued analysis task and returns its durable state afterwards
+ * (canceled, or whatever state won the race, such as running), or null when not found.
+ */
+export type AutopilotAnalysisCancel = (requesterAgentId: string, taskId: string) => Promise<AutopilotAnalysisRecord | null>;
+
+/** A2A task states after which the attempt can no longer dispatch or record anything new. */
+const SETTLED_ANALYSIS_STATUSES = new Set(['completed', 'failed', 'canceled']);
+
+const lookupDurableAnalysis: AutopilotAnalysisLookup = async (requesterAgentId, idempotencyKey) => {
+  const { getA2ATaskForIdempotencyKeyForProtocol } = await import('./a2a-runtime');
+  return getA2ATaskForIdempotencyKeyForProtocol(requesterAgentId, idempotencyKey);
+};
+
+const cancelQueuedDurableAnalysis: AutopilotAnalysisCancel = async (requesterAgentId, taskId) => {
+  const { cancelA2ATaskForRequesterProtocol } = await import('./a2a-runtime');
+  return cancelA2ATaskForRequesterProtocol(taskId, requesterAgentId);
+};
+
+/**
+ * Reconcile the last analysis attempt of every interrupted step against its durable A2A
+ * record. A recorded completion rejection on any step means inference already ran (the
+ * worker may have lost its lease before blocking the mission). An analysis that was queued
+ * but never claimed is canceled atomically, so it can no longer dispatch. A failed lookup,
+ * or an attempt still in flight, means a rejection cannot be ruled out. Every step is
+ * checked, so an inconclusive step never hides a rejection recorded on another.
+ */
+async function reconcileInterruptedAnalyses(
+  mission: AutopilotMission,
+  lookup: AutopilotAnalysisLookup,
+  cancelQueued: AutopilotAnalysisCancel,
+): Promise<'clear' | 'rejected' | 'unverifiable'> {
+  let inconclusive = false;
+  for (const step of mission.steps) {
+    if (step.status !== 'reconciliation-required' || !step.attemptCount) continue;
+    try {
+      let prior = await lookup(AUTOPILOT_ANALYSIS_REQUESTER, autopilotAnalysisIdempotencyKey(step.idempotencyKey, step.attemptCount));
+      if (!prior) continue;
+      if (prior.status === 'queued' && prior.id) {
+        prior = (await cancelQueued(AUTOPILOT_ANALYSIS_REQUESTER, prior.id)) ?? prior;
+      }
+      const evidence = completionFromEvidence(prior.result);
+      if (evidence && evidence.status !== 'complete') return 'rejected';
+      if (!prior.status || !SETTLED_ANALYSIS_STATUSES.has(prior.status)) inconclusive = true;
+    } catch (error) {
+      console.warn('[Autopilot] analysis reconciliation failed; the mission stays quarantined:', {
+        missionId: mission.id,
+        stepId: step.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      inconclusive = true;
+    }
+  }
+  return inconclusive ? 'unverifiable' : 'clear';
+}
+
 export async function recoverAutopilotMissions(store: AutopilotMissionStore, now = new Date().toISOString()): Promise<number> {
   return store.recoverExpired(timestamp(now));
 }
@@ -765,6 +840,8 @@ export async function recoverAutopilotMissions(store: AutopilotMissionStore, now
 export async function recoverAutopilotMissionsWithSafeRetry(
   store: AutopilotMissionStore,
   now = new Date().toISOString(),
+  lookupAnalysis: AutopilotAnalysisLookup = lookupDurableAnalysis,
+  cancelQueuedAnalysis: AutopilotAnalysisCancel = cancelQueuedDurableAnalysis,
 ): Promise<{ quarantined: number; requeued: number }> {
   const currentTime = timestamp(now);
   const quarantined = await store.recoverExpired(currentTime);
@@ -776,6 +853,23 @@ export async function recoverAutopilotMissionsWithSafeRetry(
     if (mission.status !== 'reconciliation-required' || mission.steps.length === 0) continue;
     const uncertain = mission.steps.filter(step => step.status === 'reconciliation-required' || step.status === 'pending');
     if (uncertain.length === 0) continue;
+    // A recorded completion rejection is terminal whatever the retry rules say, so it is
+    // resolved first; without proof that none exists, the mission stays quarantined.
+    const analyses = await reconcileInterruptedAnalyses(mission, lookupAnalysis, cancelQueuedAnalysis);
+    if (analyses === 'unverifiable') continue;
+    if (analyses === 'rejected') {
+      await store.save({
+        ...mission,
+        status: 'blocked',
+        leaseOwner: undefined,
+        leaseExpiresAt: undefined,
+        nextRunAt: undefined,
+        updatedAt: currentTime,
+        lastError: 'Recovery found a provider response rejected as not proven complete for an interrupted analysis; inference already ran, so the mission is blocked instead of replayed.',
+      }, mission.version);
+      continue;
+    }
+
     const safeToRetry = mission.steps.every(step => {
       if (step.effect !== 'read-only' || !isSupportedGithubCapability(step.capability)) return false;
       if (step.status === 'completed') return step.verification?.status === 'verified';

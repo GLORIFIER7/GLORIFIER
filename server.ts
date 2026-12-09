@@ -15,6 +15,7 @@ import { verifySolanaGLRTransfer } from './src/lib/glr-solana-verifier';
 import { aiOrchestrator, runSpecialistCouncil, specialistRoles, isStandingMissionRequestAuthorized, SpecialistCouncilInputError } from './src/lib/ai';
 import { initializeRepositoryProviderBudget } from './src/lib/ai/repository-provider-budget';
 import { executeThroughProviderRegistry } from './src/lib/ai/registry';
+import { completionEvidence, executionCompletionDiagnostics, type AICompletion } from './src/lib/ai/completion';
 import { DEFAULT_MODEL_COUNCIL_TIMEOUT_MS, resolveModelCouncilParticipants } from './src/lib/ai/model-council-routing.mjs';
 import { executeModelCouncilRequest } from './src/lib/ai/model-council-execution.mjs';
 import { normalizeBrokerPolicyContext } from './src/lib/ai/broker-policy-context.mjs';
@@ -30,7 +31,7 @@ import {
   runBusinessIntelligenceHealthCheck,
 } from './src/lib/business-intelligence-scientist';
 import { buildGeasBusinessIntelligenceAdvisory, summarizeSearchSourceEvidence } from './src/lib/business-intelligence-pipeline';
-import { agentManifest, createAgentTask, getAgentTask, listAgentCards, listAgentTasks, updateAgentTask, requireAgentTaskUpdate, initializeAgentRuntimePersistence, getAgentRuntimePersistenceStatus, withAgentTaskHeartbeat, getAgentTaskRecoveryObservation, canAccessAgentTask, resolveAgentTaskRequester } from './src/lib/agent-runtime';
+import { agentManifest, agentTaskInferencePatch, createAgentTask, getAgentTask, listAgentCards, listAgentTasks, updateAgentTask, requireAgentTaskUpdate, initializeAgentRuntimePersistence, getAgentRuntimePersistenceStatus, withAgentTaskHeartbeat, getAgentTaskRecoveryObservation, canAccessAgentTask, resolveAgentTaskRequester } from './src/lib/agent-runtime';
 import { getAutopilotOrchestrationStatus } from './src/lib/autopilot-orchestrator';
 import { initializeAutopilotMissionControl, getAutopilotMissionControlStatus, getAutopilotMissionStore, createAutopilotMission, listAutopilotMissions, getAutopilotMission, AutopilotMissionValidationError } from './src/lib/autopilot-mission-control';
 import { initializeAgentHarnessPersistence, getAgentHarnessPersistenceStatus } from './src/lib/ai/agent-harness';
@@ -827,6 +828,39 @@ interface ModelExecutionParams {
   jsonMode?: boolean;
 }
 
+/**
+ * Response fields for an execution whose provider ended early: the partial output is kept
+ * for the caller, explicitly labeled incomplete, and never presented as a finished answer.
+ */
+function incompleteExecutionFields(execution: { executionStatus: string; partialText?: string; completion?: AICompletion }) {
+  if (execution.executionStatus !== 'incomplete') return {};
+  return {
+    error: 'The provider response was incomplete; partial output is returned separately and is not a finished answer.',
+    executionStatus: 'incomplete',
+    partialText: execution.partialText ?? '',
+    ...completionEvidence(execution.completion),
+  };
+}
+
+type ModelExecutionResult = Awaited<ReturnType<typeof runModelExecution>>;
+
+/**
+ * Per-provider outcome for multi-provider endpoints. Completion evidence is reported whenever
+ * the provider supplied it, so a confirmed normal stop and an unreported one stay distinct;
+ * partial text appears only for incomplete executions and never enters analysis fields.
+ */
+function settledExecutionDiagnostics(settled: PromiseSettledResult<ModelExecutionResult>) {
+  if (settled.status !== 'fulfilled') return { executionStatus: 'failed' };
+  return executionCompletionDiagnostics(settled.value);
+}
+
+function unavailableOrIncompleteLabel(name: string, settled: PromiseSettledResult<ModelExecutionResult>): string {
+  if (settled.status === 'fulfilled' && settled.value.executionStatus === 'incomplete') {
+    return `${name} response incomplete (${completionEvidence(settled.value.completion).completionReason}); not used`;
+  }
+  return `${name} provider unavailable`;
+}
+
 async function runModelExecution({
   model,
   preferredProvider,
@@ -835,7 +869,7 @@ async function runModelExecution({
   userPrompt,
   temperature = 0.4,
   jsonMode = false
-}: ModelExecutionParams): Promise<{ text: string; modelUsed: string; provider: string; executionStatus: 'success' | 'unavailable'; providerStatus: Record<string, 'connected' | 'unavailable' | 'error'>; providerErrors: string[]; computeError?: string }> {
+}: ModelExecutionParams): Promise<{ text: string; modelUsed: string; provider: string; executionStatus: 'success' | 'unavailable' | 'incomplete'; providerStatus: Record<string, 'connected' | 'unavailable' | 'error'>; providerErrors: string[]; computeError?: string; partialText?: string; completion?: AICompletion }> {
   const chosenModel = normalizeSavedModelPreference(model);
 
   // AI CEO -> Provider Registry -> authenticated providers.
@@ -864,6 +898,23 @@ async function runModelExecution({
     };
   }
 
+  if (registryResult.executionOutcome === 'incomplete' && registryResult.partialResponse) {
+    // The provider ran and ended early. `text` stays empty so no caller can present the
+    // partial output as a finished answer; it is kept in `partialText` with the evidence.
+    // Inference already ran, so no compute fallback or other provider is tried.
+    return {
+      text: '',
+      partialText: registryResult.partialResponse.text,
+      completion: registryResult.completion,
+      modelUsed: registryResult.partialResponse.model,
+      provider: registryResult.partialResponse.provider,
+      executionStatus: 'incomplete',
+      providerStatus: registryResult.providerStatuses,
+      providerErrors: registryResult.errors,
+      computeError: 'The provider response was incomplete; partial output was preserved and not treated as complete.',
+    };
+  }
+
   if (registryResult.response?.text?.trim()) {
     return {
       text: registryResult.response.text,
@@ -871,7 +922,8 @@ async function runModelExecution({
       provider: registryResult.response.provider,
       executionStatus: 'success',
       providerStatus: registryResult.providerStatuses,
-      providerErrors: registryResult.errors
+      providerErrors: registryResult.errors,
+      ...(registryResult.response.completion ? { completion: registryResult.response.completion } : {}),
     };
   }
 
@@ -1319,7 +1371,8 @@ Format response with formal USPTO caption, status of claims, amendments (if any)
         error: 'The configured AI provider returned no content. No fallback legal analysis was fabricated.',
         content: null,
         provider: execution.provider || null,
-        modelUsed: execution.modelUsed || null
+        modelUsed: execution.modelUsed || null,
+        ...incompleteExecutionFields(execution)
       });
     }
 
@@ -1387,7 +1440,8 @@ async function handleComplianceScientistRequest(req: Request, res: Response) {
     if (!content) {
       return res.status(503).json({
         success: false,
-        error: 'The configured model provider returned no text. No analysis was generated; no legal conclusion, compliance status, or operational action is verified.'
+        error: 'The configured model provider returned no text. No analysis was generated; no legal conclusion, compliance status, or operational action is verified.',
+        ...incompleteExecutionFields(execution)
       });
     }
 
@@ -1455,7 +1509,7 @@ Provider identity, execution, terms, data retention, and training policy are NOT
     const replyText = typeof execution.text === 'string' ? execution.text.trim() : '';
 
     if (!replyText) {
-      return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', providerStatus: 'No live broker response was returned; no synthetic answer was generated.' });
+      return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', providerStatus: 'No live broker response was returned; no synthetic answer was generated.' , ...incompleteExecutionFields(execution) });
     }
 
     res.json({
@@ -1523,7 +1577,7 @@ Return a valid JSON object with:
       }
     }
 
-    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic score or verdict was generated.' });
+    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic score or verdict was generated.' , ...incompleteExecutionFields(execution) });
     /* const isRisky = offer.offeredCompUsd < (userPolicy?.minimumMonthlyFloorUsd || 30) || (offer.maxEpsilonAllowed || 0) > 1.0;
     res.json({
       score: isRisky ? 35 : 92,
@@ -1581,7 +1635,7 @@ Format as JSON with keys:
       }
     }
 
-    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic metrics were generated.' });
+    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic metrics were generated.' , ...incompleteExecutionFields(execution) });
     /* res.json({
       reidentificationRisk: 'Moderate (28%)',
       recommendedEpsilon: 0.35,
@@ -1636,7 +1690,7 @@ Return JSON with { documentTitle: string, legalNotice: string }`;
       }
     }
 
-    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', providerStatus: 'No live legal-drafting response was returned; no synthetic statutory notice was generated.' });
+    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', providerStatus: 'No live legal-drafting response was returned; no synthetic statutory notice was generated.' , ...incompleteExecutionFields(execution) });
     /* res.json({
       documentTitle: `STATUTORY NOTICE OF DATA ERASURE & ACCOUNTING OF PROFITS`,
       legalNotice: `DEMAND FOR IMMEDIATE EXPUNGEMENT AND STATUTORY ACCOUNTING\n\nTo: Compliance Officer, ${brokerName}\n\nPursuant to ${complianceStatute || 'CCPA § 1798.105, GDPR Art. 17, and the California Delete Act'}:\n\n1. You are hereby formally notified to immediately purge, delete, and cease commercial syndication of all consumer profiles, device telemetry, and identity graphs associated with the undersigned (estimated ${recordCount || 350} records held).\n2. Provide a cryptographic Certificate of Deletion within thirty (30) calendar days.\n3. Disclose all third-party downstream licensees who received telemetry for financial gain.`,
@@ -1700,7 +1754,8 @@ ${codeSnippet || '// No code snippet provided'}`;
       return res.status(503).json({
         success: false,
         error: 'No provider-backed analysis is available.',
-        providerStatus: 'NOT VERIFIED — no synthetic model response or patch was generated.'
+        providerStatus: 'NOT VERIFIED — no synthetic model response or patch was generated.',
+        providerCompletion: { openai: settledExecutionDiagnostics(gptRes), gemini: settledExecutionDiagnostics(geminiRes) }
       });
     }
 
@@ -1720,6 +1775,7 @@ ${codeSnippet || '// No code snippet provided'}`;
       ],
       verifiedSafe: false,
       safetyStatus: 'NOT VERIFIED — provider analysis is not a patch safety test',
+      providerCompletion: { openai: settledExecutionDiagnostics(gptRes), gemini: settledExecutionDiagnostics(geminiRes) },
       timestamp: new Date().toISOString()
     });
   } catch (err: any) {
@@ -1808,16 +1864,17 @@ ${conversationHistory.length > 0 ? `\nPrior Session Notes:\n${JSON.stringify(con
     if (!gptText && !geminiText) {
       return res.status(503).json({
         error: 'No verified AI provider response is currently available.',
-        providerStatus: 'OpenAI and/or Gemini may be unavailable or quota-limited; no synthetic response was generated.'
+        providerStatus: 'OpenAI and/or Gemini may be unavailable, quota-limited or incomplete; no synthetic response was generated.',
+        providerCompletion: { openai: settledExecutionDiagnostics(gptRes), gemini: settledExecutionDiagnostics(geminiRes) }
       });
     }
 
     const gptLabel = gptText && gptRes.status === 'fulfilled'
       ? `OpenAI (${gptRes.value.modelUsed})`
-      : 'OpenAI provider unavailable';
+      : unavailableOrIncompleteLabel('OpenAI', gptRes);
     const geminiLabel = geminiText && geminiRes.status === 'fulfilled'
       ? `Gemini (${geminiRes.value.modelUsed})`
-      : 'Gemini provider unavailable';
+      : unavailableOrIncompleteLabel('Gemini', geminiRes);
     const jointArtifact = `### Provider Collaboration Output
 **Task:** ${userGoal}
 **Domain:** ${chosenDomain}
@@ -1844,6 +1901,7 @@ ${geminiText || 'No verified Gemini-provider response was available.'}`;
       ],
       consensusScore: null,
       consensusStatus: 'NOT MEASURED — provider agreement has not been independently tested',
+      providerCompletion: { openai: settledExecutionDiagnostics(gptRes), gemini: settledExecutionDiagnostics(geminiRes) },
       timestamp: new Date().toISOString()
     });
   } catch (err: any) {
@@ -2097,8 +2155,8 @@ app.post('/api/ai/specialist-council', aiCouncilRateLimit, async (req: Request, 
 async function runIntelligenceModel(
   provider: 'openai' | 'gemini',
   prompt: string,
-  options?: { systemInstruction?: string; jsonMode?: boolean }
-) {
+  options?: { systemInstruction?: string; jsonMode?: boolean; includeIncomplete?: boolean }
+): Promise<{ text: string; model: string; completion?: AICompletion; partialText?: string } | null> {
   const jsonMode = options?.jsonMode ?? false;
   const defaultSystem = jsonMode
     ? 'You are a factual intelligence analyst. Use only the supplied evidence. Do not invent facts, citations, or consensus. Return the requested JSON.'
@@ -2118,7 +2176,16 @@ async function runIntelligenceModel(
   });
 
   if (result.response?.text?.trim()) {
-    return { text: result.response.text, model: result.response.model || result.provider };
+    return { text: result.response.text, model: result.response.model || result.provider, completion: result.response.completion };
+  }
+
+  if (result.executionOutcome === 'incomplete' && result.partialResponse) {
+    console.warn('[Intelligence] Provider response was incomplete; it was not used as a result:', completionEvidence(result.completion));
+    // Only callers that understand completion evidence (A2A) receive the partial output.
+    if (options?.includeIncomplete) {
+      return { text: '', model: result.partialResponse.model, partialText: result.partialResponse.text, completion: result.completion };
+    }
+    return null;
   }
 
   console.warn('[Intelligence] Provider registry exhausted:', result.errors);
@@ -2491,6 +2558,19 @@ app.post('/api/glr-commerce/ai-summary', requireAuthentication, async (req: Requ
         `UPDATE glorifier_glr_service_redemptions SET status='FAILED',updated_at=NOW() WHERE intent_id=$1 AND status='PROCESSING'`,
         [intent.id]
       );
+      if (execution.executionStatus === 'incomplete') {
+        // The provider ran and ended early. Return its partial output, labeled, on this
+        // response; it is not a finished summary, and the payment stays on the existing
+        // reconciliation path (the redemption record schema is unchanged).
+        return res.status(503).json({
+          ok: false,
+          ...incompleteExecutionFields(execution),
+          error: 'AI summary ended before completion; partial output is returned separately and is not a finished summary. This payment will not be retried automatically.',
+          retryable: false,
+          reconciliationRequired: true,
+          paymentIntentId: intent.id,
+        });
+      }
       return res.status(503).json({
         ok: false,
         error: 'AI summary outcome could not be confirmed; this payment will not be retried automatically',
@@ -2744,6 +2824,7 @@ app.post('/api/a2a/tasks', async (req: Request, res: Response) => {
     {
       systemInstruction: typeof options?.systemInstruction === 'string' ? options.systemInstruction : undefined,
       jsonMode: options?.jsonMode === true,
+      includeIncomplete: true,
     }
   ));
   return res.status(completed.status === 'completed' ? 200 : 503).json({ ok: completed.status === 'completed', task: completed });
@@ -2769,10 +2850,19 @@ app.post('/api/a2a/e2e-test', requireOwner, async (_req: Request, res: Response)
         messages: [{ role: 'user', content: prompt }],
         capability: providerCapability,
       });
+      if (registryResult.executionOutcome === 'incomplete' && registryResult.partialResponse) {
+        return {
+          text: '',
+          model: `${registryResult.partialResponse.provider}/${registryResult.partialResponse.model}`,
+          partialText: registryResult.partialResponse.text,
+          completion: registryResult.completion,
+        };
+      }
       if (!registryResult.response?.text?.trim()) return null;
       return {
         text: registryResult.response.text,
         model: `${registryResult.response.provider}/${registryResult.response.model}`,
+        completion: registryResult.response.completion,
       };
     });
     return res.status(result.ok ? 200 : 503).json(result);
@@ -2969,6 +3059,7 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
   try {
     result = await withAgentTaskHeartbeat(task.id, () => runIntelligenceModel(preferredProvider, prompt, {
       jsonMode: false,
+      includeIncomplete: true,
       systemInstruction: 'You are an autonomous AI specialist in the GLORIFIER A2A network. Produce high-fidelity, verified, evidence-backed artifacts.'
     }));
   } catch (error) {
@@ -3016,10 +3107,38 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
     }
   }
 
-  const completedPatch = {
-    status: 'completed' as const,
-    result: { providerModel: result.model, artifact: result.text },
-  };
+  const inferencePatch = agentTaskInferencePatch(result);
+  if (inferencePatch.status === 'failed') {
+    // Inference ran but did not prove a normal stop: keep its output and termination
+    // evidence on the task, never mark it completed, and never retry.
+    const inferenceStatus = inferencePatch.result.completionStatus === 'incomplete' ? 'incomplete' : 'unverified';
+    try {
+      const failedTask = await updateAgentTask(task.id, inferencePatch);
+      if (!failedTask) {
+        return res.status(503).json({
+          ok: false,
+          taskId: task.id,
+          inferenceStatus,
+          taskStatePersistence: 'missing',
+          result: inferencePatch.result,
+          error: 'The provider response was not proven complete, and the task record was not found for the failure update; the result above was not persisted.',
+        });
+      }
+      return res.status(503).json({ ok: false, task: failedTask, inferenceStatus });
+    } catch (error) {
+      console.error('[AgentTask] Could not persist the not-proven-complete failure:', error instanceof Error ? error.message : String(error));
+      return res.status(503).json({
+        ok: false,
+        taskId: task.id,
+        inferenceStatus,
+        taskStatePersistence: 'failed',
+        result: inferencePatch.result,
+        error: 'The provider response was not proven complete, and the failure state could not be persisted; the result above was not persisted.',
+      });
+    }
+  }
+
+  const completedPatch = inferencePatch;
   try {
     const completedTask = await updateAgentTask(task.id, completedPatch);
     if (!completedTask) {
