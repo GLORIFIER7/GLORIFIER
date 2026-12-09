@@ -1,5 +1,6 @@
 import { stripTrailingSlashes } from '../../linear-string.js';
 import type { AIProvider, AIRequest, AIResponse } from '../types';
+import { IncompleteProviderResponseError, normalizeOpenAIFinishReason } from '../completion';
 
 export interface OpenAICompatibleConfig {
   id: string;
@@ -9,6 +10,20 @@ export interface OpenAICompatibleConfig {
   modelEnv: string;
   defaultBaseUrl?: string;
   defaultModel?: string;
+}
+
+const tokenCount = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+
+/** Map OpenAI-compatible wire usage (`prompt_tokens`, ...) to the provider-neutral shape. */
+function normalizeOpenAIUsage(usage: unknown): AIResponse['usage'] | undefined {
+  if (!usage || typeof usage !== 'object') return undefined;
+  const wire = usage as Record<string, unknown>;
+  return {
+    inputTokens: tokenCount(wire.prompt_tokens ?? wire.inputTokens),
+    outputTokens: tokenCount(wire.completion_tokens ?? wire.outputTokens),
+    totalTokens: tokenCount(wire.total_tokens ?? wire.totalTokens),
+  };
 }
 
 export class OpenAICompatibleProvider implements AIProvider {
@@ -80,12 +95,20 @@ export class OpenAICompatibleProvider implements AIProvider {
     }
 
     const data = await response.json() as any;
+    const choice = data.choices?.[0];
+    const text = choice?.message?.content || '';
+    const completion = normalizeOpenAIFinishReason(choice?.finish_reason);
+    const usage = normalizeOpenAIUsage(data.usage);
+    if (completion.status === 'incomplete') {
+      throw new IncompleteProviderResponseError({ provider: this.id, model, completion, partialText: text, requestId: data.id, ...(usage ? { usage } : {}) });
+    }
     return {
       provider: this.id,
       model,
-      text: data.choices?.[0]?.message?.content || '',
+      text,
       requestId: data.id,
-      usage: data.usage,
+      ...(usage ? { usage } : {}),
+      completion,
     };
   }
 }

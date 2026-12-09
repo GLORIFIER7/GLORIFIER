@@ -3,6 +3,7 @@ import { createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictErro
 import { test } from 'node:test';
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { IncompleteProviderResponseError } from './ai/completion.ts';
 
 const withA2ATestEnvironment = async (run: () => Promise<void>): Promise<void> => {
   const previousDatabaseUrl = process.env.DATABASE_URL;
@@ -79,6 +80,140 @@ await test('A2A executor prompts use real line boundaries', async () => {
   });
 });
 
+
+await test('an incomplete provider response fails the A2A task once, keeping partial output and evidence', async () => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'a2a-completion-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Produce a long artifact',
+      maxAttempts: 3,
+    });
+    let calls = 0;
+    const result = await executeA2ATask(task, async () => {
+      calls += 1;
+      return {
+        text: '',
+        partialText: 'partial artifact',
+        model: 'test-model',
+        completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' },
+      };
+    });
+    assert.equal(calls, 1, 'an incomplete inference is final: no retry and no other agent is tried');
+    assert.equal(result.status, 'failed', 'an incomplete task is never recorded as completed');
+    const recorded = result.result as Record<string, unknown>;
+    assert.equal(recorded.partialArtifact, 'partial artifact');
+    assert.equal(recorded.artifact, undefined, 'partial output is not exposed as the task artifact');
+    assert.equal(recorded.completionStatus, 'incomplete');
+    assert.equal(recorded.completionReason, 'max_output_tokens');
+    assert.equal(recorded.providerFinishReason, 'length');
+    assert.match(String(result.error), /incomplete \(output token limit reached \[length\]\); partial output preserved; not retried/);
+    assert.equal(result.evidenceId, undefined);
+  });
+});
+
+await test('an executor that throws a typed incomplete response is not retried and keeps its partial output', async () => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'a2a-completion-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Analyze a repository operation',
+      maxAttempts: 3,
+    });
+    let calls = 0;
+    const result = await executeA2ATask(task, async () => {
+      calls += 1;
+      throw new IncompleteProviderResponseError({
+        provider: 'openrouter',
+        model: 'free-model',
+        partialText: 'partial analysis',
+        completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' },
+      });
+    });
+    assert.equal(calls, 1, 'the typed early stop is final, not a generic retryable failure');
+    assert.equal(result.status, 'failed');
+    const recorded = result.result as Record<string, unknown>;
+    assert.equal(recorded.partialArtifact, 'partial analysis');
+    assert.equal(recorded.model, 'openrouter:free-model');
+    assert.equal(recorded.completionReason, 'max_output_tokens');
+  });
+});
+
+await test('a provider result without a reported normal stop does not complete an A2A task', async () => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'a2a-completion-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Produce an artifact for a handoff',
+      maxAttempts: 3,
+    });
+    let calls = 0;
+    const result = await executeA2ATask(task, async () => {
+      calls += 1;
+      return { text: 'unproven artifact', model: 'test-model', completion: { status: 'unknown', reason: 'unreported', providerReason: null } };
+    });
+    assert.equal(calls, 1, 'not retried');
+    assert.equal(result.status, 'failed', 'unproven completion cannot issue evidence or feed a handoff');
+    assert.equal(result.evidenceId, undefined);
+    const recorded = result.result as Record<string, unknown>;
+    assert.equal(recorded.unverifiedArtifact, 'unproven artifact');
+    assert.equal(recorded.artifact, undefined);
+    assert.match(String(result.error), /did not report a normal stop/);
+  });
+});
+
+await test('a thrown autonomous-gate rejection with unknown completion fails the task and keeps its text', async () => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'a2a-completion-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Analyze a repository operation',
+      maxAttempts: 3,
+    });
+    let calls = 0;
+    const result = await executeA2ATask(task, async () => {
+      calls += 1;
+      throw new IncompleteProviderResponseError({
+        provider: 'openrouter',
+        model: 'free-model',
+        partialText: 'analysis without a finish reason',
+        completion: { status: 'unknown', reason: 'unreported', providerReason: null },
+        use: 'autonomous mission planning or tool execution',
+      });
+    });
+    assert.equal(calls, 1);
+    assert.equal(result.status, 'failed', 'a rejected unknown completion never becomes a completed task');
+    assert.equal(result.evidenceId, undefined);
+    const recorded = result.result as Record<string, unknown>;
+    assert.equal(recorded.unverifiedArtifact, 'analysis without a finish reason');
+    assert.equal(recorded.completionStatus, 'unknown');
+  });
+});
+
+await test('a complete provider response completes the A2A task with its completion evidence', async () => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'a2a-completion-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Produce a short artifact',
+      maxAttempts: 1,
+    });
+    const result = await executeA2ATask(task, async () => ({
+      text: 'finished artifact',
+      model: 'test-model',
+      completion: { status: 'complete', reason: 'stop', providerReason: 'stop' },
+    }));
+    assert.equal(result.status, 'completed');
+    const recorded = result.result as Record<string, unknown>;
+    assert.equal(recorded.artifact, 'finished artifact');
+    assert.equal(recorded.completionStatus, 'complete');
+  });
+});
 
 await test('A2A protocol task pages are requester-scoped, filtered, and cursor-stable', async () => {
   await withA2ATestEnvironment(async () => {

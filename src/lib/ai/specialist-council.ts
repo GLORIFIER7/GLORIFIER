@@ -1,4 +1,5 @@
 import { aiOrchestrator } from './orchestrator';
+import { findProviderCompletionRejection, ProviderCompletionRejectedError } from './completion';
 import { buildRepositoryCouncilAssignments } from './repository-contributor-policy.mjs';
 import type { AIMessage, AIProviderId, AIResponse } from './types';
 
@@ -306,6 +307,13 @@ export async function runSpecialistCouncil(request: CouncilRequest) {
       if (message.includes('returned unexpected provider/model')) safeFailureKinds.add('unexpected provider/model attribution');
       if (message.includes('returned incomplete provider/model metadata')) safeFailureKinds.add('incomplete provider/model metadata');
     }
+    // Keep a typed, metadata-only completion rejection as the cause, so mission control can
+    // see that inference already ran and must not be replayed. The original error (and its
+    // partial text) is not attached, so neither the message nor a logged cause carries output.
+    const rejectedCompletion = failedCalls
+      .map(({ response }) => response.status === 'rejected' ? findProviderCompletionRejection(response.reason) : undefined)
+      .find((completion) => completion !== undefined);
+    if (rejectedCompletion) safeFailureKinds.add('provider response not proven complete');
     const failureDetail = safeFailureKinds.size > 0
       ? '; rejected response: ' + [...safeFailureKinds].join(', ')
       : '';
@@ -319,6 +327,9 @@ export async function runSpecialistCouncil(request: CouncilRequest) {
       failurePrefix + ': ' + failedCalls.length +
       ' of ' + executionUnits.length + ' ' + callDescription + ' failed (' + failedUnits + ')' +
       failureDetail + '.',
+      rejectedCompletion
+        ? { cause: new ProviderCompletionRejectedError('A specialist provider response was not proven complete.', rejectedCompletion) }
+        : undefined,
     );
   }
 

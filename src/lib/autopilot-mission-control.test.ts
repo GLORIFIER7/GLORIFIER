@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { IncompleteProviderResponseError, ProviderCompletionRejectedError } from './ai/completion.ts';
 import { test } from 'node:test';
 import {
   AutopilotMissionValidationError,
@@ -9,6 +10,8 @@ import {
   completeAutopilotMissionStep,
   recoverAutopilotMissions,
   recoverAutopilotMissionsWithSafeRetry,
+  AUTOPILOT_ANALYSIS_REQUESTER,
+  autopilotAnalysisIdempotencyKey,
   renewAutopilotMissionLease,
   recordAutopilotMissionFailure,
   getAutopilotMission,
@@ -412,6 +415,258 @@ test('Autopilot renews only an active lease owned by the worker', async () => {
   assert.equal(renewed?.leaseExpiresAt, '2026-11-13T08:04:00.000Z');
   assert.equal(await renewAutopilotMissionLease(store, created.id, 'intruder', 120_000, '2026-11-13T08:02:30.000Z'), null);
   assert.equal(await renewAutopilotMissionLease(store, created.id, 'worker-1', 120_000, '2026-11-13T08:05:00.000Z'), null);
+});
+
+test('Autopilot does not replay planning after an incomplete provider response', async () => {
+  const store = new MemoryMissionStore();
+  const created = await createAutopilotMission(store, {
+    requester: 'owner',
+    idempotencyKey: 'planning-incomplete-001',
+    objective: 'Plan a bounded public repository inspection.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  await claimNextAutopilotMission(store, 'worker-1', 120_000, '2026-11-13T08:01:00.000Z');
+  const failure = await recordAutopilotMissionFailure(store, created.id, 'worker-1', new IncompleteProviderResponseError({
+    provider: 'openrouter',
+    model: 'free-model',
+    partialText: '{"steps":[',
+    completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' },
+  }), '2026-11-13T08:01:30.000Z');
+  assert.equal(failure?.status, 'blocked', 'inference already ran; planning is not dispatched again');
+  assert.equal(failure?.planningAttempts, 1);
+  assert.equal(failure?.nextRunAt, undefined);
+  assert.match(String(failure?.lastError), /incomplete response \(output token limit reached \[length\]\)/);
+});
+
+test('Autopilot does not replay planning when a council failure carries an incomplete response', async () => {
+  const store = new MemoryMissionStore();
+  const created = await createAutopilotMission(store, {
+    requester: 'owner',
+    idempotencyKey: 'planning-council-incomplete-001',
+    objective: 'Plan a bounded public repository inspection.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  await claimNextAutopilotMission(store, 'worker-1', 120_000, '2026-11-13T08:01:00.000Z');
+  const council = new Error('Repository free-tier council blocked: 1 of 2 guarded provider/model calls failed (gemini:free); rejected response: provider response not proven complete.', {
+    cause: new IncompleteProviderResponseError({
+      provider: 'gemini',
+      model: 'free',
+      partialText: 'secret partial findings',
+      completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'MAX_TOKENS' },
+    }),
+  });
+  const failure = await recordAutopilotMissionFailure(store, created.id, 'worker-1', council, '2026-11-13T08:01:30.000Z');
+  assert.equal(failure?.status, 'blocked', 'the council is not rerun');
+  assert.equal(failure?.nextRunAt, undefined);
+  assert.doesNotMatch(String(failure?.lastError), /secret partial findings/, 'partial text never enters the mission error');
+});
+
+test('Autopilot blocks an executing mission whose analysis was rejected as incomplete; recovery does not replay it', async () => {
+  const store = new MemoryMissionStore();
+  await createAutopilotMission(store, {
+    requester: 'owner',
+    idempotencyKey: 'execution-incomplete-001',
+    objective: 'Read the current public repository metadata.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  const claimed = await claimNextAutopilotMission(store, 'worker-1', 300_000, '2026-11-13T08:01:00.000Z');
+  const planned = await recordAutopilotMissionPlan(store, claimed!.id, claimed!.version, 'worker-1', [
+    { id: 'repo', capability: 'github.get_repository', objective: 'Read repo metadata.', effect: 'read-only', toolArguments: {} },
+  ], '2026-11-13T08:02:00.000Z');
+  await claimAutopilotMissionStep(store, planned.id, 'repo', 'worker-1', undefined, '2026-11-13T08:03:00.000Z');
+  const failure = await recordAutopilotMissionFailure(store, planned.id, 'worker-1', new ProviderCompletionRejectedError(
+    'A2A analytical task t-1 did not complete: Provider response was incomplete (output token limit reached [length]); partial output preserved; not retried.',
+    { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' },
+  ), '2026-11-13T08:04:00.000Z');
+  assert.equal(failure?.status, 'blocked', 'inference already ran; the mission is not left recoverable');
+  assert.equal(failure?.steps[0].status, 'reconciliation-required', 'the interrupted step keeps its reconciliation status');
+  assert.equal(failure?.steps[0].attemptCount, 1);
+
+  const recovered = await recoverAutopilotMissionsWithSafeRetry(store, '2026-11-13T08:10:00.000Z');
+  assert.deepEqual(recovered, { quarantined: 0, requeued: 0 }, 'the read-only step is not requeued for another analysis');
+  assert.equal((await getAutopilotMission(store, planned.id, 'owner'))?.status, 'blocked');
+  assert.equal(await claimNextAutopilotMission(store, 'worker-2', 300_000, '2026-11-13T08:11:00.000Z'), null);
+});
+
+test('Autopilot recovery reconciles a lost-lease analysis against its durable A2A record before any replay', async () => {
+  const plan = async (key: string) => {
+    const store = new MemoryMissionStore();
+    await createAutopilotMission(store, {
+      requester: 'owner',
+      idempotencyKey: key,
+      objective: 'Read the current public repository metadata.',
+      now: '2026-11-13T08:00:00.000Z',
+    });
+    const claimed = await claimNextAutopilotMission(store, 'worker-1', 300_000, '2026-11-13T08:01:00.000Z');
+    const planned = await recordAutopilotMissionPlan(store, claimed!.id, claimed!.version, 'worker-1', [
+      { id: 'repo', capability: 'github.get_repository', objective: 'Read repo metadata.', effect: 'read-only', toolArguments: {} },
+    ], '2026-11-13T08:02:00.000Z');
+    const started = await claimAutopilotMissionStep(store, planned.id, 'repo', 'worker-1', undefined, '2026-11-13T08:03:00.000Z');
+    return { store, missionId: planned.id, stepKey: started.mission.steps[0].idempotencyKey };
+  };
+
+  // The worker's A2A analysis was rejected, but its lease expired before it blocked the mission.
+  const rejected = await plan('recovery-rejected-001');
+  const lookups: Array<[string, string]> = [];
+  const rejectedResult = await recoverAutopilotMissionsWithSafeRetry(rejected.store, '2026-11-13T08:10:00.000Z', async (requester, key) => {
+    lookups.push([requester, key]);
+    return { status: 'failed', result: { unverifiedArtifact: 'text', completionStatus: 'unknown', completionReason: 'unreported', providerFinishReason: null } };
+  });
+  assert.deepEqual(lookups, [[AUTOPILOT_ANALYSIS_REQUESTER, autopilotAnalysisIdempotencyKey(rejected.stepKey, 1)]]);
+  assert.deepEqual(rejectedResult, { quarantined: 1, requeued: 0 });
+  assert.equal((await getAutopilotMission(rejected.store, rejected.missionId, 'owner'))?.status, 'blocked');
+  assert.equal(await claimNextAutopilotMission(rejected.store, 'worker-2', 300_000, '2026-11-13T08:11:00.000Z'), null);
+
+  // A failed lookup cannot rule out a rejection, so the mission stays quarantined.
+  const unverifiable = await plan('recovery-unverifiable-001');
+  const unverifiableResult = await recoverAutopilotMissionsWithSafeRetry(unverifiable.store, '2026-11-13T08:10:00.000Z', async () => {
+    throw new Error('a2a store unavailable');
+  });
+  assert.deepEqual(unverifiableResult, { quarantined: 1, requeued: 0 });
+  assert.equal((await getAutopilotMission(unverifiable.store, unverifiable.missionId, 'owner'))?.status, 'reconciliation-required');
+
+  // No record, or a completed analysis, keeps the existing bounded read-only retry.
+  for (const [key, record] of [
+    ['recovery-clear-001', null],
+    ['recovery-complete-001', { status: 'completed', result: { artifact: 'done', completionStatus: 'complete', completionReason: 'stop', providerFinishReason: 'stop' } }],
+  ] as const) {
+    const clear = await plan(key);
+    assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(clear.store, '2026-11-13T08:10:00.000Z', async () => record), { quarantined: 1, requeued: 1 });
+    assert.equal((await getAutopilotMission(clear.store, clear.missionId, 'owner'))?.status, 'queued');
+  }
+
+  // An analysis that has not settled may still dispatch or record a rejection: no requeue
+  // until it settles, and a rejection recorded later blocks the mission on the next pass.
+  const inFlight = await plan('recovery-in-flight-001');
+  let priorRecord: { status: string; result?: unknown } = { status: 'running' };
+  const firstPass = await recoverAutopilotMissionsWithSafeRetry(inFlight.store, '2026-11-13T08:10:00.000Z', async () => priorRecord);
+  assert.deepEqual(firstPass, { quarantined: 1, requeued: 0 });
+  assert.equal((await getAutopilotMission(inFlight.store, inFlight.missionId, 'owner'))?.status, 'reconciliation-required');
+  priorRecord = { status: 'failed', result: { partialArtifact: 'p', completionStatus: 'incomplete', completionReason: 'max_output_tokens', providerFinishReason: 'length' } };
+  const secondPass = await recoverAutopilotMissionsWithSafeRetry(inFlight.store, '2026-11-13T08:20:00.000Z', async () => priorRecord);
+  assert.deepEqual(secondPass, { quarantined: 0, requeued: 0 });
+  assert.equal((await getAutopilotMission(inFlight.store, inFlight.missionId, 'owner'))?.status, 'blocked');
+});
+
+test('Autopilot recovery cancels an analysis that was queued but never claimed, then keeps the bounded retry', async () => {
+  const plan = async (key: string) => {
+    const store = new MemoryMissionStore();
+    await createAutopilotMission(store, {
+      requester: 'owner',
+      idempotencyKey: key,
+      objective: 'Read the current public repository metadata.',
+      now: '2026-11-13T08:00:00.000Z',
+    });
+    const claimed = await claimNextAutopilotMission(store, 'worker-1', 300_000, '2026-11-13T08:01:00.000Z');
+    const planned = await recordAutopilotMissionPlan(store, claimed!.id, claimed!.version, 'worker-1', [
+      { id: 'repo', capability: 'github.get_repository', objective: 'Read repo metadata.', effect: 'read-only', toolArguments: {} },
+    ], '2026-11-13T08:02:00.000Z');
+    await claimAutopilotMissionStep(store, planned.id, 'repo', 'worker-1', undefined, '2026-11-13T08:03:00.000Z');
+    return { store, missionId: planned.id };
+  };
+
+  const abandoned = await plan('recovery-queued-001');
+  const canceled: Array<[string, string]> = [];
+  assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(
+    abandoned.store,
+    '2026-11-13T08:10:00.000Z',
+    async () => ({ id: 'a2a-task-1', status: 'queued' }),
+    async (requester, taskId) => {
+      canceled.push([requester, taskId]);
+      return { id: taskId, status: 'canceled' };
+    },
+  ), { quarantined: 1, requeued: 1 });
+  assert.deepEqual(canceled, [[AUTOPILOT_ANALYSIS_REQUESTER, 'a2a-task-1']], 'the exact queued analysis is canceled before any retry');
+  assert.equal((await getAutopilotMission(abandoned.store, abandoned.missionId, 'owner'))?.status, 'queued');
+
+  // A cancel that loses to a claim reports the running task: no requeue.
+  const claimedRace = await plan('recovery-queued-race-001');
+  assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(
+    claimedRace.store,
+    '2026-11-13T08:10:00.000Z',
+    async () => ({ id: 'a2a-task-2', status: 'queued' }),
+    async (_requester, taskId) => ({ id: taskId, status: 'running' }),
+  ), { quarantined: 1, requeued: 0 });
+  assert.equal((await getAutopilotMission(claimedRace.store, claimedRace.missionId, 'owner'))?.status, 'reconciliation-required');
+});
+
+test('Autopilot recovery finds a rejection behind an unsettled sibling analysis', async () => {
+  const store = new MemoryMissionStore();
+  await createAutopilotMission(store, {
+    requester: 'owner',
+    idempotencyKey: 'recovery-parallel-001',
+    objective: 'Read public repository metadata and the README.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  const claimed = await claimNextAutopilotMission(store, 'worker-1', 300_000, '2026-11-13T08:01:00.000Z');
+  const planned = await recordAutopilotMissionPlan(store, claimed!.id, claimed!.version, 'worker-1', [
+    { id: 'repo', capability: 'github.get_repository', objective: 'Read repo metadata.', effect: 'read-only', toolArguments: {}, dependsOn: [] },
+    { id: 'readme', capability: 'github.get_repository', objective: 'Read repo metadata again.', effect: 'read-only', toolArguments: {}, dependsOn: [] },
+  ], '2026-11-13T08:02:00.000Z');
+  const first = await claimAutopilotMissionStep(store, planned.id, 'repo', 'worker-1', undefined, '2026-11-13T08:03:00.000Z');
+  const second = await claimAutopilotMissionStep(store, planned.id, 'readme', 'worker-1', undefined, '2026-11-13T08:03:01.000Z');
+  assert.equal(second.claimed, true, 'independent read-only steps run in one wave');
+  const [repoKey, readmeKey] = ['repo', 'readme'].map(id => {
+    const step = second.mission.steps.find(entry => entry.id === id)!;
+    return autopilotAnalysisIdempotencyKey(step.idempotencyKey, step.attemptCount ?? 1);
+  });
+  assert.ok(first.claimed);
+  const records = new Map<string, { status: string; result?: unknown }>([
+    [repoKey, { status: 'running' }],
+    [readmeKey, { status: 'failed', result: { completionStatus: 'incomplete', completionReason: 'max_output_tokens', providerFinishReason: 'length' } }],
+  ]);
+  assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(store, '2026-11-13T08:10:00.000Z', async (_requester, key) => records.get(key) ?? null), { quarantined: 1, requeued: 0 });
+  assert.equal((await getAutopilotMission(store, planned.id, 'owner'))?.status, 'blocked');
+});
+
+test('Autopilot recovery records a durable rejection even for missions that may not be retried', async () => {
+  const rejection = async () => ({
+    status: 'failed',
+    result: { completionStatus: 'incomplete', completionReason: 'max_output_tokens', providerFinishReason: 'length' },
+  });
+
+  // A second read-only attempt is past the retry limit.
+  const exhaustedStore = new MemoryMissionStore();
+  await createAutopilotMission(exhaustedStore, {
+    requester: 'owner',
+    idempotencyKey: 'recovery-second-attempt-001',
+    objective: 'Read the current public repository metadata.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  const claimed = await claimNextAutopilotMission(exhaustedStore, 'worker-1', 300_000, '2026-11-13T08:01:00.000Z');
+  const planned = await recordAutopilotMissionPlan(exhaustedStore, claimed!.id, claimed!.version, 'worker-1', [
+    { id: 'repo', capability: 'github.get_repository', objective: 'Read repo metadata.', effect: 'read-only', toolArguments: {} },
+  ], '2026-11-13T08:02:00.000Z');
+  await claimAutopilotMissionStep(exhaustedStore, planned.id, 'repo', 'worker-1', undefined, '2026-11-13T08:03:00.000Z');
+  assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(exhaustedStore, '2026-11-13T08:10:00.000Z', async () => null), { quarantined: 1, requeued: 1 });
+  await claimNextAutopilotMission(exhaustedStore, 'worker-2', 300_000, '2026-11-13T08:11:00.000Z');
+  const second = await claimAutopilotMissionStep(exhaustedStore, planned.id, 'repo', 'worker-2', undefined, '2026-11-13T08:12:00.000Z');
+  assert.equal(second.mission.steps[0].attemptCount, 2);
+  const keys: string[] = [];
+  assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(exhaustedStore, '2026-11-13T08:20:00.000Z', async (_requester, key) => {
+    keys.push(key);
+    return rejection();
+  }), { quarantined: 1, requeued: 0 });
+  assert.deepEqual(keys, [autopilotAnalysisIdempotencyKey(second.mission.steps[0].idempotencyKey, 2)]);
+  const blocked = await getAutopilotMission(exhaustedStore, planned.id, 'owner');
+  assert.equal(blocked?.status, 'blocked');
+  assert.equal(blocked?.steps[0].status, 'reconciliation-required', 'the interrupted step keeps its status for manual reconciliation');
+
+  // A mission with a non-read-only step is never retried automatically, but is still blocked.
+  const writeStore = new MemoryMissionStore();
+  await createAutopilotMission(writeStore, {
+    requester: 'owner',
+    idempotencyKey: 'recovery-write-step-001',
+    objective: 'Inspect a public repository.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  const writeClaim = await claimNextAutopilotMission(writeStore, 'worker-1', 300_000, '2026-11-13T08:01:00.000Z');
+  const writePlan = await recordAutopilotMissionPlan(writeStore, writeClaim!.id, writeClaim!.version, 'worker-1', [
+    { id: 'inspect', capability: 'engineering', objective: 'Inspect a public repository.', effect: 'reversible' },
+  ], '2026-11-13T08:02:00.000Z');
+  await claimAutopilotMissionStep(writeStore, writePlan.id, 'inspect', 'worker-1', undefined, '2026-11-13T08:03:00.000Z');
+  assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(writeStore, '2026-11-13T08:10:00.000Z', rejection), { quarantined: 1, requeued: 0 });
+  assert.equal((await getAutopilotMission(writeStore, writePlan.id, 'owner'))?.status, 'blocked');
 });
 
 test('Autopilot records planning failures with one bounded retry and quarantines execution failures', async () => {
