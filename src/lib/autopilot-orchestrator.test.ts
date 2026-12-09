@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
+import { autopilotAnalysisFailure, createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
 import { authorizeCapability } from './capability-authorization.ts';
+import { findProviderCompletionRejection, ProviderCompletionRejectedError } from './ai/completion.ts';
 import { evaluateGeasPolicy } from './governance/geas-policy-engine.ts';
 
 test('Autopilot accepts only bounded read-only plans using known capabilities', () => {
@@ -582,4 +583,28 @@ test('Autopilot scheduler uses distinct bounded lease owners for separate cycles
   assert.match(second, /^glorifier-autopilot-orchestrator:[0-9a-f-]{36}$/);
   assert.notEqual(first, second);
   assert.ok(first.length < 256 && second.length < 256);
+});
+
+test('an A2A analysis rejected as not proven complete fails as a typed, output-free completion rejection', () => {
+  const incomplete = autopilotAnalysisFailure({
+    id: 'task-1',
+    status: 'failed',
+    error: 'Provider response was incomplete (output token limit reached [length]); partial output preserved; not retried.',
+    result: { partialArtifact: 'partial analysis text', completionStatus: 'incomplete', completionReason: 'max_output_tokens', providerFinishReason: 'length' },
+  });
+  assert.ok(incomplete instanceof ProviderCompletionRejectedError, 'mission control must see a final, non-replayable outcome');
+  assert.deepEqual(findProviderCompletionRejection(incomplete), { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' });
+  assert.doesNotMatch(String(incomplete.message), /partial analysis text/);
+
+  const unknown = autopilotAnalysisFailure({
+    id: 'task-2',
+    status: 'failed',
+    result: { unverifiedArtifact: 'unverified text', completionStatus: 'unknown', completionReason: 'unreported', providerFinishReason: null },
+  });
+  assert.equal(findProviderCompletionRejection(unknown)?.status, 'unknown');
+
+  // Failures without completion evidence (e.g. no eligible provider) stay ordinary errors.
+  const unavailable = autopilotAnalysisFailure({ id: 'task-3', status: 'failed', error: 'No configured provider available for this agent task' });
+  assert.equal(findProviderCompletionRejection(unavailable), undefined);
+  assert.match(unavailable.message, /task-3 did not complete: No configured provider available/);
 });

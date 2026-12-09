@@ -15,6 +15,20 @@ export function resolveGeminiModelCandidates(requestedModel?: string, configured
   return [selected];
 }
 
+const nonNegativeCount = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+
+/**
+ * Gemini bills thinking tokens as output but reports them apart from candidate tokens.
+ * Either part may be absent; undefined only when neither is reported.
+ */
+export function billableGeminiOutputTokens(candidatesTokenCount: unknown, thoughtsTokenCount: unknown): number | undefined {
+  const candidates = nonNegativeCount(candidatesTokenCount);
+  const thoughts = nonNegativeCount(thoughtsTokenCount);
+  if (candidates === undefined && thoughts === undefined) return undefined;
+  return (candidates ?? 0) + (thoughts ?? 0);
+}
+
 /** Final user turn added when a conversation ends with a model reply. */
 export const GEMINI_RESPONSE_REQUEST_TURN = 'Respond to the conversation above.';
 /** User turn added when no non-blank conversation message was supplied. */
@@ -103,7 +117,11 @@ export class GeminiProvider implements AIProvider {
       const text = response.text || '';
       const usage = response.usageMetadata ? {
         inputTokens: response.usageMetadata.promptTokenCount,
-        outputTokens: response.usageMetadata.candidatesTokenCount,
+        // Thinking tokens are billed as output alongside the visible candidate tokens.
+        outputTokens: billableGeminiOutputTokens(
+          response.usageMetadata.candidatesTokenCount,
+          response.usageMetadata.thoughtsTokenCount,
+        ),
         totalTokens: response.usageMetadata.totalTokenCount,
       } : undefined;
       if (completion.status === 'incomplete') {

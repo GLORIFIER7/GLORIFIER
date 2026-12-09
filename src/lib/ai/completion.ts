@@ -137,6 +137,36 @@ export const completionEvidence = (completion?: AICompletion) => ({
 });
 
 /**
+ * Per-provider diagnostics for an execution that returned. Completion evidence is reported
+ * whenever it is available, so a confirmed normal stop and an unreported one stay distinct;
+ * partial text appears only for incomplete executions. Execution status stays separate.
+ */
+export const executionCompletionDiagnostics = (execution: { executionStatus: string; partialText?: string; completion?: AICompletion }) => ({
+  executionStatus: execution.executionStatus,
+  ...(execution.executionStatus === 'incomplete' ? { partialText: execution.partialText ?? '' } : {}),
+  ...(execution.completion || execution.executionStatus === 'incomplete' ? completionEvidence(execution.completion) : {}),
+});
+
+const COMPLETION_STATUSES: readonly AICompletionStatus[] = ['complete', 'incomplete', 'unknown'];
+const COMPLETION_REASONS: readonly AICompletionReason[] = [
+  'stop', 'max_output_tokens', 'context_window', 'content_filter', 'tool_use',
+  'continuation_required', 'provider_error', 'other', 'unreported',
+];
+
+/** Read completion evidence back from a task record; anything malformed yields undefined. */
+export const completionFromEvidence = (value: unknown): AICompletion | undefined => {
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as { completionStatus?: unknown; completionReason?: unknown; providerFinishReason?: unknown };
+  const status = COMPLETION_STATUSES.find((entry) => entry === record.completionStatus);
+  const reason = COMPLETION_REASONS.find((entry) => entry === record.completionReason);
+  if (!status || !reason) return undefined;
+  const providerReason = typeof record.providerFinishReason === 'string'
+    ? sanitizeProviderReason(record.providerFinishReason)
+    : null;
+  return { status, reason, providerReason };
+};
+
+/**
  * Raised instead of returning a response that is not proven complete. The partial text is
  * preserved on the error so callers can show or store it, but it can never be mistaken
  * for a finished answer. No caller may retry or re-dispatch inference because of it.
@@ -145,8 +175,12 @@ export class IncompleteProviderResponseError extends Error {
   readonly provider: AIProviderId;
   readonly model: string;
   readonly completion: AICompletion;
-  /** Partial output; empty when withheld because a content filter stopped generation. */
-  readonly partialText: string;
+  /**
+   * Partial output; empty when withheld because a content filter stopped generation.
+   * Non-enumerable, so logging or serializing the error never prints provider output;
+   * callers that deliberately preserve it read this property by name.
+   */
+  declare readonly partialText: string;
   /** True when filtered text was withheld instead of being released as partial output. */
   readonly partialTextWithheld: boolean;
   readonly requestId?: string;
@@ -171,7 +205,12 @@ export class IncompleteProviderResponseError extends Error {
     // Text produced alongside a content-filter stop has had no release decision, so it is
     // never exposed or stored as partial output; only the status and reason are kept.
     this.partialTextWithheld = input.completion.reason === 'content_filter' && input.partialText.length > 0;
-    this.partialText = input.completion.reason === 'content_filter' ? '' : input.partialText;
+    Object.defineProperty(this, 'partialText', {
+      value: input.completion.reason === 'content_filter' ? '' : input.partialText,
+      enumerable: false,
+      writable: false,
+      configurable: false,
+    });
     if (input.requestId !== undefined) this.requestId = input.requestId;
     if (input.usage !== undefined) this.usage = input.usage;
   }
@@ -180,11 +219,32 @@ export class IncompleteProviderResponseError extends Error {
 export const isIncompleteProviderResponseError = (error: unknown): error is IncompleteProviderResponseError =>
   error instanceof IncompleteProviderResponseError;
 
-/** Find an incomplete-response rejection carried directly or as a (bounded) `cause` chain. */
-export const findIncompleteProviderResponseError = (error: unknown): IncompleteProviderResponseError | undefined => {
+/**
+ * Metadata-only record that a provider response was rejected as not proven complete. It
+ * carries the termination evidence but never the provider output, so it can travel through
+ * aggregate errors, task failures and logs without leaking partial text.
+ */
+export class ProviderCompletionRejectedError extends Error {
+  readonly completion: AICompletion;
+
+  constructor(message: string, completion: AICompletion) {
+    super(message);
+    this.name = 'ProviderCompletionRejectedError';
+    this.completion = { status: completion.status, reason: completion.reason, providerReason: completion.providerReason };
+  }
+}
+
+/**
+ * The completion evidence of a rejection carried directly or through a bounded `cause`
+ * chain, whether as the original typed error or its metadata-only record. Inference already
+ * ran for any such rejection, so callers must not replay it.
+ */
+export const findProviderCompletionRejection = (error: unknown): AICompletion | undefined => {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && current; depth += 1) {
-    if (current instanceof IncompleteProviderResponseError) return current;
+    if (current instanceof IncompleteProviderResponseError || current instanceof ProviderCompletionRejectedError) {
+      return current.completion;
+    }
     current = typeof current === 'object' ? (current as { cause?: unknown }).cause : undefined;
   }
   return undefined;

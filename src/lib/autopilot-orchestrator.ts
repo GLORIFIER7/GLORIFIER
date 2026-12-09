@@ -2,7 +2,12 @@ import { stripOuterCodeFence } from './linear-string.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { aiCeoPolicy } from './ai-ceo';
 import { aiOrchestrator } from './ai/orchestrator';
-import { assertCompleteForAutonomousExecution } from './ai/completion';
+import {
+  assertCompleteForAutonomousExecution,
+  completionFromEvidence,
+  findProviderCompletionRejection,
+  ProviderCompletionRejectedError,
+} from './ai/completion';
 import { getProviderEndpointUrl } from './ai/registry';
 import { runSpecialistCouncil } from './ai/specialist-council';
 import { getRepositoryFreeContributorPolicy, isSafeRepositoryContributionInput, isRepositoryMissionPublicContentApproved, normalizeRepositoryProviderEndpoint } from './ai/repository-contributor-policy.mjs';
@@ -148,6 +153,19 @@ async function generateRepositoryFreeProvider(
   // human, so it must be proven complete; unreported termination is rejected too.
   assertCompleteForAutonomousExecution(response, 'autonomous mission planning or tool execution');
   return response;
+}
+
+/**
+ * The error for an A2A analytical task that did not complete. A completion rejection is a
+ * final outcome (inference already ran), so it stays typed and metadata-only: mission control
+ * then blocks the mission instead of requeueing the analysis, and no output is carried.
+ */
+export function autopilotAnalysisFailure(task: { id: string; status: string; error?: string; result?: unknown }): Error {
+  const message = `A2A analytical task ${task.id} did not complete: ${task.error || task.status}.`;
+  const evidence = completionFromEvidence(task.result);
+  return evidence && evidence.status !== 'complete'
+    ? new ProviderCompletionRejectedError(message, evidence)
+    : new Error(message);
 }
 
 export function isAutopilotInferenceAuthorized(env: Record<string, string | undefined> = process.env): boolean {
@@ -506,6 +524,10 @@ async function planMission(objective: string, missionId: string) {
         }
       }
     } catch (error) {
+      // A discovery response rejected as not proven complete is a terminal planning failure:
+      // inference already ran, so it must reach the planning blocker instead of silently
+      // falling back to another (read-only) planning inference.
+      if (findProviderCompletionRejection(error)) throw error;
       console.warn('[Autopilot] write-plan source discovery was invalid; falling back to read-only planning:', error);
     }
   }
@@ -988,7 +1010,7 @@ export async function processNextAutopilotMission(
           return { text: response.text, model: `${response.provider}:${response.model}`, completion: response.completion };
         });
         if (completed.status !== 'completed' || !completed.evidenceId) {
-          throw new Error(`A2A analytical task ${task.id} did not complete: ${completed.error || completed.status}.`);
+          throw autopilotAnalysisFailure(completed);
         }
         return { step, execution, completed };
       }));

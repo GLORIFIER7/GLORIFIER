@@ -3,7 +3,7 @@ import { getPostgresPool } from './db/postgres';
 import { getA2ARuntimeStatus } from './a2a-runtime';
 import { aiOrchestrator } from './ai/orchestrator';
 import { getProviderEndpointUrl } from './ai/registry';
-import { findIncompleteProviderResponseError } from './ai/completion';
+import { findProviderCompletionRejection } from './ai/completion';
 import { getRepositoryFreeContributorPolicy, normalizeRepositoryProviderEndpoint } from './ai/repository-contributor-policy.mjs';
 import { hasGithubAppWriteConfiguration } from './github-app-auth';
 import { MAX_GRAPH_NODES, MAX_LEGACY_MISSION_STEPS, normalizeAutopilotGraph } from './autopilot-graph';
@@ -481,11 +481,13 @@ export async function recordAutopilotMissionFailure(
     .replace(/(api[_-]?key|token|secret|password)\\s*[:=]\\s*[^\\s,;]+/gi, '$1=[REDACTED]')
     .slice(0, 2_000);
 
+  // An incomplete or unproven provider response means inference already ran; replaying it
+  // would dispatch more inference, so such a failure is terminal for planning and execution.
+  const completionRejected = findProviderCompletionRejection(error) !== undefined;
+
   if (mission.status === 'planning' && mission.steps.length === 0) {
     const planningAttempts = (mission.planningAttempts ?? 0) + 1;
-    // An incomplete or unproven provider response means inference already ran; replaying
-    // planning would dispatch more inference, so it blocks instead of retrying.
-    const retryAllowed = planningAttempts < 2 && !findIncompleteProviderResponseError(error);
+    const retryAllowed = planningAttempts < 2 && !completionRejected;
     const nextRunAt = retryAllowed
       ? new Date(Date.parse(currentTime) + 60_000).toISOString()
       : undefined;
@@ -502,8 +504,11 @@ export async function recordAutopilotMissionFailure(
   const steps = mission.steps.map(step => step.status === 'running'
     ? { ...step, status: 'reconciliation-required' as const, error: safeMessage }
     : step);
+  // Interrupted steps keep their reconciliation status, but a completion rejection blocks
+  // the mission so lease recovery (which only requeues reconciliation-required missions)
+  // never replays the analysis.
   return saveMission(store, mission, {
-    status: 'reconciliation-required',
+    status: completionRejected ? 'blocked' : 'reconciliation-required',
     verificationState: 'reconciliation-required',
     steps,
     leaseOwner: undefined,

@@ -15,7 +15,7 @@ import { verifySolanaGLRTransfer } from './src/lib/glr-solana-verifier';
 import { aiOrchestrator, runSpecialistCouncil, specialistRoles, isStandingMissionRequestAuthorized, SpecialistCouncilInputError } from './src/lib/ai';
 import { initializeRepositoryProviderBudget } from './src/lib/ai/repository-provider-budget';
 import { executeThroughProviderRegistry } from './src/lib/ai/registry';
-import { completionEvidence, type AICompletion } from './src/lib/ai/completion';
+import { completionEvidence, executionCompletionDiagnostics, type AICompletion } from './src/lib/ai/completion';
 import { DEFAULT_MODEL_COUNCIL_TIMEOUT_MS, resolveModelCouncilParticipants } from './src/lib/ai/model-council-routing.mjs';
 import { executeModelCouncilRequest } from './src/lib/ai/model-council-execution.mjs';
 import { normalizeBrokerPolicyContext } from './src/lib/ai/broker-policy-context.mjs';
@@ -31,7 +31,7 @@ import {
   runBusinessIntelligenceHealthCheck,
 } from './src/lib/business-intelligence-scientist';
 import { buildGeasBusinessIntelligenceAdvisory, summarizeSearchSourceEvidence } from './src/lib/business-intelligence-pipeline';
-import { agentManifest, createAgentTask, getAgentTask, listAgentCards, listAgentTasks, updateAgentTask, requireAgentTaskUpdate, initializeAgentRuntimePersistence, getAgentRuntimePersistenceStatus, withAgentTaskHeartbeat, getAgentTaskRecoveryObservation, canAccessAgentTask, resolveAgentTaskRequester } from './src/lib/agent-runtime';
+import { agentManifest, agentTaskInferencePatch, createAgentTask, getAgentTask, listAgentCards, listAgentTasks, updateAgentTask, requireAgentTaskUpdate, initializeAgentRuntimePersistence, getAgentRuntimePersistenceStatus, withAgentTaskHeartbeat, getAgentTaskRecoveryObservation, canAccessAgentTask, resolveAgentTaskRequester } from './src/lib/agent-runtime';
 import { getAutopilotOrchestrationStatus } from './src/lib/autopilot-orchestrator';
 import { initializeAutopilotMissionControl, getAutopilotMissionControlStatus, getAutopilotMissionStore, createAutopilotMission, listAutopilotMissions, getAutopilotMission, AutopilotMissionValidationError } from './src/lib/autopilot-mission-control';
 import { initializeAgentHarnessPersistence, getAgentHarnessPersistenceStatus } from './src/lib/ai/agent-harness';
@@ -844,16 +844,14 @@ function incompleteExecutionFields(execution: { executionStatus: string; partial
 
 type ModelExecutionResult = Awaited<ReturnType<typeof runModelExecution>>;
 
-/** Per-provider outcome for multi-provider endpoints; partial text never enters analysis fields. */
+/**
+ * Per-provider outcome for multi-provider endpoints. Completion evidence is reported whenever
+ * the provider supplied it, so a confirmed normal stop and an unreported one stay distinct;
+ * partial text appears only for incomplete executions and never enters analysis fields.
+ */
 function settledExecutionDiagnostics(settled: PromiseSettledResult<ModelExecutionResult>) {
   if (settled.status !== 'fulfilled') return { executionStatus: 'failed' };
-  const execution = settled.value;
-  return {
-    executionStatus: execution.executionStatus,
-    ...(execution.executionStatus === 'incomplete'
-      ? { partialText: execution.partialText ?? '', ...completionEvidence(execution.completion) }
-      : {}),
-  };
+  return executionCompletionDiagnostics(settled.value);
 }
 
 function unavailableOrIncompleteLabel(name: string, settled: PromiseSettledResult<ModelExecutionResult>): string {
@@ -924,7 +922,8 @@ async function runModelExecution({
       provider: registryResult.response.provider,
       executionStatus: 'success',
       providerStatus: registryResult.providerStatuses,
-      providerErrors: registryResult.errors
+      providerErrors: registryResult.errors,
+      ...(registryResult.response.completion ? { completion: registryResult.response.completion } : {}),
     };
   }
 
@@ -3060,6 +3059,7 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
   try {
     result = await withAgentTaskHeartbeat(task.id, () => runIntelligenceModel(preferredProvider, prompt, {
       jsonMode: false,
+      includeIncomplete: true,
       systemInstruction: 'You are an autonomous AI specialist in the GLORIFIER A2A network. Produce high-fidelity, verified, evidence-backed artifacts.'
     }));
   } catch (error) {
@@ -3107,10 +3107,36 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
     }
   }
 
-  const completedPatch = {
-    status: 'completed' as const,
-    result: { providerModel: result.model, artifact: result.text },
-  };
+  const inferencePatch = agentTaskInferencePatch(result);
+  if (inferencePatch.status === 'failed') {
+    // Inference ran but ended early: keep the partial output and termination evidence on the
+    // task, never mark it completed, and never retry.
+    try {
+      const failedTask = await updateAgentTask(task.id, inferencePatch);
+      if (!failedTask) {
+        return res.status(503).json({
+          ok: false,
+          taskId: task.id,
+          inferenceStatus: 'incomplete',
+          taskStatePersistence: 'missing',
+          ...inferencePatch.result,
+          error: 'The provider response was incomplete, and the task record was not found for the failure update.',
+        });
+      }
+      return res.status(503).json({ ok: false, task: failedTask, inferenceStatus: 'incomplete' });
+    } catch (error) {
+      console.error('[AgentTask] Could not persist incomplete-response failure:', error);
+      return res.status(503).json({
+        ok: false,
+        taskId: task.id,
+        inferenceStatus: 'incomplete',
+        taskStatePersistence: 'failed',
+        error: 'The provider response was incomplete and the failure state could not be persisted.',
+      });
+    }
+  }
+
+  const completedPatch = inferencePatch;
   try {
     const completedTask = await updateAgentTask(task.id, completedPatch);
     if (!completedTask) {

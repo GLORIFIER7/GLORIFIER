@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { GEMINI_EMPTY_REQUEST_TURN, GEMINI_RESPONSE_REQUEST_TURN, GeminiProvider, resolveGeminiModelCandidates, toGeminiPrompt } from './providers/gemini.ts';
+import { billableGeminiOutputTokens, GEMINI_EMPTY_REQUEST_TURN, GEMINI_RESPONSE_REQUEST_TURN, GeminiProvider, resolveGeminiModelCandidates, toGeminiPrompt } from './providers/gemini.ts';
 import test from 'node:test';
 import { IncompleteProviderResponseError } from './completion.ts';
 
@@ -196,6 +196,41 @@ test('Gemini MAX_TOKENS output is incomplete partial text; only STOP is complete
     if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = previousKey;
   }
+});
+
+test('Gemini counts billed thinking tokens as output for completed and truncated responses', async (t) => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  });
+  process.env.GEMINI_API_KEY = 'test-gemini-key';
+  let body: Record<string, unknown> = {};
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  const request = { messages: [{ role: 'user' as const, content: 'Summarize.' }], model: 'gemini-3.1-flash-lite' };
+
+  body = {
+    usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 4, thoughtsTokenCount: 20, totalTokenCount: 29 },
+    candidates: [{ content: { role: 'model', parts: [{ text: 'Done.' }] }, finishReason: 'STOP' }],
+  };
+  const response = await new GeminiProvider().generate(request);
+  assert.deepEqual(response.usage, { inputTokens: 5, outputTokens: 24, totalTokens: 29 });
+
+  // A token-limit stop spent entirely on thinking has no visible candidate tokens.
+  body = {
+    usageMetadata: { promptTokenCount: 5, thoughtsTokenCount: 64, totalTokenCount: 69 },
+    candidates: [{ content: { role: 'model', parts: [] }, finishReason: 'MAX_TOKENS' }],
+  };
+  const error = await new GeminiProvider().generate(request).then(
+    () => assert.fail('MAX_TOKENS output must not resolve as complete'),
+    (reason: unknown) => reason,
+  );
+  assert.ok(error instanceof IncompleteProviderResponseError);
+  assert.deepEqual(error.usage, { inputTokens: 5, outputTokens: 64, totalTokens: 69 });
+
+  assert.equal(billableGeminiOutputTokens(undefined, undefined), undefined, 'nothing reported stays unreported');
+  assert.equal(billableGeminiOutputTokens(7, undefined), 7);
+  assert.equal(billableGeminiOutputTokens(-1, Number.NaN), undefined, 'invalid counts are ignored');
 });
 
 test('Gemini uses the current credential after rotation and stops after removal', async (t) => {

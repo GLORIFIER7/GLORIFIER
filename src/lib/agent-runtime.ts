@@ -3,6 +3,7 @@ import { newId } from './new-id';
 import { createPostgresAgentStateStore } from './agent-state-store';
 import type { PostgresAgentStateStore } from './agent-state-store';
 import { initializeOptionalPostgresAgentStore } from './agent-persistence-bootstrap';
+import { completionEvidence, describeCompletion, type AICompletion } from './ai/completion';
 
 export type AgentCard = {
   id: string;
@@ -241,6 +242,31 @@ export async function createAgentTask(input: Pick<AgentTask, 'capability'|'objec
   if (persistence) await persistence.save('task', task);
   else tasks.set(task.id, task);
   return task;
+}
+
+/**
+ * The durable task patch for one inference result. An incomplete provider response fails the
+ * task with its partial output and termination evidence (never completed, never retried);
+ * any other result completes it, recording completion evidence when the provider supplied it.
+ */
+export function agentTaskInferencePatch(result: { text: string; model: string; partialText?: string; completion?: AICompletion }):
+  | { status: 'failed'; result: Record<string, unknown>; error: string }
+  | { status: 'completed'; result: Record<string, unknown> } {
+  if (result.completion?.status === 'incomplete') {
+    return {
+      status: 'failed',
+      result: { providerModel: result.model, partialArtifact: result.partialText ?? '', ...completionEvidence(result.completion) },
+      error: `Provider response was incomplete (${describeCompletion(result.completion)}); partial output preserved; not retried.`,
+    };
+  }
+  return {
+    status: 'completed',
+    result: {
+      providerModel: result.model,
+      artifact: result.text,
+      ...(result.completion ? completionEvidence(result.completion) : {}),
+    },
+  };
 }
 
 export async function updateAgentTask(id: string, patch: Partial<AgentTask>): Promise<AgentTask | null> {

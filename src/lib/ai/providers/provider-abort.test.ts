@@ -2,9 +2,15 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { AnthropicProvider } from './anthropic.ts';
 import { OpenAICompatibleProvider } from './openai-compatible.ts';
+import { inspect } from 'node:util';
 import {
   assertCompleteForAutonomousExecution,
+  completionFromEvidence,
+  completionEvidence,
+  executionCompletionDiagnostics,
+  findProviderCompletionRejection,
   IncompleteProviderResponseError,
+  ProviderCompletionRejectedError,
   normalizeAnthropicStopReason,
   normalizeGeminiFinishReason,
   normalizeOpenAIFinishReason,
@@ -120,6 +126,59 @@ test('provider termination reasons normalize to one provider-neutral completion 
   assert.deepEqual(normalizeOpenAIFinishReason('error'), { status: 'incomplete', reason: 'provider_error', providerReason: 'error' });
   // A Gemini continuation token prevents normal completion.
   assert.deepEqual(normalizeGeminiFinishReason('STOP', 'continuation-token'), { status: 'incomplete', reason: 'continuation_required', providerReason: 'STOP' });
+});
+
+test('partial output stays readable on the error but never appears when it is logged or serialized', () => {
+  const error = new IncompleteProviderResponseError({
+    provider: 'openai',
+    model: 'fixture',
+    completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' },
+    partialText: 'confidential partial output',
+  });
+  assert.equal(error.partialText, 'confidential partial output', 'callers that preserve it read it by name');
+  assert.equal(Object.keys(error).includes('partialText'), false);
+  assert.doesNotMatch(inspect(error, { depth: 5 }), /confidential partial output/);
+  assert.doesNotMatch(inspect(new Error('wrapper', { cause: error }), { depth: 5 }), /confidential partial output/);
+  assert.doesNotMatch(JSON.stringify(error), /confidential partial output/);
+  assert.equal(findProviderCompletionRejection(new Error('wrapper', { cause: error }))?.reason, 'max_output_tokens');
+});
+
+test('completion evidence round-trips from task records; malformed evidence is not a rejection', () => {
+  const completion = { status: 'incomplete' as const, reason: 'context_window' as const, providerReason: 'model_context_window_exceeded' };
+  assert.deepEqual(completionFromEvidence({ artifact: 'x', ...completionEvidence(completion) }), completion);
+  assert.deepEqual(completionFromEvidence(completionEvidence(undefined)), { status: 'unknown', reason: 'unreported', providerReason: null });
+  assert.equal(completionFromEvidence({ completionStatus: 'done', completionReason: 'stop' }), undefined);
+  assert.equal(completionFromEvidence({ completionStatus: 'incomplete' }), undefined);
+  assert.equal(completionFromEvidence('incomplete'), undefined);
+  assert.equal(completionFromEvidence(null), undefined);
+  assert.equal(completionFromEvidence({ completionStatus: 'incomplete', completionReason: 'other', providerFinishReason: 'a b<c>' })?.providerReason, 'a_b_c_');
+
+  const record = new ProviderCompletionRejectedError('analysis rejected', completion);
+  assert.deepEqual(findProviderCompletionRejection(new Error('outer', { cause: record })), completion);
+  assert.equal(findProviderCompletionRejection(new Error('provider unavailable')), undefined);
+});
+
+test('per-provider diagnostics distinguish a confirmed normal stop from an unreported one', () => {
+  const confirmed = executionCompletionDiagnostics({
+    executionStatus: 'success',
+    completion: { status: 'complete', reason: 'stop', providerReason: 'STOP' },
+  });
+  const unreported = executionCompletionDiagnostics({
+    executionStatus: 'success',
+    completion: { status: 'unknown', reason: 'unreported', providerReason: null },
+  });
+  assert.deepEqual(confirmed, { executionStatus: 'success', completionStatus: 'complete', completionReason: 'stop', providerFinishReason: 'STOP' });
+  assert.deepEqual(unreported, { executionStatus: 'success', completionStatus: 'unknown', completionReason: 'unreported', providerFinishReason: null });
+  assert.notDeepEqual(confirmed, unreported);
+  assert.equal('partialText' in confirmed || 'partialText' in unreported, false, 'partial text is only for incomplete executions');
+
+  assert.deepEqual(executionCompletionDiagnostics({
+    executionStatus: 'incomplete',
+    partialText: 'partial',
+    completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'MAX_TOKENS' },
+  }), { executionStatus: 'incomplete', partialText: 'partial', completionStatus: 'incomplete', completionReason: 'max_output_tokens', providerFinishReason: 'MAX_TOKENS' });
+  // An execution with no evidence (compute fallback, unavailable) reports only its status.
+  assert.deepEqual(executionCompletionDiagnostics({ executionStatus: 'unavailable' }), { executionStatus: 'unavailable' });
 });
 
 test('Gemini content filtering takes precedence over continuation metadata', () => {
