@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { githubMcpRoute } from '../src/lib/github-mcp.ts';
 
@@ -195,3 +196,85 @@ async function readCatalog(method, params = {}, name) {
     globalThis.fetch = originalFetch;
   }
 }
+
+function readWranglerConfig() {
+  return JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+}
+
+// This fixture models a single edge location and a deterministic time window.
+// Cloudflare's distributed counter is approximate; this is not a live edge test.
+test('preview MCP limits separate edge client keys and reset after the configured window', async (t) => {
+  const config = readWranglerConfig();
+  const [preview] = config.previews.ratelimits;
+  const [production] = config.ratelimits;
+  let now = 0;
+  const counters = new Map();
+  const fixture = ({ namespace_id: namespace, simple }) => ({
+    async limit({ key }) {
+      const scoped = JSON.stringify([namespace, key, Math.floor(now / simple.period)]);
+      const count = (counters.get(scoped) ?? 0) + 1;
+      counters.set(scoped, count);
+      return { success: count <= simple.limit };
+    },
+  });
+  const previewLimiter = fixture(preview);
+  const productionLimiter = fixture(production);
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(String(url), 'https://api.github.com/repos/GLORIFIER7/GLORIFIER');
+    assert.equal(new Headers(init?.headers).has('authorization'), false);
+    return Response.json({ full_name: 'GLORIFIER7/GLORIFIER', private: false });
+  });
+  const call = (ip, limiter) => {
+    const request = createToolRequest('github_get_repository', {});
+    request.headers.set('cf-connecting-ip', ip);
+    return githubMcpRoute(request, limiter);
+  };
+  const clientA = '192.0.2.10';
+  const clientB = '192.0.2.11';
+  const burst = await Promise.all(Array.from({ length: preview.simple.limit + 2 },
+    () => call(clientA, previewLimiter)));
+  assert.equal(burst.filter((response) => response.status === 200).length, preview.simple.limit);
+  const limited = burst.filter((response) => response.status === 429);
+  assert.equal(limited.length, 2);
+  for (const response of limited) {
+    assert.equal(response.headers.get('retry-after'), '60');
+    assert.equal((await response.json()).error.code, -32029);
+  }
+  assert.equal(fetch.mock.callCount(), preview.simple.limit, 'limited requests must not reach GitHub');
+  assert.equal((await call(clientB, previewLimiter)).status, 200, 'distinct edge key');
+  assert.equal((await call(clientA, productionLimiter)).status, 200, 'same key, distinct namespace');
+  now = preview.simple.period - 1;
+  assert.equal((await call(clientA, previewLimiter)).status, 429);
+  now += 1;
+  assert.equal((await call(clientA, previewLimiter)).status, 200);
+  assert.equal(fetch.mock.callCount(), preview.simple.limit + 3);
+});
+
+test('the preview binds the existing limiter without inheriting production bindings', () => {
+  const config = readWranglerConfig();
+  const production = { name: 'MCP_RATE_LIMITER', namespace_id: '2026110101',
+    simple: { limit: 10, period: 60 } };
+  assert.deepEqual(config.ratelimits, [production]);
+  assert.deepEqual(config.previews.ratelimits, [{ ...production, namespace_id: '2026120601' }]);
+  assert.deepEqual(Object.keys(config.previews).sort(), ['ratelimits', 'vars']);
+  for (const key of ['GLORIFIER_ALLOW_EXTERNAL_DATA_EGRESS', 'GLORIFIER_ENABLE_INFERENCE',
+    'GLORIFIER_PAID_INFERENCE_AUTHORIZED']) {
+    assert.equal(config.previews.vars[key], 'false');
+  }
+});
+
+test('missing or failed quota binding never sends an upstream request', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    assert.fail('must not contact GitHub when the limiter is unavailable');
+  });
+  const unavailable = t.mock.fn(async () => { throw new Error('private upstream details'); });
+  for (const limiter of [undefined, { limit: unavailable }]) {
+    const response = await githubMcpRoute(createToolRequest('github_get_repository', {}), limiter);
+    assert.equal(response.status, 503);
+    const payload = await response.json();
+    assert.equal(payload.error.code, -32003);
+    assert.doesNotMatch(payload.error.message, /private upstream details/);
+  }
+  assert.equal(unavailable.mock.callCount(), 1);
+  assert.equal(fetch.mock.callCount(), 0);
+});
