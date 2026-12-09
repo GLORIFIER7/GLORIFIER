@@ -83,14 +83,19 @@ function scopeFixture(t,{manifest,extra={}}={}){
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 const moduleManifest=extra=>JSON.stringify({name:'fixture',type:'module',...extra},null,2)+'\n';
 
-test('a dependency-only package.json change does not disable the recipe', async t=>{
+// Cases that need the reviewed bytes skip, rather than pass, when the checkout has drifted.
+function reviewedState(t){
   const drifted=Object.entries(pinnedProofAssets).filter(([p,hash])=>sha256(readFileSync(join(cwd,p)))!==hash);
   let state;
   try{state=repairStatus(recipePaths.map(p=>readFileSync(join(cwd,p))));}catch{state='unrecognized-source';}
-  if(drifted.length||state==='unrecognized-source'){
-    t.skip('Exact pinned proof inputs drifted; this check needs the reviewed bytes.');
-    return;
-  }
+  if(!drifted.length&&state!=='unrecognized-source')return state;
+  t.skip('Exact pinned proof inputs drifted; this check needs the reviewed bytes.');
+  return null;
+}
+
+test('a dependency-only package.json change does not disable the recipe', async t=>{
+  const state=reviewedState(t);
+  if(!state)return;
   const {fixture,head}=scopeFixture(t,{manifest:moduleManifest({dependencies:{'left-pad':'9.9.9'},scripts:{test:'unrelated'}})});
   const files=readRepairFiles(fixture,head);
   assert.equal(repairStatus(files),state);
@@ -98,25 +103,42 @@ test('a dependency-only package.json change does not disable the recipe', async 
     :{outcome:'candidate-created',candidateDigest:deriveRepair(files).digest});
 });
 
-test('a changed module scope or pinned proof input fails closed', t=>{
+// The scope check runs before the asset pins, so these cases do not depend on pinned bytes.
+test('a changed module scope fails closed', t=>{
   const cases=[
-    [{manifest:moduleManifest({type:'commonjs'})},/PACKAGE_SCOPE_CHANGED/],
-    [{manifest:JSON.stringify({name:'fixture'})},/PACKAGE_SCOPE_CHANGED/],
-    [{manifest:'{"type":"module",'},/PACKAGE_SCOPE_CHANGED/],
-    [{manifest:'["module"]'},/PACKAGE_SCOPE_CHANGED/],
-    [{extra:{'scripts/package.json':'{"type":"commonjs"}'}},/PACKAGE_SCOPE_CHANGED/],
-    [{extra:{'digital-me/package.json':'{"type":"commonjs"}'}},/PACKAGE_SCOPE_CHANGED/],
-    [{extra:{'digital-me/src/package.json':'{}'}},/PACKAGE_SCOPE_CHANGED/],
-    [{extra:{'.github/workflows/governed-repair-intake.yml':'changed: true\n'}},/SOURCE_FILE_CHANGED/],
-    [{extra:{'digital-me/src/security-finding-sync.mjs':'export {};\n'}},/SOURCE_FILE_CHANGED/],
+    {manifest:moduleManifest({type:'commonjs'})},
+    {manifest:JSON.stringify({name:'fixture'})},
+    {manifest:'{"type":"module",'},
+    {manifest:'["module"]'},
+    {extra:{'scripts/package.json':'{"type":"commonjs"}'}},
+    {extra:{'digital-me/package.json':'{"type":"commonjs"}'}},
+    {extra:{'digital-me/src/package.json':'{}'}},
   ];
-  for(const [options,error] of cases){
+  for(const options of cases){
     const {fixture,head}=scopeFixture(t,options);
-    assert.throws(()=>readRepairFiles(fixture,head),error,JSON.stringify(options).slice(0,80));
+    assert.throws(()=>readRepairFiles(fixture,head),/PACKAGE_SCOPE_CHANGED/,JSON.stringify(options).slice(0,80));
   }
   const {fixture,head}=scopeFixture(t);
   writeFileSync(join(fixture,'package.json'),moduleManifest({type:'commonjs'}));
   assert.throws(()=>readRepairFiles(fixture,head),/SOURCE_FILE_CHANGED/,'uncommitted manifest edits are not trusted');
+});
+
+test('each pinned proof input is rejected on its own when changed', t=>{
+  if(!reviewedState(t))return;
+  const baseline=scopeFixture(t);
+  assert.doesNotThrow(()=>readRepairFiles(baseline.fixture,baseline.head));
+  for(const path of Object.keys(pinnedProofAssets)){
+    const {fixture,head}=scopeFixture(t,{extra:{[path]:Buffer.concat([readFileSync(join(cwd,path)),Buffer.from('\n')])}});
+    assert.throws(()=>readRepairFiles(fixture,head),/SOURCE_FILE_CHANGED/,path);
+  }
+});
+
+test('a committed manifest that Node rejects cannot produce a passing proof', async t=>{
+  if(!reviewedState(t))return;
+  // Parses with type "module", but Node refuses a non-string name as an invalid package config.
+  const {fixture,head}=scopeFixture(t,{manifest:'{"type":"module","name":5}\n'});
+  assert.doesNotThrow(()=>readRepairFiles(fixture,head));
+  await assert.rejects(verifyCandidate(fixture,head),/BASELINE_TESTS_FAILED/);
 });
 
 test('requires both scheduler evidence files to be present as Buffers', () => {

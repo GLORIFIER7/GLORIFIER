@@ -52,10 +52,10 @@ function readCommitted(cwd,sourceSha,path) {
   if(!bytes.equals(git(cwd,'cat-file','blob',object[1])))throw Error('SOURCE_FILE_CHANGED');
   return bytes;
 }
-// The isolated proof runs with this manifest instead of the repository's. That is sound
-// only while the committed scope gives the proof's modules the same semantics: the root
-// manifest declares ESM and no nearer package.json overrides it for any proof module.
-const PROOF_MANIFEST = Buffer.from('{"type":"module"}\n');
+// The committed manifest is not byte-pinned, so the proof accepts it only while the
+// committed scope gives the proof's modules the reviewed semantics: the root manifest
+// declares ESM and no nearer package.json overrides it for any proof module. The proof
+// then loads those exact committed bytes, so a manifest Node rejects also fails it.
 const scopeManifests = [...new Set([...recipePaths,...Object.keys(dependencies)]
   .filter(path=>/\.[cm]?js$/.test(path))
   .flatMap(path=>{const found=[];for(let dir=dirname(path);dir!=='.';dir=dirname(dir))found.push(dir+'/package.json');return found;}))];
@@ -65,17 +65,18 @@ function verifyPackageScope(cwd,sourceSha) {
   try{manifest=JSON.parse(bytes.toString('utf8'));}catch{throw Error('PACKAGE_SCOPE_CHANGED');}
   if(manifest===null||typeof manifest!=='object'||Array.isArray(manifest)||manifest.type!=='module')throw Error('PACKAGE_SCOPE_CHANGED');
   if(git(cwd,'ls-tree','--name-only',sourceSha,'--',...scopeManifests).toString().trim())throw Error('PACKAGE_SCOPE_CHANGED');
+  return bytes;
 }
 function readInputs(cwd,sourceSha) {
   if(!/^[a-f0-9]{40}$/.test(sourceSha??'')||git(cwd,'rev-parse','HEAD').toString().trim()!==sourceSha)throw Error('SOURCE_CHANGED');
   const files=recipePaths.map(path=>readCommitted(cwd,sourceSha,path));
-  verifyPackageScope(cwd,sourceSha);
+  const manifest=verifyPackageScope(cwd,sourceSha);
   const assets=Object.entries(dependencies).map(([path,hash])=>{
     const bytes=readCommitted(cwd,sourceSha,path);
     if(sha256(bytes)!==hash)throw Error('SOURCE_FILE_CHANGED');
     return [path,bytes];
   });
-  return {files,assets};
+  return {files,assets:[['package.json',manifest],...assets]};
 }
 export function readRepairFiles(cwd,sourceSha){return readInputs(cwd,sourceSha).files;}
 const runTests = cwd => new Promise((resolve,reject)=>execFile(process.execPath,
@@ -86,7 +87,6 @@ export async function verifyCandidate(cwd,sourceSha) {
   const temp=mkdtempSync(join(tmpdir(),'scheduler-evidence-recipe-'));
   function write(path,bytes){const name=join(temp,path);mkdirSync(dirname(name),{recursive:true});writeFileSync(name,bytes,{mode:0o600});}
   try{
-    write('package.json',PROOF_MANIFEST);
     assets.forEach(([path,bytes])=>write(path,bytes));
     files.forEach((bytes,i)=>write(recipePaths[i],bytes));
     if((await runTests(temp))[0]!==0)throw Error('BASELINE_TESTS_FAILED');
