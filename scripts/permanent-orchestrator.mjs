@@ -25,6 +25,59 @@ const AI_CEO = {
   authority: { humanOwnerFinalAuthority: true, autonomousMerge: false, autonomousProductionDeploy: false, autonomousSecretAccess: false, financialAuthority: false, legalAuthority: false }
 };
 
+// Non-success responses can carry provider output (partial or unverified artifacts), so the
+// raw body is never logged: only allowlisted status fields are kept, each bounded.
+const DIAGNOSTIC_SHORT = 64;
+const DIAGNOSTIC_MESSAGE = 300;
+
+const diagnosticText = (value, max) => (typeof value === 'string' && value.length > 0 ? value.slice(0, max) : undefined);
+
+const pickDiagnostics = (source, fields) => {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return undefined;
+  const picked = {};
+  for (const [field, max] of fields) {
+    const value = diagnosticText(source[field], max);
+    if (value !== undefined) picked[field] = value;
+  }
+  return Object.keys(picked).length > 0 ? picked : undefined;
+};
+
+const DIAGNOSTIC_COMPLETION_FIELDS = [
+  ['completionStatus', DIAGNOSTIC_SHORT],
+  ['completionReason', DIAGNOSTIC_SHORT],
+  ['providerFinishReason', DIAGNOSTIC_SHORT],
+];
+
+/**
+ * Describe a non-success response by its HTTP status and allowlisted fields only. A body
+ * that is not a JSON object yields the status alone; raw body text is never included.
+ */
+export function describeFailedResponse(status, body) {
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    parsed = undefined;
+  }
+  const diagnostics = pickDiagnostics(parsed, [
+    ['error', DIAGNOSTIC_MESSAGE],
+    ['executionStatus', DIAGNOSTIC_SHORT],
+    ['inferenceStatus', DIAGNOSTIC_SHORT],
+    ['taskStatePersistence', DIAGNOSTIC_SHORT],
+    ['taskId', 128],
+    ...DIAGNOSTIC_COMPLETION_FIELDS,
+  ]) ?? {};
+  const task = parsed && typeof parsed === 'object' ? parsed.task : undefined;
+  const taskDiagnostics = pickDiagnostics(task, [['id', 128], ['status', DIAGNOSTIC_SHORT], ['error', DIAGNOSTIC_MESSAGE]]);
+  const taskCompletion = pickDiagnostics(task && typeof task === 'object' ? task.result : undefined, DIAGNOSTIC_COMPLETION_FIELDS);
+  const resultCompletion = pickDiagnostics(parsed && typeof parsed === 'object' ? parsed.result : undefined, DIAGNOSTIC_COMPLETION_FIELDS);
+  if (taskDiagnostics || taskCompletion) diagnostics.task = { ...taskDiagnostics, ...taskCompletion };
+  if (resultCompletion) diagnostics.result = resultCompletion;
+  return Object.keys(diagnostics).length > 0
+    ? `HTTP ${status}: ${JSON.stringify(diagnostics)}`
+    : `HTTP ${status}`;
+}
+
 function log(event, details = {}) {
   console.log(JSON.stringify({ timestamp: new Date().toISOString(), event, aiCeo: AI_CEO.role, ...details }));
 }
@@ -102,7 +155,7 @@ async function standingSpecialistMission() {
       signal: AbortSignal.timeout(10 * 60_000),
     });
     const body = await response.text();
-    if (!response.ok) throw new Error(`HTTP ${response.status}: ${body.slice(0, 1000)}`);
+    if (!response.ok) throw new Error(describeFailedResponse(response.status, body));
     log('STANDING_SPECIALIST_MISSION_OK', {
       targetUsd: 1_000_000,
       successCondition: 'verified settled funds received in an authorized bank/payment account',
@@ -129,7 +182,7 @@ async function standingAgentRuntimeMission() {
       signal: AbortSignal.timeout(10 * 60_000),
     });
     const body = await response.text();
-    if (!response.ok) throw new Error(`HTTP ${response.status}: ${body.slice(0, 1000)}`);
+    if (!response.ok) throw new Error(describeFailedResponse(response.status, body));
     log('AI_TO_AI_RUNTIME_OK', { response: body.slice(-4000) });
   } catch (error) {
     log('AI_TO_AI_RUNTIME_FAILED', {
@@ -152,7 +205,7 @@ async function standingGptCoWorkingMission() {
       signal: AbortSignal.timeout(10 * 60_000),
     });
     const body = await response.text();
-    if (!response.ok) throw new Error(`HTTP ${response.status}: ${body.slice(0, 1000)}`);
+    if (!response.ok) throw new Error(describeFailedResponse(response.status, body));
     log('STANDING_GPT_COWORKING_OK', {
       mission: '24/7 continuous provider-neutral AI collaboration; use whichever eligible intelligence providers are available.',
       response: body.slice(-2000),
@@ -173,7 +226,7 @@ async function standingGlobalSyncMission() {
       signal: AbortSignal.timeout(10 * 60_000),
     });
     const body = await response.text();
-    if (!response.ok) throw new Error(`HTTP ${response.status}: ${body.slice(0, 1000)}`);
+    if (!response.ok) throw new Error(describeFailedResponse(response.status, body));
     log('GLOBAL_SYNC_AND_SYNTHESIS_OK', {
       mission: 'Synchronize authorized GLORIFIER intelligence and ecosystem signals across connected agents and providers; do not imply universal internet access.',
       response: body.slice(-2000),
@@ -255,7 +308,10 @@ async function main() {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-main().catch((error) => {
-  log('ORCHESTRATOR_FATAL', { error: error instanceof Error ? error.message : String(error) });
-  process.exit(1);
-});
+// Tests import the helpers above without starting the supervisor; production always starts.
+if (process.env.GLORIFIER_SUPERVISOR_IMPORT_ONLY !== 'true') {
+  main().catch((error) => {
+    log('ORCHESTRATOR_FATAL', { error: error instanceof Error ? error.message : String(error) });
+    process.exit(1);
+  });
+}

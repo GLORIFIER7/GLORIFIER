@@ -43,3 +43,38 @@ test('work-together backend requires separate provider responses and does not cl
   assert.match(route, /Provider Collaboration Output/);
   assert.doesNotMatch(route, /Joint Co-Authored Artifact/);
 });
+
+test('the standing supervisor never logs provider output from a failed response', async () => {
+  process.env.GLORIFIER_SUPERVISOR_IMPORT_ONLY = 'true';
+  const { describeFailedResponse } = await import('./permanent-orchestrator.mjs');
+  const marker = 'PARTIAL-PROVIDER-OUTPUT-MARKER';
+  const nested = JSON.stringify({
+    ok: false,
+    inferenceStatus: 'incomplete',
+    task: {
+      id: 'task-1',
+      status: 'failed',
+      error: 'Provider response was incomplete (output token limit reached [length]); partial output preserved; not retried.',
+      result: { providerModel: 'm', partialArtifact: marker, completionStatus: 'incomplete', completionReason: 'max_output_tokens', providerFinishReason: 'length' },
+    },
+  });
+  const topLevel = JSON.stringify({
+    ok: false,
+    taskId: 'task-2',
+    inferenceStatus: 'unverified',
+    taskStatePersistence: 'missing',
+    result: { unverifiedArtifact: marker, completionStatus: 'unknown', completionReason: 'unreported', providerFinishReason: null },
+    partialText: marker,
+    providerCompletion: { openai: { executionStatus: 'incomplete', partialText: marker } },
+  });
+  for (const body of [nested, topLevel, `${marker} not json`, JSON.stringify([marker])]) {
+    assert.doesNotMatch(describeFailedResponse(503, body), new RegExp(marker));
+  }
+  assert.match(describeFailedResponse(503, nested), /"completionReason":"max_output_tokens"/);
+  assert.match(describeFailedResponse(503, nested), /"id":"task-1"/);
+  assert.match(describeFailedResponse(503, topLevel), /"inferenceStatus":"unverified"/);
+  assert.equal(describeFailedResponse(502, 'upstream html page'), 'HTTP 502');
+
+  const supervisor = read('./permanent-orchestrator.mjs');
+  assert.doesNotMatch(supervisor, /body\.slice\(0, 1000\)/, 'no failure path logs the raw response body');
+});
