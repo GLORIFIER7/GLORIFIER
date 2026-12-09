@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { autopilotAnalysisFailure, selectAutopilotWaveFailure, settleAutopilotWave, createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
+import { autopilotAnalysisFailure, createAutopilotLeaseFence, selectAutopilotWaveFailure, settleAutopilotWave, createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
 import { authorizeCapability } from './capability-authorization.ts';
 import { findProviderCompletionRejection, ProviderCompletionRejectedError } from './ai/completion.ts';
 import { evaluateGeasPolicy } from './governance/geas-policy-engine.ts';
@@ -649,4 +649,26 @@ test('a latched completion rejection survives a sibling save or heartbeat failur
   assert.deepEqual(persisted, ['sibling']);
   await settleAutopilotWave([], async () => { persisted.push('clean'); });
   assert.deepEqual(persisted, ['sibling', 'clean']);
+});
+
+test('the dispatch fence reads the durable lease, so a stale worker with a healthy heartbeat starts no inference', async () => {
+  const now = '2026-11-13T08:05:00.000Z';
+  let ledger: Record<string, unknown> = { id: 'mission-1', status: 'executing', leaseOwner: 'worker-1', leaseExpiresAt: '2026-11-13T08:10:00.000Z' };
+  const store = { get: async () => ledger as never };
+  const fence = createAutopilotLeaseFence(store, 'mission-1', 'worker-1', () => now);
+  assert.equal((await fence()).id, 'mission-1', 'the current lease holder may dispatch');
+
+  let providerCalls = 0;
+  const dispatch = async () => { await fence(); providerCalls += 1; };
+  // Recovery cleared the expired lease and requeued the mission; the stale worker's local
+  // heartbeat has not noticed yet.
+  ledger = { ...ledger, status: 'queued', leaseOwner: undefined, leaseExpiresAt: undefined };
+  await assert.rejects(dispatch(), /lease was lost/);
+  // Another worker has since claimed the mission.
+  ledger = { ...ledger, status: 'executing', leaseOwner: 'worker-2', leaseExpiresAt: '2026-11-13T08:15:00.000Z' };
+  await assert.rejects(dispatch(), /lease was lost/);
+  // An expired lease that nobody has cleared yet also fails closed.
+  ledger = { ...ledger, leaseOwner: 'worker-1', leaseExpiresAt: '2026-11-13T08:04:59.000Z' };
+  await assert.rejects(dispatch(), /lease was lost/);
+  assert.equal(providerCalls, 0);
 });
