@@ -67,6 +67,13 @@ For `services/neural/`, use its own documented Python environment and tests (Pyt
 
 For workflow changes, validate YAML, permissions, event conditions, action pinning, tests, and behavior on the **exact PR head SHA**. A successful standalone action job is not equivalent to passing branch protection, CodeQL configuration identity, Code scanning, SonarCloud, required reviews, or external deploy checks.
 
+### Exact command and publication boundaries
+
+- Work in an isolated checkout without production credentials. Inspection and tests are not permission to run live workloads. With a per-call permission prompt, fetch public main using `git fetch --no-tags --no-recurse-submodules https://github.com/GLORIFIER7/GLORIFIER.git refs/heads/main`; it updates local fetch state, not your branch. Never rebase or switch an active worktree with uncommitted changes. For dependency setup use `npm ci --offline --ignore-scripts --no-audit --no-fund` only with a reviewed lockfile and prepopulated cache. Stop that step if the cache is missing. Use `sha256sum -- package.json` or one explicitly named non-sensitive regular file inside the checkout; no globs, symlinks, or external paths.
+- Shell inspection does not scan directories or print Git patches. Use the reviewed file tools for source inspection, or search a single non-sensitive regular source file with the literal, config-free `rg` form. Use Git metadata commands for status; use the owner-controlled diff view for full patches.
+- Preserve the exact base and proposed diff for task-branch commits and PRs. The owner-controlled path verifies the diff and branch, signs the commit with an already approved signer, confirms GitHub verification and review gates, and opens a review PR without auto-merge. Do not run raw stage/commit/push/PR commands through the Claude shell. For protected manifests, lockfiles, and workflows, hand over the proposed diff and focused evidence through that same path; do not change hooks or ask for broader access.
+- If a Stop hook demands a commit or PR that PreToolUse or a higher-scope policy denies, report the exact denial and retained diff as a publication blocker. A Stop instruction is not authority to grant more access. Keep the worktree intact; have the owner reconcile the hook at its actual settings scope.
+
 ## Security, cost, and change authorization
 
 - **Zero-budget by default:** no paid services, model inference, paid build capacity, top-ups, purchases, new infrastructure charges, or quota circumvention without separately verified owner authorization and account-side cost limits.

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const PROTECTED_PATHS = [
@@ -45,17 +46,20 @@ const BLOCKED_COMMANDS = [
 // In particular, never allow shell redirection, pipelines, command substitution,
 // inline interpreters or arbitrary scripts to bypass protected file-edit tools.
 const SAFE_BASH_COMMANDS = [
+  // Fetch only the public upstream's main; no checkout, merge, rebase or push.
+  /^git fetch --no-tags --no-recurse-submodules https:\/\/github\.com\/GLORIFIER7\/GLORIFIER\.git refs\/heads\/main$/,
+  // Use a prepopulated cache; lifecycle scripts, audit and funding calls stay off.
+  /^npm ci --offline --ignore-scripts --no-audit --no-fund$/,
   /^pwd$/,
   /^git status(?: --short)?$/,
-  /^git diff(?: --check| --stat| --name-only)?$/,
-  /^git log(?: --oneline(?: -[1-9][0-9]*)?)?$/,
-  /^git show(?: --stat)?(?: (?:HEAD|[a-fA-F0-9]{7,40}))?$/,
+  // Metadata only: do not print patches, commit bodies, or arbitrary trees.
+  /^git diff --(?:stat|name-only)$/,
+  /^git log --oneline(?: -[1-9][0-9]?)?$/,
+  /^ls$/,
   /^git rev-parse (?:--show-toplevel|--abbrev-ref HEAD)$/,
   /^git ls-files$/,
-  /^git grep [A-Za-z0-9_.-]+(?: [A-Za-z0-9_./-]+)*$/,
   /^npm run (?:lint|build|typecheck|test(?::[A-Za-z0-9_-]+)?|check(?::[A-Za-z0-9_-]+)?|validate(?::[A-Za-z0-9_-]+)?|verify(?::[A-Za-z0-9_-]+)?)$/,
   /^node --test(?: [A-Za-z0-9_./@-]+)+$/,
-  /^node --check [A-Za-z0-9_./@-]+$/,
   /^node --import tsx\/esm --test(?: [A-Za-z0-9_./@-]+)+$/,
   /^tsx [A-Za-z0-9_./@-]+\.test\.ts$/,
   /^uv run --locked pytest(?: [A-Za-z0-9_./@-]+)*$/,
@@ -63,9 +67,6 @@ const SAFE_BASH_COMMANDS = [
   /^go test(?: [A-Za-z0-9_./@-]+)*$/,
   /^cargo test(?: [A-Za-z0-9_./@-]+)*$/,
   /^npx --no-install tsc --noEmit$/,
-  /^rg [A-Za-z0-9_./@-]+(?: [A-Za-z0-9_./@-]+)*$/,
-  /^ls(?: -[al]+| [A-Za-z0-9_./@-]+)*$/,
-  /^cat [A-Za-z0-9_./@-]+$/,
 ];
 
 // Match only the final filename, with bounded scans rather than greedy regex
@@ -133,6 +134,33 @@ function normalizeTarget(rawPath, cwd) {
   return { relative: relative === '' ? '.' : relative };
 }
 
+// No flags, stdin, symlinks, path escapes, or credential/metadata paths in
+// the shell file-reader and checksum lanes.
+function inspectBashFile(command, cwd) {
+  const pattern = '[A-Za-z0-9_][A-Za-z0-9_./@-]*';
+  const match = new RegExp('^(sha256sum --|cat|node --check|rg --no-config --fixed-strings -- [A-Za-z0-9_][A-Za-z0-9_.-]{0,79}) (' + pattern + ')$').exec(command);
+  if (!match) return false;
+  const [, mode, supplied] = match;
+  if (mode === 'node --check' && !/\.(?:[cm]?js)$/i.test(supplied)) return false;
+  if (supplied.split('/').some((part) => !part || part === '.' || part === '..')) return false;
+  const target = normalizeTarget(supplied, cwd);
+  if (target.error || isSensitiveCredentialFilename(target.relative) ||
+      SENSITIVE_READ_PATHS.some((pattern) => pattern.test(target.relative)) ||
+      target.relative.split('/').some((part) => /^\.(?:git|hg|svn)$/i.test(part))) return false;
+  const manifestChecksum = mode === 'sha256sum --' && ['package.json', 'package-lock.json'].includes(target.relative);
+  if (!manifestChecksum && PROTECTED_PATHS.some((pattern) => pattern.test(target.relative))) return false;
+  try {
+    const root = realpathSync(cwd);
+    const expected = path.join(root, target.relative);
+    const actual = realpathSync(expected);
+    if (actual !== expected) return false;
+    const file = statSync(actual);
+    return file.isFile() && file.nlink === 1;
+  } catch {
+    return false;
+  }
+}
+
 export function decidePreToolUse(event) {
   if (!event || typeof event !== 'object') return deny('Invalid Claude Code hook input; refusing the tool call.');
   const toolName = event.tool_name;
@@ -166,8 +194,8 @@ export function decidePreToolUse(event) {
       entry.matches.test(command) && (!entry.requiresForceFlag || isForceFlagPresent(command)),
     );
     if (blocked) return deny(blocked.reason);
-    if (!SAFE_BASH_COMMANDS.some((pattern) => pattern.test(command.trim()))) {
-      return deny('This shell command is not an approved read-only inspection or local validation command. Use reviewed file-edit tools or obtain owner authorization.');
+    if (!SAFE_BASH_COMMANDS.some((pattern) => pattern.test(command.trim())) && !inspectBashFile(command.trim(), cwd)) {
+      return deny('This command is outside the approved inspection, validation, or synchronization forms. Prepare protected changes for owner-controlled review; do not retry through another tool.');
     }
     return null;
   }
