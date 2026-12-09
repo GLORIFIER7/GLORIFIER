@@ -201,6 +201,8 @@ export interface ArchitectureScanResult {
   irreversibleChangesExecuted: false;
   architectureStateModel: ArchitectureState[];
   sourcePolicyVersion: 'GEAS-AUTHORITY-2';
+  /** Absent from historical scans. These count operations, not energy or independent successes. */
+  sourceWork?: GeasSourceWork;
 }
 
 export interface AgentIdentityContract {
@@ -2175,10 +2177,39 @@ const collectSourceObservations = (
 ): Promise<SourceObservation[]> =>
   Promise.all(SOURCES.map((source) => getSourceObservation(source, previous.get(source.id), nowMs)));
 
+type GeasSourceWork = {
+  cachedObservationsReused: number;
+  /** Source-level fetches; a fetch may include several HTTP hops. */
+  sourceFetchesAttempted: number;
+  notModifiedRevalidations: number;
+};
+
+/** Inputs are observations produced by the trusted scanner, not public request data. */
+export function planGeasObservationPersistence(sources: readonly SourceObservation[]) {
+  const observationsToPersist: SourceObservation[] = [];
+  let notModifiedRevalidations = 0;
+  for (const source of sources) {
+    // The exact cached row was already read from this store. A successful
+    // conditional revalidation has fresh evidence and must still be persisted.
+    if (source.reusedCachedObservation === true && source.revalidatedNotModified !== true) continue;
+    observationsToPersist.push(source);
+    if (source.revalidatedNotModified === true) notModifiedRevalidations += 1;
+  }
+  return {
+    observationsToPersist,
+    counts: {
+      cachedObservationsReused: sources.length - observationsToPersist.length,
+      sourceFetchesAttempted: observationsToPersist.length,
+      notModifiedRevalidations,
+    },
+  };
+}
+
 const buildArchitectureScanResult = (
   scanId: string,
   startedAt: string,
   sources: SourceObservation[],
+  sourceWork: GeasSourceWork,
 ): ArchitectureScanResult => {
   const completedAt = new Date().toISOString();
   const patterns = buildObservedArchitecturePatterns(sources, completedAt);
@@ -2197,6 +2228,7 @@ const buildArchitectureScanResult = (
     irreversibleChangesExecuted: false,
     architectureStateModel: ['desired', 'declared', 'deployed', 'observed', 'verified'],
     sourcePolicyVersion: 'GEAS-AUTHORITY-2',
+    sourceWork,
   };
 };
 
@@ -2259,14 +2291,17 @@ const persistArchitectureEvidenceRows = async (
   }
 };
 
-const persistArchitectureScanResult = async (result: ArchitectureScanResult): Promise<void> => {
+const persistArchitectureScanResult = async (
+  result: ArchitectureScanResult,
+  observationsToPersist: SourceObservation[],
+): Promise<void> => {
   await initializeGeasArchitectureScientist();
   const db = getPostgresPool();
   await db.query(
     'INSERT INTO geas_architecture_scans(scan_id, started_at, completed_at, result) VALUES($1, $2, $3, $4)',
     [result.scanId, result.startedAt, result.completedAt, result],
   );
-  await persistSourceObservations(db, result.sources);
+  await persistSourceObservations(db, observationsToPersist);
   await persistArchitectureEvidenceRows(db, result.evidence);
 };
 
@@ -2277,10 +2312,11 @@ const executeArchitectureScan = async (
 ): Promise<ArchitectureScanResult> => {
   const previous = await loadPreviousSourceObservations(persist);
   const sources = await collectSourceObservations(previous, Date.now());
-  const result = buildArchitectureScanResult(scanId, startedAt, sources);
+  const { observationsToPersist, counts } = planGeasObservationPersistence(sources);
+  const result = buildArchitectureScanResult(scanId, startedAt, sources, counts);
   if (persist) {
     try {
-      await persistArchitectureScanResult(result);
+      await persistArchitectureScanResult(result, observationsToPersist);
     } catch (error) {
       console.warn('[GEAS] architecture scan persistence deferred:', error instanceof Error ? error.message : error);
     }
@@ -2471,10 +2507,13 @@ export const persistArchitectureReconciliation = async (input: {
 
 let scannerTimer: ReturnType<typeof setInterval> | undefined;
 
+export function shouldStartGeasArchitectureScanTimer(env: Record<string, string | undefined>): boolean {
+  return String(env.GEAS_ARCHITECTURE_SCAN_ENABLED ?? 'true').toLowerCase() !== 'false'
+    && env.GEAS_ARCHITECTURE_SCAN_TRIGGER !== 'event';
+}
+
 export const startGeasArchitectureScientistDaemon = () => {
-  if (scannerTimer) return;
-  const enabled = String(process.env.GEAS_ARCHITECTURE_SCAN_ENABLED ?? 'true').toLowerCase() !== 'false';
-  if (!enabled) return;
+  if (scannerTimer || !shouldStartGeasArchitectureScanTimer(process.env)) return;
 
   const configuredHours = Number(process.env.GEAS_ARCHITECTURE_SCAN_INTERVAL_HOURS ?? 1);
   const hours = Number.isFinite(configuredHours) ? Math.max(1, configuredHours) : 1;

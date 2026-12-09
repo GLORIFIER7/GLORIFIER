@@ -1,3 +1,4 @@
+import './sustainable-execution.test.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
@@ -10,6 +11,8 @@ import {
   classifyArchitectureEvidence,
   isSourceObservationDue,
   shouldReuseSourceObservation,
+  planGeasObservationPersistence,
+  shouldStartGeasArchitectureScanTimer,
   buildConditionalRequestHeaders,
   buildArchitectureEvidence,
   buildObservedArchitecturePatterns,
@@ -1623,4 +1626,27 @@ test('GEAS latest-scan advisory reader refreshes durable state instead of reusin
     /if\s*\(\s*memory\.last\s*\)\s*return\s+memory\.last/,
     'an earlier advisory read must never prevent later persisted scans from being observed',
   );
+});
+
+test('scan work accounting distinguishes cached reuse from revalidation and failed fetches', () => {
+  const base: SourceObservation = {
+    sourceId: 'source', status: 200, ok: true,
+    contentHash: 'a'.repeat(64), observedAt: '2026-12-09T15:00:00.000Z',
+    evidenceExcerpt: 'evidence', evidenceStatus: 'content-matched',
+  };
+  const cached = { ...base, reusedCachedObservation: true };
+  const revalidated = { ...cached, status: 304, revalidatedNotModified: true };
+  const failed = { ...base, ok: false, status: 503 };
+  const batch = planGeasObservationPersistence([cached, revalidated, failed]);
+  assert.deepEqual(batch.observationsToPersist, [revalidated, failed]);
+  assert.deepEqual(batch.counts, { cachedObservationsReused: 1, sourceFetchesAttempted: 2, notModifiedRevalidations: 1 });
+  assert.equal(cached.observedAt, base.observedAt);
+});
+
+
+test('event-only GEAS scans require explicit configuration; new settings do not silently stop timed scans', () => {
+  assert.equal(shouldStartGeasArchitectureScanTimer({}), true);
+  assert.equal(shouldStartGeasArchitectureScanTimer({ GEAS_ARCHITECTURE_SCAN_TRIGGER: 'event' }), false);
+  assert.equal(shouldStartGeasArchitectureScanTimer({ GEAS_ARCHITECTURE_SCAN_TRIGGER: 'unknown' }), true);
+  assert.equal(shouldStartGeasArchitectureScanTimer({ GEAS_ARCHITECTURE_SCAN_ENABLED: 'FALSE' }), false);
 });
