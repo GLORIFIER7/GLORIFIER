@@ -2156,7 +2156,7 @@ async function runIntelligenceModel(
   provider: 'openai' | 'gemini',
   prompt: string,
   options?: { systemInstruction?: string; jsonMode?: boolean; includeIncomplete?: boolean }
-): Promise<{ text: string; model: string; completion?: AICompletion; partialText?: string } | null> {
+): Promise<{ text: string; model: string; servedModel?: string; completion?: AICompletion; partialText?: string } | null> {
   const jsonMode = options?.jsonMode ?? false;
   const defaultSystem = jsonMode
     ? 'You are a factual intelligence analyst. Use only the supplied evidence. Do not invent facts, citations, or consensus. Return the requested JSON.'
@@ -2176,14 +2176,25 @@ async function runIntelligenceModel(
   });
 
   if (result.response?.text?.trim()) {
-    return { text: result.response.text, model: result.response.model || result.provider, completion: result.response.completion };
+    return {
+      text: result.response.text,
+      model: result.response.model || result.provider,
+      ...(result.response.servedModel !== undefined ? { servedModel: result.response.servedModel } : {}),
+      completion: result.response.completion,
+    };
   }
 
   if (result.executionOutcome === 'incomplete' && result.partialResponse) {
     console.warn('[Intelligence] Provider response was incomplete; it was not used as a result:', completionEvidence(result.completion));
     // Only callers that understand completion evidence (A2A) receive the partial output.
     if (options?.includeIncomplete) {
-      return { text: '', model: result.partialResponse.model, partialText: result.partialResponse.text, completion: result.completion };
+      return {
+        text: '',
+        model: result.partialResponse.model,
+        ...(result.partialResponse.servedModel !== undefined ? { servedModel: result.partialResponse.servedModel } : {}),
+        partialText: result.partialResponse.text,
+        completion: result.completion,
+      };
     }
     return null;
   }

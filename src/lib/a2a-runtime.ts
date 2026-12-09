@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { completionEvidence, describeCompletion, isIncompleteProviderResponseError, type AICompletion } from './ai/completion';
+import { completionEvidence, describeCompletion, isIncompleteProviderResponseError, servedModelEvidence, type AICompletion } from './ai/completion';
 import { getPostgresPool } from './db/postgres';
 import { listAgentCards, routeAgentCapability } from './agent-runtime';
 
@@ -854,7 +854,7 @@ export const verifySignedHandoff = (handoff: A2AHandoff) => {
  * An executor returns the provider's text and model, plus its completion evidence when known.
  * An `incomplete` completion carries only partial text: the task is never marked completed.
  */
-type A2AExecutorResult = { text: string; model: string; completion?: AICompletion; partialText?: string };
+type A2AExecutorResult = { text: string; model: string; servedModel?: string; completion?: AICompletion; partialText?: string };
 type A2AExecutor = (prompt: string, options?: Record<string, unknown>) => Promise<A2AExecutorResult | null>;
 type ExecutionClaim = { claimed: true; task: A2ATask } | { claimed: false; task: A2ATask };
 
@@ -954,6 +954,7 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
     result = {
       text: '',
       model: `${error.provider}:${error.model}`,
+      ...(error.servedModel !== undefined ? { servedModel: error.servedModel } : {}),
       partialText: error.partialText,
       completion: error.completion,
     };
@@ -974,6 +975,7 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
           ? { partialArtifact: result.partialText ?? result.text }
           : { unverifiedArtifact: result.partialText ?? result.text }),
         ...completionEvidence(result.completion),
+        ...servedModelEvidence(result.model, result.servedModel),
         handoffId: handoff.handoffId,
       },
       error: incomplete
@@ -990,7 +992,9 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
       model: result.model,
       artifact: result.text,
       handoffId: handoff.handoffId,
-      ...(result.completion ? completionEvidence(result.completion) : {}),
+      ...(result.completion
+        ? { ...completionEvidence(result.completion), ...servedModelEvidence(result.model, result.servedModel) }
+        : {}),
     },
     evidenceId: `a2a-evidence-${crypto.randomUUID()}`,
     error: undefined,

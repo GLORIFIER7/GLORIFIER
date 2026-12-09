@@ -167,6 +167,39 @@ export const completionFromEvidence = (value: unknown): AICompletion | undefined
 };
 
 /**
+ * A provider-reported model identifier, or undefined when none was reported. Only a non-blank
+ * string counts; the requested model is never substituted for a missing report.
+ */
+export const reportedServedModel = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().slice(0, 200);
+  return trimmed ? trimmed : undefined;
+};
+
+export type ServedModelVerification = 'matches' | 'differs' | 'unreported';
+
+const comparableModelId = (value: string): string => value.trim().replace(/^models\//, '');
+
+/**
+ * Execution evidence for which model actually served a response. `matches` and `differs`
+ * compare the provider's report with the requested model; `unreported` means the provider
+ * gave no identifier, so which model ran is not verified. A requested value recorded as
+ * `provider:model` is compared by its model part.
+ */
+export function servedModelEvidence(requestedModel: string, servedModel: string | undefined): {
+  servedModel: string | null;
+  servedModelVerification: ServedModelVerification;
+} {
+  const served = reportedServedModel(servedModel);
+  if (!served) return { servedModel: null, servedModelVerification: 'unreported' };
+  const requested = comparableModelId(requestedModel);
+  const reported = comparableModelId(served);
+  const prefixed = /^[a-z0-9][a-z0-9-]*:(.+)$/.exec(requested);
+  const matches = requested === reported || (prefixed !== null && prefixed[1] === reported);
+  return { servedModel: served, servedModelVerification: matches ? 'matches' : 'differs' };
+}
+
+/**
  * Raised instead of returning a response that is not proven complete. The partial text is
  * preserved on the error so callers can show or store it, but it can never be mistaken
  * for a finished answer. No caller may retry or re-dispatch inference because of it.
@@ -174,6 +207,8 @@ export const completionFromEvidence = (value: unknown): AICompletion | undefined
 export class IncompleteProviderResponseError extends Error {
   readonly provider: AIProviderId;
   readonly model: string;
+  /** The model the provider reported for this response; absent when unreported. */
+  readonly servedModel?: string;
   readonly completion: AICompletion;
   /**
    * Partial output; empty when withheld because a content filter stopped generation.
@@ -189,6 +224,7 @@ export class IncompleteProviderResponseError extends Error {
   constructor(input: {
     provider: AIProviderId;
     model: string;
+    servedModel?: string;
     completion: AICompletion;
     partialText: string;
     requestId?: string;
@@ -211,6 +247,8 @@ export class IncompleteProviderResponseError extends Error {
       writable: false,
       configurable: false,
     });
+    const servedModel = reportedServedModel(input.servedModel);
+    if (servedModel !== undefined) this.servedModel = servedModel;
     if (input.requestId !== undefined) this.requestId = input.requestId;
     if (input.usage !== undefined) this.usage = input.usage;
   }
@@ -255,7 +293,7 @@ export const findProviderCompletionRejection = (error: unknown): AICompletion | 
  * a human) requires positive proof of completion: incomplete and unknown are both rejected.
  */
 export function assertCompleteForAutonomousExecution(
-  response: { provider: AIProviderId; model: string; text: string; completion?: AICompletion; requestId?: string },
+  response: { provider: AIProviderId; model: string; servedModel?: string; text: string; completion?: AICompletion; requestId?: string },
   use: string,
 ): void {
   const completion = response.completion ?? { status: 'unknown', reason: 'unreported', providerReason: null };
@@ -263,6 +301,7 @@ export function assertCompleteForAutonomousExecution(
   throw new IncompleteProviderResponseError({
     provider: response.provider,
     model: response.model,
+    ...(response.servedModel !== undefined ? { servedModel: response.servedModel } : {}),
     completion,
     partialText: response.text,
     ...(response.requestId !== undefined ? { requestId: response.requestId } : {}),

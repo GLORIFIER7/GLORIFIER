@@ -212,6 +212,46 @@ await test('a complete provider response completes the A2A task with its complet
     const recorded = result.result as Record<string, unknown>;
     assert.equal(recorded.artifact, 'finished artifact');
     assert.equal(recorded.completionStatus, 'complete');
+    assert.equal(recorded.servedModel, null, 'an unreported served model is recorded as unreported');
+    assert.equal(recorded.servedModelVerification, 'unreported');
+  });
+});
+
+await test('A2A evidence records the served model separately, including for a typed early stop', async () => {
+  await withA2ATestEnvironment(async () => {
+    const newTask = () => createA2ATask({
+      requesterAgentId: 'a2a-served-model-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Produce a short artifact',
+      maxAttempts: 1,
+    });
+    const rerouted = await executeA2ATask(newTask(), async () => ({
+      text: 'finished artifact',
+      model: 'gemini-3.1-flash-lite',
+      servedModel: 'gemini-2.5-flash',
+      completion: { status: 'complete', reason: 'stop', providerReason: 'STOP' },
+    }));
+    const recorded = rerouted.result as Record<string, unknown>;
+    assert.equal(recorded.model, 'gemini-3.1-flash-lite', 'the requested model is kept as requested');
+    assert.equal(recorded.servedModel, 'gemini-2.5-flash');
+    assert.equal(recorded.servedModelVerification, 'differs');
+
+    // A thrown early stop is recorded as provider:model; the served model still compares by id.
+    const stopped = await executeA2ATask(newTask(), async () => {
+      throw new IncompleteProviderResponseError({
+        provider: 'anthropic',
+        model: 'claude-opus-5',
+        servedModel: 'claude-opus-5',
+        completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'max_tokens' },
+        partialText: 'part',
+      });
+    });
+    const stoppedRecord = stopped.result as Record<string, unknown>;
+    assert.equal(stopped.status, 'failed');
+    assert.equal(stoppedRecord.model, 'anthropic:claude-opus-5');
+    assert.equal(stoppedRecord.servedModel, 'claude-opus-5');
+    assert.equal(stoppedRecord.servedModelVerification, 'matches');
   });
 });
 

@@ -350,6 +350,7 @@ const buildExecutionResult = (
     partialResponse: {
       provider: state.incomplete.provider,
       model: state.incomplete.model,
+      ...(state.incomplete.servedModel !== undefined ? { servedModel: state.incomplete.servedModel } : {}),
       text: state.incomplete.partialText,
       completion: state.incomplete.completion,
       ...(state.incomplete.requestId !== undefined ? { requestId: state.incomplete.requestId } : {}),

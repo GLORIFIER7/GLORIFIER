@@ -1,5 +1,5 @@
 import type { AIProvider, AIRequest, AIResponse } from '../types';
-import { IncompleteProviderResponseError, normalizeAnthropicStopReason } from '../completion';
+import { IncompleteProviderResponseError, normalizeAnthropicStopReason, reportedServedModel } from '../completion';
 
 export class AnthropicProvider implements AIProvider {
   id = 'anthropic' as const;
@@ -54,9 +54,11 @@ export class AnthropicProvider implements AIProvider {
       totalTokens: (data.usage?.input_tokens || 0) + (data.usage?.output_tokens || 0),
     };
     const completion = normalizeAnthropicStopReason(data.stop_reason);
+    // An alias resolves to a dated model on Anthropic's side; keep its report as evidence only.
+    const servedModel = reportedServedModel(data.model);
     if (completion.status === 'incomplete') {
-      throw new IncompleteProviderResponseError({ provider: this.id, model, completion, partialText: text, requestId: data.id, usage });
+      throw new IncompleteProviderResponseError({ provider: this.id, model, ...(servedModel ? { servedModel } : {}), completion, partialText: text, requestId: data.id, usage });
     }
-    return { provider: this.id, model, text, requestId: data.id, usage, completion };
+    return { provider: this.id, model, ...(servedModel ? { servedModel } : {}), text, requestId: data.id, usage, completion };
   }
 }

@@ -348,6 +348,8 @@ test('an incomplete provider response fails the agent task with its partial outp
     completionStatus: 'incomplete',
     completionReason: 'max_output_tokens',
     providerFinishReason: 'length',
+    servedModel: null,
+    servedModelVerification: 'unreported',
   });
   assert.ok('error' in failed && /incomplete \(output token limit reached \[length\]\).*not retried/.test(failed.error));
   assert.equal('artifact' in failed.result, false, 'partial output is never stored as a finished artifact');
@@ -364,6 +366,8 @@ test('an incomplete provider response fails the agent task with its partial outp
     completionStatus: 'complete',
     completionReason: 'stop',
     providerFinishReason: 'stop',
+    servedModel: null,
+    servedModelVerification: 'unreported',
   });
 
   // An unreported stop is not accepted as finished either: the text is kept as unverified.
@@ -379,6 +383,8 @@ test('an incomplete provider response fails the agent task with its partial outp
     completionStatus: 'unknown',
     completionReason: 'unreported',
     providerFinishReason: null,
+    servedModel: null,
+    servedModelVerification: 'unreported',
   });
   assert.equal('artifact' in unverified.result, false);
   assert.ok('error' in unverified && /did not report a normal stop \(no termination reason reported\).*not retried/.test(unverified.error));
@@ -388,4 +394,27 @@ test('an incomplete provider response fails the agent task with its partial outp
     status: 'completed',
     result: { providerModel: 'm', artifact: 'legacy' },
   });
+});
+
+test('an agent task records the served model the provider reported, never the request in its place', () => {
+  const complete = { status: 'complete', reason: 'stop', providerReason: 'stop' } as const;
+  const rerouted = agentTaskInferencePatch({ text: 'a', model: 'gemini-3.1-flash-lite', servedModel: 'gemini-2.5-flash', completion: complete });
+  assert.equal(rerouted.status, 'completed');
+  assert.equal(rerouted.result.providerModel, 'gemini-3.1-flash-lite', 'the requested model is kept as requested');
+  assert.equal(rerouted.result.servedModel, 'gemini-2.5-flash');
+  assert.equal(rerouted.result.servedModelVerification, 'differs');
+
+  const same = agentTaskInferencePatch({ text: 'a', model: 'claude-opus-5', servedModel: 'claude-opus-5', completion: complete });
+  assert.equal(same.result.servedModelVerification, 'matches');
+
+  const truncated = agentTaskInferencePatch({
+    text: '',
+    model: 'claude-opus-5',
+    servedModel: 'claude-opus-5-20261101',
+    partialText: 'part',
+    completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'max_tokens' },
+  });
+  assert.equal(truncated.status, 'failed');
+  assert.equal(truncated.result.servedModel, 'claude-opus-5-20261101');
+  assert.equal(truncated.result.servedModelVerification, 'differs', 'a dated snapshot is still not the requested alias');
 });
