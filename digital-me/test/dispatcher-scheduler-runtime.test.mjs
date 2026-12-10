@@ -35,3 +35,40 @@ test('expired publishing lease is quarantined without losing digest; CAS conflic
  assert.equal(await quarantineExpired({rows:[row],store,now:Date.parse('2026-11-28T12:00:00Z')}),1);assert.equal(saved.status,'reconciliation-required');assert.equal(saved.dispatcher.digest,hash);assert.equal(saved.dispatcher.phase,'quarantined');assert.equal(saved.dispatcher.provenance.at(-1).outcome,'RECONCILIATION_REQUIRED');assert.equal(saved.leaseOwner,undefined);
  await assert.rejects(()=>quarantineExpired({rows:[row],store:{save:async()=>null},now:Date.parse('2026-11-28T12:00:00Z')}),/SCHEDULER_RECOVERY_INCOMPLETE/);
 });
+
+test('startup distinguishes a changed verified main from unsigned or unavailable evidence',async()=>{
+ const {checkSchedulerStartup}=await import('../src/dispatcher-scheduler-runtime.mjs');
+ const other='e'.repeat(40);
+ assert.equal(await checkSchedulerStartup({sourceSha:base,readMain:async()=>source}),true);
+ assert.equal(await checkSchedulerStartup({sourceSha:base,readMain:async()=>({...source,sha:other})}),false);
+ for(const invalid of [{...source,sha:other,verified:false},{...source,sha:other,reason:'unknown_key'},null]){
+  await assert.rejects(checkSchedulerStartup({sourceSha:base,readMain:async()=>invalid}),/^Error: SCHEDULER_SOURCE_DENIED$/);
+ }
+ await assert.rejects(checkSchedulerStartup({sourceSha:base,readMain:async()=>{throw Error('upstream');}}),/^Error: SCHEDULER_SOURCE_DENIED$/);
+ await assert.rejects(checkSchedulerStartup({sourceSha:'invalid',readMain:async()=>assert.fail('must not read')}),/^Error: SCHEDULER_SOURCE_DENIED$/);
+});
+
+test('a verified reconcile-only tick quarantines expired work but never calls the dispatcher or publisher',async()=>{
+ const f=fixture();
+ const result=await runSchedulerTick({...f.deps,reconcileOnly:true});
+ assert.deepEqual(f.calls,['recover']);
+ assert.deepEqual(result,{status:'RECONCILIATION_ONLY',recovered:0,merged:false,fullyVerified:false});
+});
+
+test('replayed recovery wakes cannot repeat an uncertain publication or write the quarantine twice',async()=>{
+ const f=fixture(),now=Date.parse('2026-12-10T02:00:00Z');
+ let writes=0;
+ let row={id,requester:'github:32674233',title:'GitHub fix #471',status:'executing',version:4,
+  leaseOwner:'github-run-7',leaseExpiresAt:new Date(now-1000).toISOString(),
+  dispatcher:{phase:'publishing',attempts:1,base,recipeId:request.recipeId,grantId:'grant-1',digest:hash,provenance:[]}};
+ const store={save:async(next,expected)=>{
+  assert.equal(row.version,expected);writes++;row={...next,version:expected+1};return row;
+ }};
+ const d={...f.deps,reconcileOnly:true,store,recoverExpired:()=>quarantineExpired({rows:row.status==='executing'?[row]:[],store,now}),
+  dispatchTick:async()=>assert.fail('must not dispatch'),publish:async()=>assert.fail('must not republish')};
+ assert.equal((await runSchedulerTick(d)).recovered,1);
+ assert.equal((await runSchedulerTick(d)).recovered,0);
+ assert.equal(writes,1);
+ assert.equal(row.status,'reconciliation-required');
+ assert.equal(row.dispatcher.digest,hash);
+});
