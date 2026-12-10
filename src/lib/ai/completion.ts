@@ -182,9 +182,10 @@ const comparableModelId = (value: string): string => value.trim().replace(/^mode
 
 /**
  * Execution evidence for which model actually served a response. `matches` and `differs`
- * compare the provider's report with the requested model; `unreported` means the provider
- * gave no identifier, so which model ran is not verified. A requested value recorded as
- * `provider:model` is compared by its model part.
+ * compare the provider's report with the requested model id exactly, ignoring only Gemini's
+ * `models/` resource prefix; `unreported` means the provider gave no identifier, so which
+ * model ran is not verified. Pass the bare id sent on the wire, never a `provider:model` or
+ * `provider/model` display label: a colon or slash is part of a model id.
  */
 export function servedModelEvidence(requestedModel: string, servedModel: string | undefined): {
   servedModel: string | null;
@@ -192,11 +193,7 @@ export function servedModelEvidence(requestedModel: string, servedModel: string 
 } {
   const served = reportedServedModel(servedModel);
   if (!served) return { servedModel: null, servedModelVerification: 'unreported' };
-  const requested = comparableModelId(requestedModel);
-  const reported = comparableModelId(served);
-  // Normalize the model part after removing a provider qualifier, so `gemini:models/x` is `x`.
-  const prefixed = /^[a-z0-9][a-z0-9-]*:(.+)$/.exec(requested);
-  const matches = requested === reported || (prefixed !== null && comparableModelId(prefixed[1]) === reported);
+  const matches = comparableModelId(requestedModel) === comparableModelId(served);
   return { servedModel: served, servedModelVerification: matches ? 'matches' : 'differs' };
 }
 

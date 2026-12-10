@@ -699,12 +699,14 @@ await test('A2A execution never retries a provider after a successful result who
   });
 });
 
-await test('served-model evidence normalizes the model part of a provider-qualified request', () => {
-  // A provider:model value whose model part carries Gemini's resource prefix still matches.
-  assert.deepEqual(servedModelEvidence('gemini:models/gemini-2.5-flash', 'gemini-2.5-flash'),
+await test('served-model evidence compares exact model ids, ignoring only Gemini resource prefixes', () => {
+  // Gemini's models/ resource prefix is the same model.
+  assert.deepEqual(servedModelEvidence('models/gemini-2.5-flash', 'gemini-2.5-flash'),
     { servedModel: 'gemini-2.5-flash', servedModelVerification: 'matches' });
-  assert.deepEqual(servedModelEvidence('models/gemini-2.5-flash', 'models/gemini-2.5-flash'),
+  assert.deepEqual(servedModelEvidence('gemini-2.5-flash', 'models/gemini-2.5-flash'),
     { servedModel: 'models/gemini-2.5-flash', servedModelVerification: 'matches' });
-  assert.equal(servedModelEvidence('gemini:models/gemini-3.1-flash-lite', 'gemini-2.5-flash').servedModelVerification, 'differs');
+  // A colon is part of a wire id, not a qualifier: team:model-v1 and model-v1 are different ids.
+  assert.equal(servedModelEvidence('team:model-v1', 'model-v1').servedModelVerification, 'differs');
+  assert.equal(servedModelEvidence('ft:gpt-4o-mini:org::abc', 'ft:gpt-4o-mini:org::abc').servedModelVerification, 'matches');
   assert.equal(servedModelEvidence('gemini-2.5-flash', '   ').servedModelVerification, 'unreported');
 });
