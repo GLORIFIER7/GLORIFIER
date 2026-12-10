@@ -3,19 +3,68 @@ on:
   schedule:
     - cron: '22 * * * *'
   workflow_dispatch:
+  workflow_run:
+    workflows: [GLORIFIER CI]
+    branches: [main]
+    types: [completed]
 permissions: {}
 concurrency:
-  group: glorifier-digital-me-dispatcher-scheduler
+  # Rejected wake envelopes must not occupy the scheduler's pending slot.
+  group: ${{ github.event_name == 'workflow_run' && format('glorifier-digital-me-wake-{0}', github.run_id) || 'glorifier-digital-me-dispatcher-scheduler' }}
   cancel-in-progress: false
 jobs:
-  ruleset-attestation:
+  verify-wake:
     if: >-
+      github.repository == 'GLORIFIER7/GLORIFIER' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      vars.DIGITAL_ME_DISPATCHER_ENABLED == 'true' &&
+      vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED == 'true' &&
+      vars.DIGITAL_ME_DISPATCHER_EVENT_RECOVERY_ENABLED == 'true'
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      upstream_run: ${{ steps.verify.outputs.upstream_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify trusted CI wake by GitHub readback
+        id: verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import {appendFileSync,readFileSync} from 'node:fs';
+          import {githubReadApi} from './digital-me/src/dispatcher-github-evidence.mjs';
+          import {verifySchedulerWake} from './digital-me/src/dispatcher-scheduler-wake.mjs';
+          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
+          const api = githubReadApi(process.env.GITHUB_TOKEN);
+          const upstream = await verifySchedulerWake({event,sourceSha:process.env.GITHUB_SHA,api});
+          appendFileSync(process.env.GITHUB_OUTPUT,'upstream_run='+upstream+'\n');
+          NODE
+  ruleset-attestation:
+    needs: verify-wake
+    if: >-
+      !cancelled() &&
       github.repository == 'GLORIFIER7/GLORIFIER' &&
       github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
       vars.DIGITAL_ME_DISPATCHER_ENABLED == 'true' &&
       vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED == 'true' &&
       (github.event_name == 'schedule' ||
-       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7'))
+       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7') ||
+       (github.event_name == 'workflow_run' && needs.verify-wake.result == 'success'))
     environment: digital-me-ruleset-attest
     permissions:
       contents: read
@@ -52,14 +101,20 @@ jobs:
           }catch{console.error('RULESET_ATTESTATION_DENIED');process.exitCode=1;}
           NODE
   dispatcher:
-    needs: ruleset-attestation
+    needs: [verify-wake, ruleset-attestation]
     if: >-
+      !cancelled() && needs.ruleset-attestation.result == 'success' &&
       github.repository == 'GLORIFIER7/GLORIFIER' &&
       github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
       vars.DIGITAL_ME_DISPATCHER_ENABLED == 'true' &&
       vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED == 'true' &&
       (github.event_name == 'schedule' ||
-       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7'))
+       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7') ||
+       (github.event_name == 'workflow_run' && needs.verify-wake.result == 'success'))
+    # All verified paths that can update the ledger use the same write lane.
+    concurrency:
+      group: glorifier-digital-me-dispatcher-ledger
+      cancel-in-progress: false
     environment: digital-me-publish
     permissions:
       contents: read
@@ -87,7 +142,8 @@ jobs:
           DIGITAL_ME_DISPATCHER_ENABLED: ${{ vars.DIGITAL_ME_DISPATCHER_ENABLED }}
           DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED: ${{ vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED }}
           DIGITAL_ME_DISPATCHER_DATABASE_URL: ${{ secrets.DIGITAL_ME_DISPATCHER_DATABASE_URL }}
-          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_APP_PRIVATE_KEY }}
+          DIGITAL_ME_APP_PRIVATE_KEY: ${{ github.event_name != 'workflow_run' && secrets.DIGITAL_ME_APP_PRIVATE_KEY || '' }}
+          RECONCILE_WAKE_RUN_ID: ${{ needs.verify-wake.outputs.upstream_run }}
           DIGITAL_ME_RULESET_ATTESTATION: ${{ needs.ruleset-attestation.outputs.attestation }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node --import tsx/esm digital-me/src/dispatcher-scheduler-entry.mjs
