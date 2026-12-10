@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
-import {runSchedulerTick,quarantineExpired} from './dispatcher-scheduler-runtime.mjs';
+import {checkSchedulerStartup,runSchedulerTick,quarantineExpired} from './dispatcher-scheduler-runtime.mjs';
 import {createPublicationFence} from './dispatcher-publication-fence.mjs';
 import {createReceiptPublisher} from './dispatcher-receipt-publisher.mjs';
 import {withDispatcherApp} from './dispatcher-app-transport.mjs';
@@ -52,15 +52,24 @@ function checkoutSession(base){
 async function main(env){
   if(env.DIGITAL_ME_DISPATCHER_ENABLED!=='true'||env.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED!=='true'){console.log(JSON.stringify({status:'DISABLED',fullyVerified:false}));return;}
   requireThat(env.GITHUB_REPOSITORY===repo&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_RUN_ATTEMPT==='1'&&/^[a-f0-9]{40}$/.test(env.GITHUB_SHA??'')&&/^\d+$/.test(env.GITHUB_RUN_ID??'')&&env.NODE_TLS_REJECT_UNAUTHORIZED!=='0');
-  requireThat(env.GITHUB_EVENT_NAME==='schedule'||(env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_ACTOR_ID==='32674233'&&env.GITHUB_TRIGGERING_ACTOR==='GLORIFIER7'));
+  const reconcileOnly=env.GITHUB_EVENT_NAME==='workflow_run';
+  requireThat((reconcileOnly&&/^[1-9]\d{0,15}$/.test(env.RECONCILE_WAKE_RUN_ID??''))||
+    (!env.RECONCILE_WAKE_RUN_ID&&(env.GITHUB_EVENT_NAME==='schedule'||
+      (env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_ACTOR_ID==='32674233'&&env.GITHUB_TRIGGERING_ACTOR==='GLORIFIER7'))));
   const base=env.GITHUB_SHA,workerId='github-run-'+env.GITHUB_RUN_ID,db=env.DIGITAL_ME_DISPATCHER_DATABASE_URL,pem=env.DIGITAL_ME_APP_PRIVATE_KEY,token=env.GITHUB_TOKEN;
   delete env.DIGITAL_ME_DISPATCHER_DATABASE_URL;delete env.DIGITAL_ME_APP_PRIVATE_KEY;delete env.GITHUB_TOKEN;
-  requireThat(typeof pem==='string'&&pem.length>0&&typeof token==='string'&&token.length>0);
+  requireThat((reconcileOnly?!pem:typeof pem==='string'&&pem.length>0)&&typeof token==='string'&&token.length>0);
   const encoded=env.DIGITAL_ME_RULESET_ATTESTATION;
   delete env.DIGITAL_ME_RULESET_ATTESTATION;
   requireThat(typeof encoded==='string'&&encoded.length>0&&encoded.length<=100000&&/^[A-Za-z0-9+/]+={0,2}$/.test(encoded));
   const attestation=JSON.parse(Buffer.from(encoded,'base64').toString('utf8'));
   const api=createAttestedReadApi({api:githubReadApi(token),attestation,sourceSha:base,runId:env.GITHUB_RUN_ID});
+  let manifest;
+  const evidence=createGithubEvidence({api,resolveManifest:async fence=>{requireThat(manifest?.missionId===fence.missionId&&manifest.base===fence.base&&manifest.recipeId===fence.recipeId&&manifest.digest===fence.digest);return manifest;}});
+  if(!await checkSchedulerStartup({sourceSha:base,readMain:evidence.readMain})){
+    console.error(JSON.stringify({status:'STALE_SIGNED_MAIN',executionStarted:false,fullyVerified:false}));
+    process.exitCode=1;return;
+  }
   const options=config(db),factory=()=>clientFactory(options),read=scopedRead(factory);
   const ledger=new WorkerAutopilotMissionStore({connectionString:db},{requester:owner,allowAll:false},factory);
   await ledger.initializeDispatcher();
@@ -68,7 +77,7 @@ async function main(env){
   // Filter current-base grants before pagination; the existing admission parser
   // rejects malformed or stale objective text per mission without SQL casts. Bounded inventory
   // fails closed instead of silently starving newer eligible missions.
-  const {rows:eligible}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
+  const {rows:eligible}=reconcileOnly?{rows:[]}:await read(`SELECT payload FROM public.glorifier_autopilot_missions
     WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
       AND lease_owner IS NULL AND lease_expires_at IS NULL
       AND ((payload->>'title'='GitHub fix #471' AND (payload->'dispatcher' IS NULL OR
@@ -83,8 +92,6 @@ async function main(env){
     if(cursor===null)return eligible.map(row=>row.payload);
     const index=eligible.findIndex(row=>row.payload.id===cursor.id&&row.payload.createdAt===cursor.createdAt);requireThat(index>=0);return eligible.slice(index+1).map(row=>row.payload);
   }};
-  let manifest;
-  const evidence=createGithubEvidence({api,resolveManifest:async fence=>{requireThat(manifest?.missionId===fence.missionId&&manifest.base===fence.base&&manifest.recipeId===fence.recipeId&&manifest.digest===fence.digest);return manifest;}});
   // Historical merge reconciliation is independent of current execution grants.
   // Codex receipts belong to the independent verifier, not this bounded legacy queue.
   const {rows:awaiting}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
@@ -104,7 +111,7 @@ async function main(env){
     return (await runtimeProofs.get(recipeId))===true&&(await evidence.readMain()).sha===sourceSha;
   };
   const reconciliation=await reconcileMergedMissions({rows:awaiting.map(r=>r.payload),store,now:Date.now(),sourceSha:base,workerId,readMerge:evidence.readMergedReceipt,verifyRuntime});
-  const reviewRemediation=await pickReviewRemediation({awaiting:awaiting.map(row=>row.payload),
+  const reviewRemediation=reconcileOnly?null:await pickReviewRemediation({awaiting:awaiting.map(row=>row.payload),
     eligible:eligible.map(row=>row.payload),base,api,readMain:evidence.readMain,getAuthorization});
   if(reviewRemediation){
     const index=eligible.findIndex(row=>row.payload.id===reviewRemediation.missionId);
@@ -114,14 +121,19 @@ async function main(env){
     commentId:scope.commentId,submitter:scope.submitter},api);
   const assertFence=createPublicationFence({store,getAuthorization,readMain:evidence.readMain,
     verifyCodexPublication:scope=>verifyCodexStandingProposal(scope,manifest,api)});
-  const result=await runSchedulerTick({enabled:true,sourceSha:base,workerId,now:Date.now,store,readMain:evidence.readMain,getAuthorization,dispatchTick,verifyCodexAdmission,
+  const result=await runSchedulerTick({enabled:true,reconcileOnly,sourceSha:base,workerId,now:Date.now,store,readMain:evidence.readMain,getAuthorization,dispatchTick,verifyCodexAdmission,
     recoverExpired:async()=>{const now=Date.now();const {rows}=await read(`SELECT payload FROM public.glorifier_autopilot_missions WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND (payload->>'title'='GitHub fix #471' OR payload->'dispatcher' ? 'codexScope') AND status='executing' AND lease_expires_at <= $2::timestamptz ORDER BY lease_expires_at,id LIMIT 101`,[owner,new Date(now).toISOString()]);return quarantineExpired({rows:rows.map(r=>r.payload),store,now});},
     withCheckout,prepare:prepareDispatcherCandidate,
     verify:async(path,request,candidate)=>await verifyDispatcherCandidate(path,request,candidate) &&
       (!request.codexScope || await verifyCodexStandingProposal(request.codexScope,candidate,api)),
-    publish:async(candidate,fence)=>{manifest=candidate;await assertFence(fence);return withDispatcherApp(pem,api=>createReceiptPublisher({api,assertFence})(candidate,fence));},
+    publish:async(candidate,fence)=>{requireThat(!reconcileOnly);manifest=candidate;await assertFence(fence);return withDispatcherApp(pem,api=>createReceiptPublisher({api,assertFence})(candidate,fence));},
     readPublication:async(fence,written)=>{const deadline=Math.min(Date.now()+90000,Date.parse(fence.leaseExpiresAt)-20000);while(Date.now()<deadline){await assertFence(fence);try{return await evidence.readPublication(fence,written);}catch{const left=deadline-Date.now();if(left<=0)break;await pause(Math.min(5000,left));}}throw Error('DISPATCHER_PUBLICATION_RECONCILIATION_REQUIRED');}
   });
+  if(reconcileOnly){
+    requireThat(result.status==='RECONCILIATION_ONLY');
+    console.log(JSON.stringify({sourceSha:base,upstreamRun:env.RECONCILE_WAKE_RUN_ID,reconciliation,...result,executionStarted:false,publicationAuthorized:false}));
+    return;
+  }
   const reconstruction=result.outcome?.status==='IDLE'
     ? await reconstructReviewedProposal({cwd:root,sourceSha:base,api,readMain:evidence.readMain})
       .catch(()=>({status:'RECONSTRUCTION_INVENTORY_DENIED',publicationAuthorized:false}))
