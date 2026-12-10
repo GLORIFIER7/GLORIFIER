@@ -35,3 +35,15 @@ test('expired publishing lease is quarantined without losing digest; CAS conflic
  assert.equal(await quarantineExpired({rows:[row],store,now:Date.parse('2026-11-28T12:00:00Z')}),1);assert.equal(saved.status,'reconciliation-required');assert.equal(saved.dispatcher.digest,hash);assert.equal(saved.dispatcher.phase,'quarantined');assert.equal(saved.dispatcher.provenance.at(-1).outcome,'RECONCILIATION_REQUIRED');assert.equal(saved.leaseOwner,undefined);
  await assert.rejects(()=>quarantineExpired({rows:[row],store:{save:async()=>null},now:Date.parse('2026-11-28T12:00:00Z')}),/SCHEDULER_RECOVERY_INCOMPLETE/);
 });
+
+test('startup distinguishes a changed verified main from unsigned or unavailable evidence',async()=>{
+ const {checkSchedulerStartup}=await import('../src/dispatcher-scheduler-runtime.mjs');
+ const other='e'.repeat(40);
+ assert.equal(await checkSchedulerStartup({sourceSha:base,readMain:async()=>source}),true);
+ assert.equal(await checkSchedulerStartup({sourceSha:base,readMain:async()=>({...source,sha:other})}),false);
+ for(const invalid of [{...source,sha:other,verified:false},{...source,sha:other,reason:'unknown_key'},null]){
+  await assert.rejects(checkSchedulerStartup({sourceSha:base,readMain:async()=>invalid}),/^Error: SCHEDULER_SOURCE_DENIED$/);
+ }
+ await assert.rejects(checkSchedulerStartup({sourceSha:base,readMain:async()=>{throw Error('upstream');}}),/^Error: SCHEDULER_SOURCE_DENIED$/);
+ await assert.rejects(checkSchedulerStartup({sourceSha:'invalid',readMain:async()=>assert.fail('must not read')}),/^Error: SCHEDULER_SOURCE_DENIED$/);
+});

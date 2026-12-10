@@ -1,9 +1,9 @@
 import { strict as assert } from 'node:assert';
-import { createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictError, A2AInvalidPageTokenError, executeA2ATask, getA2AProtocolManifest, listA2ATasks, listA2ATaskPageForProtocol, getA2ATaskForRequesterProtocol, cancelA2ATaskForRequesterProtocol } from './a2a-runtime.ts';
+import { a2aExecutorResultFromRegistry, createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictError, A2AInvalidPageTokenError, executeA2ATask, getA2AProtocolManifest, listA2ATasks, listA2ATaskPageForProtocol, getA2ATaskForRequesterProtocol, cancelA2ATaskForRequesterProtocol } from './a2a-runtime.ts';
 import { test } from 'node:test';
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
-import { IncompleteProviderResponseError } from './ai/completion.ts';
+import { IncompleteProviderResponseError, servedModelEvidence } from './ai/completion.ts';
 
 const withA2ATestEnvironment = async (run: () => Promise<void>): Promise<void> => {
   const previousDatabaseUrl = process.env.DATABASE_URL;
@@ -212,6 +212,92 @@ await test('a complete provider response completes the A2A task with its complet
     const recorded = result.result as Record<string, unknown>;
     assert.equal(recorded.artifact, 'finished artifact');
     assert.equal(recorded.completionStatus, 'complete');
+    assert.equal(recorded.servedModel, null, 'an unreported served model is recorded as unreported');
+    assert.equal(recorded.servedModelVerification, 'unreported');
+  });
+});
+
+await test('A2A evidence records the served model separately, including for a typed early stop', async () => {
+  await withA2ATestEnvironment(async () => {
+    const newTask = () => createA2ATask({
+      requesterAgentId: 'a2a-served-model-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Produce a short artifact',
+      maxAttempts: 1,
+    });
+    const rerouted = await executeA2ATask(newTask(), async () => ({
+      text: 'finished artifact',
+      model: 'gemini-3.1-flash-lite',
+      servedModel: 'gemini-2.5-flash',
+      completion: { status: 'complete', reason: 'stop', providerReason: 'STOP' },
+    }));
+    const recorded = rerouted.result as Record<string, unknown>;
+    assert.equal(recorded.model, 'gemini-3.1-flash-lite', 'the requested model is kept as requested');
+    assert.equal(recorded.servedModel, 'gemini-2.5-flash');
+    assert.equal(recorded.servedModelVerification, 'differs');
+
+    // A thrown early stop is recorded as provider:model; the served model still compares by id.
+    const stopped = await executeA2ATask(newTask(), async () => {
+      throw new IncompleteProviderResponseError({
+        provider: 'anthropic',
+        model: 'claude-opus-5',
+        servedModel: 'claude-opus-5',
+        completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'max_tokens' },
+        partialText: 'part',
+      });
+    });
+    const stoppedRecord = stopped.result as Record<string, unknown>;
+    assert.equal(stopped.status, 'failed');
+    assert.equal(stoppedRecord.model, 'anthropic:claude-opus-5');
+    assert.equal(stoppedRecord.servedModel, 'claude-opus-5');
+    assert.equal(stoppedRecord.servedModelVerification, 'matches');
+  });
+});
+
+await test('registry executions keep served-model evidence at the A2A executor boundary', async () => {
+  const complete = { status: 'complete', reason: 'stop', providerReason: 'STOP' } as const;
+  const truncated = { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'MAX_TOKENS' } as const;
+  assert.deepEqual(a2aExecutorResultFromRegistry({
+    executionOutcome: 'completed',
+    response: { provider: 'gemini', model: 'gemini-3.1-flash-lite', servedModel: 'gemini-2.5-flash', text: 'done', completion: complete },
+  }), {
+    text: 'done',
+    model: 'gemini/gemini-3.1-flash-lite',
+    requestedModel: 'gemini-3.1-flash-lite',
+    servedModel: 'gemini-2.5-flash',
+    completion: complete,
+  });
+  assert.deepEqual(a2aExecutorResultFromRegistry({
+    executionOutcome: 'incomplete',
+    partialResponse: { provider: 'anthropic', model: 'claude-opus-5', servedModel: 'claude-opus-5', text: 'part', completion: truncated },
+    completion: truncated,
+  }), {
+    text: '',
+    model: 'anthropic/claude-opus-5',
+    requestedModel: 'claude-opus-5',
+    servedModel: 'claude-opus-5',
+    partialText: 'part',
+    completion: truncated,
+  });
+  assert.equal(a2aExecutorResultFromRegistry({ executionOutcome: 'unconfirmed' }), null);
+
+  await withA2ATestEnvironment(async () => {
+    // A provider/model label compares by its bare requested id, so equal ids stay `matches`.
+    const task = createA2ATask({
+      requesterAgentId: 'a2a-served-label-test',
+      targetAgentId: 'research-agent',
+      capability: 'research',
+      objective: 'Produce a short artifact',
+      maxAttempts: 1,
+    });
+    const labelled = await executeA2ATask(task, async () => a2aExecutorResultFromRegistry({
+      executionOutcome: 'completed',
+      response: { provider: 'gemini', model: 'gemini-3.1-flash-lite', servedModel: 'gemini-3.1-flash-lite', text: 'done', completion: complete },
+    }));
+    const recorded = labelled.result as Record<string, unknown>;
+    assert.equal(recorded.model, 'gemini/gemini-3.1-flash-lite');
+    assert.equal(recorded.servedModelVerification, 'matches');
   });
 });
 
@@ -618,4 +704,16 @@ await test('A2A execution never retries a provider after a successful result who
       query.mock.restore();
     }
   });
+});
+
+await test('served-model evidence compares exact model ids, ignoring only Gemini resource prefixes', () => {
+  // Gemini's models/ resource prefix is the same model.
+  assert.deepEqual(servedModelEvidence('models/gemini-2.5-flash', 'gemini-2.5-flash'),
+    { servedModel: 'gemini-2.5-flash', servedModelVerification: 'matches' });
+  assert.deepEqual(servedModelEvidence('gemini-2.5-flash', 'models/gemini-2.5-flash'),
+    { servedModel: 'models/gemini-2.5-flash', servedModelVerification: 'matches' });
+  // A colon is part of a wire id, not a qualifier: team:model-v1 and model-v1 are different ids.
+  assert.equal(servedModelEvidence('team:model-v1', 'model-v1').servedModelVerification, 'differs');
+  assert.equal(servedModelEvidence('ft:gpt-4o-mini:org::abc', 'ft:gpt-4o-mini:org::abc').servedModelVerification, 'matches');
+  assert.equal(servedModelEvidence('gemini-2.5-flash', '   ').servedModelVerification, 'unreported');
 });

@@ -1,6 +1,6 @@
 import { GoogleGenAI, type Content } from '@google/genai';
 import type { AIMessage, AIProvider, AIRequest, AIResponse } from '../types';
-import { IncompleteProviderResponseError, normalizeGeminiFinishReason } from '../completion';
+import { IncompleteProviderResponseError, normalizeGeminiFinishReason, reportedServedModel } from '../completion';
 
 /** Return only the explicitly requested or configured model; never auto-substitute. */
 export function resolveGeminiModelCandidates(requestedModel?: string, configuredModel?: string): string[] {
@@ -113,6 +113,8 @@ export class GeminiProvider implements AIProvider {
         },
       });
       const candidate = response.candidates?.[0];
+      // Google can serve a different model than requested; keep its report as evidence only.
+      const servedModel = reportedServedModel(response.modelVersion);
       const completion = normalizeGeminiFinishReason(candidate?.finishReason, candidate?.continuationToken);
       const text = response.text || '';
       const usage = response.usageMetadata ? {
@@ -129,13 +131,14 @@ export class GeminiProvider implements AIProvider {
         throw new IncompleteProviderResponseError({
           provider: this.id,
           model,
+          ...(servedModel ? { servedModel } : {}),
           completion,
           partialText: text,
           ...(response.responseId ? { requestId: response.responseId } : {}),
           ...(usage ? { usage } : {}),
         });
       }
-      return { provider: this.id, model, text, completion, ...(response.responseId ? { requestId: response.responseId } : {}), ...(usage ? { usage } : {}) };
+      return { provider: this.id, model, ...(servedModel ? { servedModel } : {}), text, completion, ...(response.responseId ? { requestId: response.responseId } : {}), ...(usage ? { usage } : {}) };
     } catch (error) {
       if (error instanceof IncompleteProviderResponseError) throw error;
       const message = error instanceof Error ? error.message : String(error);

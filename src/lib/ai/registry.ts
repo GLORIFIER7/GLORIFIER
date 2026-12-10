@@ -46,21 +46,21 @@ export function normalizeRequestedModel(requestedModel?: string): string | undef
 }
 
 /**
- * Explicit models must be advertised either by the adapter's configured model
- * list or by the latest provider-discovery snapshot. Empty lists are unknown,
- * not permission to silently substitute an arbitrary provider default.
+ * With a discovery catalog, only the models it currently advertises may run.
+ * Adapter configuration declares intent; it cannot override a catalog that no
+ * longer lists that model. Without discovery, the static list is descriptive.
  */
 export function isProviderModelEligible(
   provider: AIProvider,
   requestedModel?: string,
-  discoveredModels: readonly string[] = [],
+  discoveredModels?: readonly string[],
 ): boolean {
   const model = normalizeRequestedModel(requestedModel);
   if (!model) return true;
   const canonicalModelId = (value: string) => value.replace(/^models\//, '');
   const canonicalRequestedModel = canonicalModelId(model);
-  return provider.models().some((advertised) => canonicalModelId(advertised) === canonicalRequestedModel)
-    || discoveredModels.some((advertised) => canonicalModelId(advertised) === canonicalRequestedModel);
+  return (discoveredModels ?? provider.models())
+    .some((advertised) => canonicalModelId(advertised) === canonicalRequestedModel);
 }
 
 export function filterRequiredProvider<T extends { id: string }>(
@@ -350,6 +350,7 @@ const buildExecutionResult = (
     partialResponse: {
       provider: state.incomplete.provider,
       model: state.incomplete.model,
+      ...(state.incomplete.servedModel !== undefined ? { servedModel: state.incomplete.servedModel } : {}),
       text: state.incomplete.partialText,
       completion: state.incomplete.completion,
       ...(state.incomplete.requestId !== undefined ? { requestId: state.incomplete.requestId } : {}),

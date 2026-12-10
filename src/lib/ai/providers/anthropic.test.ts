@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { AnthropicProvider } from './anthropic';
+import { IncompleteProviderResponseError } from '../completion';
 import { before, test } from 'node:test';
 
 let assertionsCompleted = false;
@@ -69,4 +70,36 @@ try {
 
 test('existing assertions completed in setup hook', () => {
   assert.ok(assertionsCompleted, 'existing assertions completed before the test case');
+});
+
+test('Anthropic reports the served model separately and never presents the requested model as served', async (t) => {
+  const originalKey = process.env.ANTHROPIC_API_KEY;
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = originalKey;
+  });
+  process.env.ANTHROPIC_API_KEY = 'test-anthropic-key';
+  let body: Record<string, unknown> = {};
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  const request = { model: 'claude-opus-5', messages: [{ role: 'user' as const, content: 'test' }] };
+  const reply = { id: 'msg_served', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' };
+
+  body = { ...reply, model: 'claude-opus-5-20261101' };
+  const dated = await new AnthropicProvider().generate(request);
+  assert.equal(dated.model, 'claude-opus-5', 'routing still sees the requested model');
+  assert.equal(dated.servedModel, 'claude-opus-5-20261101', 'evidence sees the model Anthropic reported');
+
+  body = reply;
+  assert.equal((await new AnthropicProvider().generate(request)).servedModel, undefined, 'missing stays unreported');
+
+  body = { ...reply, model: 42 };
+  assert.equal((await new AnthropicProvider().generate(request)).servedModel, undefined, 'a non-string is not a report');
+
+  body = { ...reply, model: 'claude-opus-5-20261101', stop_reason: 'max_tokens' };
+  const error = await new AnthropicProvider().generate(request).then(
+    () => assert.fail('max_tokens output must not resolve as complete'),
+    (reason: unknown) => reason,
+  );
+  assert.ok(error instanceof IncompleteProviderResponseError);
+  assert.equal(error.servedModel, 'claude-opus-5-20261101');
 });

@@ -84,3 +84,9 @@ test('independent compute fallback is denied for pinned provider or unavailable 
   assert.equal(isIndependentComputeFallbackAllowed('all-models'), false);
   assert.equal(isIndependentComputeFallbackAllowed('consensus', 'openai'), false);
 });
+
+test('configured intent cannot expand a discovered model catalog', () => {
+  assert.equal(isProviderModelEligible(configuredProvider, 'gpt-4o', ['gpt-4.1']), false);
+  assert.equal(isProviderModelEligible(configuredProvider, 'gpt-4o', []), false);
+  assert.equal(isProviderModelEligible(configuredProvider, 'gpt-4.1', ['gpt-4.1']), true);
+});

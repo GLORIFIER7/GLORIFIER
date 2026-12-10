@@ -3,7 +3,7 @@ import { newId } from './new-id';
 import { createPostgresAgentStateStore } from './agent-state-store';
 import type { PostgresAgentStateStore } from './agent-state-store';
 import { initializeOptionalPostgresAgentStore } from './agent-persistence-bootstrap';
-import { completionEvidence, describeCompletion, type AICompletion } from './ai/completion';
+import { completionEvidence, describeCompletion, servedModelEvidence, type AICompletion } from './ai/completion';
 
 export type AgentCard = {
   id: string;
@@ -251,7 +251,7 @@ export async function createAgentTask(input: Pick<AgentTask, 'capability'|'objec
  * `unverifiedArtifact`, and both fail with their termination evidence (never retried).
  * A result without completion evidence (a non-provider executor) keeps the legacy shape.
  */
-export function agentTaskInferencePatch(result: { text: string; model: string; partialText?: string; completion?: AICompletion }):
+export function agentTaskInferencePatch(result: { text: string; model: string; servedModel?: string; partialText?: string; completion?: AICompletion }):
   | { status: 'failed'; result: Record<string, unknown>; error: string }
   | { status: 'completed'; result: Record<string, unknown> } {
   if (result.completion && result.completion.status !== 'complete') {
@@ -263,6 +263,7 @@ export function agentTaskInferencePatch(result: { text: string; model: string; p
         providerModel: result.model,
         ...(incomplete ? { partialArtifact: output } : { unverifiedArtifact: output }),
         ...completionEvidence(result.completion),
+        ...servedModelEvidence(result.model, result.servedModel),
       },
       error: incomplete
         ? `Provider response was incomplete (${describeCompletion(result.completion)}); partial output preserved; not retried.`
@@ -274,7 +275,9 @@ export function agentTaskInferencePatch(result: { text: string; model: string; p
     result: {
       providerModel: result.model,
       artifact: result.text,
-      ...(result.completion ? completionEvidence(result.completion) : {}),
+      ...(result.completion
+        ? { ...completionEvidence(result.completion), ...servedModelEvidence(result.model, result.servedModel) }
+        : {}),
     },
   };
 }
