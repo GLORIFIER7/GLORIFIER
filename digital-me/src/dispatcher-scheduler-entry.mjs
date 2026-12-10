@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
-import {runSchedulerTick,quarantineExpired} from './dispatcher-scheduler-runtime.mjs';
+import {checkSchedulerStartup,runSchedulerTick,quarantineExpired} from './dispatcher-scheduler-runtime.mjs';
 import {createPublicationFence} from './dispatcher-publication-fence.mjs';
 import {createReceiptPublisher} from './dispatcher-receipt-publisher.mjs';
 import {withDispatcherApp} from './dispatcher-app-transport.mjs';
@@ -61,6 +61,12 @@ async function main(env){
   requireThat(typeof encoded==='string'&&encoded.length>0&&encoded.length<=100000&&/^[A-Za-z0-9+/]+={0,2}$/.test(encoded));
   const attestation=JSON.parse(Buffer.from(encoded,'base64').toString('utf8'));
   const api=createAttestedReadApi({api:githubReadApi(token),attestation,sourceSha:base,runId:env.GITHUB_RUN_ID});
+  let manifest;
+  const evidence=createGithubEvidence({api,resolveManifest:async fence=>{requireThat(manifest?.missionId===fence.missionId&&manifest.base===fence.base&&manifest.recipeId===fence.recipeId&&manifest.digest===fence.digest);return manifest;}});
+  if(!await checkSchedulerStartup({sourceSha:base,readMain:evidence.readMain})){
+    console.error(JSON.stringify({status:'STALE_SIGNED_MAIN',executionStarted:false,fullyVerified:false}));
+    process.exitCode=1;return;
+  }
   const options=config(db),factory=()=>clientFactory(options),read=scopedRead(factory);
   const ledger=new WorkerAutopilotMissionStore({connectionString:db},{requester:owner,allowAll:false},factory);
   await ledger.initializeDispatcher();
@@ -83,8 +89,6 @@ async function main(env){
     if(cursor===null)return eligible.map(row=>row.payload);
     const index=eligible.findIndex(row=>row.payload.id===cursor.id&&row.payload.createdAt===cursor.createdAt);requireThat(index>=0);return eligible.slice(index+1).map(row=>row.payload);
   }};
-  let manifest;
-  const evidence=createGithubEvidence({api,resolveManifest:async fence=>{requireThat(manifest?.missionId===fence.missionId&&manifest.base===fence.base&&manifest.recipeId===fence.recipeId&&manifest.digest===fence.digest);return manifest;}});
   // Historical merge reconciliation is independent of current execution grants.
   // Codex receipts belong to the independent verifier, not this bounded legacy queue.
   const {rows:awaiting}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
