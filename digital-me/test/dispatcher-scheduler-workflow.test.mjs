@@ -15,7 +15,7 @@ function contract(text){
   assert.deepEqual(text.match(/^\s*-\s*cron\s*:[^\n]*$/gm)?.map(x=>x.trim()),["- cron: '22 * * * *'"]);
   assert.equal(schedule.trim(),"schedule:\n    - cron: '22 * * * *'");
   const job=block(text,'  dispatcher:',/^ {0,2}\S/);
-  for(const anchor of ["github.ref == 'refs/heads/main'","github.run_attempt == 1","vars.DIGITAL_ME_DISPATCHER_ENABLED == 'true'","vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED == 'true'",'environment: digital-me-publish','timeout-minutes: 15','persist-credentials: false','needs: ruleset-attestation'])assert.equal(count(job,anchor),1,anchor);
+  for(const anchor of ["github.ref == 'refs/heads/main'","github.run_attempt == 1","vars.DIGITAL_ME_DISPATCHER_ENABLED == 'true'","vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED == 'true'",'environment: digital-me-publish','timeout-minutes: 15','persist-credentials: false','needs: [verify-wake, ruleset-attestation]'])assert.equal(count(job,anchor),1,anchor);
   for(const anchor of ['cancel-in-progress: false','permissions: {}'])assert.ok(text.includes(anchor),anchor);
   assert.doesNotMatch(text,/pull_request_target|contents: write|pull-requests: write|administration: write/);
   const verify=block(job,'      - name: Verify existing and new dispatcher contracts without secrets',/^ {6}- /);
@@ -107,4 +107,34 @@ test('agent claims require explicit Codex scope; the advisory inventory never is
   assert.ok(advisory.includes('readAgentBlocked:()=>blockedForReview(true)'));
   assert.ok(advisory.includes('verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api)'));
   assert.doesNotMatch(advisory, /(?:INSERT INTO|UPDATE public\.|withDispatcherApp\()/);
+});
+
+test('a stale signed checkout is reported before opening the scheduler ledger or changing state',()=>{
+ const startup=entry.indexOf('if(!await checkSchedulerStartup({sourceSha:base,readMain:evidence.readMain}))');
+ const ledger=entry.indexOf('const options=config(db)');
+ assert.ok(startup>=0&&startup<ledger&&ledger<entry.indexOf('await ledger.initializeDispatcher()'));
+ const gate=entry.slice(startup,ledger);
+ assert.match(gate,/status:'STALE_SIGNED_MAIN',executionStarted:false,fullyVerified:false/);
+ assert.match(gate,/process\.exitCode=1;return/);
+ assert.ok(entry.includes('store,readMain:evidence.readMain,getAuthorization'));
+});
+
+test('CI wake is opt-in, read-only until verified, and cannot reach the App signer',()=>{
+ const trigger=block(workflow,'  workflow_run:',/^ {0,2}\S/);
+ assert.match(trigger,/workflows: \[GLORIFIER CI\]/);
+ assert.match(trigger,/types: \[completed\]/);
+ const verifyWake=block(workflow,'  verify-wake:',/^ {0,2}\S/);
+ assert.match(verifyWake,/DIGITAL_ME_DISPATCHER_EVENT_RECOVERY_ENABLED == 'true'/);
+ assert.match(verifyWake,/github\.event\.workflow_run\.event == 'push'/);
+ assert.match(verifyWake,/verifySchedulerWake/);
+ assert.doesNotMatch(verifyWake,/secrets\.|environment:|download-artifact|actions\/cache|contents: write|actions: write/);
+ const rules=block(workflow,'  ruleset-attestation:',/^ {0,2}\S/);
+ const dispatch=block(workflow,'  dispatcher:',/^ {0,2}\S/);
+ assert.ok(rules.includes("needs.verify-wake.result == 'success'"));
+ assert.ok(dispatch.includes("needs.verify-wake.result == 'success'"));
+ assert.match(workflow,/github\.event_name == 'workflow_run' && format\('glorifier-digital-me-wake-\{0\}', github.run_id\)/);
+ assert.match(dispatch,/group: glorifier-digital-me-dispatcher-ledger\n      cancel-in-progress: false/);
+ assert.match(dispatch,/github\.event_name != 'workflow_run' && secrets\.DIGITAL_ME_APP_PRIVATE_KEY/);
+ assert.match(entry,/const \{rows:eligible\}=reconcileOnly\?\{rows:\[\]\}:await read/);
+ assert.ok(entry.indexOf("if(reconcileOnly){")<entry.indexOf('await reconstructReviewedProposal'));
 });
