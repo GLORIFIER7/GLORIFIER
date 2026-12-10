@@ -322,8 +322,9 @@ await withServer({
   ...baseDependencies(),
   cancelTask: async (id, requesterAgentId) => {
     if (requesterAgentId !== 'express-test-user') return null;
-    if (id === 'queued-task') return task({ id, status: 'canceled' });
-    if (id === 'running-task') return task({ id, status: 'running' });
+    if (id === 'queued-task') return { task: task({ id, status: 'canceled' }), transitioned: true };
+    if (id === 'running-task') return { task: task({ id, status: 'running' }), transitioned: false };
+    if (id === 'canceled-task') return { task: task({ id, status: 'canceled' }), transitioned: false };
     return null;
   },
 }, async (origin) => {
@@ -346,6 +347,15 @@ await withServer({
   const runningBody = await running.json() as { error?: { code: number }; result?: unknown };
   assert.equal(runningBody.error?.code, -32002);
   assert.equal(runningBody.result, undefined);
+
+  const repeated = await fetch(origin + '/api/a2a/v1', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'A2A-Version': '1.0' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 'cancel-repeat', method: 'CancelTask', params: { id: 'canceled-task' } }),
+  });
+  assert.equal(repeated.status, 200);
+  const repeatedBody = await repeated.json() as { error?: { code: number }; result?: unknown };
+  assert.equal(repeatedBody.error?.code, -32002);
+  assert.equal(repeatedBody.result, undefined);
 });
 
 await withServer({

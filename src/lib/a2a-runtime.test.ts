@@ -398,11 +398,16 @@ await test('A2A protocol task lookup applies requester scope before returning a 
 await test('A2A cancellation is requester-scoped, queued-only, and prevents later execution', async () => {
   await withA2ATestEnvironment(async () => {
     const queued = createA2ATask({ requesterAgentId: 'alice', capability: 'research', objective: 'Cancelable queued task' });
-    const cancelled = await cancelA2ATaskForRequesterProtocol(queued.id, 'alice');
-    assert.equal(cancelled?.status, 'canceled');
+    const attempts = await Promise.all([
+      cancelA2ATaskForRequesterProtocol(queued.id, 'alice'),
+      cancelA2ATaskForRequesterProtocol(queued.id, 'alice'),
+    ]);
+    assert.deepEqual(attempts.map((x) => x?.transitioned), [true, false]);
+    const cancelled = attempts[0];
+    assert.equal(cancelled?.task.status, 'canceled');
 
     let executed = false;
-    const afterCancel = await executeA2ATask(cancelled!, async () => {
+    const afterCancel = await executeA2ATask(cancelled!.task, async () => {
       executed = true;
       return { text: 'must not execute', model: 'test-model' };
     });
@@ -415,7 +420,8 @@ await test('A2A cancellation is requester-scoped, queued-only, and prevents late
     const running = createA2ATask({ requesterAgentId: 'alice', capability: 'research', objective: 'Already running task' });
     running.status = 'running';
     const notCancelable = await cancelA2ATaskForRequesterProtocol(running.id, 'alice');
-    assert.equal(notCancelable?.status, 'running', 'running provider work must not be falsely marked canceled');
+    assert.equal(notCancelable?.transitioned, false);
+    assert.equal(notCancelable?.task.status, 'running', 'running provider work must not be falsely marked canceled');
   });
 });
 
@@ -430,7 +436,8 @@ await test('A2A canceled tasks remain filterable across pages and appear in the 
 
     for (const task of created) {
       const canceled = await cancelA2ATaskForRequesterProtocol(task.id, requester);
-      assert.equal(canceled?.status, 'canceled');
+      assert.equal(canceled?.transitioned, true);
+      assert.equal(canceled?.task.status, 'canceled');
     }
 
     const first = await listA2ATaskPageForProtocol({

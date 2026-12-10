@@ -106,6 +106,11 @@ export interface A2ADirectMessage {
   parts: Array<{ text: string; mediaType: 'text/plain' }>;
 }
 
+export interface A2ACancelTaskOutcome {
+  task: A2ATaskLike;
+  transitioned: boolean;
+}
+
 export interface A2AJsonRpcDependencies {
   requesterAgentId: string;
   /** Queue-only adapter: blocking task requests must not record a queued receipt. */
@@ -121,8 +126,8 @@ export interface A2AJsonRpcDependencies {
   /** Requester-scoped replay lookup; the create/upsert remains responsible for payload fingerprint validation. */
   getTaskForIdempotencyKey?(key: string, requesterAgentId: string): A2ATaskLike | null | Promise<A2ATaskLike | null>;
   listTasks(input: A2AListTasksInput): A2ATaskListPage | Promise<A2ATaskListPage>;
-  /** Atomic cancellation scoped to the authenticated requester. Running tasks must be returned unchanged. */
-  cancelTask?(id: string, requesterAgentId: string): A2ATaskLike | null | Promise<A2ATaskLike | null>;
+  /** Atomic requester-scoped cancellation. Only a committed state transition reports transitioned=true. */
+  cancelTask?(id: string, requesterAgentId: string): A2ACancelTaskOutcome | null | Promise<A2ACancelTaskOutcome | null>;
 }
 
 export interface A2AJsonRpcResponse {
@@ -525,10 +530,21 @@ const validPageToken = (value: unknown): boolean =>
 const validListContext = (value: unknown): boolean =>
   value === undefined || (isNonemptyString(value) && value.length <= 256);
 
-const validTimestamp = (value: unknown): boolean =>
-  typeof value === 'string' &&
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
-  Number.isFinite(Date.parse(value));
+const validTimestamp = (value: unknown): boolean => {
+  if (typeof value !== 'string') return false;
+  // RFC 3339 allows lowercase "t" and "z"; normalize them before checking and parsing.
+  const normalized = value.replace(/^(\d{4}-\d{2}-\d{2})t/, '$1T').replace(/z$/, 'Z');
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(normalized);
+  if (!parts || parts[0] !== normalized) return false;
+  const year = Number(parts[1]);
+  const month = Number(parts[2]);
+  const day = Number(parts[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  // Date.parse can normalize an impossible day into the following month.
+  return day <= daysInMonth && Number.isFinite(Date.parse(normalized));
+};
 
 const validateListFilters = (id: RpcId, params: JsonRecord): A2AJsonRpcResponse | undefined => {
   if (!validPageToken(params.pageToken)) {
@@ -622,9 +638,10 @@ const validateTaskRequest = (dependencies: A2AJsonRpcDependencies, id: RpcId, pa
   return { taskId: params.id };
 };
 
-const cancelResult = (id: RpcId, task: A2ATaskLike | null, requester: string): A2AJsonRpcResponse => {
-  if (!isOwnedTask(task, requester)) return taskNotFound(id);
-  if (task.status !== 'canceled') {
+const cancelResult = (id: RpcId, outcome: A2ACancelTaskOutcome | null, requester: string): A2AJsonRpcResponse => {
+  if (!outcome || !isOwnedTask(outcome.task, requester)) return taskNotFound(id);
+  const { task, transitioned } = outcome;
+  if (transitioned !== true || task.status !== 'canceled') {
     return rpcError(id, -32002, 'The task is not cancelable because it is no longer queued.');
   }
   return rpcResult(id, toA2ATask(task));
@@ -637,8 +654,8 @@ const handleCancelTask: RpcOperation = async (dependencies, id, params) => {
     return rpcError(id, -32601, 'CancelTask is not supported by this agent.');
   }
   try {
-    const task = await dependencies.cancelTask(validated.taskId, dependencies.requesterAgentId);
-    return cancelResult(id, task, dependencies.requesterAgentId);
+    const outcome = await dependencies.cancelTask(validated.taskId, dependencies.requesterAgentId);
+    return cancelResult(id, outcome, dependencies.requesterAgentId);
   } catch {
     return rpcError(id, -32603, 'Task cancellation is temporarily unavailable.');
   }

@@ -770,19 +770,22 @@ export const getA2ATaskForRequesterProtocol = async (
  * A running task is deliberately left untouched because the current executor
  * has no provider cancellation signal; reporting it as canceled would be false.
  */
-const cancelOwnedMemoryTask = (id: string, requester: string): A2ATask | null => {
+type A2ARuntimeCancelOutcome = { task: A2ATask; transitioned: boolean };
+
+const cancelOwnedMemoryTask = (id: string, requester: string): A2ARuntimeCancelOutcome | null => {
   const task = getOwnedMemoryTask(id, requester);
-  if (!task || task.status !== 'queued') return task;
+  if (!task) return null;
+  if (task.status !== 'queued') return { task, transitioned: false };
   task.status = 'canceled';
   task.updatedAt = new Date().toISOString();
   persistTask(task);
-  return task;
+  return { task, transitioned: true };
 };
 
 export const cancelA2ATaskForRequesterProtocol = async (
   id: string,
   requesterAgentId: string,
-): Promise<A2ATask | null> => {
+): Promise<A2ARuntimeCancelOutcome | null> => {
   const requester = normalizedRequesterId(requesterAgentId);
   if (!validScopedTaskKey(id, requester)) return null;
 
@@ -801,12 +804,13 @@ export const cancelA2ATaskForRequesterProtocol = async (
   if (row) {
     const task = mapPersistedA2ATask(row);
     memoryTasks.set(task.id, task);
-    return task;
+    return { task, transitioned: true };
   }
 
-  // Preserve privacy: this lookup is requester-scoped. Returning an active or
-  // terminal task lets the protocol adapter report TaskNotCancelableError.
-  return getA2ATaskForRequesterProtocol(id, requester);
+  // The requester-scoped fallback cannot attribute a concurrent writer's transition
+  // to this call, even if it now observes a canceled task.
+  const task = await getA2ATaskForRequesterProtocol(id, requester);
+  return task ? { task, transitioned: false } : null;
 };
 
 export const createSignedHandoff = (task: A2ATask, toAgentId: string, payload: unknown, ttlSeconds = 300) => {

@@ -4,6 +4,7 @@ import {
   createA2AJsonRpcHandler,
   A2A_PROTOCOL_VERSION,
   isCompatibleA2AProtocolVersion,
+  type A2ACancelTaskOutcome,
   type A2ACreateTaskInput,
   type A2AListTasksInput,
   type A2ATaskListPage,
@@ -23,7 +24,7 @@ export interface A2AExpressDependencies {
   getTask(id: string, requesterAgentId: string): A2ATaskLike | null | Promise<A2ATaskLike | null>;
   getTaskForIdempotencyKey?(key: string, requesterAgentId: string): A2ATaskLike | null | Promise<A2ATaskLike | null>;
   listTasks(requesterAgentId: string, input: A2AListTasksInput): A2ATaskListPage | Promise<A2ATaskListPage>;
-  cancelTask?(id: string, requesterAgentId: string): A2ATaskLike | null | Promise<A2ATaskLike | null>;
+  cancelTask?(id: string, requesterAgentId: string): A2ACancelTaskOutcome | null | Promise<A2ACancelTaskOutcome | null>;
 }
 
 function jsonRpcHttpError(
