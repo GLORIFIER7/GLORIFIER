@@ -97,7 +97,6 @@ export default function App() {
     let unsubscribe = () => {};
     void import('./lib/firebase').then(async (firebase) => {
       if (!active) return;
-      void firebase.testFirestoreConnection();
       void firebase.completeAuth0RedirectSignIn().then((auth0User: Auth0BrowserPrincipal | null) => {
         if (active && auth0User) setCurrentUser({ ...auth0User, authProvider: 'auth0' });
       }).catch((error) => {
