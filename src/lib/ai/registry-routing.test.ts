@@ -18,6 +18,7 @@ const originalEnv = new Map(envKeys.map((key) => [key, process.env[key]] as cons
 const originalFetch = globalThis.fetch;
 const providerRequests: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
 let metaModelListStatus = 200;
+let metaModelCatalog = ['meta-default', 'qwen-dynamic'];
 let inferenceFailure: number | Error | 'interrupted' | undefined;
 let inferenceFinishReason: string | undefined;
 let onInference: (() => void) | undefined;
@@ -35,7 +36,8 @@ before(() => {
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
     providerRequests.push({ method, url, body });
     if (method === 'GET' && url.endsWith('/models')) {
-      return new Response(JSON.stringify({ data: [{ id: 'meta-default' }, { id: 'qwen-dynamic' }] }), {
+      const ids = new URL(url).hostname === 'meta.example.test' ? metaModelCatalog : ['meta-default', 'qwen-dynamic'];
+      return new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }), {
         status: metaModelListStatus, headers: { 'content-type': 'application/json' },
       });
     }
@@ -178,6 +180,68 @@ test('ambiguous registry outcomes never trigger another POST, alternate provider
   }
 });
 
+test('401, 402 and 429 inference never retry or fall back to a usable alternative', async (t) => {
+  process.env.OPENAI_API_KEY = 'synthetic-alternative-key';
+  process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
+  process.env.OPENAI_MODEL = 'meta-default';
+  process.env.OPENAI_AUTHORIZED = 'true';
+  let now = Date.now() + 2 * 60 * 60_000;
+  t.mock.method(Date, 'now', () => now);
+  t.after(() => {
+    inferenceFailure = undefined;
+    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED']) delete process.env[key];
+  });
+  for (const status of [401, 402, 429]) {
+    // Let any prior provider cooldown expire; each case must reach the adapter.
+    now += 20 * 60_000;
+    const discovery = await discoverGlobalProviders('inference-safeguard', { persistConnections: false });
+    assert.ok(discovery.some((provider) => provider.id === 'openai' && provider.authenticated
+      && provider.authorization === 'configured' && provider.models.includes('meta-default')));
+    inferenceFailure = status;
+    const offset = providerRequests.length;
+    const result = await executeThroughProviderRegistry({
+      preferredProvider: 'meta', model: 'meta-default', messages, policy: { retryTransientFailures: true },
+    });
+    assert.equal(result.response, undefined);
+    assert.equal(result.executionOutcome, 'unconfirmed');
+    assert.deepEqual(result.attemptedProviders, ['meta']);
+    assert.deepEqual(providerRequests.slice(offset).map(({ method, url }) => [method, url]), [
+      ['POST', 'https://meta.example.test/v1/chat/completions'],
+    ], String(status));
+    assert.doesNotMatch(JSON.stringify([result.errors, getProviderCircuitStatus()]), /transient upstream failure/);
+  }
+});
+
+test('a healthy renamed model catalog does not permit the stale configured model or substitute the replacement', async (t) => {
+  const realNow = Date.now();
+  t.mock.method(Date, 'now', () => realNow + 6 * 60 * 60_000);
+  t.after(async () => {
+    metaModelCatalog = ['meta-default', 'qwen-dynamic'];
+    await discoverGlobalProviders('renamed-model-reset', { persistConnections: false });
+  });
+  metaModelCatalog = ['meta-replacement'];
+  const available = await discoverGlobalProviders('renamed-model-catalog', { persistConnections: false });
+  const meta = available.find((provider) => provider.id === 'meta');
+  assert.equal(meta?.availability, 'available');
+  assert.equal(meta?.authenticated, true);
+  assert.deepEqual(meta?.models, ['meta-replacement']);
+
+  const offset = providerRequests.length;
+  for (const model of ['meta-default', 'auto']) {
+    const denied = await executeThroughProviderRegistry({ requiredProvider: 'meta', model, messages });
+    assert.equal(denied.response, undefined, model);
+    assert.equal(denied.executionOutcome, 'not-dispatched');
+    assert.deepEqual(denied.attemptedProviders, []);
+  }
+  assert.deepEqual(providerRequests.slice(offset).filter(({ method }) => method === 'POST'), [],
+    'no POST to either stale or replacement model');
+
+  const accepted = await executeThroughProviderRegistry({ requiredProvider: 'meta', model: 'meta-replacement', messages });
+  assert.equal(accepted.executionOutcome, 'completed');
+  assert.deepEqual(providerRequests.slice(offset).filter(({ method }) => method === 'POST').map(({ body }) => body?.model),
+    ['meta-replacement']);
+});
+
 test('an explicit preference does not send a prompt elsewhere when that provider is ineligible', async (t) => {
   process.env.OPENAI_API_KEY = 'synthetic-openai-key';
   process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
@@ -284,6 +348,41 @@ test('orchestrator surfaces a truncated response as an incomplete error with its
   const meta = snapshotProviderMetrics().find((entry) => entry.provider === 'meta');
   assert.ok((meta?.incompletes ?? 0) >= 1, 'the early stop is recorded in provider telemetry');
   assert.equal(meta?.lastIncompleteReason, 'max_output_tokens');
+});
+
+test('reachable NVIDIA discovery never dispatches unless NVIDIA_AUTHORIZED is exactly true', async (t) => {
+  const keys = ['NVIDIA_API_KEY', 'NVIDIA_BASE_URL', 'NVIDIA_MODEL', 'NVIDIA_AUTHORIZED'] as const;
+  const previous = new Map(keys.map((key) => [key, process.env[key]] as const));
+  const normalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = normalFetch;
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.NVIDIA_API_KEY = 'test-nvidia';
+  process.env.NVIDIA_BASE_URL = 'https://nvidia-policy.example.test/v1';
+  process.env.NVIDIA_MODEL = 'nvidia/test-model';
+  let inferencePosts = 0;
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url === 'https://nvidia-policy.example.test/v1/models' && (!init?.method || init.method === 'GET')) {
+      return Response.json({ data: [{ id: 'nvidia/test-model' }] });
+    }
+    if (init?.method === 'POST') inferencePosts++;
+    return normalFetch(input, init);
+  }) as typeof fetch;
+  for (const flag of [undefined, 'false', 'TRUE']) {
+    if (flag === undefined) delete process.env.NVIDIA_AUTHORIZED;
+    else process.env.NVIDIA_AUTHORIZED = flag;
+    const discovery = await discoverGlobalProviders('nvidia-explicit-predispatch-policy', { persistConnections: false });
+    assert.equal(discovery.find((provider) => provider.id === 'nvidia')?.availability, 'available');
+    const result = await executeThroughProviderRegistry({ requiredProvider: 'nvidia', model: 'nvidia/test-model', messages });
+    assert.equal(result.executionOutcome, 'not-dispatched');
+    assert.deepEqual(result.attemptedProviders, []);
+  }
+  assert.equal(inferencePosts, 0, 'no unauthorized inference or alternate dispatch');
 });
 
 test('NVIDIA only verifies the exact configuration that dispatched the successful response', async (t) => {
