@@ -26,6 +26,15 @@ function tickOutcome(result){
   return terminal!==null?outcome(terminal,false):preClaimDenied?outcome('BLOCKED',true):outcome('IDLE',false);
 }
 
+// This read-only admission check is also run before constructing the ledger.
+export async function checkSchedulerStartup({sourceSha,readMain}){
+  if(!sha(sourceSha)||typeof readMain!=='function')throw Error('SCHEDULER_SOURCE_DENIED');
+  let m;
+  try{m=await readMain();}catch{throw Error('SCHEDULER_SOURCE_DENIED');}
+  if(!sha(m?.sha)||m.verified!==true||m.reason!=='valid')throw Error('SCHEDULER_SOURCE_DENIED');
+  return m.sha===sourceSha;
+}
+
 // Reuse the dispatcher core and existing mission store; no new authority or ledger.
 export async function runSchedulerTick(d){
   if(d?.enabled!==true)return {status:'DISABLED',merged:false,fullyVerified:false};
@@ -33,6 +42,7 @@ export async function runSchedulerTick(d){
   if(!sha(d.sourceSha)||m?.sha!==d.sourceSha||m.verified!==true||m.reason!=='valid')throw Error('SCHEDULER_SOURCE_DENIED');
   const recovered=await d.recoverExpired();
   if(!Number.isSafeInteger(recovered)||recovered<0)throw Error('SCHEDULER_RECOVERY_INCOMPLETE');
+  if(d.reconcileOnly===true)return {status:'RECONCILIATION_ONLY',recovered,merged:false,fullyVerified:false};
   // One claim per tick. Keep the publication scope separate from consumed proof.
   let prepared, verified, publication;
   const requestOk=r=>mission(r?.missionId)&&r.base===d.sourceSha&&isReviewedDispatcherRecipe(r.recipeId);
