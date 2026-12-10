@@ -1059,7 +1059,13 @@ export async function processNextAutopilotMission(
             },
             { role: 'user', content: formatAutopilotUntrustedContext('tool-analysis', { prompt, options }) },
           ], 0.1, planned.id, async () => { await assertLeaseOwned(); });
-          return { text: response.text, model: `${response.provider}:${response.model}`, completion: response.completion };
+          return {
+            text: response.text,
+            model: `${response.provider}:${response.model}`,
+            requestedModel: response.model,
+            ...(response.servedModel !== undefined ? { servedModel: response.servedModel } : {}),
+            completion: response.completion,
+          };
         });
         if (completed.status !== 'completed' || !completed.evidenceId) {
           throw autopilotAnalysisFailure(completed);

@@ -108,3 +108,13 @@ test('agent claims require explicit Codex scope; the advisory inventory never is
   assert.ok(advisory.includes('verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api)'));
   assert.doesNotMatch(advisory, /(?:INSERT INTO|UPDATE public\.|withDispatcherApp\()/);
 });
+
+test('a stale signed checkout is reported before opening the scheduler ledger or changing state',()=>{
+ const startup=entry.indexOf('if(!await checkSchedulerStartup({sourceSha:base,readMain:evidence.readMain}))');
+ const ledger=entry.indexOf('const options=config(db)');
+ assert.ok(startup>=0&&startup<ledger&&ledger<entry.indexOf('await ledger.initializeDispatcher()'));
+ const gate=entry.slice(startup,ledger);
+ assert.match(gate,/status:'STALE_SIGNED_MAIN',executionStarted:false,fullyVerified:false/);
+ assert.match(gate,/process\.exitCode=1;return/);
+ assert.ok(entry.includes('store,readMain:evidence.readMain,getAuthorization'));
+});
