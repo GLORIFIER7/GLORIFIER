@@ -789,7 +789,10 @@ const lookupDurableAnalysis: AutopilotAnalysisLookup = async (requesterAgentId, 
 
 const cancelQueuedDurableAnalysis: AutopilotAnalysisCancel = async (requesterAgentId, taskId) => {
   const { cancelA2ATaskForRequesterProtocol } = await import('./a2a-runtime');
-  return cancelA2ATaskForRequesterProtocol(taskId, requesterAgentId);
+  // The runtime reports the durable task after the cancel attempt (canceled, or whatever
+  // state won the race); recovery only needs that task's record.
+  const outcome = await cancelA2ATaskForRequesterProtocol(taskId, requesterAgentId);
+  return outcome?.task ?? null;
 };
 
 /**

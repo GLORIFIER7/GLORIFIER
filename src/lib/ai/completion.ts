@@ -166,6 +166,43 @@ export const completionFromEvidence = (value: unknown): AICompletion | undefined
   return { status, reason, providerReason };
 };
 
+const MAX_SERVED_MODEL_LENGTH = 512;
+// Control characters (including NUL, which PostgreSQL JSONB rejects) and lone UTF-16 surrogates.
+const UNSTORABLE_MODEL_TEXT = /[\u0000-\u001f\u007f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+/**
+ * A provider-reported model identifier, or undefined when none was reported. Only a non-blank
+ * string counts, kept whole: a value too long or malformed to store safely as evidence is
+ * treated as unreported, never truncated. The requested model is never substituted for it.
+ */
+export const reportedServedModel = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_SERVED_MODEL_LENGTH || UNSTORABLE_MODEL_TEXT.test(trimmed)) return undefined;
+  return trimmed;
+};
+
+export type ServedModelVerification = 'matches' | 'differs' | 'unreported';
+
+const comparableModelId = (value: string): string => value.trim().replace(/^models\//, '');
+
+/**
+ * Execution evidence for which model actually served a response. `matches` and `differs`
+ * compare the provider's report with the requested model id exactly, ignoring only Gemini's
+ * `models/` resource prefix; `unreported` means the provider gave no identifier, so which
+ * model ran is not verified. Pass the bare id sent on the wire, never a `provider:model` or
+ * `provider/model` display label: a colon or slash is part of a model id.
+ */
+export function servedModelEvidence(requestedModel: string, servedModel: string | undefined): {
+  servedModel: string | null;
+  servedModelVerification: ServedModelVerification;
+} {
+  const served = reportedServedModel(servedModel);
+  if (!served) return { servedModel: null, servedModelVerification: 'unreported' };
+  const matches = comparableModelId(requestedModel) === comparableModelId(served);
+  return { servedModel: served, servedModelVerification: matches ? 'matches' : 'differs' };
+}
+
 /**
  * Raised instead of returning a response that is not proven complete. The partial text is
  * preserved on the error so callers can show or store it, but it can never be mistaken
@@ -174,6 +211,8 @@ export const completionFromEvidence = (value: unknown): AICompletion | undefined
 export class IncompleteProviderResponseError extends Error {
   readonly provider: AIProviderId;
   readonly model: string;
+  /** The model the provider reported for this response; absent when unreported. */
+  readonly servedModel?: string;
   readonly completion: AICompletion;
   /**
    * Partial output; empty when withheld because a content filter stopped generation.
@@ -189,6 +228,7 @@ export class IncompleteProviderResponseError extends Error {
   constructor(input: {
     provider: AIProviderId;
     model: string;
+    servedModel?: string;
     completion: AICompletion;
     partialText: string;
     requestId?: string;
@@ -211,6 +251,8 @@ export class IncompleteProviderResponseError extends Error {
       writable: false,
       configurable: false,
     });
+    const servedModel = reportedServedModel(input.servedModel);
+    if (servedModel !== undefined) this.servedModel = servedModel;
     if (input.requestId !== undefined) this.requestId = input.requestId;
     if (input.usage !== undefined) this.usage = input.usage;
   }
@@ -255,7 +297,7 @@ export const findProviderCompletionRejection = (error: unknown): AICompletion | 
  * a human) requires positive proof of completion: incomplete and unknown are both rejected.
  */
 export function assertCompleteForAutonomousExecution(
-  response: { provider: AIProviderId; model: string; text: string; completion?: AICompletion; requestId?: string },
+  response: { provider: AIProviderId; model: string; servedModel?: string; text: string; completion?: AICompletion; requestId?: string },
   use: string,
 ): void {
   const completion = response.completion ?? { status: 'unknown', reason: 'unreported', providerReason: null };
@@ -263,6 +305,7 @@ export function assertCompleteForAutonomousExecution(
   throw new IncompleteProviderResponseError({
     provider: response.provider,
     model: response.model,
+    ...(response.servedModel !== undefined ? { servedModel: response.servedModel } : {}),
     completion,
     partialText: response.text,
     ...(response.requestId !== undefined ? { requestId: response.requestId } : {}),

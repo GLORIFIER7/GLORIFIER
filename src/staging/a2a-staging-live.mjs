@@ -39,7 +39,7 @@ export async function verifyStaging(config, fetcher = fetch) {
   const verifier=config.verifierBearer;
   check(verifier===undefined || (typeof verifier==='string' && /^[A-Za-z0-9_-]{43,128}$/.test(verifier) && verifier!==config.bearer), 'VERIFIER_CONFIG_DENIED');
   const run = randomUUID(), checks = [], ids = new Set();
-  let primaryFileId;
+  let primaryFileId, completedTask;
   let requests = 0, sequence = 0;
   async function call(path, method, body, bearer = config.bearer) {
     check((method === 'GET' && (path === CARD || validArtifactPath(path))) || (method === 'POST' && path === RPC), 'PATH_DENIED');
@@ -115,7 +115,21 @@ export async function verifyStaging(config, fetcher = fetch) {
       const downloaded=await call(path,'GET');equal(downloaded.status,200,'ARTIFACT_HTTP');equal(downloaded.contentType,'application/octet-stream','ARTIFACT_CONTENT_TYPE');equal(downloaded.body,Buffer.from(value),'ARTIFACT_BYTES');
       authDenied(await call(path,'GET',undefined,null),'ARTIFACT_AUTH');
     }
-    equal(await good('GetTask',{id:t.id}),t,'ARTIFACT_DURABILITY');
+    if (format==='text') {
+      completedTask=t;
+      const {history:full,...fullTask}=await good('GetTask',{id:t.id,historyLength:2});
+      equal(fullTask,t,'ARTIFACT_DURABILITY');
+      const statusMessage=t.status?.message;
+      check(record(statusMessage),'HISTORY_STATUS');
+      equal(full,[
+        {role:'ROLE_USER',messageId:params.message.messageId,taskId:t.id,contextId:t.contextId,parts:params.message.parts},
+        statusMessage,
+      ],'HISTORY_FULL');
+      const {history:recent,...recentTask}=await good('GetTask',{id:t.id,historyLength:1});
+      equal(recentTask,t,'ARTIFACT_DURABILITY');
+      equal(recent,full.slice(-1),'HISTORY_RECENT');
+      checks.push('history-latest-suffix');
+    } else equal(await good('GetTask',{id:t.id}),t,'ARTIFACT_DURABILITY');
     equal((await good('SendMessage',params)).task,t,'ARTIFACT_REPLAY');
   }
   checks.push('artifact-rendering');
@@ -128,11 +142,10 @@ export async function verifyStaging(config, fetcher = fetch) {
   checks.push('direct-message');
   await error('SendMessage',send('media',[{raw:'dGNr',mediaType:'application/x-unsupported'}]),-32005,'MEDIA_ERROR');
   checks.push('unsupported-media');
-  for (const [key,configuration] of [['default',undefined],['blocking',{returnImmediately:false}]]) {
-    const t=await task(send(key,[{text:'No general execution authorized'}],configuration),'TASK_STATE_REJECTED');
-    equal(t.artifacts,[],'BLOCKING_ARTIFACT');equal(await good('GetTask',{id:t.id}),t,'BLOCKING_DURABILITY');
-  }
-  checks.push('blocking-mode');
+  // Default (blocking) intake is checked here; the explicit returnImmediately:false case is
+  // the task-ID-only continuation below, so the run creates no extra receipt for it.
+  const blockingDefault=await task(send('default',[{text:'No general execution authorized'}]),'TASK_STATE_REJECTED');
+  equal(blockingDefault.artifacts,[],'BLOCKING_ARTIFACT');equal(await good('GetTask',{id:blockingDefault.id}),blockingDefault,'BLOCKING_DURABILITY');
   const params=send('root',[{text:'Start isolated context'}],{returnImmediately:true});
   const root=await task(params,'TASK_STATE_SUBMITTED');
   equal((await good('SendMessage',params)).task,root,'TASK_REPLAY');
@@ -147,6 +160,23 @@ export async function verifyStaging(config, fetcher = fetch) {
   if (contextIds.size!==2 || !contextIds.has(root.id) || !contextIds.has(child.id)) throw new ProbeFailure('CONTEXT_SCOPE');
   await error('SendMessage',send('unknown',[{text:'Unknown context'}],{returnImmediately:true},randomUUID()),-32001,'CONTEXT_REJECTION');
   checks.push('context-and-task-ids');
+  // Exercise actual deterministic task behavior, not the official TCK fixtures.
+  // An explicitly blocking taskId-only continuation is terminal and needs no extra
+  // cancellation; it doubles as the explicit returnImmediately:false blocking-mode case.
+  const follow=send('owned-task-only',[{text:'Continue the owned task'}],{returnImmediately:false});
+  follow.message.taskId=root.id;
+  const continued=await task(follow,'TASK_STATE_REJECTED',root.contextId);
+  equal(continued.artifacts,[],'BLOCKING_ARTIFACT');equal(await good('GetTask',{id:continued.id}),continued,'BLOCKING_DURABILITY');
+  checks.push('blocking-mode');
+  check(record(completedTask),'TERMINAL_PROBE_SETUP');
+  await error('CancelTask',{id:completedTask.id},-32002,'TERMINAL_CANCEL');
+  const terminal=send('terminal-task',[{text:'Do not continue a terminal task'}]);
+  terminal.message.taskId=completedTask.id;
+  await error('SendMessage',terminal,-32004,'TERMINAL_SEND');
+  const mismatch=send('mismatched-context',[{text:'Do not cross contexts'}],undefined,root.contextId);
+  mismatch.message.taskId=completedTask.id;
+  await error('SendMessage',mismatch,-32001,'MISMATCHED_CONTEXT');
+  checks.push('terminal-and-task-context-contract');
   if (verifier!==undefined) {
     // Same message IDs intentionally reused across distinct authenticated principals.
     // No access to pre-existing tasks; only the synthetic tasks created by this run.

@@ -10,7 +10,13 @@ export interface ResponseEvaluation { score: number; passed: boolean; reasons: s
 
 export interface AIResponse {
   provider: AIProviderId;
+  /** The requested model. Routing and selection checks compare against this. */
   model: string;
+  /**
+   * The model identifier the provider reported for this response, when it reported one.
+   * Absent means unreported: evidence must not copy the requested model into its place.
+   */
+  servedModel?: string;
   text: string;
   requestId?: string;
   latencyMs?: number;

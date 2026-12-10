@@ -3,6 +3,43 @@ import { billableGeminiOutputTokens, GEMINI_EMPTY_REQUEST_TURN, GEMINI_RESPONSE_
 import test from 'node:test';
 import { IncompleteProviderResponseError } from './completion.ts';
 
+test('Gemini reports the served modelVersion separately and never presents the requested model as served', async (t) => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  });
+  process.env.GEMINI_API_KEY = 'test-gemini-key';
+  let body: Record<string, unknown> = {};
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  const request = { messages: [{ role: 'user' as const, content: 'Summarize.' }], model: 'gemini-3.1-flash-lite' };
+  const stop = [{ content: { role: 'model', parts: [{ text: 'Done.' }] }, finishReason: 'STOP' }];
+
+  // A silently rerouted response keeps the requested model for routing and exposes the served one.
+  body = { modelVersion: 'gemini-2.5-flash', candidates: stop };
+  const rerouted = await new GeminiProvider().generate(request);
+  assert.equal(rerouted.model, 'gemini-3.1-flash-lite', 'routing still sees the requested model');
+  assert.equal(rerouted.servedModel, 'gemini-2.5-flash', 'evidence sees the model Google reported');
+
+  // Without modelVersion the served model stays unreported instead of copying the request.
+  body = { candidates: stop };
+  const unreported = await new GeminiProvider().generate(request);
+  assert.equal(unreported.servedModel, undefined);
+
+  body = { modelVersion: '   ', candidates: stop };
+  assert.equal((await new GeminiProvider().generate(request)).servedModel, undefined, 'blank is not a report');
+
+  // A truncated response carries the same served-model evidence.
+  body = { modelVersion: 'gemini-2.5-flash', candidates: [{ content: { role: 'model', parts: [{ text: 'Trunc' }] }, finishReason: 'MAX_TOKENS' }] };
+  const error = await new GeminiProvider().generate(request).then(
+    () => assert.fail('MAX_TOKENS output must not resolve as complete'),
+    (reason: unknown) => reason,
+  );
+  assert.ok(error instanceof IncompleteProviderResponseError);
+  assert.equal(error.model, 'gemini-3.1-flash-lite');
+  assert.equal(error.servedModel, 'gemini-2.5-flash');
+});
+
 test('explicit and automatic Gemini model preferences resolve deterministically', () => {
   assert.deepEqual(resolveGeminiModelCandidates('gemini-explicit-model', 'gemini-configured-model'), ['gemini-explicit-model']);
   assert.deepEqual(resolveGeminiModelCandidates(undefined, 'gemini-configured-model'), ['gemini-configured-model']);
