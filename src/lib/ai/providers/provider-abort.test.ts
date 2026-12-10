@@ -14,6 +14,8 @@ import {
   normalizeAnthropicStopReason,
   normalizeGeminiFinishReason,
   normalizeOpenAIFinishReason,
+  reportedServedModel,
+  servedModelEvidence,
 } from '../completion.ts';
 import { providerReliability, recordProviderIncomplete, recordProviderSuccess, snapshotProviderMetrics } from '../metrics.ts';
 
@@ -401,4 +403,42 @@ test('OpenAI-compatible adapters report the served model separately from the req
   );
   assert.ok(error instanceof IncompleteProviderResponseError);
   assert.equal(error.servedModel, 'gpt-4o-2024-08-06');
+});
+
+test('a served-model report is kept whole or treated as unreported, never truncated or stored malformed', async (t) => {
+  const envKeys = ['GLR_TEST_MALFORMED_KEY', 'GLR_TEST_MALFORMED_BASE', 'GLR_TEST_MALFORMED_MODEL'];
+  const previousEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const key of envKeys) {
+      if (previousEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = previousEnv[key];
+    }
+  });
+  process.env.GLR_TEST_MALFORMED_KEY = 'test-key';
+  process.env.GLR_TEST_MALFORMED_BASE = 'https://provider.invalid/v1';
+  let reported: unknown;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    id: 'r', model: reported, choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+  }));
+  const provider = new OpenAICompatibleProvider({
+    id: 'openai', name: 'OpenAI malformed-report adapter',
+    apiKeyEnv: 'GLR_TEST_MALFORMED_KEY', baseUrlEnv: 'GLR_TEST_MALFORMED_BASE', modelEnv: 'GLR_TEST_MALFORMED_MODEL',
+  });
+
+  // A long id echoed back whole compares as the same model, not a truncated prefix.
+  const longId = `org/${'m'.repeat(300)}`;
+  reported = longId;
+  const echoed = await provider.generate({ messages: [{ role: 'user', content: 'x' }], model: longId });
+  assert.equal(echoed.servedModel, longId, 'kept whole');
+  assert.equal(servedModelEvidence(longId, echoed.servedModel).servedModelVerification, 'matches');
+
+  // Values that cannot be stored safely as evidence are unreported; the answer itself is unaffected.
+  for (const malformed of ['gpt\u0000-4o', 'gpt-4o\u001b', 'gpt-\ud800-4o', 'x'.repeat(513)]) {
+    reported = malformed;
+    const response = await provider.generate({ messages: [{ role: 'user', content: 'x' }], model: 'gpt-4o' });
+    assert.equal(response.servedModel, undefined, `malformed report is not evidence: ${JSON.stringify(malformed.slice(0, 12))}`);
+    assert.equal(response.model, 'gpt-4o');
+    assert.equal(response.completion?.status, 'complete');
+  }
+  assert.equal(reportedServedModel('  gpt-4o  '), 'gpt-4o', 'surrounding whitespace is trimmed');
 });

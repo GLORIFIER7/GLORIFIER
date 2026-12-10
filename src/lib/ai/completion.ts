@@ -166,14 +166,20 @@ export const completionFromEvidence = (value: unknown): AICompletion | undefined
   return { status, reason, providerReason };
 };
 
+const MAX_SERVED_MODEL_LENGTH = 512;
+// Control characters (including NUL, which PostgreSQL JSONB rejects) and lone UTF-16 surrogates.
+const UNSTORABLE_MODEL_TEXT = /[\u0000-\u001f\u007f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
 /**
  * A provider-reported model identifier, or undefined when none was reported. Only a non-blank
- * string counts; the requested model is never substituted for a missing report.
+ * string counts, kept whole: a value too long or malformed to store safely as evidence is
+ * treated as unreported, never truncated. The requested model is never substituted for it.
  */
 export const reportedServedModel = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim().slice(0, 200);
-  return trimmed ? trimmed : undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_SERVED_MODEL_LENGTH || UNSTORABLE_MODEL_TEXT.test(trimmed)) return undefined;
+  return trimmed;
 };
 
 export type ServedModelVerification = 'matches' | 'differs' | 'unreported';
