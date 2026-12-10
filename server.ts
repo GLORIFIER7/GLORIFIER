@@ -85,7 +85,7 @@ import { getCryptographicAssetVerificationPolicy, initializeCryptographicAssetVe
 import { initializeMobileDeviceRegistry, registerMobileDevice, getMobileDevice, revokeMobileDevice, recordMobileTelemetry } from './src/lib/mobile/deviceRegistry';
 import { getAgentMinerSnapshot, runAgentMinerCycle, setAgentMinerRunning, setComputeWorkerAuthorization, startAgentMinerDaemon, restoreAgentMinerState } from './src/lib/agent-miner';
 import { initializeAgentMinerState } from './src/lib/agent-miner-state';
-import { initializeA2ARuntime, getA2AProtocolManifest, discoverA2ACapabilities, createA2ATask, getA2ATask, getA2ATaskForProtocol, getA2ATaskForRequesterProtocol, getA2ATaskForIdempotencyKeyForProtocol, createA2ATaskForProtocol, listA2ATasks, listA2ATaskPageForProtocol, cancelA2ATaskForRequesterProtocol, executeA2ATask, verifySignedHandoff, runA2AE2ETest } from './src/lib/a2a-runtime';
+import { initializeA2ARuntime, getA2AProtocolManifest, discoverA2ACapabilities, createA2ATask, getA2ATask, getA2ATaskForProtocol, getA2ATaskForRequesterProtocol, getA2ATaskForIdempotencyKeyForProtocol, createA2ATaskForProtocol, listA2ATasks, listA2ATaskPageForProtocol, cancelA2ATaskForRequesterProtocol, executeA2ATask, verifySignedHandoff, runA2AE2ETest, a2aExecutorResultFromRegistry } from './src/lib/a2a-runtime';
 import { createA2AExpressRouter, configureA2AJsonRpcBodyParsing } from './src/lib/a2a-v1-express';
 import { createA2AMachineAuthRouter, createA2AMachineIdentityResolver, createPostgresA2AMachineClientStore, type A2AMachineAuthDependencies } from './src/lib/a2a-machine-auth';
 import { isAuthorizedA2AExecution } from './src/lib/a2a-v1';
@@ -2156,7 +2156,7 @@ async function runIntelligenceModel(
   provider: 'openai' | 'gemini',
   prompt: string,
   options?: { systemInstruction?: string; jsonMode?: boolean; includeIncomplete?: boolean }
-): Promise<{ text: string; model: string; completion?: AICompletion; partialText?: string } | null> {
+): Promise<{ text: string; model: string; servedModel?: string; completion?: AICompletion; partialText?: string } | null> {
   const jsonMode = options?.jsonMode ?? false;
   const defaultSystem = jsonMode
     ? 'You are a factual intelligence analyst. Use only the supplied evidence. Do not invent facts, citations, or consensus. Return the requested JSON.'
@@ -2176,14 +2176,25 @@ async function runIntelligenceModel(
   });
 
   if (result.response?.text?.trim()) {
-    return { text: result.response.text, model: result.response.model || result.provider, completion: result.response.completion };
+    return {
+      text: result.response.text,
+      model: result.response.model || result.provider,
+      ...(result.response.servedModel !== undefined ? { servedModel: result.response.servedModel } : {}),
+      completion: result.response.completion,
+    };
   }
 
   if (result.executionOutcome === 'incomplete' && result.partialResponse) {
     console.warn('[Intelligence] Provider response was incomplete; it was not used as a result:', completionEvidence(result.completion));
     // Only callers that understand completion evidence (A2A) receive the partial output.
     if (options?.includeIncomplete) {
-      return { text: '', model: result.partialResponse.model, partialText: result.partialResponse.text, completion: result.completion };
+      return {
+        text: '',
+        model: result.partialResponse.model,
+        ...(result.partialResponse.servedModel !== undefined ? { servedModel: result.partialResponse.servedModel } : {}),
+        partialText: result.partialResponse.text,
+        completion: result.completion,
+      };
     }
     return null;
   }
@@ -2850,20 +2861,7 @@ app.post('/api/a2a/e2e-test', requireOwner, async (_req: Request, res: Response)
         messages: [{ role: 'user', content: prompt }],
         capability: providerCapability,
       });
-      if (registryResult.executionOutcome === 'incomplete' && registryResult.partialResponse) {
-        return {
-          text: '',
-          model: `${registryResult.partialResponse.provider}/${registryResult.partialResponse.model}`,
-          partialText: registryResult.partialResponse.text,
-          completion: registryResult.completion,
-        };
-      }
-      if (!registryResult.response?.text?.trim()) return null;
-      return {
-        text: registryResult.response.text,
-        model: `${registryResult.response.provider}/${registryResult.response.model}`,
-        completion: registryResult.response.completion,
-      };
+      return a2aExecutorResultFromRegistry(registryResult);
     });
     return res.status(result.ok ? 200 : 503).json(result);
   } catch (error) {

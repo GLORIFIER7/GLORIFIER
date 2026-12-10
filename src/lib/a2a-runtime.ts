@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
-import { completionEvidence, describeCompletion, isIncompleteProviderResponseError, type AICompletion } from './ai/completion';
+import { completionEvidence, describeCompletion, isIncompleteProviderResponseError, servedModelEvidence, type AICompletion } from './ai/completion';
 import { getPostgresPool } from './db/postgres';
+import type { AIResponse } from './ai/types';
 import { listAgentCards, routeAgentCapability } from './agent-runtime';
 
 export type A2ATaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'blocked' | 'degraded' | 'canceled';
@@ -854,7 +855,44 @@ export const verifySignedHandoff = (handoff: A2AHandoff) => {
  * An executor returns the provider's text and model, plus its completion evidence when known.
  * An `incomplete` completion carries only partial text: the task is never marked completed.
  */
-type A2AExecutorResult = { text: string; model: string; completion?: AICompletion; partialText?: string };
+export type A2AExecutorResult = {
+  text: string;
+  /** Display label for the model, e.g. `provider/model`; recorded as given. */
+  model: string;
+  /** The bare requested model id, when `model` is a label; served-model evidence compares against it. */
+  requestedModel?: string;
+  /** The model the provider reported; absent when unreported. */
+  servedModel?: string;
+  completion?: AICompletion;
+  partialText?: string;
+};
+
+/**
+ * The A2A executor result for one provider-registry execution: a completed response, or the
+ * partial output of an incomplete one (never retried), with served-model evidence carried through.
+ */
+export function a2aExecutorResultFromRegistry(execution: {
+  executionOutcome: string;
+  response?: AIResponse;
+  partialResponse?: AIResponse;
+  completion?: AICompletion;
+}): A2AExecutorResult | null {
+  const evidenceOf = (response: AIResponse) => ({
+    model: `${response.provider}/${response.model}`,
+    requestedModel: response.model,
+    ...(response.servedModel !== undefined ? { servedModel: response.servedModel } : {}),
+  });
+  if (execution.executionOutcome === 'incomplete' && execution.partialResponse) {
+    return {
+      text: '',
+      ...evidenceOf(execution.partialResponse),
+      partialText: execution.partialResponse.text,
+      completion: execution.completion,
+    };
+  }
+  if (!execution.response?.text?.trim()) return null;
+  return { text: execution.response.text, ...evidenceOf(execution.response), completion: execution.response.completion };
+}
 type A2AExecutor = (prompt: string, options?: Record<string, unknown>) => Promise<A2AExecutorResult | null>;
 type ExecutionClaim = { claimed: true; task: A2ATask } | { claimed: false; task: A2ATask };
 
@@ -954,6 +992,8 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
     result = {
       text: '',
       model: `${error.provider}:${error.model}`,
+      requestedModel: error.model,
+      ...(error.servedModel !== undefined ? { servedModel: error.servedModel } : {}),
       partialText: error.partialText,
       completion: error.completion,
     };
@@ -974,6 +1014,7 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
           ? { partialArtifact: result.partialText ?? result.text }
           : { unverifiedArtifact: result.partialText ?? result.text }),
         ...completionEvidence(result.completion),
+        ...servedModelEvidence(result.requestedModel ?? result.model, result.servedModel),
         handoffId: handoff.handoffId,
       },
       error: incomplete
@@ -990,7 +1031,9 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
       model: result.model,
       artifact: result.text,
       handoffId: handoff.handoffId,
-      ...(result.completion ? completionEvidence(result.completion) : {}),
+      ...(result.completion
+        ? { ...completionEvidence(result.completion), ...servedModelEvidence(result.requestedModel ?? result.model, result.servedModel) }
+        : {}),
     },
     evidenceId: `a2a-evidence-${crypto.randomUUID()}`,
     error: undefined,
