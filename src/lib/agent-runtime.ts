@@ -189,6 +189,8 @@ const capabilityOwners: Record<string, string[]> = {
 
 export function listAgentCards() { return agents; }
 
+export function listRoutedAgentCapabilities(): string[] { return Object.keys(capabilityOwners); }
+
 export function routeAgentCapability(capability: string) {
   const normalized = capability.trim().toLowerCase();
   const policy = getCapabilityPolicy(normalized);
