@@ -256,8 +256,14 @@ jobs:
           # This is a scoped loopback check, not the frozen requirements pack.
           # Include discovery of the bounded public resource and prompt catalogs;
           # the named get/read fixtures and completion flows are separate coverage.
+          # tools-call-error is excluded: it calls the reference fixture tool
+          # test_error_handling, which the read-only catalog does not register.
+          # It passed earlier only because unknown tools were answered with an
+          # isError result; they now get JSON-RPC -32602 (see #471). Unknown-tool
+          # behavior is covered by src/worker.test.ts until an isolated fixture
+          # target exists.
           failures=()
-          for scenario in tools-list tools-call-error dns-rebinding-protection http-header-validation prompts-list resources-list; do
+          for scenario in tools-list dns-rebinding-protection http-header-validation prompts-list resources-list; do
             echo "::group::Official MCP scenario: $scenario"
             if node dist/index.js server \
               --url "$MCP_CONFORMANCE_URL" \
