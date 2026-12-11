@@ -241,6 +241,8 @@ test('agent registration rejects unrecognised risk levels, lifecycles and missin
   assert.throws(() => registerAgent({ ...valid, humanApprovalRequired: 'false' as unknown as boolean }), /humanApprovalRequired/);
   assert.throws(() => registerAgent({ ...valid, agentId: '  ' }), /agentId/);
   assert.throws(() => registerAgent({ ...valid, role: '' }), /role/);
+  assert.throws(() => registerAgent({ ...valid, agentId: ' agent-registration-validation ' }), /whitespace/);
+  assert.equal(getAgent(' agent-registration-validation '), null);
   // Nothing invalid may be stored as a side effect of a rejected registration.
   assert.equal(getAgent('agent-registration-validation'), null);
   assert.equal(getAgent('  '), null);

@@ -24,6 +24,8 @@ export function registerAgent(input: Omit<AgentIdentity, 'registeredAt' | 'updat
   // An unknown risk level would otherwise be ignored when the effective risk is computed,
   // and an unknown lifecycle would be stored as-is. Reject both before anything is stored.
   if (typeof input.agentId !== 'string' || !input.agentId.trim()) throw new Error('agentId is required');
+  // Identity must be exact: a padded id would be stored under a key that lookups by the plain id never find.
+  if (input.agentId !== input.agentId.trim()) throw new Error('agentId must not have leading or trailing whitespace');
   if (typeof input.role !== 'string' || !input.role.trim()) throw new Error('role is required');
   if (!AGENT_RISK_LEVELS.has(input.riskLevel)) throw new Error('Unrecognised agent risk level');
   if (!AGENT_LIFECYCLES.has(input.lifecycle)) throw new Error('Unrecognised agent lifecycle');
