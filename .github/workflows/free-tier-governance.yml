@@ -44,7 +44,8 @@ jobs:
             scripts/ai-fleet-workflow-contract.test.mjs \
             scripts/continuous-improvement-workflow-contract.test.mjs \
             scripts/intelligence-pipeline-workflow.test.mjs \
-            scripts/github-actions-governance.test.mjs
+            scripts/github-actions-governance.test.mjs \
+            scripts/neon-storage-report-workflow.test.mjs
       - name: Record runner-cost boundary
         if: ${{ always() }}
         shell: bash
