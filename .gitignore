@@ -48,3 +48,5 @@ solana/resume-*.txt
 solana/resume-*.json
 
 solana/reconciliation-tx-history.json
+.prisma-composer/
+.alchemy/
