@@ -98,16 +98,17 @@ test('AI summary does not redispatch an ambiguous redemption and preserves payer
   const { GLR_AI_SUMMARY_SERVICE: service } = await import('./glr-commerce.ts');
   const source = readFileSync(new URL('../../server.ts', import.meta.url), 'utf8');
   const start = source.indexOf("app.post('/api/glr-commerce/ai-summary', requireAuthentication,");
-  const end = source.indexOf("app.get('/api/federated-a2a/v3/policy'", start);
+  // The handler body is indented, so its own closing `});` is the first one at column 0.
+  const end = source.indexOf('\n});\n', start);
   assert.ok(start >= 0 && end > start);
-  const routeText = stripTypeScriptTypes(source.slice(start, end));
+  const routeText = stripTypeScriptTypes(source.slice(start, end + '\n});'.length));
   const payer = 'synthetic-payer-a';
   type ResponseFixture = { status(code: number): ResponseFixture; json(result: Record<string, unknown>): void };
   let handle!: (req: { auth: { uid: string }; body: { intentId: string; prompt: string } }, res: ResponseFixture) => Promise<unknown>;
   const rows = new Map<string, Record<string, unknown>>();
   const intents = new Map<string, Record<string, unknown>>();
   let invocations = 0;
-  let outcome: 'error' | 'unavailable' | 'success' = 'error';
+  let outcome: 'error' | 'unavailable' | 'unconfirmed' | 'not-dispatched' | 'success' = 'error';
   const pool = { async query(sql: string, params: unknown[] = []) {
     const id = String(params[0]);
     const existing = rows.get(id);
@@ -119,6 +120,10 @@ test('AI summary does not redispatch an ambiguous redemption and preserves payer
     }
     if (sql.includes('SELECT * FROM glorifier_glr_service_redemptions')) return { rows: existing ? [existing] : [] };
     assert.ok(existing, 'redemption row must already exist');
+    if (sql.includes('DELETE FROM glorifier_glr_service_redemptions')) {
+      if (existing.status === 'PROCESSING' && existing.payer_uid === params[1]) rows.delete(id);
+      return { rows: [] };
+    }
     if (sql.includes("SET status='PROCESSING'") && existing.status === 'FAILED') {
       existing.status = 'PROCESSING';
       return { rows: [{ intent_id: id }] };
@@ -138,9 +143,13 @@ test('AI summary does not redispatch an ambiguous redemption and preserves payer
     runModelExecution: async () => {
       invocations++;
       if (outcome === 'error') throw new Error('synthetic interrupted response');
-      return outcome === 'success'
-        ? { executionStatus: 'success', text: 'fixture summary', provider: 'fixture', modelUsed: 'fixture' }
-        : { executionStatus: 'unavailable', text: '' };
+      if (outcome === 'success') {
+        return { executionStatus: 'success', dispatchOutcome: 'completed', text: 'fixture summary', provider: 'fixture', modelUsed: 'fixture' };
+      }
+      // 'unavailable' omits dispatchOutcome to prove a missing outcome fails closed.
+      return outcome === 'unavailable'
+        ? { executionStatus: 'unavailable', text: '' }
+        : { executionStatus: 'unavailable', dispatchOutcome: outcome, text: '' };
     },
     apiError: (res: ResponseFixture, status: number, error: string) => res.status(status).json({ ok: false, error }),
   }, { contextCodeGeneration: { strings: false, wasm: false } });
@@ -157,7 +166,7 @@ test('AI summary does not redispatch an ambiguous redemption and preserves payer
     return { status, body };
   };
 
-  for (const mode of ['error', 'unavailable'] as const) {
+  for (const mode of ['error', 'unavailable', 'unconfirmed'] as const) {
     payment(mode);
     outcome = mode;
     const baseline = invocations;
@@ -173,6 +182,24 @@ test('AI summary does not redispatch an ambiguous redemption and preserves payer
     assert.equal(replay.body.retryable, false);
     assert.equal(replay.body.reconciliationRequired, true);
   }
+
+  // A registry-confirmed non-dispatch releases the reservation; the same settled
+  // payment and prompt then redeem once a provider is ready, with one execution each.
+  payment('released');
+  outcome = 'not-dispatched';
+  const releasedBaseline = invocations;
+  const notDispatched = await request('released');
+  assert.equal(notDispatched.status, 503);
+  assert.equal(notDispatched.body.retryable, true);
+  assert.equal(notDispatched.body.reconciliationRequired, false);
+  assert.equal(rows.has('released'), false);
+  assert.equal((await request('released', 'synthetic-payer-b')).status, 403);
+  outcome = 'success';
+  const redeemed = await request('released');
+  assert.equal(redeemed.status, 200);
+  assert.equal(redeemed.body.output, 'fixture summary');
+  assert.equal((await request('released')).body.cached, true);
+  assert.equal(invocations, releasedBaseline + 2);
 
   payment('success');
   outcome = 'success';
