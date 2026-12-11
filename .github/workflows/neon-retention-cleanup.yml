@@ -1,0 +1,137 @@
+name: GLORIFIER Neon Retention Cleanup
+
+# Owner-started cleanup of two history tables that fill the Postgres (Neon) database.
+# The app only reads the newest row of geas_architecture_scans and
+# integration_control_snapshots, so older rows are history nothing uses.
+# The default mode is a dry run that only counts rows. Deleting needs mode "delete"
+# and the exact confirmation phrase. It never touches any other table, never
+# prints row contents, and never deploys.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'dry-run only counts rows; delete removes the older rows'
+        type: choice
+        options:
+          - dry-run
+          - delete
+        default: dry-run
+      keep_rows:
+        description: 'Newest rows to keep in each table (1 to 1000)'
+        type: string
+        default: '100'
+      confirm:
+        description: 'For delete mode, type: delete old scans and snapshots'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: glorifier-neon-retention-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: ${{ github.ref == 'refs/heads/main' && github.actor_id == '32674233' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the cleanup queries without retained credentials
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/neon-retention-counts.sql
+            scripts/neon-retention-cleanup.sql
+          sparse-checkout-cone-mode: false
+
+      - name: Check inputs and the database secret
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          MODE: ${{ inputs.mode }}
+          KEEP_ROWS: ${{ inputs.keep_rows }}
+          CONFIRM: ${{ inputs.confirm }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${DATABASE_URL:-}" ]]; then
+            echo "::error::DATABASE_URL is unavailable. Nothing was counted or deleted."
+            exit 1
+          fi
+          command -v psql >/dev/null || { echo "::error::psql is not available on this runner."; exit 1; }
+          if [[ ! "$KEEP_ROWS" =~ ^[0-9]{1,4}$ ]] || (( 10#$KEEP_ROWS < 1 || 10#$KEEP_ROWS > 1000 )); then
+            echo "::error::keep_rows must be a whole number from 1 to 1000. Nothing was deleted."
+            exit 1
+          fi
+          case "$MODE" in
+            dry-run) ;;
+            delete)
+              if [[ "$CONFIRM" != 'delete old scans and snapshots' ]]; then
+                echo "::error::Delete mode needs the exact confirmation phrase. Nothing was deleted."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Unknown mode. Nothing was deleted."
+              exit 1
+              ;;
+          esac
+
+      - name: Count rows before (read-only)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          KEEP_ROWS: ${{ inputs.keep_rows }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          keep=$((10#$KEEP_ROWS))
+          psql "$DATABASE_URL" --no-psqlrc --quiet -v keep_rows="$keep" -v heading='Before cleanup' \
+            --file scripts/neon-retention-counts.sql > "$RUNNER_TEMP/before.md"
+          cat "$RUNNER_TEMP/before.md"
+          cat "$RUNNER_TEMP/before.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete older rows and reclaim space
+        if: ${{ inputs.mode == 'delete' }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          KEEP_ROWS: ${{ inputs.keep_rows }}
+          CONFIRM: ${{ inputs.confirm }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CONFIRM" == 'delete old scans and snapshots' ]] || { echo "::error::Confirmation missing. Nothing was deleted."; exit 1; }
+          keep=$((10#$KEEP_ROWS))
+          psql "$DATABASE_URL" --no-psqlrc --quiet -v keep_rows="$keep" --file scripts/neon-retention-cleanup.sql
+          # VACUUM FULL rewrites each table so the freed space leaves the database files.
+          # If Neon refuses the rewrite, a plain VACUUM still lets new rows reuse the space.
+          for table in public.geas_architecture_scans public.integration_control_snapshots; do
+            if psql "$DATABASE_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 -c "VACUUM (FULL, ANALYZE) $table"; then
+              echo "Reclaimed space in $table."
+            else
+              echo "::warning::VACUUM FULL failed for $table; running a plain VACUUM instead."
+              psql "$DATABASE_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 -c "VACUUM (ANALYZE) $table"
+            fi
+          done
+
+      - name: Count rows after (read-only)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          KEEP_ROWS: ${{ inputs.keep_rows }}
+          MODE: ${{ inputs.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          keep=$((10#$KEEP_ROWS))
+          psql "$DATABASE_URL" --no-psqlrc --quiet -v keep_rows="$keep" -v heading='After cleanup' \
+            --file scripts/neon-retention-counts.sql > "$RUNNER_TEMP/after.md"
+          cat "$RUNNER_TEMP/after.md"
+          cat "$RUNNER_TEMP/after.md" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$MODE" == 'delete' ]]; then
+            note='Deleted rows older than the newest kept rows in the two tables above. Neon can take up to its history window to show the lower size.'
+          else
+            note='Dry run: nothing was deleted.'
+          fi
+          echo "$note"
+          echo "$note" >> "$GITHUB_STEP_SUMMARY"
