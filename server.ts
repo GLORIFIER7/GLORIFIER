@@ -1,5 +1,6 @@
 import { extractGreedyBracedText } from './src/lib/linear-string.js';
 import express, { Request, Response } from 'express';
+import service from './service.mjs';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { isIP } from 'node:net';
 import path from 'path';
@@ -108,6 +109,12 @@ import {
 } from './src/lib/scientist-fleet';
 
 dotenv.config();
+
+// On Prisma Compute the PostgreSQL binding is delivered through the service
+// declaration, not through DATABASE_URL. Load the binding once at startup and
+// publish it so the existing PostgreSQL clients and persistence gates use it.
+const { db: glorifierDatabase } = service.load();
+process.env.DATABASE_URL = glorifierDatabase.url;
 
 void initializeMonetizationTables().catch((error) => console.warn('[Monetization] initialization deferred:', error?.message));
 void initializePayoutRegistry().catch((error) => console.warn('[Payouts] initialization deferred:', error?.message));
@@ -4430,17 +4437,26 @@ async function startServer() {
   // Configure request serving and open the HTTP listener before optional
   // database/provider initialization. Health must report process state without
   // waiting for external integrations to be reachable.
-  if (process.env.NODE_ENV !== 'production') {
+  // The bundled artifact (CommonJS) runs the built frontend; the ESM source
+  // run (`tsx server.ts`) falls back to the Vite dev middleware unless
+  // production is requested. The Compute runtime sets no NODE_ENV, so the
+  // bundle is detected by __dirname, which only a CommonJS module defines.
+  const runningAsBundledArtifact = typeof __dirname === 'string';
+  if (!runningAsBundledArtifact && process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    // The deployed artifact runs from its build directory, so resolve the
+    // frontend assets next to the server bundle instead of the working directory.
+    const distPath = runningAsBundledArtifact ? path.join(__dirname) : path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
     app.get('/{*splat}', (req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      // dotfiles: 'allow' — the artifact may be unpacked under a dot directory
+      // (such as .prisma-composer), which send() would otherwise refuse to serve.
+      res.sendFile(path.join(distPath, 'index.html'), { dotfiles: 'allow' });
     });
   }
 

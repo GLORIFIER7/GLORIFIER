@@ -160,9 +160,17 @@
     "@capacitor/android": "9.0.0",
     "@capacitor/core": "9.0.0",
     "@google/genai": "^3.7.0",
+    "@prisma/composer": "0.41.3",
+    "@prisma/composer-prisma-cloud": "0.41.3",
+    "@prisma/orm-postgres": "8.0.0-rc.28",
+    "@prisma/orm-framework": "8.0.0-rc.28",
+    "@prisma/orm-family-sql": "8.0.0-rc.28",
+    "@prisma/orm-target-postgres": "8.0.0-rc.28",
+    "@prisma/orm-toolchain": "8.0.0-rc.28",
     "@tailwindcss/vite": "^4.3.5",
     "@vitejs/plugin-react": "^6.3.1",
     "dotenv": "^18.0.10",
+    "effect": "4.1.4",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.5",
     "firebase": "13.4.0",
@@ -171,9 +179,10 @@
     "mongodb": "^7.9.1",
     "motion": "14.14.0",
     "openai": "^7.68.0",
-    "pg": "^8.16.3",
+    "pg": "^8.22.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
+    "temporal-polyfill": "^1.0.8",
     "vite": "^8.4.1",
     "@capacitor/device": "9.0.2",
     "rimraf": "6.1.4"
@@ -193,7 +202,8 @@
     "playwright": "^1.65.1",
     "@playwright/test": "^1.65.2",
     "tsx": "^4.23.15",
-    "picomatch": "file:vendor/picomatch"
+    "picomatch": "file:vendor/picomatch",
+    "prisma": "8.0.0-rc.41"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
@@ -223,12 +233,20 @@
     "@grpc/grpc-js": "^1.14.5",
     "ip-address": "10.7.4",
     "uuid": "^11.1.1",
+    "tar": "8.0.5",
+    "effect": "4.1.4",
+    "@effect/platform-bun": "4.1.4",
+    "@effect/platform-node": "4.1.4",
+    "@effect/platform-node-shared": "4.1.4",
     "rimraf": {
       ".": "$rimraf",
       "glob": "14.0.6"
     },
     "picomatch": "file:vendor/picomatch",
     "@capacitor/cli": {
+      "tar": "8.0.5"
+    },
+    "@mapbox/node-pre-gyp": {
       "tar": "8.0.5"
     }
   }

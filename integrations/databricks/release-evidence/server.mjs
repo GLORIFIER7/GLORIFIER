@@ -44,4 +44,8 @@ export function createPreviewServer() {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   createPreviewServer().listen(getListenOptions(), () => process.stdout.write('Release evidence preview ready\n'));
+} else if (process.env.PORT !== undefined) {
+  // The Compute runtime boots services through its own bootstrap harness, so
+  // argv[1] never names this file; start whenever the platform exports a port.
+  createPreviewServer().listen(getListenOptions(), () => process.stdout.write('Release evidence preview ready\n'));
 }
