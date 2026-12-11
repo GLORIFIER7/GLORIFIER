@@ -167,15 +167,18 @@ function persistTask(task: A2ATask) {
 
 function persistHandoff(h: A2AHandoff) {
   memoryHandoffs.set(h.handoffId, h);
+}
+
+/**
+ * With durable storage configured, the signed hand-off record must be stored before the
+ * receiving agent runs, so a completed task never cites a hand-off that was never recorded.
+ */
+async function persistHandoffDurably(h: A2AHandoff): Promise<void> {
   if (!process.env.DATABASE_URL) return;
-  try {
-    void getPostgresPool().query(
-      'INSERT INTO a2a_handoffs(handoff_id,task_id,from_agent_id,to_agent_id,envelope) VALUES($1,$2,$3,$4,$5) ON CONFLICT(handoff_id) DO NOTHING',
-      [h.handoffId, h.taskId, h.fromAgentId, h.toAgentId, h]
-    ).catch(error => console.warn('[A2A] handoff persistence deferred:', error?.message));
-  } catch (error) {
-    console.warn('[A2A] handoff persistence deferred:', error instanceof Error ? error.message : 'database unavailable');
-  }
+  await getPostgresPool().query(
+    'INSERT INTO a2a_handoffs(handoff_id,task_id,from_agent_id,to_agent_id,envelope) VALUES($1,$2,$3,$4,$5) ON CONFLICT(handoff_id) DO NOTHING',
+    [h.handoffId, h.taskId, h.fromAgentId, h.toAgentId, h]
+  );
 }
 
 export function getA2AProtocolManifest() {
@@ -770,19 +773,22 @@ export const getA2ATaskForRequesterProtocol = async (
  * A running task is deliberately left untouched because the current executor
  * has no provider cancellation signal; reporting it as canceled would be false.
  */
-const cancelOwnedMemoryTask = (id: string, requester: string): A2ATask | null => {
+type A2ARuntimeCancelOutcome = { task: A2ATask; transitioned: boolean };
+
+const cancelOwnedMemoryTask = (id: string, requester: string): A2ARuntimeCancelOutcome | null => {
   const task = getOwnedMemoryTask(id, requester);
-  if (!task || task.status !== 'queued') return task;
+  if (!task) return null;
+  if (task.status !== 'queued') return { task, transitioned: false };
   task.status = 'canceled';
   task.updatedAt = new Date().toISOString();
   persistTask(task);
-  return task;
+  return { task, transitioned: true };
 };
 
 export const cancelA2ATaskForRequesterProtocol = async (
   id: string,
   requesterAgentId: string,
-): Promise<A2ATask | null> => {
+): Promise<A2ARuntimeCancelOutcome | null> => {
   const requester = normalizedRequesterId(requesterAgentId);
   if (!validScopedTaskKey(id, requester)) return null;
 
@@ -801,12 +807,13 @@ export const cancelA2ATaskForRequesterProtocol = async (
   if (row) {
     const task = mapPersistedA2ATask(row);
     memoryTasks.set(task.id, task);
-    return task;
+    return { task, transitioned: true };
   }
 
-  // Preserve privacy: this lookup is requester-scoped. Returning an active or
-  // terminal task lets the protocol adapter report TaskNotCancelableError.
-  return getA2ATaskForRequesterProtocol(id, requester);
+  // The requester-scoped fallback cannot attribute a concurrent writer's transition
+  // to this call, even if it now observes a canceled task.
+  const task = await getA2ATaskForRequesterProtocol(id, requester);
+  return task ? { task, transitioned: false } : null;
 };
 
 export const createSignedHandoff = (task: A2ATask, toAgentId: string, payload: unknown, ttlSeconds = 300) => {
@@ -982,6 +989,7 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
   const handoff = createSignedHandoff(task, target, task.input);
   const verified = verifySignedHandoff(handoff);
   if (!verified.valid) throw new Error(`Handoff rejected: ${verified.reason}`);
+  await persistHandoffDurably(handoff);
   let result: A2AExecutorResult | null;
   try {
     result = await executor(buildExecutionPrompt(task, target), { taskId: task.id, agentId: target, capability: task.capability });
@@ -1057,6 +1065,12 @@ const commitCompletedExecution = async (task: A2ATask, completedTask: A2ATask): 
 };
 
 const executeClaimedTask = async (task: A2ATask, executor: A2AExecutor): Promise<A2ATask> => {
+  if (!signingSecret()) {
+    // A missing signing secret is a configuration fault, not a provider failure: no attempt
+    // can produce a signed hand-off, so fail once instead of burning every retry.
+    await recordProviderFailure(task, task.maxAttempts, new Error('A2A signing is not configured'));
+    return task;
+  }
   const candidates = selectExecutionAgents(task);
   for (let attempt = 1; attempt <= task.maxAttempts; attempt += 1) {
     await beginRetryAttempt(task, attempt);

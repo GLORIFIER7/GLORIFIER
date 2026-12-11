@@ -31,3 +31,5 @@ test('actual GLORIFIER A2A handler performs isolated authenticated intake, repla
     assert.equal((await call('GetTask',{id:'unknown'})).body.error.code,-32001);
   }finally{db.close();}
 });
+
+import "./a2a-staging-history.test.mjs";

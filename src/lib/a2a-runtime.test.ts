@@ -398,11 +398,16 @@ await test('A2A protocol task lookup applies requester scope before returning a 
 await test('A2A cancellation is requester-scoped, queued-only, and prevents later execution', async () => {
   await withA2ATestEnvironment(async () => {
     const queued = createA2ATask({ requesterAgentId: 'alice', capability: 'research', objective: 'Cancelable queued task' });
-    const cancelled = await cancelA2ATaskForRequesterProtocol(queued.id, 'alice');
-    assert.equal(cancelled?.status, 'canceled');
+    const attempts = await Promise.all([
+      cancelA2ATaskForRequesterProtocol(queued.id, 'alice'),
+      cancelA2ATaskForRequesterProtocol(queued.id, 'alice'),
+    ]);
+    assert.deepEqual(attempts.map((x) => x?.transitioned), [true, false]);
+    const cancelled = attempts[0];
+    assert.equal(cancelled?.task.status, 'canceled');
 
     let executed = false;
-    const afterCancel = await executeA2ATask(cancelled!, async () => {
+    const afterCancel = await executeA2ATask(cancelled!.task, async () => {
       executed = true;
       return { text: 'must not execute', model: 'test-model' };
     });
@@ -415,7 +420,8 @@ await test('A2A cancellation is requester-scoped, queued-only, and prevents late
     const running = createA2ATask({ requesterAgentId: 'alice', capability: 'research', objective: 'Already running task' });
     running.status = 'running';
     const notCancelable = await cancelA2ATaskForRequesterProtocol(running.id, 'alice');
-    assert.equal(notCancelable?.status, 'running', 'running provider work must not be falsely marked canceled');
+    assert.equal(notCancelable?.transitioned, false);
+    assert.equal(notCancelable?.task.status, 'running', 'running provider work must not be falsely marked canceled');
   });
 });
 
@@ -430,7 +436,8 @@ await test('A2A canceled tasks remain filterable across pages and appear in the 
 
     for (const task of created) {
       const canceled = await cancelA2ATaskForRequesterProtocol(task.id, requester);
-      assert.equal(canceled?.status, 'canceled');
+      assert.equal(canceled?.transitioned, true);
+      assert.equal(canceled?.task.status, 'canceled');
     }
 
     const first = await listA2ATaskPageForProtocol({
@@ -693,6 +700,59 @@ await test('A2A execution never retries a provider after a successful result who
       assert.equal(completedWrites, 1);
       assert.equal(task.status, 'running');
       assert.ok(!task.evidenceId, 'uncommitted completion must not be advertised');
+    } finally {
+      query.mock.restore();
+    }
+  });
+});
+
+await test('A2A execution fails once, without calling a provider, when hand-off signing is not configured', async () => {
+  await withA2ATestEnvironment(async () => {
+    delete process.env.GLORIFIER_A2A_SIGNING_SECRET;
+    const task = createA2ATask({
+      requesterAgentId: 'unsigned-handoff-test',
+      capability: 'research',
+      objective: 'Verify a missing signing secret is not retried as a provider failure',
+      maxAttempts: 3,
+    });
+    let providerCalls = 0;
+    const result = await executeA2ATask(task, async () => {
+      providerCalls += 1;
+      return { text: 'must not run', model: 'test-model' };
+    });
+    assert.equal(providerCalls, 0);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error ?? '', /signing is not configured/);
+  });
+});
+
+await test('A2A execution stores the signed hand-off before the receiving agent runs', async (t) => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'handoff-durability-test',
+      capability: 'research',
+      objective: 'Verify an unrecorded hand-off never reaches a provider',
+      maxAttempts: 1,
+    });
+    // The pool is stubbed before any database query; no network or real credentials.
+    process.env.DATABASE_URL = 'postgresql://test:test@127.0.0.1:1/test';
+    const pool = getPostgresPool();
+    let providerCalls = 0;
+    const query = t.mock.method(pool, 'query', (sql: string) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS a2a_tasks')) return Promise.resolve({ rows: [] });
+      if (sql.includes("SET status = 'running'")) return Promise.resolve({ rows: [{ updated_at: new Date(task.updatedAt) }] });
+      if (sql.includes('INSERT INTO a2a_handoffs')) return Promise.reject(new Error('handoff store unavailable'));
+      if (sql.includes('INSERT INTO a2a_tasks')) return Promise.resolve({ rows: [] });
+      return Promise.reject(new Error('Unexpected test persistence query'));
+    });
+    try {
+      const result = await executeA2ATask(task, async () => {
+        providerCalls += 1;
+        return { text: 'must not run', model: 'test-model' };
+      });
+      assert.equal(providerCalls, 0, 'a hand-off that was not stored must not reach the receiving agent');
+      assert.equal(result.status, 'failed');
+      assert.match(result.error ?? '', /handoff store unavailable/);
     } finally {
       query.mock.restore();
     }

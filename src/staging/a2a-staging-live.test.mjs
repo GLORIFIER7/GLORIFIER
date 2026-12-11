@@ -26,8 +26,9 @@ function fixture(t, mutate = async response => response, verifierBearer) {
     assert.equal(request.headers.get('CF-Access-Client-Id'), config.clientId);
     assert.equal(request.headers.get('CF-Access-Client-Secret'), config.clientSecret);
     assert.equal(options.redirect, 'manual');
+    const observed = request.clone();
     const response = await ingress(request, { ...env, A2A_STAGING_TASKS: { idFromName: name => name, get: () => ({ fetch: object }) } });
-    return mutate(response, request);
+    return mutate(response, observed);
   };
   return { fetcher, calls, db };
 }
@@ -36,7 +37,11 @@ test('independent checks exercise actual isolated RPC handler, SQLite and artifa
   const result = await verifyStaging(config, f.fetcher);
   assert.equal(result.status, 'PASS');
   assert.equal(result.officialTck, 'NOT_EVALUATED');
-  assert.equal(result.checks.length, 9);
+  assert.equal(result.checks.length, 11);
+  assert.ok(result.checks.includes('history-latest-suffix'));
+  assert.ok(result.checks.includes('terminal-and-task-context-contract'));
+  assert.equal(result.requests, 39);
+  assert.equal(result.newReceipts, 9);
   assert.equal(result.requests, f.calls.length);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, 8);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM direct_messages').get().n, 1);
@@ -141,6 +146,7 @@ test('two authenticated principals prove bilateral isolation using the real stag
   assert.equal(result.officialTck, 'NOT_EVALUATED');
   assert.equal(result.checks.includes('cross-principal-isolation'), true);
   assert.equal(result.newReceipts, 12);
+  assert.equal(result.requests, 63);
   assert.equal(result.requests, f.calls.length);
   assert.ok(result.requests <= 64);
   assert.equal(f.db.prepare('SELECT COUNT(DISTINCT requester) AS n FROM tasks').get().n, 2);
@@ -260,4 +266,50 @@ test('two consecutive independent runs use fresh identifiers on persistent stagi
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n,16);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM direct_messages').get().n,2);
   assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE json_extract(task_json,'$.status')='queued'").get().n,0);
+});
+
+
+test('mandatory contract probes reject wrong terminal errors and inferred context', async t => {
+  for (const [key, label] of [
+    ['terminal-cancel', 'TERMINAL_CANCEL'], ['terminal-task', 'TERMINAL_SEND'],
+    ['mismatched-context', 'MISMATCHED_CONTEXT'], ['owned-task-only', 'CONTEXT_ID'],
+  ]) {
+    let injected=0;
+    const f=fixture(t, async (response, request) => {
+      if (request.method!=='POST'||response.status!==200) return response;
+      const {method, params}=await request.clone().json();
+      const body=await response.clone().json();
+      if (key==='terminal-cancel' ? (method!=='CancelTask'||body.error?.code!==-32002) :
+        !params.message?.messageId?.endsWith('-'+key)) return response;
+      injected++;
+      if(key==='owned-task-only') body.result.task.contextId=randomUUID();
+      else body.error.code=-32603;
+      return Response.json(body);
+    });
+    await assert.rejects(verifyStaging(config,f.fetcher),{message:label});
+    assert.equal(injected,1);
+  }
+});
+
+
+test('history probe rejects an empty or reordered history, wrong latest suffix, and changed base task',async t=>{
+  for(const [length,mutation,label] of [
+    [2,task=>{task.history=[];},'HISTORY_FULL'],
+    [2,task=>{task.history.reverse();},'HISTORY_FULL'],
+    [1,task=>{task.history=[{...task.status.message,messageId:'not-latest'}];},'HISTORY_RECENT'],
+    [1,task=>{task.artifacts=[];},'ARTIFACT_DURABILITY'],
+  ]){
+    let injected=0;
+    const f=fixture(t,async(response,request)=>{
+      if(request.method!=='POST'||response.status!==200)return response;
+      const {method,params}=await request.json();
+      if(method!=='GetTask'||params.historyLength!==length)return response;
+      const body=await response.json();
+      injected++;
+      mutation(body.result);
+      return Response.json(body);
+    });
+    await assert.rejects(verifyStaging(config,f.fetcher),{message:label});
+    assert.equal(injected,1);
+  }
 });

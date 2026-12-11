@@ -144,3 +144,19 @@ test('context-only follow-ups start tasks in current and legacy direct contexts'
     assert.equal((await call('SendMessage',taskFollow)).result.task.contextId,contextId);
   }
 });
+
+test('only one concurrent CancelTask succeeds and repeats preserve the stored task', async t=>{
+  const {call,secondary}=fixture(t);
+  const queued=(await call('SendMessage',textMessage('cancel-race','Cancel me',{returnImmediately:true}))).result.task;
+  assert.equal((await call('CancelTask',{id:queued.id},secondary)).error.code,-32001);
+  const attempts=await Promise.all([call('CancelTask',{id:queued.id}),call('CancelTask',{id:queued.id})]);
+  const winners=attempts.filter(response=>response.result);
+  assert.equal(winners.length,1);
+  assert.equal(winners[0].result.status.state,'TASK_STATE_CANCELED');
+  assert.equal(attempts.find(response=>response.error)?.error.code,-32002);
+  assert.deepEqual((await call('GetTask',{id:queued.id})).result,winners[0].result);
+  const repeated=await call('CancelTask',{id:queued.id});
+  assert.equal(repeated.error.code,-32002);
+  assert.equal(repeated.result,undefined);
+  assert.deepEqual((await call('GetTask',{id:queued.id})).result,winners[0].result);
+});
