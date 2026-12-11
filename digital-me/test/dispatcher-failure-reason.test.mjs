@@ -37,3 +37,15 @@ test('scheduler entry prints the classified reason on failure', () => {
   assert.ok(entry.includes("import {dispatcherFailureReason} from './dispatcher-failure-reason.mjs';"));
   assert.ok(entry.includes("catch(error){console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false,...dispatcherFailureReason(error)}));"));
 });
+
+test('connection failures keep their own error so the log can tell them from policy refusals', () => {
+  const entry = readFileSync(new URL('../src/dispatcher-scheduler-entry.mjs', import.meta.url), 'utf8');
+  const start = entry.indexOf('async connect(){');
+  const connect = entry.slice(start, entry.indexOf('}}', entry.indexOf('catch(', start)) + 2);
+  // Still fails closed: the catch closes the client and throws.
+  assert.ok(connect.includes("catch(error){await client.end().catch(()=>{});throw error instanceof Error?error:Error('DISPATCHER_RUNTIME_DENIED');}"));
+  assert.ok(!connect.includes('catch{'), 'connect must not swallow the original error');
+  const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+  assert.deepEqual(dispatcherFailureReason(refused), { reason: 'network', code: 'ECONNREFUSED' });
+  assert.deepEqual(dispatcherFailureReason(Object.assign(new Error('x'), { code: '28P01' })), { reason: 'database', sqlstate: '28P01' });
+});

@@ -36,7 +36,7 @@ function config(value){
 }
 function clientFactory(options){
   const client=new pg.Client(options);
-  return {async connect(){try{await client.connect();const stream=client.connection.stream;requireThat(stream.encrypted===true&&stream.authorized===true&&['TLSv1.2','TLSv1.3'].includes(stream.getProtocol()));const {rows:[r]}=await client.query('SELECT current_user AS role, session_user AS session_role, current_database() AS db');requireThat(r?.role===role&&r.session_role===role&&r.db==='glorifier');}catch{await client.end().catch(()=>{});deny();}},query:(sql,values)=>client.query(sql,values),end:()=>client.end()};
+  return {async connect(){try{await client.connect();const stream=client.connection.stream;requireThat(stream.encrypted===true&&stream.authorized===true&&['TLSv1.2','TLSv1.3'].includes(stream.getProtocol()));const {rows:[r]}=await client.query('SELECT current_user AS role, session_user AS session_role, current_database() AS db');requireThat(r?.role===role&&r.session_role===role&&r.db==='glorifier');}catch(error){await client.end().catch(()=>{});throw error instanceof Error?error:Error('DISPATCHER_RUNTIME_DENIED');}},query:(sql,values)=>client.query(sql,values),end:()=>client.end()};
 }
 function scopedRead(factory){return async(sql,values)=>{
   const c=factory();await c.connect();try{await c.query('BEGIN READ ONLY');await c.query("SELECT set_config('glorifier.requester',$1,true),set_config('glorifier.allow_all','false',true)",[owner]);const r=await c.query(sql,values);await c.query('COMMIT');return r;}catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{await c.end();}
