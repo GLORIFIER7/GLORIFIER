@@ -1,6 +1,10 @@
 import { decodeGeasDashboard } from './geas-dashboard-adapter.ts';
 // Registers the standalone decoder regressions in this CI-run suite (no package.json change).
 import './geas-dashboard-adapter.test.ts';
+// Same pattern: the GEAS policy engine and agent authorization regressions run in GLORIFIER CI on every PR,
+// not only when the path-filtered GEAS workflow triggers.
+import './geas-policy-engine.test.ts';
+import './agent-control-plane.test.ts';
 import { strict as assert } from 'node:assert';
 import {
   assertNoIrreversibleExecutionWithoutApproval,
