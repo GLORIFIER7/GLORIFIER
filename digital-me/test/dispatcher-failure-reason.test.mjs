@@ -17,6 +17,13 @@ test('network errors report only the Node error code', () => {
   assert.deepEqual(dispatcherFailureReason(error), { reason: 'network', code: 'ECONNREFUSED' });
 });
 
+test('five-letter Node codes are not mistaken for SQLSTATEs', () => {
+  for (const code of ['EPIPE', 'EBUSY', 'EPERM']) {
+    assert.deepEqual(dispatcherFailureReason(Object.assign(new Error('x'), { code })), { reason: 'network', code });
+  }
+  assert.deepEqual(dispatcherFailureReason(Object.assign(new Error('x'), { code: 'XX000' })), { reason: 'database', sqlstate: 'XX000' });
+});
+
 test('message text and odd codes never reach the log', () => {
   const secret = 'postgresql://digital_me_dispatcher_login:hunter2@example/glorifier';
   for (const error of [new Error(secret), Object.assign(new Error(secret), { code: secret }), 'boom', null, undefined]) {
