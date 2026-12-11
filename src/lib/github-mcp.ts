@@ -820,6 +820,10 @@ const handleToolCall = async (
       isError: true,
     });
   }
+  // A missing catalog entry is a protocol error, not a tool execution failure.
+  if (!tools.some(tool => tool.name === params.name)) {
+    return rpcError(id, -32602, 'Unknown public tool name.', modern ? 400 : 200);
+  }
   try {
     onProgress?.(0);
     const result = await callTool(params.name, params.arguments, readToken);

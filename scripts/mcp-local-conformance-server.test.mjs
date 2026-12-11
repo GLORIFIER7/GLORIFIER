@@ -64,7 +64,9 @@ test('versioned loopback runs cover their scoped scenarios and preserve failures
   const workflow = await readFile(new URL('../.github/workflows/interoperability-linux.yml', import.meta.url), 'utf8');
   assert.match(workflow, /MCP_CONFORMANCE_URL: http:\/\/127\.0\.0\.1:8787\/mcp/);
   const legacyStart = workflow.indexOf('for scenario in server-initialize ping tools-list; do');
-  const modernStart = workflow.indexOf('for scenario in tools-list tools-call-error dns-rebinding-protection http-header-validation prompts-list resources-list; do');
+  const modernStart = workflow.indexOf('for scenario in tools-list dns-rebinding-protection http-header-validation prompts-list resources-list; do');
+  // The reference-fixture scenario must not be counted against the read-only catalog.
+  assert.doesNotMatch(workflow, /for scenario in [^;\n]*tools-call-error/);
   const end = workflow.indexOf('- name: Capture local MCP harness diagnostics', modernStart);
   assert.ok(legacyStart >= 0 && modernStart > legacyStart && end > modernStart);
   for (const [start, stop, version] of [
