@@ -1,4 +1,6 @@
 import { decodeGeasDashboard } from './geas-dashboard-adapter.ts';
+// Registers the standalone decoder regressions in this CI-run suite (no package.json change).
+import './geas-dashboard-adapter.test.ts';
 import { strict as assert } from 'node:assert';
 import {
   assertNoIrreversibleExecutionWithoutApproval,
