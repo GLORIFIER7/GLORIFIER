@@ -7,9 +7,12 @@ on:
       - "src/worker.test.ts"
       - "src/lib/github-mcp.ts"
       - "scripts/mcp-local-conformance-server.mjs"
+      - "scripts/mcp-conformance-fixtures.mjs"
+      - "scripts/mcp-conformance-fixtures.test.mjs"
       - "scripts/mcp-local-conformance-streaming.test.mjs"
       - "scripts/mcp-live-capabilities.mjs"
       - "scripts/mcp-live-capabilities.test.mjs"
+      - "scripts/mcp-product-catalog-fixture.test.mjs"
       - "src/lib/a2a-runtime.ts"
       - "src/lib/a2a-runtime.test.ts"
       - "src/lib/a2a-v1-express.ts"
@@ -53,9 +56,12 @@ on:
       - "src/worker.test.ts"
       - "src/lib/github-mcp.ts"
       - "scripts/mcp-local-conformance-server.mjs"
+      - "scripts/mcp-conformance-fixtures.mjs"
+      - "scripts/mcp-conformance-fixtures.test.mjs"
       - "scripts/mcp-local-conformance-streaming.test.mjs"
       - "scripts/mcp-live-capabilities.mjs"
       - "scripts/mcp-live-capabilities.test.mjs"
+      - "scripts/mcp-product-catalog-fixture.test.mjs"
       - "src/lib/a2a-runtime.ts"
       - "src/lib/a2a-runtime.test.ts"
       - "src/lib/a2a-v1-express.ts"
@@ -162,6 +168,7 @@ jobs:
       contents: read
     env:
       MCP_CONFORMANCE_URL: http://127.0.0.1:8787/mcp
+      MCP_FIXTURE_CONFORMANCE_URL: http://127.0.0.1:8788/mcp
     steps:
       - name: Checkout GLORIFIER source
         uses: actions/checkout@v4
@@ -175,7 +182,7 @@ jobs:
       - name: Install locked GLORIFIER dependencies
         run: npm ci --no-audit --no-fund --ignore-scripts
       - name: Test MCP local conformance harness contracts
-        run: node --import tsx/esm --test scripts/mcp-local-conformance-server.test.mjs scripts/mcp-local-conformance-streaming.test.mjs scripts/mcp-live-capabilities.test.mjs
+        run: node --import tsx/esm --test scripts/mcp-local-conformance-server.test.mjs scripts/mcp-local-conformance-streaming.test.mjs scripts/mcp-live-capabilities.test.mjs scripts/mcp-product-catalog-fixture.test.mjs scripts/mcp-conformance-fixtures.test.mjs
       - name: Checkout pinned official MCP conformance runner
         uses: actions/checkout@v4
         with:
@@ -212,6 +219,34 @@ jobs:
           if [ "$ready" != true ]; then
             cat "$RUNNER_TEMP/glorifier-mcp-local-server.log"
             echo "Local MCP route did not become ready."
+            exit 1
+          fi
+      - name: Start isolated GLORIFIER MCP route with reference fixtures
+        id: start_fixture_server
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Test-only profile: the same route plus the suite's named sample
+          # tools, resources, prompts and completion target. The deployed
+          # Worker never loads scripts/mcp-conformance-fixtures.mjs.
+          MCP_LOCAL_CONFORMANCE_PROFILE=fixtures MCP_LOCAL_CONFORMANCE_PORT=8788 \
+            node --import tsx/esm scripts/mcp-local-conformance-server.mjs \
+            > "$RUNNER_TEMP/glorifier-mcp-fixture-server.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/glorifier-mcp-fixture-server.pid"
+
+          ready=false
+          for _ in $(seq 1 30); do
+            status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$MCP_FIXTURE_CONFORMANCE_URL" || true)"
+            if [ "$status" = "405" ]; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$ready" != true ]; then
+            cat "$RUNNER_TEMP/glorifier-mcp-fixture-server.log"
+            echo "Local MCP fixture route did not become ready."
             exit 1
           fi
       - name: Verify read-only GitHub MCP tool contract without external API dependency
@@ -256,8 +291,11 @@ jobs:
           # This is a scoped loopback check, not the frozen requirements pack.
           # Include discovery of the bounded public resource and prompt catalogs;
           # the named get/read fixtures and completion flows are separate coverage.
+          # Scenarios that call the suite's named sample tools, resources and
+          # prompts run in the next step against the fixture profile, never
+          # against the read-only production catalog (see #471).
           failures=()
-          for scenario in tools-list tools-call-error dns-rebinding-protection http-header-validation prompts-list resources-list; do
+          for scenario in tools-list dns-rebinding-protection http-header-validation prompts-list resources-list; do
             echo "::group::Official MCP scenario: $scenario"
             if node dist/index.js server \
               --url "$MCP_CONFORMANCE_URL" \
@@ -278,6 +316,38 @@ jobs:
             printf 'MCP conformance scenarios failed: %s\n' "${failures[*]}" >&2
             exit 1
           fi
+      - name: Run official MCP 2026-07-28 reference-fixture scenarios
+        if: ${{ always() && steps.start_fixture_server.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}
+        working-directory: .mcp-conformance
+        shell: bash
+        run: |
+          set -euo pipefail
+          # These scenarios call named sample fixtures. They run against the
+          # test-only fixture profile so each check exercises real route
+          # behavior (content mapping, isError, SSE progress, resource and
+          # prompt reads, completion) instead of passing or failing vacuously.
+          failures=()
+          for scenario in tools-call-simple-text tools-call-image tools-call-audio tools-call-embedded-resource tools-call-mixed-content tools-call-error tools-call-with-progress resources-read-text resources-read-binary resources-templates-read prompts-get-simple prompts-get-with-args prompts-get-embedded-resource prompts-get-with-image completion-complete; do
+            echo "::group::Official MCP fixture scenario: $scenario"
+            if node dist/index.js server \
+              --url "$MCP_FIXTURE_CONFORMANCE_URL" \
+              --scenario "$scenario" \
+              --spec-version 2026-07-28 \
+              --timeout 30000 \
+              --output-dir "$GITHUB_WORKSPACE/mcp-local-conformance-results/2026-07-28-fixtures" \
+              --verbose; then
+              echo "PASS: $scenario"
+            else
+              status=$?
+              echo "::error::Official MCP fixture scenario '$scenario' failed with exit code $status."
+              failures+=("$scenario")
+            fi
+            echo "::endgroup::"
+          done
+          if ((${#failures[@]} > 0)); then
+            printf 'MCP conformance scenarios failed: %s\n' "${failures[*]}" >&2
+            exit 1
+          fi
       - name: Capture local MCP harness diagnostics
         if: always()
         shell: bash
@@ -286,9 +356,13 @@ jobs:
           mkdir -p mcp-local-conformance-results
           cat "$RUNNER_TEMP/glorifier-mcp-local-server.log" \
             > mcp-local-conformance-results/local-server.log
-          if [ -f "$RUNNER_TEMP/glorifier-mcp-local-server.pid" ]; then
-            kill "$(cat "$RUNNER_TEMP/glorifier-mcp-local-server.pid")" 2>/dev/null
-          fi
+          cat "$RUNNER_TEMP/glorifier-mcp-fixture-server.log" \
+            > mcp-local-conformance-results/fixture-server.log
+          for pid_file in "$RUNNER_TEMP/glorifier-mcp-local-server.pid" "$RUNNER_TEMP/glorifier-mcp-fixture-server.pid"; do
+            if [ -f "$pid_file" ]; then
+              kill "$(cat "$pid_file")" 2>/dev/null
+            fi
+          done
       - name: Upload local MCP conformance evidence
         if: always()
         uses: actions/upload-artifact@v7

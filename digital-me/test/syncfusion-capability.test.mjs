@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {admitSyncfusion, selectRenderer, pdfSmoke, checkMcpTools} from '../src/syncfusion-capability.mjs';
+import {admitSyncfusion, selectRenderer, pdfSmoke, checkMcpTools, readSyncfusionLicense, syncfusionLicenseStatus} from '../src/syncfusion-capability.mjs';
 const approval={enabled:true,privateSandbox:true,licenseApproved:true,dependenciesReviewed:true,maximumCostMicrousd:0};
 test('disabled or incomplete admission never loads licensed code',()=>{
   for(const change of [{enabled:false},{privateSandbox:false},{licenseApproved:false},{dependenciesReviewed:false},{maximumCostMicrousd:1},{maximumCostMicrousd:'0'}]) assert.equal(admitSyncfusion({...approval,...change}),false);
@@ -50,4 +50,17 @@ test('cleanup failure preserves primary failure and denies otherwise successful 
   assert.throws(()=>pdfSmoke(approval,'synthetic-key',load),{message:'PDF_OUTPUT_INVALID'});
   output=new TextEncoder().encode('%PDF-1.7\nsynthetic\n%%EOF');
   assert.throws(()=>pdfSmoke(approval,'synthetic-key',load),{message:'SDK_CLEANUP_FAILED'});
+});
+test('license key is read only from SYNCFUSION_LICENSE_KEY and status never exposes it',()=>{
+  assert.equal(readSyncfusionLicense({}),undefined);
+  assert.equal(readSyncfusionLicense(null),undefined);
+  assert.equal(readSyncfusionLicense({SYNCFUSION_LICENSE_KEY:'   '}),undefined);
+  assert.equal(readSyncfusionLicense({SYNCFUSION_LICENSE_KEY:'two parts'}),undefined);
+  assert.equal(readSyncfusionLicense({SYNCFUSION_LICENSE_KEY:'x'.repeat(4097)}),undefined);
+  assert.equal(readSyncfusionLicense({SYNCFUSION_LICENSE:'synthetic-key'}),undefined);
+  assert.equal(readSyncfusionLicense({SYNCFUSION_LICENSE_KEY:' synthetic-key=\n'}),'synthetic-key=');
+  assert.deepEqual(syncfusionLicenseStatus({}),{configured:false});
+  const status=syncfusionLicenseStatus({SYNCFUSION_LICENSE_KEY:'synthetic-key='});
+  assert.deepEqual(status,{configured:true});
+  assert.ok(!JSON.stringify(status).includes('synthetic-key'));
 });

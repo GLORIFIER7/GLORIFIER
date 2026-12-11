@@ -21,6 +21,7 @@ import {createAttestedReadApi} from './dispatcher-ruleset-attestation.mjs';
 import {WorkerAutopilotMissionStore} from '../../src/lib/autopilot-worker-store.ts';
 import {createDispatcherAuthorization} from '../../src/lib/governance/digital-me-dispatcher-authority.ts';
 import pg from 'pg';
+import {dispatcherFailureReason} from './dispatcher-failure-reason.mjs';
 
 const repo='GLORIFIER7/GLORIFIER',owner='github:32674233',role='digital_me_dispatcher_login',host='ep-wild-tree-b5yekavc.c-7.us-east-2.aws.neon.tech';
 const root=fileURLToPath(new URL('../../',import.meta.url));
@@ -157,4 +158,4 @@ async function main(env){
   console.log(JSON.stringify({sourceSha:base,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation}));
   if(result.outcome?.failed!==false)process.exitCode=1;
 }
-try{await main(process.env);}catch{console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false}));process.exitCode=1;}
+try{await main(process.env);}catch(error){console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false,...dispatcherFailureReason(error)}));process.exitCode=1;}

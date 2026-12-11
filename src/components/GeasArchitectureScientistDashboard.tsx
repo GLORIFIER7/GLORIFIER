@@ -21,6 +21,12 @@ export function GeasArchitectureScientistDashboard() {
         cache: 'no-store',
         signal: controller.signal,
       });
+      if (r.status === 401) {
+        if (!current()) return;
+        setSnapshot(null);
+        setError('Sign in again to view architecture evidence');
+        return;
+      }
       const data = decodeGeasDashboard(r.ok, await r.json());
       if (!current()) return;
       if (!data) throw new Error('Architecture evidence unavailable');

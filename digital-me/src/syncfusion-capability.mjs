@@ -5,6 +5,20 @@ import {createHash} from 'node:crypto';
 export function admitSyncfusion(policy){
   return policy?.enabled===true&&policy.privateSandbox===true&&policy.licenseApproved===true&&policy.dependenciesReviewed===true&&policy.maximumCostMicrousd===0;
 }
+// The license key comes only from the SYNCFUSION_LICENSE_KEY environment
+// variable (a CI or host secret), never from a file in this repository.
+// Returns undefined when absent or malformed; callers must not log the value.
+export function readSyncfusionLicense(env=process.env){
+  const raw=env?.SYNCFUSION_LICENSE_KEY;
+  if(typeof raw!=='string')return undefined;
+  const key=raw.trim();
+  if(!key||key.length>4096||/\s/.test(key))return undefined;
+  return key;
+}
+// Safe to report: says whether a key is present, never the key itself.
+export function syncfusionLicenseStatus(env=process.env){
+  return {configured:readSyncfusionLicense(env)!==undefined};
+}
 export function selectRenderer(policy,nativeRenderer,vendorRenderer){
   if(typeof nativeRenderer!=='function')throw Error('NATIVE_RENDERER_REQUIRED');
   return admitSyncfusion(policy)&&typeof vendorRenderer==='function'?vendorRenderer:nativeRenderer;
