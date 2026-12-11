@@ -167,15 +167,18 @@ function persistTask(task: A2ATask) {
 
 function persistHandoff(h: A2AHandoff) {
   memoryHandoffs.set(h.handoffId, h);
+}
+
+/**
+ * With durable storage configured, the signed hand-off record must be stored before the
+ * receiving agent runs, so a completed task never cites a hand-off that was never recorded.
+ */
+async function persistHandoffDurably(h: A2AHandoff): Promise<void> {
   if (!process.env.DATABASE_URL) return;
-  try {
-    void getPostgresPool().query(
-      'INSERT INTO a2a_handoffs(handoff_id,task_id,from_agent_id,to_agent_id,envelope) VALUES($1,$2,$3,$4,$5) ON CONFLICT(handoff_id) DO NOTHING',
-      [h.handoffId, h.taskId, h.fromAgentId, h.toAgentId, h]
-    ).catch(error => console.warn('[A2A] handoff persistence deferred:', error?.message));
-  } catch (error) {
-    console.warn('[A2A] handoff persistence deferred:', error instanceof Error ? error.message : 'database unavailable');
-  }
+  await getPostgresPool().query(
+    'INSERT INTO a2a_handoffs(handoff_id,task_id,from_agent_id,to_agent_id,envelope) VALUES($1,$2,$3,$4,$5) ON CONFLICT(handoff_id) DO NOTHING',
+    [h.handoffId, h.taskId, h.fromAgentId, h.toAgentId, h]
+  );
 }
 
 export function getA2AProtocolManifest() {
@@ -986,6 +989,7 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
   const handoff = createSignedHandoff(task, target, task.input);
   const verified = verifySignedHandoff(handoff);
   if (!verified.valid) throw new Error(`Handoff rejected: ${verified.reason}`);
+  await persistHandoffDurably(handoff);
   let result: A2AExecutorResult | null;
   try {
     result = await executor(buildExecutionPrompt(task, target), { taskId: task.id, agentId: target, capability: task.capability });
@@ -1061,6 +1065,12 @@ const commitCompletedExecution = async (task: A2ATask, completedTask: A2ATask): 
 };
 
 const executeClaimedTask = async (task: A2ATask, executor: A2AExecutor): Promise<A2ATask> => {
+  if (!signingSecret()) {
+    // A missing signing secret is a configuration fault, not a provider failure: no attempt
+    // can produce a signed hand-off, so fail once instead of burning every retry.
+    await recordProviderFailure(task, task.maxAttempts, new Error('A2A signing is not configured'));
+    return task;
+  }
   const candidates = selectExecutionAgents(task);
   for (let attempt = 1; attempt <= task.maxAttempts; attempt += 1) {
     await beginRetryAttempt(task, attempt);
