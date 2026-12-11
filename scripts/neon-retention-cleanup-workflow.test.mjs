@@ -72,4 +72,6 @@ test('Neon retention cleanup query keeps the newest rows of the two tables and d
   assert.match(statements, /ORDER BY started_at DESC, scan_id DESC\s+LIMIT :keep_rows/);
   assert.match(statements, /ORDER BY synchronized_at DESC, id DESC\s+LIMIT :keep_rows/);
   assert.match(statements, /BEGIN;[\s\S]*COMMIT;/);
+  assert.doesNotMatch(statements, /NOT IN\b/i, 'NOT IN would match nothing if a key were NULL');
+  assert.equal((statements.match(/WHERE NOT EXISTS/g) ?? []).length, 2);
 });

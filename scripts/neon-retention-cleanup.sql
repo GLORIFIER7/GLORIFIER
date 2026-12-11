@@ -2,6 +2,7 @@
 -- Deletes all but the newest :keep_rows rows of two history tables whose older
 -- rows no code reads: the app only ever selects the newest row of each
 -- (geas-architecture-scientist.ts and integration-control-plane.ts).
+-- NOT EXISTS (not NOT IN) keeps the match correct even if a key were ever NULL.
 -- It touches no other table and prints nothing but the outcome.
 -- Expects psql variable keep_rows (1 to 1000).
 \set ON_ERROR_STOP on
@@ -20,18 +21,26 @@ BEGIN;
 SET LOCAL lock_timeout = '10s';
 SET LOCAL statement_timeout = '10min';
 
-DELETE FROM public.geas_architecture_scans
-WHERE scan_id NOT IN (
-  SELECT scan_id FROM public.geas_architecture_scans
-  ORDER BY started_at DESC, scan_id DESC
-  LIMIT :keep_rows
+DELETE FROM public.geas_architecture_scans AS old_row
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM (
+    SELECT scan_id FROM public.geas_architecture_scans
+    ORDER BY started_at DESC, scan_id DESC
+    LIMIT :keep_rows
+  ) AS kept
+  WHERE kept.scan_id = old_row.scan_id
 );
 
-DELETE FROM public.integration_control_snapshots
-WHERE id NOT IN (
-  SELECT id FROM public.integration_control_snapshots
-  ORDER BY synchronized_at DESC, id DESC
-  LIMIT :keep_rows
+DELETE FROM public.integration_control_snapshots AS old_row
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM (
+    SELECT id FROM public.integration_control_snapshots
+    ORDER BY synchronized_at DESC, id DESC
+    LIMIT :keep_rows
+  ) AS kept
+  WHERE kept.id = old_row.id
 );
 
 COMMIT;
