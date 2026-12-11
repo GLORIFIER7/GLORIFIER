@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
 import { aiOrchestrator } from './ai/orchestrator';
-import { runSpecialistCouncil } from './ai/specialist-council';
+import { runSpecialistCouncil, specialistRoles } from './ai/specialist-council';
+import { selectGovernanceCouncilRoles } from './governance-council-roles';
 import { routeAgentCapability, createAgentTask, updateAgentTask, withAgentTaskHeartbeat } from './agent-runtime';
 import { withGovernanceTaskFailureRecovery } from './governance-task-failure';
 import { getGlorifierAiTrustStandard, evaluateGlorifierAiTrustConformance } from './ai/trust-standard';
@@ -127,10 +128,12 @@ export async function runGovernanceCycle(input: {
       : { status: 'not-applicable', policy: getAssetsScientistPolicy().id };
 
     // 5. Capability-first delegation to the Specialist Council.
-    const routing = routeAgentCapability(capability);
-    const baseRoles = routing.specialists.length ? routing.specialists : [];
+    const route = routeAgentCapability(capability);
     const collaborationRoles = ['policy-scientist', 'compliance-scientist', ...(assetRelated ? ['assets-scientist'] : [])];
-    const selectedRoles = input.roles?.length ? input.roles : [...new Set([...collaborationRoles, ...baseRoles])];
+    const councilRoleIds = new Set(specialistRoles.map((role) => role.id));
+    const roleSelection = selectGovernanceCouncilRoles(route.specialists, collaborationRoles, (roleId) => councilRoleIds.has(roleId));
+    const routing = { ...route, nonCouncilAgents: roleSelection.nonCouncilAgents };
+    const selectedRoles = input.roles?.length ? input.roles : roleSelection.roles;
     const council = await runSpecialistCouncil({ objective, roles: selectedRoles, standingMission: false });
 
     // 6. GATS trust gate evaluates the governance state before any action proposal.
