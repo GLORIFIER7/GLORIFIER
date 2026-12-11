@@ -34,3 +34,8 @@ test('Neon storage report query is a rolled-back READ ONLY transaction over cata
   const sources = [...statements.matchAll(/\bFROM\s+([a-z_.]+)/gi)].map((match) => match[1]);
   assert.deepEqual([...new Set(sources)], ['pg_stat_user_tables']);
 });
+
+test('Neon storage report prints the report to the job log and the job summary', () => {
+  assert.match(workflow, /^\s+cat "\$RUNNER_TEMP\/neon-storage-report\.md"\s*$/m);
+  assert.match(workflow, /cat "\$RUNNER_TEMP\/neon-storage-report\.md" >> "\$GITHUB_STEP_SUMMARY"/);
+});
