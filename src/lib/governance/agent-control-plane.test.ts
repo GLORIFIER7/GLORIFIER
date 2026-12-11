@@ -228,3 +228,21 @@ test('quarantineAgent returns a deep defensive copy without changing stored poli
     'agent_quarantined',
   );
 });
+
+test('agent registration rejects unrecognised risk levels, lifecycles and missing identity', () => {
+  const valid = {
+    agentId: 'agent-registration-validation', role: 'test-agent', capabilities: ['read.repository'],
+    allowedTools: [], allowedDataScopes: [], riskLevel: 'low' as AgentActionRisk,
+    lifecycle: 'active' as AgentLifecycle, humanApprovalRequired: false,
+  };
+  assert.throws(() => registerAgent({ ...valid, riskLevel: 'Critical' as AgentActionRisk }), /risk level/);
+  assert.throws(() => registerAgent({ ...valid, riskLevel: 'emergency' as AgentActionRisk }), /risk level/);
+  assert.throws(() => registerAgent({ ...valid, lifecycle: 'enabled' as AgentLifecycle }), /lifecycle/);
+  assert.throws(() => registerAgent({ ...valid, humanApprovalRequired: 'false' as unknown as boolean }), /humanApprovalRequired/);
+  assert.throws(() => registerAgent({ ...valid, agentId: '  ' }), /agentId/);
+  assert.throws(() => registerAgent({ ...valid, role: '' }), /role/);
+  // Nothing invalid may be stored as a side effect of a rejected registration.
+  assert.equal(getAgent('agent-registration-validation'), null);
+  assert.equal(getAgent('  '), null);
+  assert.equal(registerAgent(valid).riskLevel, 'low');
+});
