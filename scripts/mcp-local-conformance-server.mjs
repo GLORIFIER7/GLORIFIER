@@ -8,6 +8,23 @@ const HOST = '127.0.0.1';
 const PORT = Number(process.env.MCP_LOCAL_CONFORMANCE_PORT || 8787);
 const MAX_HARNESS_BODY_BYTES = 1_048_576;
 
+// The default profile serves exactly the production catalog. The opt-in
+// `fixtures` profile adds the official suite's named reference tools,
+// resources, prompts and completion target so those scenarios check real
+// route behavior instead of passing or failing vacuously. The deployed Worker
+// never loads this module or passes fixtures.
+export const resolveHarnessProfile = (value) => {
+  const profile = value === undefined || value === '' ? 'production' : value;
+  if (profile !== 'production' && profile !== 'fixtures') {
+    throw new Error(`Unknown MCP_LOCAL_CONFORMANCE_PROFILE: ${profile}`);
+  }
+  return profile;
+};
+const PROFILE = resolveHarnessProfile(process.env.MCP_LOCAL_CONFORMANCE_PROFILE);
+const fixtures = PROFILE === 'fixtures'
+  ? (await import('./mcp-conformance-fixtures.mjs')).conformanceFixtures
+  : undefined;
+
 export const toLoopbackRequestUrl = (requestTarget) => {
   // This ephemeral CI harness binds only to 127.0.0.1; HTTP is confined to loopback.
   const loopbackOrigin = 'http://' + HOST + ':' + PORT; // NOSONAR -- intentional loopback-only transport; the server binds to 127.0.0.1.
@@ -99,7 +116,7 @@ const server = createServer(async (incoming, outgoing) => {
     });
     // The repository is public. Do not forward any credential from the CI job
     // into code controlled by the pull request.
-    const response = await githubMcpRoute(request, localRateLimiter);
+    const response = await githubMcpRoute(request, localRateLimiter, undefined, fixtures);
     if (client.signal.aborted) {
       await response.body?.cancel();
       return;
@@ -151,7 +168,7 @@ const isDirectExecution = process.argv[1] &&
 
 if (isDirectExecution) {
   server.listen(PORT, HOST, () => {
-    process.stdout.write(`Local GLORIFIER MCP conformance server listening on http://${HOST}:${PORT}/mcp\n`);
+    process.stdout.write(`Local GLORIFIER MCP conformance server listening on http://${HOST}:${PORT}/mcp (${PROFILE} profile)\n`);
   });
   const shutdown = () => {
     server.close(() => process.exit(0));
