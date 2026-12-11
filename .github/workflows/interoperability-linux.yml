@@ -10,6 +10,7 @@ on:
       - "scripts/mcp-local-conformance-streaming.test.mjs"
       - "scripts/mcp-live-capabilities.mjs"
       - "scripts/mcp-live-capabilities.test.mjs"
+      - "scripts/mcp-product-catalog-fixture.test.mjs"
       - "src/lib/a2a-runtime.ts"
       - "src/lib/a2a-runtime.test.ts"
       - "src/lib/a2a-v1-express.ts"
@@ -56,6 +57,7 @@ on:
       - "scripts/mcp-local-conformance-streaming.test.mjs"
       - "scripts/mcp-live-capabilities.mjs"
       - "scripts/mcp-live-capabilities.test.mjs"
+      - "scripts/mcp-product-catalog-fixture.test.mjs"
       - "src/lib/a2a-runtime.ts"
       - "src/lib/a2a-runtime.test.ts"
       - "src/lib/a2a-v1-express.ts"
@@ -175,7 +177,7 @@ jobs:
       - name: Install locked GLORIFIER dependencies
         run: npm ci --no-audit --no-fund --ignore-scripts
       - name: Test MCP local conformance harness contracts
-        run: node --import tsx/esm --test scripts/mcp-local-conformance-server.test.mjs scripts/mcp-local-conformance-streaming.test.mjs scripts/mcp-live-capabilities.test.mjs
+        run: node --import tsx/esm --test scripts/mcp-local-conformance-server.test.mjs scripts/mcp-local-conformance-streaming.test.mjs scripts/mcp-live-capabilities.test.mjs scripts/mcp-product-catalog-fixture.test.mjs
       - name: Checkout pinned official MCP conformance runner
         uses: actions/checkout@v4
         with:
