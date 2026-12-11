@@ -661,3 +661,20 @@ The 11 hard pytest failures map to eight distinct MUST requirement IDs: four art
 ### Acceptance gates
 
 Reproduce upstream fixture changes independently, submit them for upstream review, and retain the original pinned TCK report. Any locally adapted fixture run must be explicitly labeled diagnostic, with distinct provenance and no official pass claim. Re-run a reviewed upstream revision before claiming a corrected formal score. Preserve cross-principal isolation, durable replay fingerprints, credential scope, request limits and rejected blocking execution. Manual signature/TLS and untested requirements remain open; MCP, general-purpose execution and Issue #471 are not closed. The companion probe hardening in this proposal validates success/error media types and JSON-RPC error structure, plus repeated runs over the same SQLite store; it does not change deployed server behavior.
+
+## MCP reference-fixture conformance profile — 2026-12-11
+
+Issue #471. The pinned official runner (`modelcontextprotocol/conformance` at `96a6f9478b7f2e125cf0360a213383cf57533893`) calls named sample tools, resources, prompts and a completion target, such as `test_simple_text` and `test://static-text`. The public GLORIFIER catalog is read-only GitHub tooling and does not publish them, so those scenarios could not check real behavior.
+
+`scripts/mcp-conformance-fixtures.mjs` now defines those samples for a test-only loopback profile (`MCP_LOCAL_CONFORMANCE_PROFILE=fixtures`, port 8788). The fixtures run through the real `githubMcpRoute`: header and envelope checks, routing, content mapping, `isError` mapping, SSE progress, resource and prompt reads, and completion. They make no network calls. The deployed Worker never loads this module; `scripts/mcp-conformance-fixtures.test.mjs` asserts that `src/worker.ts` calls the route with its three production arguments only, and that sample names stay unknown without fixtures.
+
+Local evidence on Linux x86_64, Node 22, source branched from `main` at `afb4244b51733ff882518a1ad22508860ac9a2d5`, full 2026-07-28 requirements run:
+
+| Profile | Passed | Failed |
+|---|---:|---:|
+| Production catalog (port 8787) | 103 | 65 |
+| Reference fixtures (port 8788) | 118 | 50 |
+
+The fixture profile passes 15 scenarios that need samples: seven `tools-call-*`, `resources-read-text`, `resources-read-binary`, `resources-templates-read`, four `prompts-get-*` and `completion-complete`. The production result matches the baseline for the same commit.
+
+Not covered, and still failing in both profiles: the `input-required-result-*` scenarios that need sample tools issuing elicitation, sampling or roots requests with request state; the `server-stateless` diagnostic tools (`test_missing_capability`, `test_streaming_elicitation`, `test_logging_tool`); and the unscored tasks extension and pending scenarios. CI now runs the 15 fixture scenarios against the fixture profile only. Fixture results describe route behavior under test samples; they are not evidence about the public catalog. Full MCP conformance remains **NOT VERIFIED**.
