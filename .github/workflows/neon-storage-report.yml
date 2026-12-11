@@ -45,5 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           psql "$DATABASE_URL" --no-psqlrc --quiet --file scripts/neon-storage-report.sql > "$RUNNER_TEMP/neon-storage-report.md"
+          # Also print to the job log, which can be read through the Actions API.
+          cat "$RUNNER_TEMP/neon-storage-report.md"
           cat "$RUNNER_TEMP/neon-storage-report.md" >> "$GITHUB_STEP_SUMMARY"
           echo 'Read-only catalog query; no rows were read and nothing was written or deleted.' >> "$GITHUB_STEP_SUMMARY"
