@@ -6,8 +6,16 @@ export interface PolicyContext {
   estimatedRevenue?: boolean; verifiedRevenue?: boolean;
 }
 export interface PolicyResult { decision: PolicyDecision; reasons: string[]; }
+const ACTOR_TYPES: ReadonlySet<string> = new Set(['human', 'agent', 'system']);
+const RISK_LEVELS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'critical']);
+
 export function evaluateGeasPolicy(ctx: PolicyContext): PolicyResult {
   const reasons: string[] = [];
+  // Callers (including HTTP request bodies) can send values outside the declared types.
+  // An unrecognised actor or risk level must never fall through to 'allow'.
+  if (!ACTOR_TYPES.has(ctx.actorType)) return { decision: 'deny', reasons: ['unrecognised actor type'] };
+  if (!RISK_LEVELS.has(ctx.risk)) return { decision: 'deny', reasons: ['unrecognised risk level'] };
+  if (typeof ctx.action !== 'string' || !ctx.action.trim()) return { decision: 'deny', reasons: ['action is required'] };
   if (ctx.verifiedRevenue && !ctx.evidenceVerified) return { decision: 'deny', reasons: ['verified revenue requires verified evidence'] };
   if (ctx.estimatedRevenue && !ctx.verifiedRevenue) reasons.push('estimated value cannot be treated as verified revenue');
   if (ctx.externallyIrreversible) {
@@ -18,7 +26,7 @@ export function evaluateGeasPolicy(ctx: PolicyContext): PolicyResult {
     reasons.push('high-risk agent actions require human authorization');
     return { decision: 'require_approval', reasons };
   }
-  if (ctx.action.includes('payment') && !ctx.evidenceVerified) {
+  if (ctx.action.toLowerCase().includes('payment') && !ctx.evidenceVerified) {
     reasons.push('payment actions require qualifying external evidence');
     return { decision: 'require_approval', reasons };
   }
