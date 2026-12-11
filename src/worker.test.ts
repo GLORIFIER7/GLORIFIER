@@ -7,6 +7,51 @@ import type { CloudflareEnv } from './worker.ts';
 import { A2A_AGENT_CARD_PATH, A2A_JSONRPC_PATH } from './lib/a2a-v1';
 import { test } from 'node:test';
 
+void test('MCP unknown tools return correlated protocol errors without quota, upstream calls, or progress', async (t) => {
+  const limit = t.mock.fn(async () => ({ success: false }));
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    assert.fail('Invalid calls must not contact upstream');
+  });
+  const fixtureEnv: CloudflareEnv = { MCP_RATE_LIMITER: { limit }, ASSETS: {
+    fetch: async () => assert.fail('Invalid calls must not reach assets'),
+  } };
+  for (const [version, expectedStatus] of [['2025-11-25', 200], ['2026-07-28', 400]] as const) {
+    const call = (name: string, args: object, id: string) => {
+      const headers = new Headers({ 'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': version });
+      const metadata: Record<string, unknown> = { progressToken: 'not-started' };
+      if (version === '2026-07-28') {
+        headers.set('Mcp-Method', 'tools/call');
+        headers.set('Mcp-Name', name);
+        metadata['io.modelcontextprotocol/protocolVersion'] = version;
+        metadata['io.modelcontextprotocol/clientCapabilities'] = {};
+      }
+      return worker.fetch(new Request('https://preview.example.test/mcp', {
+        method: 'POST', headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
+          params: { name, arguments: args, _meta: metadata } }),
+      }), fixtureEnv);
+    };
+    const unknownId = `unknown-${version}`;
+    const unknown = await call('not_a_registered_tool', {}, unknownId);
+    assert.equal(unknown.status, expectedStatus);
+    assert.match(unknown.headers.get('content-type') ?? '', /^application\/json\b/);
+    assert.deepEqual(await unknown.json(), {
+      jsonrpc: '2.0', id: unknownId, error: { code: -32602, message: 'Unknown public tool name.' },
+    });
+
+    const invalidId = `invalid-argument-${version}`;
+    const invalid = await call('github_get_repository', { unsupported: true }, invalidId);
+    assert.equal(invalid.status, 200);
+    const invalidBody = await invalid.json() as { id: string; error?: unknown; result: { isError?: boolean } };
+    assert.equal(invalidBody.id, invalidId);
+    assert.equal(invalidBody.error, undefined);
+    assert.equal(invalidBody.result.isError, true, 'registered tool argument feedback remains a result');
+  }
+  assert.equal(limit.mock.callCount(), 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 void test('worker regression suite', async () => {
 type TestEnv = CloudflareEnv;
 
@@ -530,10 +575,11 @@ const run = async (): Promise<void> => {
           env,
         );
         const encodedMcpNameBody = await encodedMcpName.json() as {
-          result: { isError?: boolean; content: Array<{ text: string }> };
+          id: string; error: { code: number; message: string };
         };
-        assert.equal(encodedMcpName.status, 200);
-        assert.equal(encodedMcpNameBody.result.isError, true,
+        assert.equal(encodedMcpName.status, 400);
+        assert.equal(encodedMcpNameBody.id, 'encoded-mcp-name');
+        assert.equal(encodedMcpNameBody.error.code, -32602,
           'a valid base64-sentinel MCP name must pass header/body validation before normal tool lookup');
 
         const modernToolsList = await worker.fetch(
@@ -1212,12 +1258,12 @@ const run = async (): Promise<void> => {
           env,
         );
         assert.equal(unknownToolAtLimit.status, 200,
-          'unknown tool names must be rejected as tool errors without consuming upstream rate limit');
+          'legacy transport uses HTTP 200 for the JSON-RPC lookup error');
         const unknownToolAtLimitBody = await unknownToolAtLimit.json() as {
-          result: { isError?: boolean; content: Array<{ text: string }> };
+          id: number; error: { code: number; message: string };
         };
-        assert.equal(unknownToolAtLimitBody.result.isError, true);
-        assert.match(unknownToolAtLimitBody.result.content[0]?.text || '', /Unknown or unsupported GitHub tool/);
+        assert.equal(unknownToolAtLimitBody.id, 70);
+        assert.equal(unknownToolAtLimitBody.error.code, -32602);
         assert.deepEqual(mcpRateLimitKeys, ['203.0.113.42'],
           'unsupported tools must not call the Cloudflare rate limiter');
         assert.equal(capturedRequest, null);
@@ -1287,10 +1333,10 @@ const run = async (): Promise<void> => {
           );
           assert.equal(inheritedToolCall.status, 200);
           const inheritedToolBody = await inheritedToolCall.json() as {
-            result: { isError?: boolean; content: Array<{ text: string }> };
+            id: number; error: { code: number; message: string };
           };
-          assert.equal(inheritedToolBody.result.isError, true, 'prototype properties must not be callable as MCP tools');
-          assert.match(inheritedToolBody.result.content[0]?.text || '', /Unknown or unsupported GitHub tool/);
+          assert.equal(inheritedToolBody.id, 8);
+          assert.equal(inheritedToolBody.error.code, -32602, 'prototype properties must not be callable as MCP tools');
           assert.equal(capturedRequest, null, 'prototype-property tool names must not reach GitHub');
           assert.deepEqual(mcpRateLimitKeys, rateLimitKeysBeforeUnknownTools,
             'unknown/prototype tool names must not consume the upstream rate limit');

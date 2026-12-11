@@ -611,6 +611,8 @@ This checkpoint records branch-local validation separately from the earlier publ
 
 The 102/63 and 104/61 reports belong to their stated earlier revisions; they are not evidence for later commits. The successful #44652653951 run validates only the listed, advertised subset at SHA `0b8e4f66c3e6facea1aa45d6f45a98f9d92d028b`. The PR branch subsequently advanced to `57ca00496a48764cebf89e3e6d2b5a6da9369cc2`; the later changes are not covered by that earlier run and require their own exact-head CI result.
 
+Correction (2026-12-11, #471): the 2026-07-28 `tools-call-error` result in that subset is not valid evidence. The scenario calls the reference fixture tool `test_error_handling`, which this read-only catalog does not register; it passed only because unknown tool names were answered with an `isError` tool result. Unknown tools now return JSON-RPC `-32602`, so the scenario is excluded from the loopback list until an isolated fixture target exists. Unknown-tool behavior is covered by `src/worker.test.ts`.
+
 Extension/pending scenarios reported by the frozen runner as unscored are kept separate from scored failures and are not included in the failed counts. Unsupported prompts, resources, completions, tasks, multimedia, subscriptions, or progress features are not treated as supported capabilities.
 
 **Decision:** The exact-source CI at SHA `0b8e4f66c3e6facea1aa45d6f45a98f9d92d028b` passed its declared read-only MCP subset. Full MCP 2026-07-28 server conformance and an independent external-client exchange against an authorized staging endpoint remain **NOT VERIFIED**.
