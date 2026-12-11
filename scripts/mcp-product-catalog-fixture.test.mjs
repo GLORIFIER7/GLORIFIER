@@ -92,12 +92,14 @@ test('listed resources return original text and binary representations', async t
 test('resource template and prompt completions use the real catalog', async t => {
   // Completion consumes local quota by design, but must not call upstream.
   const rpc = fixture(t, { expectedQuota: 2 });
-  const [template] = (await rpc('resources/templates/list')).result.resourceTemplates;
+  const { resourceTemplates } = (await rpc('resources/templates/list')).result;
+  assert.ok(resourceTemplates.length > 0, 'catalog must expose at least one resource template');
+  const [template] = resourceTemplates;
   const uri = template.uriTemplate.replace('{name}', tool);
   const [item] = (await rpc('resources/read', { uri })).result.contents;
   assert.equal(JSON.parse(item.text).name, tool);
   const listed = (await rpc('prompts/list')).result.prompts;
-  assert.equal(listed.find(p => p.name === guide)?.arguments[0].name, 'name');
+  assert.equal(listed.find(p => p.name === guide)?.arguments?.[0]?.name, 'name');
   for (const ref of [{ type: 'ref/resource', uri: template.uriTemplate }, { type: 'ref/prompt', name: guide }]) {
     const params = { ref, argument: { name: 'name', value: 'github_get_' } };
     assert.deepEqual((await rpc('completion/complete', params)).result.completion,
