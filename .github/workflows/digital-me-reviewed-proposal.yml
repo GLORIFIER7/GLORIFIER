@@ -251,8 +251,8 @@ jobs:
             x.blob===expected&&x.chain[0]===pr.head.sha);
            if(!row)return false;
            for(let i=0;i<row.chain.length;i++){
-            const sha=row.chain[i],item=i===0?commit:await api(R+'/commits/'+sha);
-            if(!verified(item,sha)||item.author?.login!=='zernaeus'||item.author?.id!==362188814||
+            const chainSha=row.chain[i],item=i===0?commit:await api(R+'/commits/'+chainSha);
+            if(!verified(item,chainSha)||item.author?.login!=='zernaeus'||item.author?.id!==362188814||
              item.parents?.length!==2||item.parents[0].sha!==(row.chain[i+1]??row.original))return false;
            }
            const original=await api(R+'/commits/'+row.original);
