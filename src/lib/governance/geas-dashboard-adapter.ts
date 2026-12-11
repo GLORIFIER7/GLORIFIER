@@ -7,7 +7,8 @@ const textFields = <K extends string>(value: RecordValue, keys: readonly K[]): R
   return entries.every(([, field]) => nonempty(field)) ? Object.fromEntries(entries) as Record<K, string> : null;
 };
 
-function decodeList<T>(value: unknown, parse: (row: RecordValue) => T | null): T[] | null {
+// Each list names its own identity field; one field never substitutes for another.
+function decodeList<T>(value: unknown, parse: (row: RecordValue) => T | null, idKey: 'id' | 'sourceId' = 'id'): T[] | null {
   if (!Array.isArray(value)) return null;
   const rows: T[] = [];
   const ids = new Set<string>();
@@ -16,7 +17,7 @@ function decodeList<T>(value: unknown, parse: (row: RecordValue) => T | null): T
     if (!item) return null;
     const row = parse(item);
     if (row === null) return null;
-    const id = item.id ?? item.sourceId;
+    const id = item[idKey];
     if (!nonempty(id) || ids.has(id)) return null;
     ids.add(id);
     rows.push(row);
@@ -38,11 +39,21 @@ const parsePattern = (row: RecordValue) => {
   const fields = textFields(row, ['id', 'title', 'domain', 'pattern']);
   return fields && { ...fields, evidenceUrl: evidenceLink(row.evidenceUrl) };
 };
+// The reported status is preserved as-is, so one unfamiliar value cannot hide every finding.
 const parseFinding = (row: RecordValue) => {
   const fields = textFields(row, ['id', 'controlId', 'recommendation', 'status', 'severity']);
-  if (!fields || !['aligned', 'partial', 'drift', 'unknown'].includes(fields.status) ||
-      !['low', 'medium', 'high', 'critical'].includes(fields.severity)) return null;
+  if (!fields || !['low', 'medium', 'high', 'critical'].includes(fields.severity)) return null;
   return fields;
+};
+
+// A complete UTC date-time, as the scanner's toISOString() produces, that names a real instant.
+// Date.parse alone accepts "0", date-only values and normalizes impossible dates.
+const UTC_TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,3})?Z$/;
+const utcTimestamp = (value: unknown): string | null => {
+  if (!nonempty(value)) return null;
+  const match = UTC_TIMESTAMP.exec(value);
+  const time = Date.parse(value);
+  return match && Number.isFinite(time) && new Date(time).toISOString().startsWith(match[1]) ? value : null;
 };
 
 export type GeasDashboardSnapshot = NonNullable<ReturnType<typeof decodeGeasDashboard>>;
@@ -55,10 +66,9 @@ export function decodeGeasDashboard(httpSuccess: boolean, payload: unknown) {
   const patterns = decodeList(model.patterns, parsePattern);
   const controls = decodeList(model.controls, row => textFields(row, ['id']));
   const scan = record(body.latestScan);
-  const completedAt = nonempty(scan?.completedAt) && Number.isFinite(Date.parse(scan.completedAt))
-    ? scan.completedAt : null;
+  const completedAt = utcTimestamp(scan?.completedAt);
   const sources = completedAt ? decodeList(scan?.sources, row =>
-    typeof row.ok === 'boolean' ? { ok: row.ok } : null) : null;
+    typeof row.ok === 'boolean' ? { ok: row.ok } : null, 'sourceId') : null;
   const findings = completedAt ? decodeList(scan?.drift, parseFinding) : null;
   return {
     patterns,
