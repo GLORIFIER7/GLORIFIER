@@ -1270,7 +1270,7 @@ const handleJsonRpc = (
   if (message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
     return rpcError(id, -32600, 'Invalid JSON-RPC request.');
   }
-  if (message.method.startsWith('notifications/')) return emptyNotificationResponse();
+  // JSON-RPC notifications are identified by the absence of an ID.
   if (!hasId) return emptyNotificationResponse();
 
   const protocolMode = resolveMcpProtocolMode(request, message, id);
