@@ -169,11 +169,17 @@ test('rejects a malformed non-boolean MCP isError flag', async () => {
 });
 
 
-test('external conformance workflow defaults to the public Pages ingress', async () => {
+test('external conformance workflow is isolated staging only, with no production fallback', async () => {
   const workflow = await readFile(new URL('../.github/workflows/external-mcp-conformance.yml', import.meta.url), 'utf8');
-  assert.ok(workflow.includes("GLORIFIER_MCP_CONFORMANCE_URL: ${{ vars.GLORIFIER_MCP_CONFORMANCE_URL || 'https://glorifier.pages.dev/mcp' }}"));
-  assert.ok(workflow.includes("GLORIFIER_MCP_CONFORMANCE_ALLOWED_HOSTS: ${{ vars.GLORIFIER_MCP_CONFORMANCE_ALLOWED_HOSTS || 'glorifier.pages.dev' }}"));
-  assert.equal(workflow.includes('glorifier.glorifier.workers.dev'), false);
+  assert.match(workflow, /staging_target:\s*description: [^\n]+\s*required: true\s*type: string/);
+  assert.ok(workflow.includes("github.ref == 'refs/heads/main'"));
+  assert.ok(workflow.includes('environment: mcp-conformance-staging'));
+  assert.ok(workflow.includes('GLORIFIER_MCP_STAGING_TARGET: ${{ inputs.staging_target }}'));
+  assert.ok(workflow.includes('GLORIFIER_MCP_STAGING_HOST: ${{ vars.GLORIFIER_MCP_STAGING_HOST }}'));
+  assert.ok(workflow.includes('mcp-conformance-target.mjs --staging'));
+  assert.equal(workflow.includes('pages.dev'), false);
+  assert.equal(workflow.includes('vars.GLORIFIER_MCP_CONFORMANCE_URL'), false);
+  assert.equal(workflow.match(/--import \.\/scripts\/mcp-staging-fetch-guard\.mjs/g)?.length, 2);
 });
 
 test('legacy official MCP scenario requires both target validation and runner build success', async () => {

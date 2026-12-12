@@ -100,15 +100,33 @@ export function validateMcpConformanceTarget(targetUrl, rawAllowedHosts) {
   return `https://${hostname}/mcp`;
 }
 
+// Code pin is separate from the deployment environment's independent approval.
+// Never infer staging from a hostname substring, a production route or a Pages preview.
+export const MCP_STAGING_HOST = 'glorifier-mcp-staging.glorifier.workers.dev';
+
+export function validateMcpStagingTarget(targetUrl, configuredStagingHost) {
+  const configured = normalizePublicHostname(configuredStagingHost, 'Authorized MCP staging hostname');
+  if (configured !== MCP_STAGING_HOST) {
+    throw new Error('Authorized MCP staging hostname must match the isolated Worker pin.');
+  }
+  if (targetUrl !== `https://${MCP_STAGING_HOST}/mcp`) {
+    throw new Error('MCP staging target must exactly match the authorized HTTPS endpoint.');
+  }
+  return validateMcpConformanceTarget(targetUrl, configured);
+}
+
 const isMainModule = process.argv[1]
   && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMainModule) {
   try {
-    const url = validateMcpConformanceTarget(
-      process.env.GLORIFIER_MCP_CONFORMANCE_URL,
-      process.env.GLORIFIER_MCP_CONFORMANCE_ALLOWED_HOSTS,
-    );
+    const args = process.argv.slice(2);
+    if (args.length !== 0 && (args.length !== 1 || args[0] !== '--staging')) {
+      throw new Error('Unrecognized MCP target validation mode.');
+    }
+    const url = args.length === 1
+      ? validateMcpStagingTarget(process.env.GLORIFIER_MCP_STAGING_TARGET, process.env.GLORIFIER_MCP_STAGING_HOST)
+      : validateMcpConformanceTarget(process.env.GLORIFIER_MCP_CONFORMANCE_URL, process.env.GLORIFIER_MCP_CONFORMANCE_ALLOWED_HOSTS);
     process.stdout.write(`${url}\n`);
   } catch (error) {
     process.stderr.write(`MCP conformance target rejected: ${error instanceof Error ? error.message : String(error)}\n`);
