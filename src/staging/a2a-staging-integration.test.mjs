@@ -33,3 +33,5 @@ test('actual GLORIFIER A2A handler performs isolated authenticated intake, repla
 });
 
 import "./a2a-staging-history.test.mjs";
+
+import "./a2a-staging-discovery-signing.test.mjs";
