@@ -66,7 +66,9 @@ COMMIT;
 -- Success is exactly one returned row. Zero rows means nothing was issued:
 -- wrong SHA, no fresh admitted mission, more than one, or a grant already exists.
 --
--- Revoke (takes effect at the next grant read, including the publication fence):
+-- Revoke this one mission's grant (takes effect at the next grant read, including
+-- the publication fence). Use the mission_id and base_sha the insert returned:
 --   UPDATE public.digital_me_dispatcher_grants SET revoked_at = statement_timestamp()
---   WHERE base_sha = 'PASTE_MAIN_SHA_HERE' AND revoked_at IS NULL
+--   WHERE mission_id = 'PASTE_MISSION_ID_HERE' AND base_sha = 'PASTE_MAIN_SHA_HERE'
+--     AND revoked_at IS NULL
 --   RETURNING mission_id, revoked_at;
