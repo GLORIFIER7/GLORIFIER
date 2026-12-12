@@ -12,6 +12,11 @@ on:
         required: true
         type: boolean
         default: false
+      expected_release_sha:
+        description: "Full SHA of the independently approved main release"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -25,6 +30,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Verify exact approved production revision
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_production }}
+        env:
+          EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/main" ||
+                ! "$EXPECTED_RELEASE_SHA" =~ ^[0-9a-f]{40}$ ||
+                "$EXPECTED_RELEASE_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Production release SHA is missing, invalid, or different from the queued revision."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
@@ -103,6 +121,19 @@ jobs:
     timeout-minutes: 10
     environment: production
     steps:
+      - name: Verify exact approved production revision
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_production }}
+        env:
+          EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/main" ||
+                ! "$EXPECTED_RELEASE_SHA" =~ ^[0-9a-f]{40}$ ||
+                "$EXPECTED_RELEASE_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Production release SHA is missing, invalid, or different from the queued revision."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
