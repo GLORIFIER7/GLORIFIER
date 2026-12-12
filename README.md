@@ -125,6 +125,8 @@ The Docker publishing workflow is gated by successful `GLORIFIER CI` on a push t
 - [Founder Directive (2026-12-12): permanent strategic baseline](docs/architecture/founder-directive-2026-12-12.md)
 - [Humanity-first universal enterprise charter](docs/architecture/humanity-first-universal-enterprise-charter.md)
 - [Agent handoff ledger](docs/operations/agent-handoff-ledger.json)
+- [Architectural decision records](docs/decisions/README.md)
+- [Succession and continuity procedure](docs/operations/SUCCESSION-AND-CONTINUITY.md)
 - [Governed AI and GLR economic layer](docs/GLORIFIER-GOVERNED-AI-ECONOMIC-LAYER.md)
 - [Official motto and organizational architecture](docs/official-motto-and-organizational-architecture.md)
 - [Documentation directory](docs/)

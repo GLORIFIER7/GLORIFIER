@@ -194,7 +194,7 @@ Do not attempt to connect everything in one release. Breadth grows through repea
 
 ## 11. Definition of progress
 
-Report progress using explicit states:
+Report progress using explicit states. The canonical lifecycle states are now the six in [ADR-0004](../decisions/ADR-0004-unified-lifecycle-states.md); the states below stay readable through its compatibility mapping:
 
 - **DESIGNED:** architecture or policy documented.
 - **IMPLEMENTED:** code or configuration exists at a named revision.

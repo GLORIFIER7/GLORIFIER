@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "GLORIFIER Agent Handoff Record",
-  "description": "One durable handoff between agents (or from the Founder to agents), kept in docs/operations/agent-handoff-ledger.json. A recipient is ACKNOWLEDGED only when that recipient has published its own acknowledgement reference. Publishing a record is not evidence that any recipient received it.",
+  "description": "One durable handoff between agents (or from the Founder to agents), kept in docs/operations/agent-handoff-ledger.json. Lifecycle states and conditions follow docs/decisions/ADR-0004-unified-lifecycle-states.md. A recipient is ACKNOWLEDGED only when that recipient has published its own acknowledgement reference. Publishing a record is not evidence that any recipient received it.",
   "type": "object",
   "required": [
     "handoff_id",
@@ -13,7 +13,8 @@
     "authorization_reference",
     "source_reference",
     "acceptance_criteria",
-    "status"
+    "lifecycle_state",
+    "conditions"
   ],
   "properties": {
     "handoff_id": {
@@ -67,16 +68,51 @@
         "minLength": 1
       }
     },
-    "status": {
-      "type": "string",
+    "lifecycle_state": {
+      "type": [
+        "string",
+        "null"
+      ],
       "enum": [
-        "OPEN",
-        "IN_PROGRESS",
-        "BLOCKED",
-        "DONE_NOT_VERIFIED",
-        "VERIFIED",
-        "SUPERSEDED"
-      ]
+        "IMPLEMENTED",
+        "TESTED",
+        "PUBLISHED",
+        "DEPLOYED",
+        "OPERATIONAL",
+        "INDEPENDENTLY_VERIFIED",
+        null
+      ],
+      "description": "Highest canonical lifecycle state whose acceptance requirement is met for this handoff's scope (ADR-0004). null until the first state is met."
+    },
+    "conditions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "BLOCKED",
+          "FAILED",
+          "DEGRADED",
+          "PENDING",
+          "NOT_APPLICABLE"
+        ]
+      },
+      "description": "Conditions beside the lifecycle state (ADR-0004). Not lifecycle stages."
+    },
+    "revision": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Exact commit SHA or deployment identifier the lifecycle state is attributed to."
+    },
+    "independent_verifier": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+      "description": "Agent or human role, other than the sender and the implementer, that validated the acceptance evidence. Required for INDEPENDENTLY_VERIFIED."
     },
     "evidence_references": {
       "type": "array",
@@ -110,19 +146,24 @@
     {
       "if": {
         "properties": {
-          "status": {
-            "const": "VERIFIED"
+          "lifecycle_state": {
+            "type": "string"
           }
         },
         "required": [
-          "status"
+          "lifecycle_state"
         ]
       },
       "then": {
         "required": [
+          "revision",
           "evidence_references"
         ],
         "properties": {
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
           "evidence_references": {
             "minItems": 1
           }
@@ -132,12 +173,36 @@
     {
       "if": {
         "properties": {
-          "status": {
-            "const": "BLOCKED"
+          "lifecycle_state": {
+            "const": "INDEPENDENTLY_VERIFIED"
           }
         },
         "required": [
-          "status"
+          "lifecycle_state"
+        ]
+      },
+      "then": {
+        "required": [
+          "independent_verifier"
+        ],
+        "properties": {
+          "independent_verifier": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "conditions": {
+            "contains": {
+              "const": "BLOCKED"
+            }
+          }
+        },
+        "required": [
+          "conditions"
         ]
       },
       "then": {
