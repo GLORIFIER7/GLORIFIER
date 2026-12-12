@@ -12,18 +12,25 @@ let cycleCount = 0;
 let lastRunAt: string | null = null;
 let nextRunAt: string | null = null;
 let lastErrors: string[] = [];
+let lastCompletedAtMs = 0;
 
 type CaptureMode = 'automatic' | 'full';
 
-async function runCycle(reason: string, captureMode: CaptureMode): Promise<void> {
+async function runCycle(reason: string, captureMode: CaptureMode, reuseFreshAutomatic = false): Promise<void> {
   const automatic = captureMode === 'automatic';
   if (inFlight) {
     if (!automatic && inFlightIsAutomatic) {
       // A full, authorized capture cannot inherit reduced automatic telemetry.
-      return inFlight.then(() => runCycle(reason, captureMode), () => runCycle(reason, captureMode));
+      return inFlight.then(() => runCycle(reason, captureMode, reuseFreshAutomatic), () => runCycle(reason, captureMode, reuseFreshAutomatic));
     }
     return inFlight;
   }
+  // While this fabric's own timer is running, an automatic request from another
+  // scheduler (the GLORIFIER daemon) reuses a cycle that finished within one interval
+  // instead of repeating the provider probes, integration reconciliation and
+  // authentication checks. Full (authorized) captures always run.
+  if (automatic && reuseFreshAutomatic && running && lastCompletedAtMs > 0 &&
+      Date.now() - lastCompletedAtMs < INTERVAL_MS) return;
   inFlightIsAutomatic = automatic;
   inFlight = (async () => {
     cycleCount += 1;
@@ -51,6 +58,7 @@ async function runCycle(reason: string, captureMode: CaptureMode): Promise<void>
     }
 
     lastErrors = errors;
+    lastCompletedAtMs = Date.now();
     nextRunAt = new Date(Date.now() + INTERVAL_MS).toISOString();
     console.log('[GlobalVerificationFabric] cycle complete', {
       reason, cycleCount, errors: errors.length, lastRunAt, nextRunAt
@@ -109,7 +117,15 @@ export function getGlobalVerificationFabricSnapshot() {
   };
 }
 
+export function stopGlobalVerificationFabric() {
+  if (timer) clearInterval(timer);
+  timer = null;
+  running = false;
+  nextRunAt = null;
+  return getGlobalVerificationFabricSnapshot();
+}
+
 export async function runGlobalVerificationFabricNow(reason = 'authorized-request', captureMode: CaptureMode = 'full') {
-  await runCycle(reason, captureMode);
+  await runCycle(reason, captureMode, captureMode === 'automatic');
   return getGlobalVerificationFabricSnapshot();
 }
