@@ -48,6 +48,10 @@ test('Neon retention cleanup only vacuums the two history tables', () => {
   const vacuumed = [...steps.matchAll(/for table in ([^;]+);/g)].flatMap((match) => match[1].trim().split(/\s+/));
   assert.deepEqual(vacuumed, TABLES);
   assert.match(steps, /export PGOPTIONS='-c lock_timeout=10s'\n\s+for table/, 'VACUUM FULL must not queue behind app locks');
+  assert.match(steps, /db_host="\$\{db_rest%%\[:\/\?\]\*\}"/, 'only the host part may be rewritten');
+  assert.match(steps, /DIRECT_DATABASE_URL="\$\{db_userinfo\}@\$\{db_host\/-pooler\.\/\.\}\$\{db_rest#"\$db_host"\}"/, 'VACUUM must use the direct host, since the pooler rejects startup options');
+  assert.doesNotMatch(steps, /psql "\$DATABASE_URL"[^\n]*VACUUM/, 'VACUUM must not run through the pooler');
+  assert.doesNotMatch(steps, /echo[^\n]*\$DIRECT_DATABASE_URL/, 'the direct connection string must never be printed');
   assert.doesNotMatch(steps, /\b(TRUNCATE|DROP|ALTER|INSERT|UPDATE)\b/);
 });
 
