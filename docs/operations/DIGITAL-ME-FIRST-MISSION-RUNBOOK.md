@@ -24,15 +24,20 @@ The publication identity is already in place and needs no new App: the dispatche
 
 Keep main still from step 3 until step 5 shows the signed draft. Any merge to main in that window strands the mission, because it is pinned to one exact main SHA.
 
-1. **Merge order.** Merge this PR, then the decision PR, each after independent approval and green CI.
+1. **Prerequisite: isolate the App key (Founder decision, 2026-12-12).** Do not issue a grant until these are in place and independently verified:
+   - Each workflow job that reads `DIGITAL_ME_APP_PRIVATE_KEY` names `environment: digital-me-publish`. Four jobs did not on 2026-12-12: `digital-me` in `digital-me.yml`, `publish` in `digital-me-publish-reviewer-v3.yml`, `review-preflight` in `digital-me-review-preflight.yml`, and `publish` in `digital-me-publish-frontend-repair.yml`.
+   - The key exists only as an environment secret of `digital-me-publish` (deployment branches: `main` only), with the repository secret deleted and the old App key revoked.
+   - `digital-me-publish` requires a reviewer. Every scheduler and daily-audit run then waits for that approval.
+   - An independent verifier (for example Dot) confirms these settings read-only and records the result on #1034.
+   The mission admitted at `ff72a26` on 2026-12-12 was left without a grant and lapsed when main moved; re-admit with a new `/glorifier fix` after the prerequisite.
 2. **Switches** (Settings → Secrets and variables → Actions → Variables): set `DIGITAL_ME_ADMISSION_ENABLED` = `true`. Confirm `DIGITAL_ME_DISPATCHER_ENABLED` and `DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED` are still `true`. Then Actions → "GLORIFIER Digital Me — governed mission scheduler" → Enable workflow.
 3. **Command.** Comment exactly `/glorifier fix` on issue #471. Expect the coding-intake run to show `admit` succeeded with `ADMITTED_BLOCKED`. Note the main SHA it ran at.
-4. **Grant.** In the Neon SQL Editor (database `glorifier`, schema-owner role), run `DIGITAL-ME-FIRST-MISSION-owner-grant.sql` from the decision PR with that SHA pasted in. Exactly one returned row means one grant was issued.
+4. **Grant.** An authorized Neon schema owner, in the Neon SQL Editor (database `glorifier`, schema-owner role), runs `DIGITAL-ME-FIRST-MISSION-owner-grant.sql` with that SHA pasted in. Exactly one returned row means one grant was issued.
 5. **Run.** Actions → scheduler → Run workflow on `main`. Expect a log line with `"status":"SIGNED_DRAFT_VERIFIED"` and a new draft PR by `glorifier-digital-me[bot]` on branch `digital-me/repair-…` changing only `scripts/governed-repair-intake.mjs` and its test.
-6. **Review and merge.** Wait for required CI. Mark ready and approve as GLORIFIER7 on that exact head (the completion check requires your approval of that head), then merge without changing the branch.
+6. **Review and merge.** Wait for required CI. The completion check requires your approval as GLORIFIER7 on that exact head, but your approval does not replace independent review: a second reviewer also approves that exact head. Then merge without changing the branch.
 7. **Verified outcome.** The next scheduled tick (minute 22) re-reads the merge, re-runs the recipe's tests on the new main, and records the mission's completion receipt (`reconciliation.reconciled: 1`).
 
-Stop rules: any `DENIED`, `RECONCILIATION_REQUIRED`, `STALE_SIGNED_MAIN` or a failed check ends the attempt; nothing retries automatically. Revoke with the statement at the end of the grant file.
+Stop rules: any `DENIED`, `RECONCILIATION_REQUIRED`, `STALE_SIGNED_MAIN` or a failed check ends the attempt; nothing retries automatically. Revoke this mission's grant with the statement at the end of the grant file, which names the mission and SHA.
 
 ## 4. Codex lane steps
 
