@@ -118,3 +118,13 @@ test('a stale signed checkout is reported before opening the scheduler ledger or
  assert.match(gate,/process\.exitCode=1;return/);
  assert.ok(entry.includes('store,readMain:evidence.readMain,getAuthorization'));
 });
+
+test('stale owner missions are invalidated through the scoped ledger, never by rebinding a grant',()=>{
+  const start=entry.indexOf('const {rows:staleCandidates}'),end=entry.indexOf('const {rows:eligible}');
+  assert.ok(start>0&&end>start,'stale invalidation runs before the eligible inventory');
+  const block=entry.slice(start,end);
+  for(const anchor of ["status='blocked'","payload->>'title'='GitHub fix #471'",'lease_owner IS NULL','LIMIT 101','store:ledger','createAncestry(api)','sourceSha:base'])
+    assert.ok(block.includes(anchor),anchor);
+  assert.doesNotMatch(block,/digital_me_dispatcher_grants|read_digital_me_dispatcher_grant|UPDATE|INSERT|DELETE/);
+  assert.ok(entry.includes('reviewRemediation,staleMissions}'));
+});

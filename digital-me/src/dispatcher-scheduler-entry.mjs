@@ -22,6 +22,7 @@ import {WorkerAutopilotMissionStore} from '../../src/lib/autopilot-worker-store.
 import {createDispatcherAuthorization} from '../../src/lib/governance/digital-me-dispatcher-authority.ts';
 import pg from 'pg';
 import {dispatcherFailureReason} from './dispatcher-failure-reason.mjs';
+import {invalidateStaleMissions,createAncestry} from './dispatcher-stale-invalidation.mjs';
 
 const repo='GLORIFIER7/GLORIFIER',owner='github:32674233',role='digital_me_dispatcher_login',host='ep-wild-tree-b5yekavc.c-7.us-east-2.aws.neon.tech';
 const root=fileURLToPath(new URL('../../',import.meta.url));
@@ -72,6 +73,17 @@ async function main(env){
   const ledger=new WorkerAutopilotMissionStore({connectionString:db},{requester:owner,allowAll:false},factory);
   await ledger.initializeDispatcher();
   const getAuthorization=createDispatcherAuthorization({query:read});
+  // Owner missions pinned to a superseded main can never run. Invalidate them with a
+  // receipt (never rebinding a mission or grant to another commit) so the Founder
+  // re-admits at current main. Failure here is reported, never fatal to the tick.
+  const {rows:staleCandidates}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
+    WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
+      AND payload->>'title'='GitHub fix #471' AND lease_owner IS NULL AND lease_expires_at IS NULL
+      AND (payload->'dispatcher' IS NULL OR payload->'dispatcher'->>'phase'='retryable')
+    ORDER BY created_at,id LIMIT 101`,[owner]);
+  requireThat(staleCandidates.length<=100);
+  const staleMissions=await invalidateStaleMissions({rows:staleCandidates.map(r=>r.payload),store:ledger,now:Date.now(),
+    sourceSha:base,workerId,isAncestor:createAncestry(api)}).catch(()=>({status:'STALE_INVALIDATION_INCOMPLETE'}));
   // Filter current-base grants before pagination; the existing admission parser
   // rejects malformed or stale objective text per mission without SQL casts. Bounded inventory
   // fails closed instead of silently starving newer eligible missions.
@@ -147,7 +159,7 @@ async function main(env){
   const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,
     verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api),
     readBlocked:()=>blockedForReview(false),readAgentBlocked:()=>blockedForReview(true)});
-  console.log(JSON.stringify({sourceSha:base,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation}));
+  console.log(JSON.stringify({sourceSha:base,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation,staleMissions}));
   if(result.outcome?.failed!==false)process.exitCode=1;
 }
 try{await main(process.env);}catch(error){console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false,...dispatcherFailureReason(error)}));process.exitCode=1;}
