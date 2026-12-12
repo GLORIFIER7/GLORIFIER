@@ -1,3 +1,5 @@
+import { A2A_AGENT_CARD_JWKS_PATH, agentCardJwks, importAgentCardSigningKey, signAgentCard } from '../lib/a2a-agent-card-signature.ts';
+
 // Staging only. No production binding, provider invocation, or network egress.
 const ARTIFACT_OPERATION = 'glorifier.staging.render-artifact';
 const DIRECT_OPERATION = 'glorifier.staging.respond-message';
@@ -434,14 +436,48 @@ function unsupportedProtocolOperation(p){
   }
   return null;
 }
-export function makeIngress(buildCard,compatibleVersion){return async(request,env)=>{
+async function discoveryRepresentation(value) {
+  const body=JSON.stringify(value);
+  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes(body)));
+  const etag='"'+Array.from(digest,v=>v.toString(16).padStart(2,'0')).join('')+'"';
+  return {body,etag};
+}
+
+export function makeIngress(buildCard,compatibleVersion,{requireSignedDiscovery=false}={}){
+  // One in-memory representation per Worker isolate, never shared across deployments.
+  // Keep a single in-flight promise so concurrent discovery does not reimport or resign.
+  let discovery;
+  return async(request,env)=>{
   if(env.STAGING_ORIGIN!==STAGING_ORIGIN)return error(503,-32603,'Staging configuration unavailable');
   const u=new URL(request.url);if(u.origin!==STAGING_ORIGIN||u.search||u.hash)return error(404,-32600,'Not found');
-  if(u.pathname===CARD){
+  if(u.pathname===CARD||u.pathname===A2A_AGENT_CARD_JWKS_PATH){
     if(!['GET','HEAD'].includes(request.method))return error(405,-32600,'GET or HEAD required',{Allow:'GET, HEAD'});
-    const body=JSON.stringify(buildCard(STAGING_ORIGIN));
-    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes(body)));
-    const etag='"'+Array.from(digest,v=>v.toString(16).padStart(2,'0')).join('')+'"';
+    // No fallback to the production binding, even when a staging binding is absent.
+    const secret=env.STAGING_AGENT_CARD_SIGNING_JWK;
+    const jwks=u.pathname===A2A_AGENT_CARD_JWKS_PATH;
+    const unavailable=()=>error(503,-32603,'Staging Agent Card signing unavailable');
+    let representation;
+    try{
+      if(secret===undefined&&!requireSignedDiscovery){
+        // Pure unsigned harnesses may exercise legacy discovery; the Worker opts in to required signing.
+        if(jwks)return error(404,-32600,'Not found');
+        representation=await discoveryRepresentation(buildCard(STAGING_ORIGIN));
+      }else{
+        if(typeof secret!=='string'||!secret||secret.length>2048){discovery=undefined;return unavailable();}
+        if(discovery?.secret!==secret){
+          discovery={secret,result:(async()=>{
+            const key=await importAgentCardSigningKey(secret);
+            if(!key)throw Error('Missing staging signing key');
+            const signed=await signAgentCard(buildCard(STAGING_ORIGIN),key,STAGING_ORIGIN+A2A_AGENT_CARD_JWKS_PATH);
+            return Promise.all([discoveryRepresentation(signed),discoveryRepresentation(agentCardJwks(key))]);
+          })()};
+        }
+        const entry=discovery, representations=await entry.result;
+        if(discovery!==entry)return unavailable();
+        representation=representations[jwks?1:0];
+      }
+    }catch{return unavailable();}
+    const {body,etag}=representation;
     // Access-protected discovery can be revalidated but must not be shared-cached.
     const cardHeaders={...headers,'Cache-Control':'private, max-age=0, must-revalidate','Content-Type':'application/json',ETag:etag};
     const matches=(request.headers.get('If-None-Match')||'').split(',').some(v=>v.trim()==='*'||v.trim().replace(/^W\//,'')===etag);
