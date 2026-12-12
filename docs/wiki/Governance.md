@@ -19,4 +19,4 @@ Obtain explicit human approval before:
 - Stop and request clarification when scope, ownership, or financial consequences are unclear.
 
 ## Decision records
-For important decisions, record the date, scope, alternatives, approving human, implementation reference, and verification evidence. Never include secret values or unnecessary personal data.
+Architectural decision records live in [`docs/decisions/`](../decisions/README.md), with the required sections, numbering and supersession rules. Never include secret values or unnecessary personal data.

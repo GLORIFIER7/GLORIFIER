@@ -12,6 +12,12 @@ on:
     branches: [main, geas-enterprise-architecture-hardening]
   workflow_dispatch:
 
+# A newer commit on the same pull request supersedes this run; pushes, schedules
+# and manual runs each keep their own group and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

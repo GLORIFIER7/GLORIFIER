@@ -1,0 +1,81 @@
+FOUNDER DIRECTIVE — COMPLETE ARCHITECTURAL ALIGNMENT
+
+Proceed with the following decisions.
+
+1. Dot Machine Identity
+
+Prepare the implementation requirements for a dedicated, revocable and auditable Dot machine identity.
+
+Prefer an existing supported authentication mechanism over introducing unnecessary infrastructure.
+
+Identify the exact permissions, account type, credential custody requirements and Founder actions necessary.
+
+Do not create unrestricted credentials, expose secrets or impersonate my personal identity.
+
+Maintain strict $0 additional expenditure.
+
+2. Succession
+
+I previously designated [successor name withheld from this public repository; held in the Founder's private records] as my successor.
+
+Record this designation appropriately while preserving privacy, legal ownership requirements and secure succession procedures.
+
+Verify whether GLORIFIER currently operates under a personal GitHub account or a GitHub organization before proposing a second organization owner.
+
+Do not transfer ownership or grant administrative access automatically.
+
+3. Protected Instruction Files
+
+Proceed with preparing the necessary changes to:
+
+- GEMINI.md
+- AGENTS.md
+- CLAUDE.md
+- AGENT_RUNTIME.md
+- Relevant CI validation workflows
+
+Ensure every participating agent receives the same foundational mission, architectural authority model, lifecycle vocabulary and continuity requirements.
+
+Reuse existing instructions and eliminate contradictions.
+
+Submit changes through the established protected publication and independent review procedures.
+
+4. Agent Acknowledgment
+
+Establish an evidence-backed acknowledgment mechanism for Dot, Claude, Claude Code, Codex, ChatGPT, Digital Me and other participating agents.
+
+Distinguish actual acknowledgment from attempted delivery.
+
+Do not fabricate agent participation or mark unconfirmed acknowledgments as completed.
+
+5. Permanent Mission Continuity
+
+Establish a consistent startup and handoff procedure requiring agents to recover:
+
+- The canonical strategic mission.
+- Current architectural decisions.
+- Latest verified operational state.
+- Active assignments and responsible agents.
+- Outstanding blockers.
+- Applicable governance restrictions.
+- The next highest-value authorized task.
+
+Changing conversations must never restart or fragment the mission.
+
+6. Continue Execution
+
+Do not allow architectural documentation to become another prolonged bottleneck.
+
+Once the necessary records are prepared, continue authorized engineering work toward repository-wide improvement, #471, #1034, Digital Me activation, GEAS enforcement, sustainability and economic independence.
+
+Separate documentation completion from operational acceptance.
+
+Our permanent objective remains:
+
+A universally interoperable, fully automated, provider-neutral, sustainable, economically self-sufficient and independently governed AI enterprise.
+
+Distributed intelligence. Unified governance. Accountable autonomy.
+
+The conversation is temporary. The mission is permanent.
+
+— Founder, GLORIFIER

@@ -4535,12 +4535,8 @@ async function startServer() {
       console.warn('[GEASArchitectureScientist] daemon init deferred:', error);
     }
 
-    setInterval(() => {
-      void reconcileIntegrationControlPlane('scheduled-reconciliation').catch(error => console.warn('[IntegrationControlPlane] scheduled reconciliation deferred:', error));
-    }, 5 * 60 * 1000);
-    setInterval(() => {
-      void discoverGlobalProviders('scheduled-provider-discovery', { telemetry: 'automatic' }).catch(error => console.warn('[ProviderDiscovery] scheduled discovery deferred:', error));
-    }, 10 * 60 * 1000);
+    // Scheduled integration reconciliation and provider discovery run inside the
+    // global verification fabric (started below), not on separate timers here.
 
     // Autonomous services retain their existing explicit authorization and safety
     // gates; starting their daemons does not authorize external financial actions.
@@ -4563,7 +4559,7 @@ async function startServer() {
       console.warn('[AgentMiner] daemon init deferred:', error);
     }
     try {
-      startAutonomousAuthenticationVerificationDaemon();
+      startAutonomousAuthenticationVerificationDaemon({ ownTimer: false });
     } catch (error) {
       console.warn('[AutonomousVerification] daemon init deferred:', error);
     }

@@ -8,6 +8,8 @@ const probeModes = [];
 let probeBarrier;
 let discoveryBarrier;
 let providerFailure = false;
+let integrationFailure = false;
+const stageCalls = { reconcileIntegrationControlPlane: 0, runAutonomousAuthenticationVerification: 0 };
 const modules = {
   './ai/provider-discovery': 'discoverGlobalProviders getGlobalProviderDiscoverySnapshot',
   './integration-control-plane': 'reconcileIntegrationControlPlane getIntegrationControlSnapshot getIntegrationControlAvailability',
@@ -22,6 +24,8 @@ const modules = {
   './autopilot-orchestrator': 'getAutopilotOrchestrationStatus processNextAutopilotMission',
 };
 globalThis.__discoveryRegression = (name, args) => {
+  if (Object.hasOwn(stageCalls, name)) stageCalls[name] += 1;
+  if (name === 'reconcileIntegrationControlPlane' && integrationFailure) throw new Error('offline integration fixture failure');
   if (name === 'discoverGlobalProviders') {
     observed.push(args[0]);
     probeModes.push(args[1]?.telemetry);
@@ -62,7 +66,7 @@ const hook = registerHooks({
   },
 });
 const { runGlorifierDaemonCycle } = await import('./glorifier-daemon.ts');
-const { getGlobalVerificationFabricSnapshot, runGlobalVerificationFabricNow } = await import('./global-verification-fabric.ts');
+const { getGlobalVerificationFabricSnapshot, runGlobalVerificationFabricNow, startGlobalVerificationFabric, stopGlobalVerificationFabric } = await import('./global-verification-fabric.ts');
 hook.deregister();
 
 test('one daemon cycle probes once, using the nested global verification writer', async () => {
@@ -72,6 +76,25 @@ test('one daemon cycle probes once, using the nested global verification writer'
   const component = result.components.find(c => c.name === 'global-verification');
   assert.ok(component, 'daemon reports global verification');
   assert.equal(component.lastError, null);
+});
+
+test('one daemon cycle reconciles integrations and verifies authentication once', async () => {
+  stageCalls.reconcileIntegrationControlPlane = 0;
+  stageCalls.runAutonomousAuthenticationVerification = 0;
+  await runGlorifierDaemonCycle('scheduled');
+  assert.deepEqual(stageCalls, { reconcileIntegrationControlPlane: 1, runAutonomousAuthenticationVerification: 1 });
+});
+
+test('integration failure inside the fabric still degrades the daemon', async () => {
+  integrationFailure = true;
+  try {
+    const result = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(result.state, 'DEGRADED');
+    const component = result.components.find(c => c.name === 'global-verification');
+    assert.match(component?.lastError ?? '', /integration-control: offline integration fixture failure/);
+  } finally {
+    integrationFailure = false;
+  }
 });
 
 test('manual global verification still performs its own fresh pass', async () => {
@@ -133,4 +156,23 @@ test('authorized verification receives full capture even during an automatic pro
   release.resolve();
   await Promise.all([automatic, manual]);
   assert.deepEqual(probeModes, ['automatic', 'full']);
+});
+
+test('while the fabric timer runs, daemon cycles reuse a fresh fabric pass but authorized captures do not', async () => {
+  startGlobalVerificationFabric();
+  try {
+    // Let the fabric's own startup cycle finish.
+    await runGlobalVerificationFabricNow('glorifier-daemon', 'automatic');
+    observed.length = 0;
+    stageCalls.reconcileIntegrationControlPlane = 0;
+    stageCalls.runAutonomousAuthenticationVerification = 0;
+    const result = await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(observed, []);
+    assert.deepEqual(stageCalls, { reconcileIntegrationControlPlane: 0, runAutonomousAuthenticationVerification: 0 });
+    assert.equal(result.components.find(c => c.name === 'global-verification')?.lastError, null);
+    await runGlobalVerificationFabricNow('authorized-request');
+    assert.deepEqual(observed, ['autonomous-global-verification']);
+  } finally {
+    stopGlobalVerificationFabric();
+  }
 });

@@ -1,0 +1,115 @@
+FOUNDER DECISION — ARCHITECTURAL ALIGNMENT
+
+Effective: December 12, 2026
+
+1. AI CEO and Digital Me
+
+Digital Me shall act as the governed execution arm of the AI CEO function.
+
+The separation of responsibilities shall be:
+
+- Founder: Ultimate ownership, foundational authority and strategic direction.
+- GEAS: Independent governance, authorization, compliance, security and sustainability enforcement.
+- AI CEO: Strategic intelligence, enterprise planning, prioritization and performance evaluation.
+- Digital Me: Autonomous operational orchestration, coordination, execution, maintenance and recovery.
+- Dot, Claude, Codex, ChatGPT and other agents: Complementary intelligence and execution capabilities.
+
+The AI CEO is a functional role, not a permanent dependency on any specific AI model or provider.
+
+Neither the AI CEO nor Digital Me may override GEAS or Founder-reserved authority.
+
+Avoid creating duplicate orchestration systems.
+
+2. Dot Identity and Access
+
+Formally define Dot within GLORIFIER's canonical architecture.
+
+Dot shall be designated as the persistent operational coordination and infrastructure management agent.
+
+Establish a distinct, attributable machine identity for Dot wherever supported, with:
+
+- Explicitly delegated permissions.
+- Least-privilege access.
+- Repository and infrastructure scope restrictions.
+- Auditable execution receipts.
+- Credential isolation.
+- Revocable authorization.
+- Mandatory GEAS enforcement.
+
+Do not assume that access to my signed-in accounts grants unrestricted authority.
+
+Inventory Dot's existing accounts, integrations, permissions and execution capabilities. Distinguish verified access from intended access.
+
+Do not create paid accounts, unrestricted credentials or additional permanent secrets without authorization.
+
+3. Unified Status Vocabulary
+
+Adopt the following six canonical lifecycle states across all participating agents:
+
+1. IMPLEMENTED — The required functionality exists.
+2. TESTED — Applicable tests have passed.
+3. PUBLISHED — Changes have been integrated into the canonical source through authorized procedures.
+4. DEPLOYED — The identified release is present in the intended environment.
+5. OPERATIONAL — Runtime functionality has been demonstrated.
+6. INDEPENDENTLY_VERIFIED — Acceptance evidence has been validated independently.
+
+Retain existing status vocabularies temporarily through explicit compatibility mappings.
+
+Do not maintain four competing permanent lifecycle vocabularies.
+
+Track BLOCKED, FAILED, DEGRADED, PENDING and NOT_APPLICABLE separately as conditions rather than lifecycle stages.
+
+Every status must be evidence-backed, scope-specific and attributable to an exact revision or deployment.
+
+Never promote a lifecycle state without satisfying its acceptance requirements.
+
+4. Architectural Decisions and Succession
+
+Approved.
+
+Establish or consolidate a canonical Architectural Decision Record (ADR) location and a formal succession and continuity procedure.
+
+Reuse existing repository structures where appropriate. Avoid duplicated documentation.
+
+Each ADR must include:
+
+- Decision identifier.
+- Context and rationale.
+- Decision and alternatives considered.
+- Architectural consequences.
+- Governance and sustainability implications.
+- Acceptance criteria.
+- Approval authority.
+- Supersession history.
+
+The succession procedure must preserve:
+
+- Founder ownership and designated succession arrangements.
+- Repository and intellectual property continuity.
+- Secure credential recovery.
+- Infrastructure and data recovery.
+- Institutional knowledge.
+- Governance independence.
+- Operational continuity.
+
+Succession must not automatically transfer ownership, disclose credentials or grant unrestricted authority to an AI agent.
+
+5. Implementation Directive
+
+Dot and Claude shall collaboratively integrate these decisions into the existing canonical architecture.
+
+Review existing documents before creating new ones.
+
+Resolve contradictions, preserve signed history, maintain independent review and enforce the strict $0 additional expenditure constraint.
+
+These decisions clarify the architecture; they do not release existing governance holds or authorize security bypasses.
+
+Continue toward our permanent strategic objective:
+
+A universally interoperable, fully automated, provider-neutral, sustainable, economically self-sufficient and independently governed AI enterprise.
+
+Distributed intelligence. Unified governance. Accountable autonomy.
+
+The conversation is temporary. The mission is permanent.
+
+— Founder, GLORIFIER
