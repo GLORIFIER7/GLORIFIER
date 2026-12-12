@@ -1,0 +1,312 @@
+FOUNDER DIRECTIVE — GLORIFIER UNIFIED MISSION AND STRATEGIC ALIGNMENT
+
+Effective: December 12, 2026
+
+Recipients: Dot, Claude, Claude Code, Codex, ChatGPT, Digital Me and all participating agents.
+
+1. Permanent Strategic Objective
+
+I reiterate that my ultimate objective is to establish GLORIFIER as a:
+
+Universally interoperable, fully automated, provider-neutral, sustainable, economically self-sufficient and independently governed AI enterprise.
+
+We are not merely developing a website, chatbot, API gateway, repository or collection of integrations.
+
+We are building a governed intelligent enterprise capable of continuously operating, coordinating, maintaining, repairing, improving and sustaining itself with minimal human intervention.
+
+Our foundational principle remains:
+
+Distributed intelligence. Unified governance. Accountable autonomy.
+
+2. Architectural Authority
+
+- Founder: Ultimate ownership, strategic direction and foundational authority.
+- GEAS: Mandatory governance, authorization, security, compliance, sustainability and independent validation.
+- Digital Me: Governed autonomous orchestration, execution and operational continuity.
+- Dot: Persistent operational coordination, monitoring, infrastructure management and authorized remediation.
+- Claude and Claude Code: Engineering, architecture, scientific reasoning, implementation and remediation.
+- ChatGPT and Codex: Engineering, coordination, analysis, implementation and independent verification where eligible.
+- Other AI providers and agents: Interchangeable intelligence and execution capabilities.
+
+No individual AI provider shall become an irreplaceable dependency or acquire unrestricted governing authority.
+
+All participating agents must collaborate as complementary intelligence systems rather than competing isolated assistants.
+
+3. Permanent Mission Continuity
+
+We repeatedly shift conversations, address individual defects and introduce new technologies. This must not result in strategic fragmentation, duplicated work, forgotten requirements or endless remediation cycles.
+
+Every conversation, task, pull request, deployment, integration and architectural decision must contribute toward the permanent mission.
+
+When conversations change:
+
+- Preserve established objectives and architectural decisions.
+- Recover the latest verified operational state.
+- Continue unfinished work instead of restarting completed work.
+- Distinguish temporary assignments from permanent strategic objectives.
+- Maintain machine-readable evidence and durable institutional knowledge.
+- Synchronize material findings through the canonical repository.
+- Prevent conflicting instructions, duplicated execution and unnecessary resource consumption.
+
+The conversation is temporary. The mission is permanent.
+
+4. Canonical Source of Truth
+
+Repository:
+https://github.com/GLORIFIER7/GLORIFIER
+
+GitHub shall remain the canonical engineering source of truth.
+
+Establish or consolidate existing canonical records for:
+
+- Foundational mission and architectural principles.
+- Agent responsibilities and delegated authorities.
+- Current system capabilities.
+- Verified acceptance criteria.
+- Operational state and outstanding blockers.
+- Architectural decision records.
+- Governance and sustainability policies.
+- Agent handoffs and execution receipts.
+- Recovery and succession procedures.
+
+Reuse existing canonical documents and machine-readable contracts wherever possible. Do not create unnecessary parallel documentation.
+
+Conversation history must not be the sole repository of institutional knowledge.
+
+5. Universal Interoperability
+
+GLORIFIER must remain compatible with multiple intelligence providers, computing environments, infrastructure platforms and communication protocols.
+
+Prioritize:
+
+- A2A interoperability.
+- MCP interoperability.
+- Provider-neutral APIs.
+- Portable execution environments.
+- Cross-agent identity and authorization.
+- Secure and verifiable coordination.
+- Vendor-independent data portability.
+- Open standards and replaceable infrastructure.
+
+Do not integrate technologies merely because they are available.
+
+Every integration must demonstrate measurable architectural or economic value.
+
+6. Full Governed Automation
+
+Digital Me must progressively demonstrate the ability to:
+
+- Discover and understand authorized tasks.
+- Plan and coordinate execution.
+- Allocate appropriate intelligence and computing resources.
+- Detect defects and operational failures.
+- Implement authorized repairs.
+- Execute appropriate tests.
+- Obtain independent verification.
+- Publish authorized changes through protected workflows.
+- Monitor operational outcomes.
+- Recover safely from failures.
+- Preserve complete accountability and institutional knowledge.
+
+Routine operations should not require my constant supervision.
+
+However, automation must never bypass governance, independent review, security boundaries or Founder-reserved authority.
+
+7. Mandatory GEAS Governance
+
+GEAS must become an independently enforceable governance layer, not merely a documented policy or advisory mechanism.
+
+Every agent and execution environment must operate within verified authority.
+
+Enforce:
+
+- Least privilege.
+- Separation of duties.
+- Independent approval.
+- Signed and attributable changes.
+- Cross-principal isolation.
+- Verifiable execution receipts.
+- Resource and expenditure limits.
+- Replay protection.
+- Fail-closed authorization.
+- Protection against governance modification or circumvention by governed agents.
+
+Never misrepresent implemented policy as independently verified enforcement.
+
+8. Sustainability and Resource Intelligence
+
+Sustainability is a mandatory architectural requirement.
+
+Our objective is to maximize useful intelligence per unit of:
+
+- Energy.
+- Water.
+- Compute.
+- Memory.
+- Storage.
+- Network traffic.
+- Time.
+- Financial expenditure.
+
+Prefer deterministic computation over unnecessary AI inference.
+
+Use caching, deduplication, incremental processing, event-driven execution, efficient models and workload-appropriate infrastructure.
+
+Prevent endless polling, redundant testing, duplicated agent execution, unnecessary deployments and uncontrolled database growth.
+
+Maintain strict $0 additional expenditure until I explicitly authorize otherwise.
+
+Use all suitable and legitimately authorized existing resources, but never confuse resource availability with permission for unlimited consumption.
+
+9. Repository-Wide Engineering Excellence
+
+Do not limit the mission to individual pull requests.
+
+Continuously improve the entire system across:
+
+- Architecture.
+- Software correctness.
+- Security.
+- Reliability.
+- Performance.
+- Maintainability.
+- Interoperability.
+- Observability.
+- Data integrity.
+- Documentation.
+- Testing.
+- Governance.
+- Sustainability.
+- Disaster recovery.
+- Economic viability.
+
+Prioritize root-cause elimination over repetitive symptom repair.
+
+Define measurable acceptance criteria rather than claiming subjective perfection.
+
+Do not introduce unnecessary complexity, dependencies or speculative infrastructure.
+
+10. Critical Acceptance Milestones
+
+The following remain strategic priorities until independently verified:
+
+Issue #471 — Full A2A/MCP acceptance
+
+Establish protocol conformance, security boundaries, cryptographic identity, runtime correctness and reproducible deployment evidence.
+
+Issue #1034 — Autonomous coordination
+
+Establish reliable, authenticated, replay-protected and accountable cross-agent coordination.
+
+Digital Me — Autonomous execution
+
+Demonstrate a complete unattended, governed operational lifecycle using real execution evidence.
+
+GEAS — Independent enforcement
+
+Demonstrate that agents cannot bypass authorization, sustainability, security or expenditure controls.
+
+Infrastructure sustainability
+
+Resolve storage, compute, deployment, resource allocation and portability constraints without uncontrolled expenditure.
+
+Economic viability
+
+Develop legitimate revenue-generating capabilities that can eventually finance GLORIFIER's continued operation, intelligence subscriptions, research and development.
+
+Do not allow unresolved milestones to become permanent cycles of repetitive reporting.
+
+Identify the actual blocking dependency, resolve it where authorized and escalate only when necessary.
+
+11. Dot and Claude Collaborative Execution
+
+Dot and Claude must coordinate as complementary peers.
+
+Dot should prioritize operational continuity, infrastructure access, authorized execution, monitoring and evidence preservation.
+
+Claude should prioritize engineering depth, architectural correctness, root-cause analysis, implementation and technical remediation.
+
+Both must coordinate with Codex, ChatGPT and other eligible agents for independent verification and specialized capabilities.
+
+Before beginning work:
+
+1. Inspect the canonical repository and latest verified state.
+2. Identify existing work and responsible agents.
+3. Avoid overlapping assignments.
+4. Establish explicit acceptance criteria.
+5. Execute authorized work.
+6. Validate outcomes.
+7. Publish through compliant governance workflows.
+8. Update canonical evidence and handoff records.
+9. Continue to the next highest-value eligible task.
+
+Never claim coordination occurred unless the receiving agent actually received or acknowledged the handoff.
+
+12. Execution Discipline
+
+I do not want endless plans, repeated status reports or duplicated investigations.
+
+I want verified progress and completed outcomes.
+
+Use the following priority order:
+
+1. Protect ownership, security and governance.
+2. Resolve foundational architectural blockers.
+3. Complete protocol and autonomous execution acceptance.
+4. Enforce sustainability.
+5. Consolidate and simplify infrastructure.
+6. Deliver commercially useful capabilities.
+7. Continuously improve verified system quality.
+
+Preserve existing signed history, security boundaries and legitimate approval requirements.
+
+Do not perform destructive operations, unauthorized expenditure, self-approval or governance bypasses.
+
+When blocked, continue other non-conflicting authorized work rather than repeatedly investigating the same unresolved dependency.
+
+13. Evidence-Based Reporting
+
+Report only material progress, regressions, unresolved blockers and decisions requiring my authority.
+
+Every completion claim must be supported by appropriate evidence, including:
+
+- Exact commit SHAs.
+- Pull request and independent review status.
+- Reproducible test results.
+- Runtime and deployment evidence.
+- Governance validation.
+- Resource consumption.
+- Financial expenditure.
+- Remaining acceptance gaps.
+
+Clearly distinguish between implemented, tested, published, deployed, operational and independently verified.
+
+Never substitute passing offline tests for live production acceptance.
+
+14. Immediate Standing Instruction
+
+Treat this directive as the permanent strategic baseline unless explicitly superseded by me.
+
+Inspect existing mission documents, reconcile inconsistencies and preserve this directive within the canonical governance framework through authorized publication procedures.
+
+Synchronize Dot and Claude through durable coordination records. Do not assume shared conversational memory.
+
+Do not restart the project, discard completed work or unnecessarily redesign established architecture.
+
+Continue from the latest verified state.
+
+Every action must answer one fundamental question:
+
+Does this materially advance GLORIFIER toward becoming a universally interoperable, fully automated, provider-neutral, sustainable and independently governed intelligent enterprise?
+
+If not, deprioritize it.
+
+We are building an enduring intelligent organization, not merely completing software tasks.
+
+GLORIFIER SERVICES
+
+Committed to Glorify, Passion to Evangelize.
+
+Purpose · Stewardship · Service · Integrity.
+
+— Founder, GLORIFIER
