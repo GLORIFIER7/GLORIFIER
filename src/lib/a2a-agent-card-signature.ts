@@ -65,19 +65,33 @@ export function canonicalJson(value: unknown): string {
   throw new Error('Value is not representable as JSON');
 }
 
-// Repeated fields the A2A proto marks REQUIRED keep an empty array; every other
-// empty repeated field is a default value and is omitted before signing.
-const REQUIRED_CARD_LISTS = new Set(['supportedInterfaces', 'defaultInputModes', 'defaultOutputModes', 'skills']);
-const REQUIRED_SKILL_LISTS = new Set(['tags']);
-
-function withoutDefaultLists(value: unknown, required: ReadonlySet<string> = new Set(), path: 'card' | 'skills' | 'other' = 'other'): unknown {
-  if (Array.isArray(value)) return value.map((item) => withoutDefaultLists(item, path === 'skills' ? REQUIRED_SKILL_LISTS : new Set()));
-  if (!isRecord(value)) return value;
-  const out: JsonRecord = {};
-  for (const [key, child] of Object.entries(value)) {
-    if (Array.isArray(child) && child.length === 0 && !required.has(key)) continue;
-    out[key] = withoutDefaultLists(child, new Set(), path === 'card' && key === 'skills' ? 'skills' : 'other');
-  }
+// Default-valued repeated fields are omitted before signing (A2A section 8.4.1),
+// but only where the A2A proto declares an optional repeated field. Values the
+// proto leaves as free-form JSON, such as extension params, are signed verbatim.
+const dropEmpty = (record: JsonRecord, keys: readonly string[]): JsonRecord => {
+  const out: JsonRecord = { ...record };
+  for (const key of keys) if (Array.isArray(out[key]) && (out[key] as unknown[]).length === 0) delete out[key];
+  return out;
+};
+const normalizeList = (value: unknown, item: (entry: JsonRecord) => JsonRecord): unknown =>
+  Array.isArray(value) ? value.map((entry) => (isRecord(entry) ? item(entry) : entry)) : value;
+// SecurityRequirement.schemes is a map of StringList; StringList.list is optional repeated.
+const normalizeSecurityRequirement = (requirement: JsonRecord): JsonRecord => {
+  if (!isRecord(requirement.schemes)) return requirement;
+  const schemes: JsonRecord = {};
+  for (const [name, scopes] of Object.entries(requirement.schemes)) schemes[name] = isRecord(scopes) ? dropEmpty(scopes, ['list']) : scopes;
+  return { ...requirement, schemes };
+};
+const normalizeSkill = (skill: JsonRecord): JsonRecord => {
+  const out = dropEmpty(skill, ['examples', 'inputModes', 'outputModes', 'securityRequirements']);
+  if (out.securityRequirements !== undefined) out.securityRequirements = normalizeList(out.securityRequirements, normalizeSecurityRequirement);
+  return out;
+};
+function withoutDefaultLists(card: JsonRecord): JsonRecord {
+  const out = dropEmpty(card, ['securityRequirements']);
+  if (out.securityRequirements !== undefined) out.securityRequirements = normalizeList(out.securityRequirements, normalizeSecurityRequirement);
+  if (isRecord(out.capabilities)) out.capabilities = dropEmpty(out.capabilities, ['extensions']);
+  if (out.skills !== undefined) out.skills = normalizeList(out.skills, normalizeSkill);
   return out;
 }
 
@@ -86,8 +100,9 @@ function withoutDefaultLists(value: unknown, required: ReadonlySet<string> = new
  * and without default-valued (empty, non-required) repeated fields, in RFC 8785 form.
  */
 export function agentCardSigningPayload(card: JsonRecord): string {
-  const { signatures: _ignored, ...unsigned } = card;
-  return canonicalJson(withoutDefaultLists(unsigned, REQUIRED_CARD_LISTS, 'card'));
+  const unsigned: JsonRecord = { ...card };
+  delete unsigned.signatures;
+  return canonicalJson(withoutDefaultLists(unsigned));
 }
 
 function base64url(bytes: Uint8Array): string {
@@ -205,5 +220,7 @@ export async function serveAgentCardDiscovery(
   const isJwks = new URL(request.url).pathname === A2A_AGENT_CARD_JWKS_PATH;
   if (isJwks && !key) return Response.json({ ok: false, error: 'Not found' }, { status: 404, headers });
   const body = isJwks && key ? agentCardJwks(key) : key ? await signAgentCard(card, key, origin + A2A_AGENT_CARD_JWKS_PATH) : card;
-  return request.method === 'HEAD' ? new Response(null, { status: 200, headers }) : Response.json(body, { headers });
+  return request.method === 'HEAD'
+    ? new Response(null, { status: 200, headers: { ...headers, 'Content-Type': 'application/json' } })
+    : Response.json(body, { headers });
 }

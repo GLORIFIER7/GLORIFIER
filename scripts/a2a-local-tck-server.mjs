@@ -39,9 +39,18 @@ export function applyScenarioProfile(payload) {
   return { ...payload, params: { ...payload.params, message: { ...message, parts: [{ data: match[1] }] } } };
 }
 
+const GENERATED_URL = new RegExp('^' + STAGING_ORIGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|/\\.well-known/|/api/a2a/v1($|/artifacts/))');
+export function localizeUrls(value, localOrigin, key) {
+  if (typeof value === 'string') return ['url', 'jku'].includes(key) && GENERATED_URL.test(value) ? localOrigin + value.slice(STAGING_ORIGIN.length) : value;
+  if (Array.isArray(value)) return value.map(item => localizeUrls(item, localOrigin));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, localizeUrls(v, localOrigin, k)]));
+  return value;
+}
+
 export function createLocalA2AHarness({ port = 8790, profile = 'plain' } = {}) {
   if (!['plain', 'scenarios'].includes(profile)) throw new Error(`Unknown harness profile: ${profile}`);
-  const localOrigin = `http://127.0.0.1:${port}`;
+  // Port 0 picks a free port; the origin is known once the server listens.
+  let localOrigin = `http://127.0.0.1:${port}`;
   const db = new DatabaseSync(':memory:');
   const storage = {
     sql: { exec(query, ...args) { return { toArray: () => db.prepare(query).all(...args) }; } },
@@ -75,7 +84,9 @@ export function createLocalA2AHarness({ port = 8790, profile = 'plain' } = {}) {
       const response = await ingress(new Request(url, { method: req.method, headers, body }), { ...env, A2A_STAGING_TASKS: binding });
       let payload = Buffer.from(await response.arrayBuffer());
       const type = response.headers.get('content-type') || '';
-      if (/json/.test(type)) payload = Buffer.from(payload.toString('utf8').split(STAGING_ORIGIN).join(localOrigin));
+      // Rewrite only the staging URLs the handler generates: the card's endpoints and
+      // artifact download links. Task and message text is returned unchanged.
+      if (/json/.test(type)) payload = Buffer.from(JSON.stringify(localizeUrls(JSON.parse(payload.toString('utf8')), localOrigin)));
       const out = {};
       response.headers.forEach((value, key) => { if (key !== 'content-length') out[key] = value; });
       res.writeHead(response.status, { ...out, 'content-length': String(payload.length) });
@@ -85,8 +96,11 @@ export function createLocalA2AHarness({ port = 8790, profile = 'plain' } = {}) {
     }
   });
   return {
-    origin: localOrigin,
-    listen: () => new Promise(resolve => server.listen(port, '127.0.0.1', resolve)),
+    get origin() { return localOrigin; },
+    listen: () => new Promise(resolve => server.listen(port, '127.0.0.1', () => {
+      localOrigin = `http://127.0.0.1:${server.address().port}`;
+      resolve();
+    })),
     close: () => new Promise(resolve => server.close(() => { db.close(); resolve(); })),
   };
 }
