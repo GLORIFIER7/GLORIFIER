@@ -1,6 +1,7 @@
 import { stripTrailingSlashes } from './lib/linear-string.js';
 import { getBusinessModel } from './lib/business-model-contract';
 import { A2A_AGENT_CARD_PATH, A2A_JSONRPC_PATH, A2A_OAUTH_METADATA_PATH, buildA2AAgentCard } from './lib/a2a-v1';
+import { A2A_AGENT_CARD_JWKS_PATH, serveAgentCardDiscovery } from './lib/a2a-agent-card-signature';
 import { openSeaWorkerRoute } from './lib/opensea-worker';
 import { GITHUB_MCP_PATH, githubMcpRoute, type GithubMcpRateLimiter } from './lib/github-mcp';
 import { readNeonOperationalCounts, type NeonHyperdriveBinding, type NeonOperationalCounts } from './lib/neon-worker';
@@ -28,6 +29,8 @@ export type CloudflareEnv = WorkerAppStateRouteEnvironment & {
   MCP_RATE_LIMITER?: GithubMcpRateLimiter;
   // Optional least-privilege GitHub token for authenticated read-only API calls when anonymous egress is restricted.
   GITHUB_MCP_READ_TOKEN?: string;
+  // Optional owner-provisioned EC P-256 private JWK (with kid) used only to sign the A2A Agent Card.
+  A2A_AGENT_CARD_SIGNING_JWK?: string;
   ASSETS: {
     fetch(request: Request): Promise<Response>;
   };
@@ -1189,8 +1192,10 @@ export default {
     // Public A2A discovery is served directly by the Worker. The Agent Card
     // contains only the supported protocol surface and never depends on a legacy
     // backend route being available.
-    if (incomingUrl.pathname === A2A_AGENT_CARD_PATH) {
-      return workerNativeReadOnlyJson(request, () => buildA2AAgentCard(incomingUrl.origin));
+    if (incomingUrl.pathname === A2A_AGENT_CARD_PATH || incomingUrl.pathname === A2A_AGENT_CARD_JWKS_PATH) {
+      // Signed only when the owner has provisioned A2A_AGENT_CARD_SIGNING_JWK.
+      return serveAgentCardDiscovery(request, buildA2AAgentCard(incomingUrl.origin) as unknown as Record<string, unknown>,
+        incomingUrl.origin, env.A2A_AGENT_CARD_SIGNING_JWK);
     }
 
     if (incomingUrl.pathname === A2A_OAUTH_METADATA_PATH) {

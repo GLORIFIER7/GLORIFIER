@@ -1,0 +1,181 @@
+diff --git a/tck/requirements/base.py b/tck/requirements/base.py
+index b099e7a..4990570 100644
+--- a/tck/requirements/base.py
++++ b/tck/requirements/base.py
+@@ -103,6 +103,10 @@ class RequirementSpec:
+     sample_input: dict = field(default_factory=dict)
+     expected_behavior: str = ""
+     expected_error: ErrorBinding | None = None
++    # True when the requirement is conditional on the agent rejecting the
++    # request: any protocol error satisfies it, and a success must still pass
++    # the validators (for example, echoing a client-provided identifier).
++    rejection_satisfies: bool = False
+     spec_url: str = ""
+     tags: list[str] = field(default_factory=list)
+     validators: list[Callable[[Any, str], list[str]]] = field(default_factory=list)
+diff --git a/tck/requirements/core_operations.py b/tck/requirements/core_operations.py
+index 9cacbab..ec0a7d1 100644
+--- a/tck/requirements/core_operations.py
++++ b/tck/requirements/core_operations.py
+@@ -47,7 +47,12 @@ from tck.requirements.tags import (
+     TASK_ID,
+     VALIDATION,
+ )
+-from tck.validators.payload import validate_message_response_contains_field
++from tck.validators.payload import (
++    validate_message_response_contains_field,
++    validate_message_response_field_equals,
++)
++
++_REJECTED_CONTEXT_ID = tck_id("client-context-rejected")
+ 
+ 
+ CORE_OPERATIONS_REQUIREMENTS: list[RequirementSpec] = [
+@@ -74,7 +79,7 @@ CORE_OPERATIONS_REQUIREMENTS: list[RequirementSpec] = [
+             "message": {
+                 "role": "ROLE_USER",
+                 "parts": [{"text": "Hello from TCK"}],
+-                "messageId": tck_id("complete-task"),
++                "messageId": tck_id("complete-task-core-send-001"),
+             },
+         },
+     ),
+@@ -406,7 +411,7 @@ CORE_OPERATIONS_REQUIREMENTS: list[RequirementSpec] = [
+             "message": {
+                 "role": "ROLE_USER",
+                 "parts": [{"text": "Blocking request"}],
+-                "messageId": tck_id("complete-task"),
++                "messageId": tck_id("complete-task-core-execution-mode-001"),
+             },
+             "configuration": {"returnImmediately": False},
+         },
+@@ -431,7 +436,7 @@ CORE_OPERATIONS_REQUIREMENTS: list[RequirementSpec] = [
+             "message": {
+                 "role": "ROLE_USER",
+                 "parts": [{"text": "Non-blocking request"}],
+-                "messageId": tck_id("complete-task"),
++                "messageId": tck_id("complete-task-core-execution-mode-002"),
+             },
+             "configuration": {"returnImmediately": True},
+         },
+@@ -541,7 +546,7 @@ CORE_OPERATIONS_REQUIREMENTS: list[RequirementSpec] = [
+             "message": {
+                 "role": "ROLE_USER",
+                 "parts": [{"text": "Message without contextId"}],
+-                "messageId": tck_id("complete-task"),
++                "messageId": tck_id("complete-task-core-multi-001"),
+             },
+         },
+     ),
+@@ -563,7 +568,7 @@ CORE_OPERATIONS_REQUIREMENTS: list[RequirementSpec] = [
+             "message": {
+                 "role": "ROLE_USER",
+                 "parts": [{"text": "Message without contextId"}],
+-                "messageId": tck_id("complete-task"),
++                "messageId": tck_id("complete-task-core-multi-001a"),
+             },
+         },
+         validators=[validate_message_response_contains_field("contextId")],
+@@ -585,7 +590,7 @@ CORE_OPERATIONS_REQUIREMENTS: list[RequirementSpec] = [
+             "message": {
+                 "role": "ROLE_USER",
+                 "parts": [{"text": "Message with contextId"}],
+-                "messageId": tck_id("complete-task"),
++                "messageId": tck_id("complete-task-core-multi-002"),
+                 "contextId": tck_id("client-context-001"),
+             },
+         },
+@@ -602,17 +607,22 @@ CORE_OPERATIONS_REQUIREMENTS: list[RequirementSpec] = [
+         ),
+         operation=OperationType.SEND_MESSAGE,
+         binding=SEND_MESSAGE_BINDING,
+-        expected_behavior="Error returned when client contextId not accepted",
++        expected_behavior=(
++            "Error returned when client contextId not accepted; an agent that "
++            "accepts it must return the same contextId (see CORE-MULTI-002)"
++        ),
++        rejection_satisfies=True,
+         spec_url=f"{SPEC_BASE}341-context-identifier-semantics",
+         tags=[CORE, MULTI_TURN, CONTEXT, ERROR],
+         sample_input={
+             "message": {
+                 "role": "ROLE_USER",
+                 "parts": [{"text": "Message with client contextId"}],
+-                "messageId": tck_id("complete-task"),
+-                "contextId": tck_id("client-context-rejected"),
++                "messageId": tck_id("complete-task-core-multi-002a"),
++                "contextId": _REJECTED_CONTEXT_ID,
+             },
+         },
++        validators=[validate_message_response_field_equals("contextId", _REJECTED_CONTEXT_ID)],
+     ),
+     RequirementSpec(
+         id="CORE-MULTI-003",
+@@ -632,7 +642,7 @@ CORE_OPERATIONS_REQUIREMENTS: list[RequirementSpec] = [
+             "message": {
+                 "role": "ROLE_USER",
+                 "parts": [{"text": "New task request"}],
+-                "messageId": tck_id("complete-task"),
++                "messageId": tck_id("complete-task-core-multi-003"),
+             },
+         },
+     ),
+diff --git a/tck/validators/payload.py b/tck/validators/payload.py
+index 0c2d84c..1b4abe2 100644
+--- a/tck/validators/payload.py
++++ b/tck/validators/payload.py
+@@ -87,6 +87,37 @@ def validate_message_response_contains_field(
+     return _validate
+ 
+ 
++def validate_message_response_field_equals(
++    field: str,
++    expected: str,
++) -> Callable[[Any, str], list[str]]:
++    """Return a validator that checks a SendMessageResponse field value.
++
++    Unwraps the ``task`` or ``message`` envelope and compares the field with
++    ``expected``. Field names are converted to snake_case for gRPC.
++    """
++    grpc_field = _to_snake_case(field)
++
++    def _validate(response: Any, transport: str) -> list[str]:
++        if transport == "grpc":
++            msg = response.raw_response
++            inner = getattr(msg, "task", None) or getattr(msg, "message", None) or msg
++            actual = getattr(inner, grpc_field, None)
++        else:
++            module = _TRANSPORT_MODULES.get(transport)
++            unwrap = getattr(module, "_unwrap_result", None) or getattr(module, "_unwrap", None)
++            if unwrap is None:
++                return []
++            result = unwrap(response)
++            inner = result.get("task") or result.get("message") or result
++            actual = inner.get(field) if isinstance(inner, dict) else None
++        if actual != expected:
++            return [f"Response {field} must equal the client-provided value {expected!r}, got {actual!r}"]
++        return []
++
++    return _validate
++
++
+ def validate_task_state(
+     response: Any,
+     transport: str,
+diff --git a/tests/compatibility/core_operations/test_requirements.py b/tests/compatibility/core_operations/test_requirements.py
+index 59e0afb..41b0c13 100644
+--- a/tests/compatibility/core_operations/test_requirements.py
++++ b/tests/compatibility/core_operations/test_requirements.py
+@@ -100,6 +100,12 @@ def _validate_response(
+     if requirement.expected_error is not None:
+         return validate_expected_error(response, transport, requirement.expected_error)
+ 
++    # Conditional requirements: a rejection satisfies them outright.
++    if (requirement.rejection_satisfies
++            and not isinstance(response, StreamingResponse)
++            and not response.success):
++        return errors
++
+     # For streaming responses, just verify at least one event arrives
+     if isinstance(response, StreamingResponse):
+         if not response.success:
