@@ -135,5 +135,24 @@ test('discovery serves the unsigned card without a key, and a signed card plus J
   assert.equal((await serveAgentCardDiscovery(get('/.well-known/agent-card.json', 'POST'), card(), origin, secret)).status, 405);
   const head = await serveAgentCardDiscovery(get('/.well-known/agent-card.json', 'HEAD'), card(), origin, secret);
   assert.equal(head.status, 200);
+  assert.equal(head.headers.get('content-type'), 'application/json');
   assert.equal(await head.text(), '');
+});
+
+test('free-form extension params are signed verbatim, including empty arrays', async () => {
+  const { key, trusted } = await testKey();
+  const base = card();
+  const withExtension = {
+    ...base,
+    capabilities: { ...(base.capabilities as Record<string, unknown>), extensions: [{ uri: 'urn:example:ext', params: { allow: [], nested: { deny: [] } } }] },
+  };
+  const signed = await signAgentCard(withExtension, key);
+  assert.match(agentCardSigningPayload(signed), /"allow":\[\]/);
+  assert.equal((await verifyAgentCardSignature(signed, [trusted])).valid, true);
+  const capabilities = structuredClone(signed.capabilities) as { extensions: Array<{ params: Record<string, unknown> }> };
+  delete capabilities.extensions[0].params.allow;
+  assert.equal((await verifyAgentCardSignature({ ...signed, capabilities }, [trusted])).valid, false);
+  // Optional repeated protocol fields stay defaults: an empty extensions list is not signed.
+  const empty = { ...base, capabilities: { ...(base.capabilities as Record<string, unknown>), extensions: [] } };
+  assert.equal(agentCardSigningPayload(empty), agentCardSigningPayload(base));
 });

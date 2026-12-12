@@ -220,5 +220,7 @@ export async function serveAgentCardDiscovery(
   const isJwks = new URL(request.url).pathname === A2A_AGENT_CARD_JWKS_PATH;
   if (isJwks && !key) return Response.json({ ok: false, error: 'Not found' }, { status: 404, headers });
   const body = isJwks && key ? agentCardJwks(key) : key ? await signAgentCard(card, key, origin + A2A_AGENT_CARD_JWKS_PATH) : card;
-  return request.method === 'HEAD' ? new Response(null, { status: 200, headers }) : Response.json(body, { headers });
+  return request.method === 'HEAD'
+    ? new Response(null, { status: 200, headers: { ...headers, 'Content-Type': 'application/json' } })
+    : Response.json(body, { headers });
 }
