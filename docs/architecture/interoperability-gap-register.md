@@ -712,3 +712,29 @@ The plain-profile run reproduces the authorized staging run [47625758985](https:
 Agent Card signing (A2A section 8.4) is **IMPLEMENTED** and **TESTED** (`src/lib/a2a-agent-card-signature.ts`): RFC 8785 canonical JSON without `signatures` and without default-valued repeated fields, ES256 JWS with `alg`, `typ` and `kid` in the protected header, a public JWKS at `/.well-known/agent-card-jwks.json`, and verification that refuses expired, not-yet-valid, revoked, unknown and non-ES256 keys (CARD-SIGN-001 to 004). The production Worker signs the card only when the owner sets the `A2A_AGENT_CARD_SIGNING_JWK` secret; without it the card is served unsigned exactly as before, and a malformed key fails closed with HTTP 503. It is **not DEPLOYED** with a key and **not VERIFIED** by an independent client. The isolated staging Worker is not wired for signing.
 
 Full A2A conformance remains **NOT VERIFIED**. A corrected formal score needs a reviewed upstream TCK revision and an authorized staging rerun.
+
+## #471 acceptance boundary — 2026-12-12
+
+Digital Me is optional for interoperability. Its source, signer-transition patches,
+tests and gated activation are tracked separately under [#1034](https://github.com/GLORIFIER7/GLORIFIER/issues/1034).
+Do not require a Digital Me intake, grant, scheduler, signer or mission receipt
+to run or accept an independently authorized A2A, MCP or Linux validation.
+GEAS, exact signed source, independent approval and release authorization remain
+mandatory. An interoperability receipt must come from the relevant authenticated
+task or validation lane, not a Digital Me publication receipt.
+
+Baseline inspected: signed `0bf8164484d5998bb0e3e3f93d0c6f0016fc6801`.
+A2A staging, MCP validation and Linux validation have independent workflow
+entry points. The Worker also hosts an optional Autopilot route with its own
+database role checks; those checks are not on its MCP or A2A request path.
+
+| Acceptance lane | Evidence retained | Still required |
+|---|---|---|
+| A2A JSON-RPC | [Isolated staging v12 bilateral exchange](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47625787239/job/146006834228): 59 requests, 12 durable receipts, cross-principal isolation passed. [v12 official TCK](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47625758985): 52 passed, 10 failed. [Exact-main local diagnostics](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/48965643041) are separate. | Independently review an exact signed release, authorize rollout to existing isolated staging, then reconcile the active deployment and run one pinned official suite. Report upstream fixture failures and diagnostic profiles separately. |
+| MCP Streamable HTTP | [Exact-main scoped upstream loopback](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/48965642901/job/150604691585), including separate reference fixtures. [Older full live run](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46338296918) did not pass the modern suite. | An independently approved staging release and explicit external target, then pinned suite and independent client evidence. The current external workflow defaults to production; do not use that default for staging. |
+| Machine identity, receipts and Linux | A2A bilateral staging evidence and checked-in Agent Card signing, machine auth, Linux host and receipt contracts. | Verify exact deployed card/key provenance and receipt binding with an independent client. Demonstrate authorized Linux enrollment, revocation and lease behavior on a real host; CI is not host enrollment. |
+| Cross-agent and cross-provider execution | Open protocol and SDK contracts; model-free fixture evidence is scoped to its tested environment. | Independent clients exercising the exact reviewed release, authorized operations and proof from the receiving side. No paid inference or unapproved live calls. |
+
+Keep [#471](https://github.com/GLORIFIER7/GLORIFIER/issues/471) open until these
+runtime gates pass. Do not repeat unchanged runs or substitute offline diagnostics
+for independent live acceptance.
