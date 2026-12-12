@@ -122,6 +122,8 @@ export function stopGlobalVerificationFabric() {
   timer = null;
   running = false;
   nextRunAt = null;
+  // A restarted fabric must not let a daemon reuse a pass from before the stop.
+  lastCompletedAtMs = 0;
   return getGlobalVerificationFabricSnapshot();
 }
 
