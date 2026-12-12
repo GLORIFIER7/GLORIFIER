@@ -30,6 +30,45 @@ type JsonRpcId = string | number | null;
 export type GithubMcpRateLimiter = {
   limit(input: { key: string }): Promise<{ success: boolean }>;
 };
+// Test-only extension point for the loopback conformance harness
+// (scripts/mcp-local-conformance-server.mjs). The deployed Worker never passes
+// fixtures, so the public catalog, quota and upstream paths are unchanged when
+// this is absent. Fixtures never reach api.github.com or the rate limiter.
+// A fixture call sees only the multi-round input the client sent; fixtures
+// own the integrity of any requestState they issue.
+export type McpFixtureCallContext = {
+  readonly modern: boolean;
+  readonly inputResponses?: JsonRecord;
+  readonly requestState?: string;
+  readonly clientCapabilities: JsonRecord;
+};
+// Content blocks complete the call. The other outcomes are protocol answers
+// the route maps itself: an InputRequiredResult, a -32021 missing-capability
+// error or a -32602 invalid-params error.
+export type McpFixtureOutcome =
+  | JsonRecord[]
+  | { readonly inputRequired: { readonly inputRequests?: JsonRecord; readonly requestState?: string } }
+  | { readonly missingCapabilities: JsonRecord }
+  | { readonly invalidParams: string };
+export type McpConformanceFixtures = {
+  readonly tools?: ReadonlyArray<{
+    readonly definition: { readonly name: string; readonly description: string; readonly inputSchema: JsonRecord };
+    readonly call: (context: McpFixtureCallContext) => Promise<McpFixtureOutcome>;
+  }>;
+  readonly resources?: ReadonlyArray<{
+    readonly resource: JsonRecord & { readonly uri: string };
+    readonly contents: () => JsonRecord;
+  }>;
+  readonly resourceTemplates?: ReadonlyArray<{
+    readonly template: JsonRecord & { readonly uriTemplate: string };
+    readonly read: (uri: string) => JsonRecord | null;
+  }>;
+  readonly prompts?: ReadonlyArray<{
+    readonly prompt: JsonRecord & { readonly name: string };
+    readonly get: (args: JsonRecord, context: McpFixtureCallContext) => McpFixtureOutcome | null;
+  }>;
+  readonly complete?: (ref: JsonRecord, argument: { name: string; value: string }) => string[] | null;
+};
 type McpMessage = {
   jsonrpc?: unknown;
   id?: unknown;
@@ -631,6 +670,57 @@ const publicContextContent = (mode: unknown): JsonRecord[] => {
     default: return [];
   }
 };
+// The same public builders the production catalog uses, for test fixtures.
+export const mcpPublicMedia = {
+  image: iconContent,
+  audio: audioContent,
+  pngBase64: MCP_ICON_PNG,
+} as const;
+const fixtureTool = (fixtures: McpConformanceFixtures | undefined, name: unknown) =>
+  typeof name === 'string' ? fixtures?.tools?.find(tool => tool.definition.name === name) : undefined;
+// Protocol checks on multi-round input apply before any fixture runs.
+const fixtureCallContext = (
+  params: JsonRecord, modern: boolean,
+): McpFixtureCallContext | { error: string } => {
+  if (Object.hasOwn(params, 'inputResponses') && !isRecord(params.inputResponses)) {
+    return { error: 'Invalid input responses.' };
+  }
+  if (Object.hasOwn(params, 'requestState') && typeof params.requestState !== 'string') {
+    return { error: 'Invalid request state.' };
+  }
+  const metadata = isRecord(params._meta) ? params._meta : {};
+  const capabilities = metadata['io.modelcontextprotocol/clientCapabilities'];
+  return {
+    modern,
+    ...(isRecord(params.inputResponses) ? { inputResponses: params.inputResponses } : {}),
+    ...(typeof params.requestState === 'string' ? { requestState: params.requestState } : {}),
+    clientCapabilities: isRecord(capabilities) ? capabilities : {},
+  };
+};
+// Maps a non-content fixture outcome to its protocol answer, or returns null
+// when the outcome is content. InputRequiredResult exists only in 2026-07-28.
+const fixtureProtocolResponse = (
+  id: JsonRpcId, outcome: McpFixtureOutcome, modern: boolean,
+): Response | null => {
+  if (Array.isArray(outcome)) return null;
+  if ('invalidParams' in outcome) return rpcError(id, -32602, outcome.invalidParams, modern ? 400 : 200);
+  if ('missingCapabilities' in outcome) {
+    return jsonResponse({ jsonrpc: '2.0', id, error: {
+      code: -32021, message: 'Missing required client capability.',
+      data: { requiredCapabilities: outcome.missingCapabilities },
+    } }, modern ? 400 : 200);
+  }
+  if (!modern) return rpcError(id, -32602, 'Input requests need protocol 2026-07-28.', 200);
+  const { inputRequests, requestState } = outcome.inputRequired;
+  return jsonResponse({ jsonrpc: '2.0', id, result: {
+    resultType: 'input_required',
+    ...(inputRequests ? { inputRequests } : {}),
+    ...(requestState !== undefined ? { requestState } : {}),
+    _meta: modernServerMetadata(),
+  } });
+};
+const listedTools = (fixtures?: McpConformanceFixtures): JsonRecord[] =>
+  fixtures?.tools ? [...tools, ...fixtures.tools.map(tool => ({ ...tool.definition }))] : tools;
 const MCP_TOOL_SCHEMA_TEMPLATE = 'glorifier://mcp/tools/{name}';
 const MCP_TOOL_SCHEMA_PREFIX = 'glorifier://mcp/tools/';
 const modernResourceResult = (id: JsonRpcId, value: JsonRecord): Response => jsonResponse({
@@ -639,18 +729,19 @@ const modernResourceResult = (id: JsonRpcId, value: JsonRecord): Response => jso
   result: { ...modernCompleteResult(value), ttlMs: 3_600_000, cacheScope: 'public' },
 });
 
-const handleModernResource = (message: McpMessage, id: JsonRpcId): Response => {
+const handleModernResource = (message: McpMessage, id: JsonRpcId, fixtures?: McpConformanceFixtures): Response => {
   const params = isRecord(message.params) ? message.params : {};
   if (message.method === 'resources/list' || message.method === 'resources/templates/list') {
     if (Object.hasOwn(params, 'cursor')) return rpcError(id, -32602, 'Invalid resource cursor.', 400);
     return message.method === 'resources/list'
-      ? modernResourceResult(id, { resources: [MCP_SCOPE_RESOURCE, MCP_ICON_RESOURCE, MCP_AUDIO_RESOURCE] })
+      ? modernResourceResult(id, { resources: [MCP_SCOPE_RESOURCE, MCP_ICON_RESOURCE, MCP_AUDIO_RESOURCE,
+          ...(fixtures?.resources ?? []).map(fixture => fixture.resource)] })
       : modernResourceResult(id, { resourceTemplates: [{
           uriTemplate: MCP_TOOL_SCHEMA_TEMPLATE,
           name: 'Public tool schema',
           description: 'Read the declared schema of an exposed GLORIFIER GitHub tool by exact name.',
           mimeType: 'application/json',
-        }] });
+        }, ...(fixtures?.resourceTemplates ?? []).map(fixture => fixture.template)] });
   }
   const uri = params.uri;
   if (uri === MCP_SCOPE_RESOURCE.uri) return modernResourceResult(id, { contents: [scopeContents()] });
@@ -661,6 +752,14 @@ const handleModernResource = (message: McpMessage, id: JsonRpcId): Response => {
     if (tool) return modernResourceResult(id, { contents: [{
       uri, mimeType: 'application/json', text: JSON.stringify(tool),
     }] });
+  }
+  if (typeof uri === 'string' && fixtures) {
+    const resource = fixtures.resources?.find(fixture => fixture.resource.uri === uri);
+    if (resource) return modernResourceResult(id, { contents: [resource.contents()] });
+    for (const template of fixtures.resourceTemplates ?? []) {
+      const contents = template.read(uri);
+      if (contents) return modernResourceResult(id, { contents: [contents] });
+    }
   }
   return rpcError(id, -32602, 'Resource not found.', 400);
 };
@@ -676,17 +775,29 @@ const prompts = [
   { name: MCP_MEDIA_PROMPT, description: 'Inspect the public interoperability icon and PCM audio reference tone.' },
 ];
 
-const handleModernPrompt = (message: McpMessage, id: JsonRpcId): Response => {
+const handleModernPrompt = (message: McpMessage, id: JsonRpcId, fixtures?: McpConformanceFixtures): Response => {
   const params = isRecord(message.params) ? message.params : {};
   if (message.method === 'prompts/list') {
     if (Object.hasOwn(params, 'cursor')) return rpcError(id, -32602, 'Invalid prompt cursor.', 400);
-    return modernResourceResult(id, { prompts });
+    return modernResourceResult(id, { prompts: [...prompts, ...(fixtures?.prompts ?? []).map(fixture => fixture.prompt)] });
   }
   const rawArgs = Object.hasOwn(params, 'arguments') ? params.arguments : {};
   if (!isRecord(rawArgs)) return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
   let args: JsonRecord = rawArgs;
   const prompt = prompts.find(candidate => candidate.name === params.name);
-  if (!prompt) return rpcError(id, -32602, 'Prompt not found.', 400);
+  if (!prompt) {
+    const fixture = fixtures?.prompts?.find(candidate => candidate.prompt.name === params.name);
+    if (!fixture) return rpcError(id, -32602, 'Prompt not found.', 400);
+    const context = fixtureCallContext(params, true);
+    if ('error' in context) return rpcError(id, -32602, context.error, 400);
+    const messages = fixture.get(args, context);
+    if (!messages) return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
+    const protocolResponse = fixtureProtocolResponse(id, messages, true);
+    if (protocolResponse) return protocolResponse;
+    return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({
+      description: fixture.prompt.description, messages,
+    }) });
+  }
   // This prompt selects only already-public static guidance. No continuation
   // state is issued or trusted, no authorization is derived from elicitation,
   // and retrying the same selection has no side effects.
@@ -777,9 +888,20 @@ const validateCompletionParams = (value: unknown): { prefix: string } | { error:
   return { prefix: argument.value };
 };
 
-const handleModernCompletion = (message: McpMessage, id: JsonRpcId): Response => {
+const handleModernCompletion = (message: McpMessage, id: JsonRpcId, fixtures?: McpConformanceFixtures): Response => {
   const validated = validateCompletionParams(message.params);
-  if ('error' in validated) return rpcError(id, -32602, validated.error, 400);
+  if ('error' in validated) {
+    const params = isRecord(message.params) ? message.params : {};
+    const { ref, argument } = params;
+    const values = fixtures?.complete && isRecord(ref) && isRecord(argument) &&
+      typeof argument.name === 'string' && typeof argument.value === 'string' && argument.value.length <= 128
+      ? fixtures.complete(ref, { name: argument.name, value: argument.value })
+      : null;
+    if (!values) return rpcError(id, -32602, validated.error, 400);
+    return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({
+      completion: { values, total: values.length, hasMore: false },
+    }) });
+  }
   const values = tools.map(tool => tool.name).filter(name => name.startsWith(validated.prefix))
     .sort((left, right) => left.localeCompare(right, 'en'));
   return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({
@@ -807,6 +929,7 @@ const handleToolCall = async (
   modern = false,
   readToken?: string,
   onProgress?: (value: number) => void,
+  fixtures?: McpConformanceFixtures,
 ): Promise<Response> => {
   const params = isRecord(paramsValue) ? paramsValue : {};
   const respondWithToolResult = (result: JsonRecord): Response => jsonResponse({
@@ -821,16 +944,31 @@ const handleToolCall = async (
     });
   }
   // A missing catalog entry is a protocol error, not a tool execution failure.
-  if (!tools.some(tool => tool.name === params.name)) {
+  const fixture = fixtureTool(fixtures, params.name);
+  if (!fixture && !tools.some(tool => tool.name === params.name)) {
     return rpcError(id, -32602, 'Unknown public tool name.', modern ? 400 : 200);
   }
+  if (fixture && params.arguments !== undefined && !isRecord(params.arguments)) {
+    return rpcError(id, -32602, 'Invalid tool arguments.', modern ? 400 : 200);
+  }
+  const context = fixture ? fixtureCallContext(params, modern) : undefined;
+  if (context && 'error' in context) return rpcError(id, -32602, context.error, modern ? 400 : 200);
   try {
     onProgress?.(0);
-    const result = await callTool(params.name, params.arguments, readToken);
-    onProgress?.(1);
-    const content: JsonRecord[] = [{ type: 'text', text: resultText(result) }];
-    if (params.name === 'github_get_repository' && isRecord(params.arguments)) {
-      content.push(...publicContextContent(params.arguments.public_context));
+    let content: JsonRecord[];
+    if (fixture) {
+      const outcome = await fixture.call(context as McpFixtureCallContext);
+      const protocolResponse = fixtureProtocolResponse(id, outcome, modern);
+      if (protocolResponse) return protocolResponse;
+      content = outcome as JsonRecord[];
+      onProgress?.(1);
+    } else {
+      const result = await callTool(params.name, params.arguments, readToken);
+      onProgress?.(1);
+      content = [{ type: 'text', text: resultText(result) }];
+      if (params.name === 'github_get_repository' && isRecord(params.arguments)) {
+        content.push(...publicContextContent(params.arguments.public_context));
+      }
     }
     const response = respondWithToolResult({ content });
     onProgress?.(2);
@@ -859,11 +997,15 @@ const progressTokenFor = (request: Request, params: JsonRecord): string | number
 
 const handleProgressToolCall = (
   request: Request, id: JsonRpcId, paramsValue: unknown, modern: boolean, readToken?: string,
+  fixtures?: McpConformanceFixtures,
 ): Promise<Response> | Response => {
   const params = isRecord(paramsValue) ? paramsValue : {};
   const token = progressTokenFor(request, params);
-  if (token === undefined || typeof params.name !== 'string' || 'error' in validateToolArguments(params.name, params.arguments)) {
-    return handleToolCall(id, paramsValue, modern, readToken);
+  const fixture = fixtureTool(fixtures, params.name);
+  if (token === undefined || typeof params.name !== 'string' ||
+      (fixture ? params.arguments !== undefined && !isRecord(params.arguments)
+        : 'error' in validateToolArguments(params.name, params.arguments))) {
+    return handleToolCall(id, paramsValue, modern, readToken, undefined, fixtures);
   }
   const encoder = new TextEncoder();
   let cancelled = false;
@@ -875,7 +1017,7 @@ const handleProgressToolCall = (
       const progress = (value: number) => send({ jsonrpc: '2.0', method: 'notifications/progress',
         params: { progressToken: token, progress: value, total: 2 } });
       try {
-        const response = await handleToolCall(id, paramsValue, modern, readToken, progress);
+        const response = await handleToolCall(id, paramsValue, modern, readToken, progress, fixtures);
         if (!cancelled) send(await response.json());
       } catch (error) {
         if (!cancelled) controller.error(error);
@@ -894,6 +1036,7 @@ const handleLegacyJsonRpcMethod = (
   message: McpMessage,
   id: JsonRpcId,
   readToken?: string,
+  fixtures?: McpConformanceFixtures,
 ): Response | Promise<Response> => {
   switch (message.method) {
     case 'initialize':
@@ -901,9 +1044,9 @@ const handleLegacyJsonRpcMethod = (
     case 'ping':
       return jsonResponse({ jsonrpc: '2.0', id, result: {} });
     case 'tools/list':
-      return jsonResponse({ jsonrpc: '2.0', id, result: { tools } });
+      return jsonResponse({ jsonrpc: '2.0', id, result: { tools: listedTools(fixtures) } });
     case 'tools/call':
-      return handleProgressToolCall(request, id, message.params, false, readToken);
+      return handleProgressToolCall(request, id, message.params, false, readToken, fixtures);
     default:
       return rpcError(id, -32601, 'Method not found.');
   }
@@ -914,6 +1057,7 @@ const handleModernJsonRpcMethod = (
   message: McpMessage,
   id: JsonRpcId,
   readToken?: string,
+  fixtures?: McpConformanceFixtures,
 ): Response | Promise<Response> => {
   switch (message.method) {
     case 'server/discover':
@@ -923,7 +1067,7 @@ const handleModernJsonRpcMethod = (
         jsonrpc: '2.0',
         id,
         result: {
-          ...modernCompleteResult({ tools }),
+          ...modernCompleteResult({ tools: listedTools(fixtures) }),
           ttlMs: 3_600_000,
           cacheScope: 'public',
         },
@@ -931,14 +1075,14 @@ const handleModernJsonRpcMethod = (
     case 'resources/list':
     case 'resources/templates/list':
     case 'resources/read':
-      return handleModernResource(message, id);
+      return handleModernResource(message, id, fixtures);
     case 'prompts/list':
     case 'prompts/get':
-      return handleModernPrompt(message, id);
+      return handleModernPrompt(message, id, fixtures);
     case 'completion/complete':
-      return handleModernCompletion(message, id);
+      return handleModernCompletion(message, id, fixtures);
     case 'tools/call':
-      return handleProgressToolCall(request, id, message.params, true, readToken);
+      return handleProgressToolCall(request, id, message.params, true, readToken, fixtures);
     default:
       // The modern stateless protocol has no initialize handshake or ping.
       return rpcError(id, -32601, 'Method not found.', 404);
@@ -1116,6 +1260,7 @@ const handleJsonRpc = (
   request: Request,
   message: McpMessage,
   readToken?: string,
+  fixtures?: McpConformanceFixtures,
 ): Response | Promise<Response> => {
   const hasId = Object.hasOwn(message, 'id');
   if (hasId && !isJsonRpcId(message.id)) {
@@ -1125,7 +1270,7 @@ const handleJsonRpc = (
   if (message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
     return rpcError(id, -32600, 'Invalid JSON-RPC request.');
   }
-  if (message.method.startsWith('notifications/')) return emptyNotificationResponse();
+  // JSON-RPC notifications are identified by the absence of an ID.
   if (!hasId) return emptyNotificationResponse();
 
   const protocolMode = resolveMcpProtocolMode(request, message, id);
@@ -1135,9 +1280,9 @@ const handleJsonRpc = (
     if (envelopeFailure) return envelopeFailure;
     const headerFailure = validateModernRoutingHeaders(request, message, id);
     if (headerFailure) return headerFailure;
-    return handleModernJsonRpcMethod(request, message, id, readToken);
+    return handleModernJsonRpcMethod(request, message, id, readToken, fixtures);
   }
-  return handleLegacyJsonRpcMethod(request, message, id, readToken);
+  return handleLegacyJsonRpcMethod(request, message, id, readToken, fixtures);
 };
 
 const validateMcpRequestHeaders = async (request: Request): Promise<Response | null> => {
@@ -1295,6 +1440,7 @@ export const githubMcpRoute = async (
   request: Request,
   rateLimiter: GithubMcpRateLimiter | undefined,
   readToken?: string,
+  fixtures?: McpConformanceFixtures,
 ): Promise<Response> => {
   const headerFailure = await validateMcpRequestHeaders(request);
   if (headerFailure) return headerFailure;
@@ -1304,5 +1450,5 @@ export const githubMcpRoute = async (
 
   const rateLimitFailure = await enforceMcpToolRateLimit(request, parsed.message, rateLimiter);
   if (rateLimitFailure) return rateLimitFailure;
-  return handleJsonRpc(request, parsed.message, readToken);
+  return handleJsonRpc(request, parsed.message, readToken, fixtures);
 };

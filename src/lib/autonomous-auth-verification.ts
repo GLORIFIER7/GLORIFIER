@@ -105,9 +105,15 @@ export async function runAutonomousAuthenticationVerification(reason = 'manual')
   return inFlight;
 }
 
-export function startAutonomousAuthenticationVerificationDaemon() {
+export function startAutonomousAuthenticationVerificationDaemon(options: { ownTimer?: boolean } = {}) {
   if (running) return getAutonomousAuthenticationVerificationSnapshot();
   running = true;
+  if (options.ownTimer === false) {
+    // The global verification fabric runs this check on every cycle. A second timer
+    // here repeated the Firebase and signed Binance checks and their evidence writes.
+    console.log('[AutonomousVerification] scheduled by the global verification fabric.');
+    return getAutonomousAuthenticationVerificationSnapshot();
+  }
   void runAutonomousAuthenticationVerification('startup');
   timer = setInterval(() => {
     void runAutonomousAuthenticationVerification('scheduled').catch((error) =>

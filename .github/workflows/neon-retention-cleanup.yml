@@ -1,0 +1,167 @@
+name: GLORIFIER Neon Retention Cleanup
+
+# Owner-started cleanup of history that fills the Postgres (Neon) database.
+# The app only reads the newest row of geas_architecture_scans and
+# integration_control_snapshots, so older rows are history nothing uses.
+# It also trims old provider probe events from connection_events, which the app
+# never reads back, keeping the newest probe of each connection and every other event.
+# The default mode is a dry run that only counts rows. Deleting needs mode "delete"
+# and the exact confirmation phrase. It never touches any other table, never
+# prints row contents, and never deploys.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'dry-run only counts rows; delete removes the older rows'
+        type: choice
+        options:
+          - dry-run
+          - delete
+        default: dry-run
+      keep_rows:
+        description: 'Newest rows to keep in each table (1 to 1000)'
+        type: string
+        default: '100'
+      probe_keep_days:
+        description: 'Days of provider probe events to keep in connection_events (1 to 365)'
+        type: string
+        default: '30'
+      confirm:
+        description: 'For delete mode, type: delete old scans, snapshots and probes'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: glorifier-neon-retention-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    # Reruns keep the original actor_id, so also require the owner to trigger it and block reruns.
+    if: ${{ github.ref == 'refs/heads/main' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the cleanup queries without retained credentials
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/neon-retention-counts.sql
+            scripts/neon-retention-cleanup.sql
+          sparse-checkout-cone-mode: false
+
+      - name: Check inputs and the database secret
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          MODE: ${{ inputs.mode }}
+          KEEP_ROWS: ${{ inputs.keep_rows }}
+          PROBE_KEEP_DAYS: ${{ inputs.probe_keep_days }}
+          CONFIRM: ${{ inputs.confirm }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${DATABASE_URL:-}" ]]; then
+            echo "::error::DATABASE_URL is unavailable. Nothing was counted or deleted."
+            exit 1
+          fi
+          command -v psql >/dev/null || { echo "::error::psql is not available on this runner."; exit 1; }
+          if [[ ! "$KEEP_ROWS" =~ ^[0-9]{1,4}$ ]] || (( 10#$KEEP_ROWS < 1 || 10#$KEEP_ROWS > 1000 )); then
+            echo "::error::keep_rows must be a whole number from 1 to 1000. Nothing was deleted."
+            exit 1
+          fi
+          if [[ ! "$PROBE_KEEP_DAYS" =~ ^[0-9]{1,3}$ ]] || (( 10#$PROBE_KEEP_DAYS < 1 || 10#$PROBE_KEEP_DAYS > 365 )); then
+            echo "::error::probe_keep_days must be a whole number from 1 to 365. Nothing was deleted."
+            exit 1
+          fi
+          case "$MODE" in
+            dry-run) ;;
+            delete)
+              if [[ "$CONFIRM" != 'delete old scans, snapshots and probes' ]]; then
+                echo "::error::Delete mode needs the exact confirmation phrase. Nothing was deleted."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Unknown mode. Nothing was deleted."
+              exit 1
+              ;;
+          esac
+
+      - name: Count rows before (read-only)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          KEEP_ROWS: ${{ inputs.keep_rows }}
+          PROBE_KEEP_DAYS: ${{ inputs.probe_keep_days }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          keep=$((10#$KEEP_ROWS))
+          probe_days=$((10#$PROBE_KEEP_DAYS))
+          psql "$DATABASE_URL" --no-psqlrc --quiet -v keep_rows="$keep" -v probe_keep_days="$probe_days" -v heading='Before cleanup' \
+            --file scripts/neon-retention-counts.sql > "$RUNNER_TEMP/before.md"
+          cat "$RUNNER_TEMP/before.md"
+          cat "$RUNNER_TEMP/before.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete older rows and reclaim space
+        if: ${{ inputs.mode == 'delete' }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          KEEP_ROWS: ${{ inputs.keep_rows }}
+          PROBE_KEEP_DAYS: ${{ inputs.probe_keep_days }}
+          CONFIRM: ${{ inputs.confirm }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CONFIRM" == 'delete old scans, snapshots and probes' ]] || { echo "::error::Confirmation missing. Nothing was deleted."; exit 1; }
+          keep=$((10#$KEEP_ROWS))
+          probe_days=$((10#$PROBE_KEEP_DAYS))
+          psql "$DATABASE_URL" --no-psqlrc --quiet -v keep_rows="$keep" -v probe_keep_days="$probe_days" \
+            --file scripts/neon-retention-cleanup.sql
+          # VACUUM FULL rewrites each table so the freed space leaves the database files.
+          # If Neon refuses the rewrite, a plain VACUUM still lets new rows reuse the space.
+          # lock_timeout stops VACUUM FULL from queueing behind an app transaction and
+          # blocking new reads; on timeout it falls back to the plain VACUUM, which does not block them.
+          # Neon's pooled host rejects startup options such as lock_timeout, so the VACUUM runs
+          # on the direct host, which is the same address without "-pooler". Only the host part
+          # changes, so a password or database name that contains "-pooler." stays as it is.
+          db_userinfo="${DATABASE_URL%@*}"
+          db_rest="${DATABASE_URL##*@}"
+          db_host="${db_rest%%[:/?]*}"
+          DIRECT_DATABASE_URL="${db_userinfo}@${db_host/-pooler./.}${db_rest#"$db_host"}"
+          [[ "$DATABASE_URL" == *@* ]] || DIRECT_DATABASE_URL="$DATABASE_URL"
+          export PGOPTIONS='-c lock_timeout=10s'
+          for table in public.geas_architecture_scans public.integration_control_snapshots public.connection_events; do
+            if psql "$DIRECT_DATABASE_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 -c "VACUUM (FULL, ANALYZE) $table"; then
+              echo "Reclaimed space in $table."
+            else
+              echo "::warning::VACUUM FULL failed for $table; running a plain VACUUM instead."
+              psql "$DIRECT_DATABASE_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 -c "VACUUM (ANALYZE) $table"
+            fi
+          done
+
+      - name: Count rows after (read-only)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          KEEP_ROWS: ${{ inputs.keep_rows }}
+          PROBE_KEEP_DAYS: ${{ inputs.probe_keep_days }}
+          MODE: ${{ inputs.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          keep=$((10#$KEEP_ROWS))
+          probe_days=$((10#$PROBE_KEEP_DAYS))
+          psql "$DATABASE_URL" --no-psqlrc --quiet -v keep_rows="$keep" -v probe_keep_days="$probe_days" -v heading='After cleanup' \
+            --file scripts/neon-retention-counts.sql > "$RUNNER_TEMP/after.md"
+          cat "$RUNNER_TEMP/after.md"
+          cat "$RUNNER_TEMP/after.md" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$MODE" == 'delete' ]]; then
+            note='Deleted rows older than the newest kept rows and old provider probes in the tables above. Neon can take up to its history window to show the lower size.'
+          else
+            note='Dry run: nothing was deleted.'
+          fi
+          echo "$note"
+          echo "$note" >> "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,4 @@
 import { createHash } from 'node:crypto';
-import { reconcileIntegrationControlPlane } from './integration-control-plane';
-import { runAutonomousAuthenticationVerification } from './autonomous-auth-verification';
 import { runGlobalVerificationFabricNow } from './global-verification-fabric';
 import { runAgentMinerCycle } from './agent-miner';
 import { runInternetDiscoveryFabricCycle } from './internet-discovery-fabric';
@@ -54,14 +52,12 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
     cycleCount += 1; lastRunAt = new Date().toISOString();
     const errors: string[] = [];
     const stages: Array<[string, () => Promise<unknown>]> = [
-      ['integration-control', () => reconcileIntegrationControlPlane('glorifier-daemon')],
-      ['authentication-verification', () => runAutonomousAuthenticationVerification('glorifier-daemon')],
       ['global-verification', async () => {
-        // This fabric already runs and persists provider discovery. A second pass
-        // in this daemon cycle repeats the probes and appends duplicate telemetry.
+        // The fabric runs integration reconciliation, provider discovery and
+        // authentication verification together. Running any of them again here
+        // repeats the same external checks and appends duplicate telemetry.
         const verification = await runGlobalVerificationFabricNow('glorifier-daemon', captureMode);
-        const providerError = verification.lastErrors.find(error => error.startsWith('provider-discovery: '));
-        if (providerError) throw new Error(providerError);
+        if (verification.lastErrors.length) throw new Error(verification.lastErrors.join('; '));
         return verification;
       }],
       ['agent-miner-observation', () => runAgentMinerCycle()],

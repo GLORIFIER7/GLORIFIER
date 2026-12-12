@@ -194,7 +194,7 @@ Do not attempt to connect everything in one release. Breadth grows through repea
 
 ## 11. Definition of progress
 
-Report progress using explicit states:
+Report progress using explicit states. The canonical lifecycle states are now the six in [ADR-0004](../decisions/ADR-0004-unified-lifecycle-states.md); the states below stay readable through its compatibility mapping:
 
 - **DESIGNED:** architecture or policy documented.
 - **IMPLEMENTED:** code or configuration exists at a named revision.
@@ -211,6 +211,7 @@ GLORIFIER should be called universal only with an explicit scope statement. It m
 
 This charter establishes purpose and mission tests. It does not replace technical or governance contracts. Implementation must remain consistent with:
 
+- [Founder Directive (2026-12-12)](./founder-directive-2026-12-12.md): the Founder's permanent strategic baseline, which governs on strategy where this charter or another document describes purpose, priorities or agent roles differently
 - [Universal AI Enterprise Operating Model](./universal-ai-enterprise-operating-model.md)
 - [GEAS Architecture Controls](../GEAS-ARCHITECTURE-CONTROLS.md)
 - [GLORIFIER AI Trust Standard (GATS)](../GLORIFIER-AI-TRUST-STANDARD.md)

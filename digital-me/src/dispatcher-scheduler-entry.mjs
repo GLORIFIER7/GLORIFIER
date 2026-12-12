@@ -21,6 +21,8 @@ import {createAttestedReadApi} from './dispatcher-ruleset-attestation.mjs';
 import {WorkerAutopilotMissionStore} from '../../src/lib/autopilot-worker-store.ts';
 import {createDispatcherAuthorization} from '../../src/lib/governance/digital-me-dispatcher-authority.ts';
 import pg from 'pg';
+import {dispatcherFailureReason} from './dispatcher-failure-reason.mjs';
+import {invalidateStaleMissions,createAncestry} from './dispatcher-stale-invalidation.mjs';
 
 const repo='GLORIFIER7/GLORIFIER',owner='github:32674233',role='digital_me_dispatcher_login',host='ep-wild-tree-b5yekavc.c-7.us-east-2.aws.neon.tech';
 const root=fileURLToPath(new URL('../../',import.meta.url));
@@ -35,7 +37,7 @@ function config(value){
 }
 function clientFactory(options){
   const client=new pg.Client(options);
-  return {async connect(){try{await client.connect();const stream=client.connection.stream;requireThat(stream.encrypted===true&&stream.authorized===true&&['TLSv1.2','TLSv1.3'].includes(stream.getProtocol()));const {rows:[r]}=await client.query('SELECT current_user AS role, session_user AS session_role, current_database() AS db');requireThat(r?.role===role&&r.session_role===role&&r.db==='glorifier');}catch{await client.end().catch(()=>{});deny();}},query:(sql,values)=>client.query(sql,values),end:()=>client.end()};
+  return {async connect(){try{await client.connect();const stream=client.connection.stream;requireThat(stream.encrypted===true&&stream.authorized===true&&['TLSv1.2','TLSv1.3'].includes(stream.getProtocol()));const {rows:[r]}=await client.query('SELECT current_user AS role, session_user AS session_role, current_database() AS db');requireThat(r?.role===role&&r.session_role===role&&r.db==='glorifier');}catch(error){await client.end().catch(()=>{});throw error instanceof Error?error:Error('DISPATCHER_RUNTIME_DENIED');}},query:(sql,values)=>client.query(sql,values),end:()=>client.end()};
 }
 function scopedRead(factory){return async(sql,values)=>{
   const c=factory();await c.connect();try{await c.query('BEGIN READ ONLY');await c.query("SELECT set_config('glorifier.requester',$1,true),set_config('glorifier.allow_all','false',true)",[owner]);const r=await c.query(sql,values);await c.query('COMMIT');return r;}catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{await c.end();}
@@ -71,6 +73,16 @@ async function main(env){
   const ledger=new WorkerAutopilotMissionStore({connectionString:db},{requester:owner,allowAll:false},factory);
   await ledger.initializeDispatcher();
   const getAuthorization=createDispatcherAuthorization({query:read});
+  // Owner missions pinned to a superseded main can never run. Invalidate them with a
+  // receipt (never rebinding a mission or grant to another commit) so the Founder
+  // re-admits at current main. Failure here is reported, never fatal to the tick.
+  // Oldest 100 per tick; the module invalidates at most 10 and reports the rest deferred.
+  const staleMissions=await read(`SELECT payload FROM public.glorifier_autopilot_missions
+    WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
+      AND payload->>'title'='GitHub fix #471' AND lease_owner IS NULL AND lease_expires_at IS NULL
+      AND (payload->'dispatcher' IS NULL OR payload->'dispatcher'->>'phase'='retryable')
+    ORDER BY created_at,id LIMIT 100`,[owner]).then(({rows})=>invalidateStaleMissions({rows:rows.map(r=>r.payload),
+    store:ledger,now:Date.now(),sourceSha:base,workerId,isAncestor:createAncestry(api)})).catch(()=>({status:'STALE_INVALIDATION_INCOMPLETE'}));
   // Filter current-base grants before pagination; the existing admission parser
   // rejects malformed or stale objective text per mission without SQL casts. Bounded inventory
   // fails closed instead of silently starving newer eligible missions.
@@ -146,7 +158,7 @@ async function main(env){
   const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,
     verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api),
     readBlocked:()=>blockedForReview(false),readAgentBlocked:()=>blockedForReview(true)});
-  console.log(JSON.stringify({sourceSha:base,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation}));
+  console.log(JSON.stringify({sourceSha:base,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation,staleMissions}));
   if(result.outcome?.failed!==false)process.exitCode=1;
 }
-try{await main(process.env);}catch{console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false}));process.exitCode=1;}
+try{await main(process.env);}catch(error){console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false,...dispatcherFailureReason(error)}));process.exitCode=1;}

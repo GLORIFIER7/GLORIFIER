@@ -661,3 +661,80 @@ The 11 hard pytest failures map to eight distinct MUST requirement IDs: four art
 ### Acceptance gates
 
 Reproduce upstream fixture changes independently, submit them for upstream review, and retain the original pinned TCK report. Any locally adapted fixture run must be explicitly labeled diagnostic, with distinct provenance and no official pass claim. Re-run a reviewed upstream revision before claiming a corrected formal score. Preserve cross-principal isolation, durable replay fingerprints, credential scope, request limits and rejected blocking execution. Manual signature/TLS and untested requirements remain open; MCP, general-purpose execution and Issue #471 are not closed. The companion probe hardening in this proposal validates success/error media types and JSON-RPC error structure, plus repeated runs over the same SQLite store; it does not change deployed server behavior.
+
+## MCP reference-fixture conformance profile — 2026-12-11
+
+Issue #471. The pinned official runner (`modelcontextprotocol/conformance` at `96a6f9478b7f2e125cf0360a213383cf57533893`) calls named sample tools, resources, prompts and a completion target, such as `test_simple_text` and `test://static-text`. The public GLORIFIER catalog is read-only GitHub tooling and does not publish them, so those scenarios could not check real behavior.
+
+`scripts/mcp-conformance-fixtures.mjs` now defines those samples for a test-only loopback profile (`MCP_LOCAL_CONFORMANCE_PROFILE=fixtures`, port 8788). The fixtures run through the real `githubMcpRoute`: header and envelope checks, routing, content mapping, `isError` mapping, SSE progress, resource and prompt reads, and completion. They make no network calls. The deployed Worker never loads this module; `scripts/mcp-conformance-fixtures.test.mjs` asserts that `src/worker.ts` calls the route with its three production arguments only, and that sample names stay unknown without fixtures.
+
+Local evidence on Linux x86_64, Node 22, source branched from `main` at `afb4244b51733ff882518a1ad22508860ac9a2d5`, full 2026-07-28 requirements run:
+
+| Profile | Passed | Failed |
+|---|---:|---:|
+| Production catalog (port 8787) | 103 | 65 |
+| Reference fixtures (port 8788) | 118 | 50 |
+
+The fixture profile passes 15 scenarios that need samples: seven `tools-call-*`, `resources-read-text`, `resources-read-binary`, `resources-templates-read`, four `prompts-get-*` and `completion-complete`. The production result matches the baseline for the same commit.
+
+Not covered, and still failing in both profiles: the `input-required-result-*` scenarios that need sample tools issuing elicitation, sampling or roots requests with request state; the `server-stateless` diagnostic tools (`test_missing_capability`, `test_streaming_elicitation`, `test_logging_tool`); and the unscored tasks extension and pending scenarios. CI now runs the 15 fixture scenarios against the fixture profile only. Fixture results describe route behavior under test samples; they are not evidence about the public catalog. Full MCP conformance remains **NOT VERIFIED**.
+
+## MCP multi-round and stateless fixture checkpoint — 2026-12-12
+
+Issue #471. The reference-fixture profile now also covers the scenarios the 2026-12-11 checkpoint left open.
+
+- **Multi-round tool requests (SEP-2322).** Eight test-only tools and one prompt return `resultType: "input_required"` with elicitation, sampling or roots requests, then complete when the client resends the call with `inputResponses`. Fixtures ask only for capabilities the client declared. Malformed `inputResponses` or `requestState` get JSON-RPC `-32602`.
+- **Request state.** `requestState` is an HMAC-SHA256 token bound to the tool, the round and a five-minute expiry, signed with a random key per harness process and compared in constant time. Tampered, expired or cross-tool state is rejected with `-32602`. Replaying an earlier round's state only repeats that round.
+- **Stateless diagnostics (SEP-2575).** `test_missing_capability` returns `-32021` with `requiredCapabilities` when sampling is not declared; `test_streaming_elicitation` and `test_logging_tool` behave as the runner expects.
+- **Route support.** `githubMcpRoute` gained a fixture-only path for these outcomes. It runs only when a fixture set is passed; the deployed Worker still calls the route with its three production arguments, and production tools are unchanged.
+
+Local evidence on Linux x86_64, Node 22, source branched from `main` at `ba186d93`, pinned runner `96a6f9478b7f2e125cf0360a213383cf57533893`, full 2026-07-28 requirements run against the fixture profile (port 8788): **142 passed, 36 failed**, against 118 / 50 on 2026-12-11. Every scored scenario passes, including all 14 `input-required-result-*` scenarios and `server-stateless` (25 checks passed, 5 subscription checks skipped). The 36 failures are all in unscored scenarios: the tasks extension and two pending scenarios (`json-schema-2020-12`, `http-custom-header-server-validation`). CI now runs `server-stateless` and the 14 `input-required-result-*` scenarios against the fixture profile.
+
+Lifecycle state: **IMPLEMENTED** and **TESTED** offline only. Fixture results describe route behavior under test samples on a loopback harness; they are not evidence about the public catalog, a deployment or an external client. The public catalog still publishes no tool that asks for input, so these scenarios keep failing against production by design. Full MCP conformance remains **NOT VERIFIED**.
+
+## A2A local diagnostic conformance and Agent Card signing — 2026-12-12
+
+Issue #471. Pinned upstream TCK `5e6f37c2d38eb3d7684686243c34d365c83df49b` (current upstream head), run on Linux x86_64 with Node 22 and CPython 3.15 against `scripts/a2a-local-tck-server.mjs`, a loopback copy of the isolated staging ingress and handler with in-memory SQLite. Every result below is **diagnostic**: it is not the formal staging score and not an official TCK revision.
+
+| Run | TCK | Harness profile | Failed / passed (pytest) | Automated score |
+|---|---|---|---|---:|
+| Reproduction | pinned, unmodified | plain | 10 / 52 | — |
+| Known defects only | pinned, unmodified | scenarios | 5 / 57 | 64.4% |
+| Proposed upstream fixes | pinned + `scripts/a2a-tck-patches/upstream-fixture-fixes.patch` | scenarios | 0 / 63 | 72.6% (MUST 73.8%) |
+
+The plain-profile run reproduces the authorized staging run [47625758985](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47625758985) of 2026-12-06 exactly (10 failed, 52 passed), so the harness is a faithful offline stand-in for the staging handler.
+
+- **Scenario profile.** The TCK defines SUT behavior by messageId prefix (`scenarios/core_operations.feature`). The opt-in `scenarios` profile maps the artifact and direct-message prefixes onto GLORIFIER's explicit staging render and reply operations, so GLORIFIER's own code answers them. It exists only in the loopback harness; the staging and production Workers still never infer behavior from identifiers. The `tck-complete-task` prefix is deliberately not mapped: rewriting it would make distinct TCK messages identical and hide replay conflicts.
+- **GLORIFIER defect fixed.** With the scenario profile, the file and file-URL artifact tests showed that staging file artifacts could not carry a filename or media type. Raw and file-url render requests now accept an optional validated `filename` and `mediaType`; downloads are still served as `application/octet-stream` attachments. Replay fingerprints of earlier requests are unchanged.
+- **Upstream fixture defects (patch prepared, not submitted).** (1) Eight requirement samples reuse `tck_id("complete-task")` with different content; the patch gives each requirement its own ID while keeping the `tck-complete-task` prefix. GLORIFIER's rejection of a reused message ID with different content is correct replay protection and is not relaxed. (2) CORE-MULTI-002a has no error binding although the requirement is a rejection; the patch lets any protocol error satisfy it and requires an accepting agent to echo the client `contextId`. Submitting the patch upstream is a public contribution and needs the owner's decision.
+- **CI.** `.github/workflows/a2a-tck-local.yml` runs both diagnostic TCK runs on relevant pull requests with no secrets and no non-loopback target. The pinned run must fail exactly the five known requirements; the patched run must fail none.
+
+Agent Card signing (A2A section 8.4) is **IMPLEMENTED** and **TESTED** (`src/lib/a2a-agent-card-signature.ts`): RFC 8785 canonical JSON without `signatures` and without default-valued repeated fields, ES256 JWS with `alg`, `typ` and `kid` in the protected header, a public JWKS at `/.well-known/agent-card-jwks.json`, and verification that refuses expired, not-yet-valid, revoked, unknown and non-ES256 keys (CARD-SIGN-001 to 004). The production Worker signs the card only when the owner sets the `A2A_AGENT_CARD_SIGNING_JWK` secret; without it the card is served unsigned exactly as before, and a malformed key fails closed with HTTP 503. It is **not DEPLOYED** with a key and **not VERIFIED** by an independent client. The isolated staging Worker is not wired for signing.
+
+Full A2A conformance remains **NOT VERIFIED**. A corrected formal score needs a reviewed upstream TCK revision and an authorized staging rerun.
+
+## #471 acceptance boundary — 2026-12-12
+
+Digital Me is optional for interoperability. Its source, signer-transition patches,
+tests and gated activation are tracked separately under [#1034](https://github.com/GLORIFIER7/GLORIFIER/issues/1034).
+Do not require a Digital Me intake, grant, scheduler, signer or mission receipt
+to run or accept an independently authorized A2A, MCP or Linux validation.
+GEAS, exact signed source, independent approval and release authorization remain
+mandatory. An interoperability receipt must come from the relevant authenticated
+task or validation lane, not a Digital Me publication receipt.
+
+Baseline inspected: signed `0bf8164484d5998bb0e3e3f93d0c6f0016fc6801`.
+A2A staging, MCP validation and Linux validation have independent workflow
+entry points. The Worker also hosts an optional Autopilot route with its own
+database role checks; those checks are not on its MCP or A2A request path.
+
+| Acceptance lane | Evidence retained | Still required |
+|---|---|---|
+| A2A JSON-RPC | [Isolated staging v12 bilateral exchange](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47625787239/job/146006834228): 59 requests, 12 durable receipts, cross-principal isolation passed. [v12 official TCK](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47625758985): 52 passed, 10 failed. [Exact-main local diagnostics](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/48965643041) are separate. | Independently review an exact signed release, authorize rollout to existing isolated staging, then reconcile the active deployment and run one pinned official suite. Report upstream fixture failures and diagnostic profiles separately. |
+| MCP Streamable HTTP | [Exact-main scoped upstream loopback](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/48965642901/job/150604691585), including separate reference fixtures. [Older full live run](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46338296918) did not pass the modern suite. | An independently approved staging release and explicit external target, then pinned suite and independent client evidence. The current external workflow defaults to production; do not use that default for staging. |
+| Machine identity, receipts and Linux | A2A bilateral staging evidence and checked-in Agent Card signing, machine auth, Linux host and receipt contracts. | Verify exact deployed card/key provenance and receipt binding with an independent client. Demonstrate authorized Linux enrollment, revocation and lease behavior on a real host; CI is not host enrollment. |
+| Cross-agent and cross-provider execution | Open protocol and SDK contracts; model-free fixture evidence is scoped to its tested environment. | Independent clients exercising the exact reviewed release, authorized operations and proof from the receiving side. No paid inference or unapproved live calls. |
+
+Keep [#471](https://github.com/GLORIFIER7/GLORIFIER/issues/471) open until these
+runtime gates pass. Do not repeat unchanged runs or substitute offline diagnostics
+for independent live acceptance.

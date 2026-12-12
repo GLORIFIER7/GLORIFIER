@@ -416,3 +416,31 @@ test('the largest admitted queued record still supports both local status transi
   assert.equal(recordBytes(second.id),65535);
   assert.deepEqual(a.listTasks({pageSize:10,statuses:['blocked']}).tasks.map(task=>task.id),[second.id]);
 });
+
+test('file artifacts carry an explicit filename and media type without changing how downloads are served',async()=>{
+  const f=artifactFixture();try{
+    const named=(messageId,format,extra)=>({message:{role:'ROLE_USER',messageId,parts:[{data:{operation:artifactOperation,format,value:'named bytes',...extra},mediaType:'application/json'}]}});
+    const raw=(await f.call('SendMessage',named('named-raw','raw',{filename:'output.txt',mediaType:'Text/Plain'}))).body.result.task;
+    assert.equal(raw.status.state,'TASK_STATE_COMPLETED');
+    assert.deepEqual(raw.artifacts[0].parts[0],{raw:Buffer.from('named bytes').toString('base64'),filename:'output.txt',mediaType:'text/plain'});
+    const url=(await f.call('SendMessage',named('named-url','file-url',{filename:'report.csv',mediaType:'text/csv'}))).body.result.task;
+    assert.deepEqual(url.artifacts[0].parts[0],{url:origin+'/api/a2a/v1/artifacts/'+url.id,filename:'report.csv',mediaType:'text/csv'});
+    // Metadata is optional, and requests without it keep their exact earlier output.
+    const plain=(await f.call('SendMessage',named('plain-raw','raw',{}))).body.result.task;
+    assert.deepEqual(plain.artifacts[0].parts[0],{raw:Buffer.from('named bytes').toString('base64'),mediaType:'application/octet-stream'});
+    // Replays must match exactly, including the new fields.
+    assert.deepEqual((await f.call('SendMessage',named('named-raw','raw',{filename:'output.txt',mediaType:'Text/Plain'}))).body.result.task,raw);
+    assert.equal((await f.call('SendMessage',named('named-raw','raw',{filename:'other.txt',mediaType:'Text/Plain'}))).body.error.code,-32602);
+    for(const [id,format,extra] of [
+      ['bad-name-slash','raw',{filename:'../etc/passwd'}],['bad-name-backslash','raw',{filename:'a\\b'}],
+      ['bad-name-control','raw',{filename:'a\nb'}],['bad-name-dot','raw',{filename:'..'}],['bad-name-empty','raw',{filename:''}],
+      ['bad-name-long','raw',{filename:'x'.repeat(256)}],['bad-name-type','raw',{filename:7}],
+      ['bad-media','raw',{mediaType:'text/plain; charset=utf-8'}],['bad-media-shape','raw',{mediaType:'plain'}],
+      ['bad-media-type','file-url',{mediaType:['text/plain']}],['text-with-name','text',{filename:'a.txt'}],
+      ['data-with-media','data',{mediaType:'application/json'}],['unknown-field','raw',{filename:'a.txt',size:3}],
+    ]){
+      const response=await f.call('SendMessage',named(id,format,extra));
+      assert.equal(response.body.error?.code,-32602,id);
+    }
+  }finally{f.db.close();}
+});

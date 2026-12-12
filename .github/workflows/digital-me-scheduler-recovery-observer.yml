@@ -1,0 +1,58 @@
+name: GLORIFIER Digital Me — recovery evidence observer
+
+on:
+  workflow_run:
+    workflows: [GLORIFIER CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  observe:
+    if: vars.DIGITAL_ME_RECOVERY_OBSERVER_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Verify the CI wake and report evidence only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node <<'NODE'
+          const {readFileSync,appendFileSync}=require('node:fs');
+          const repo='GLORIFIER7/GLORIFIER', root='/repos/'+repo, repoId=1377237797;
+          const nativeCI=364904712, ciPath='.github/workflows/ci.yml';
+          const sameRepo=x=>x?.id===repoId&&x.full_name===repo;
+          const signedSha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
+          function validRun(run,source){
+            return Number.isSafeInteger(run?.id)&&run.id>0&&run.workflow_id===nativeCI&&run.path===ciPath&&
+              run.event==='push'&&run.head_branch==='main'&&run.head_sha===source&&run.run_attempt===1&&
+              run.status==='completed'&&run.conclusion==='success'&&sameRepo(run.repository)&&sameRepo(run.head_repository);
+          }
+          async function verify(event,source,read){
+            if(!signedSha(source)||event?.action!=='completed'||!sameRepo(event.repository)||
+               !validRun(event.workflow_run,source))return null;
+            const id=event.workflow_run.id;
+            const run=await read(root+'/actions/runs/'+id);
+            if(!validRun(run,source)||run.id!==id)return null;
+            const head=await read(root+'/commits/main');
+            if(head?.sha!==source||head.commit?.verification?.verified!==true||head.commit.verification.reason!=='valid')return null;
+            return {upstreamRunId:id,sourceSha:source,executionAuthorized:false,publicationAuthorized:false};
+          }
+          async function main(){
+            const event=JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
+            const result=await verify(event,process.env.GITHUB_SHA,async path=>{
+              const response=await fetch('https://api.github.com'+path,{method:'GET',redirect:'error',
+                signal:AbortSignal.timeout(8000),headers:{Authorization:'Bearer '+process.env.GH_TOKEN,Accept:'application/vnd.github+json'}});
+              if(!response.ok)throw Error('RECOVERY_EVIDENCE_UNAVAILABLE');
+              return response.json();
+            });
+            if(!result){console.log('RECOVERY_WAKE_NOT_ELIGIBLE');return;}
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY,'Verified scheduler wake evidence only: '+JSON.stringify(result)+'\n');
+          }
+          if(require.main===module||process.argv.length===1)main().catch(()=>{console.error('RECOVERY_EVIDENCE_UNAVAILABLE');process.exitCode=1;});
+          module.exports={verify};
+          NODE

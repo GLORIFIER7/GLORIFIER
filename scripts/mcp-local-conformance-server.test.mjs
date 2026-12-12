@@ -65,18 +65,31 @@ test('versioned loopback runs cover their scoped scenarios and preserve failures
   assert.match(workflow, /MCP_CONFORMANCE_URL: http:\/\/127\.0\.0\.1:8787\/mcp/);
   const legacyStart = workflow.indexOf('for scenario in server-initialize ping tools-list; do');
   const modernStart = workflow.indexOf('for scenario in tools-list dns-rebinding-protection http-header-validation prompts-list resources-list; do');
-  // The reference-fixture scenario must not be counted against the read-only catalog.
-  assert.doesNotMatch(workflow, /for scenario in [^;\n]*tools-call-error/);
-  const end = workflow.indexOf('- name: Capture local MCP harness diagnostics', modernStart);
-  assert.ok(legacyStart >= 0 && modernStart > legacyStart && end > modernStart);
-  for (const [start, stop, version] of [
-    [legacyStart, modernStart, '2025-11-25'],
-    [modernStart, end, '2026-07-28'],
+  const fixtureStep = workflow.indexOf('- name: Run official MCP 2026-07-28 reference-fixture scenarios', modernStart);
+  const fixtureStart = workflow.indexOf('for scenario in tools-call-simple-text', fixtureStep);
+  const end = workflow.indexOf('- name: Capture local MCP harness diagnostics', fixtureStart);
+  assert.ok(legacyStart >= 0 && modernStart > legacyStart && fixtureStep > modernStart &&
+    fixtureStart > fixtureStep && end > fixtureStart);
+  // Scenarios that call the suite's named samples never run against the
+  // read-only production catalog, and the fixture loop never targets it.
+  for (const loop of [workflow.slice(legacyStart, modernStart), workflow.slice(modernStart, fixtureStep)]) {
+    assert.doesNotMatch(loop, /tools-call-|resources-read-|resources-templates-read|prompts-get-|completion-complete/);
+    assert.ok(loop.includes('--url "$MCP_CONFORMANCE_URL"'));
+  }
+  const fixtureLoop = workflow.slice(fixtureStart, end);
+  assert.ok(fixtureLoop.includes('--url "$MCP_FIXTURE_CONFORMANCE_URL"'));
+  assert.doesNotMatch(fixtureLoop, /--url "\$MCP_CONFORMANCE_URL"/);
+  assert.match(workflow, /MCP_FIXTURE_CONFORMANCE_URL: http:\/\/127\.0\.0\.1:8788\/mcp/);
+  assert.match(workflow, /MCP_LOCAL_CONFORMANCE_PROFILE=fixtures MCP_LOCAL_CONFORMANCE_PORT=8788/);
+  for (const [start, stop, version, resultDir] of [
+    [legacyStart, modernStart, '2025-11-25', '2025-11-25'],
+    [modernStart, fixtureStep, '2026-07-28', '2026-07-28'],
+    [fixtureStart, end, '2026-07-28', '2026-07-28-fixtures'],
   ]) {
     const loop = workflow.slice(start, stop);
     assert.match(loop, /if node dist\/index\.js server/);
     assert.ok(loop.includes('--spec-version ' + version));
-    assert.ok(loop.includes('mcp-local-conformance-results/' + version));
+    assert.ok(loop.includes('mcp-local-conformance-results/' + resultDir + '"'));
     assert.match(loop, /failures\+=\("\$scenario"\)/);
     assert.match(loop, /MCP conformance scenarios failed/);
     assert.match(loop, /exit 1/);

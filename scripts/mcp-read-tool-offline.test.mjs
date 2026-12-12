@@ -278,3 +278,39 @@ test('missing or failed quota binding never sends an upstream request', async (t
   assert.equal(unavailable.mock.callCount(), 1);
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test('both revisions return method errors for ID-bearing notification-named requests', async (t) => {
+  const limiter = { limit: t.mock.fn(async () => ({ success: true })) };
+  for (const version of ['2025-11-25', '2026-07-28']) {
+    const method = 'notifications/initialized';
+    const response = await githubMcpRoute(makeVersionedRequest(version, method), limiter);
+    assert.equal(response.status, version === '2026-07-28' ? 404 : 200, version);
+    assert.deepEqual(await response.json(), {
+      jsonrpc: '2.0', id: 'rpc-envelope', error: { code: -32601, message: 'Method not found.' },
+    });
+    const notification = await githubMcpRoute(makeVersionedRequest(version, method, {}, false), limiter);
+    assert.equal(notification.status, 202);
+    assert.equal(await notification.text(), '');
+  }
+  assert.equal(limiter.limit.mock.callCount(), 0);
+});
+
+function makeVersionedRequest(version, method, params = {}, withId = true) {
+  const headers = {
+    'content-type': 'application/json',
+    accept: 'application/json, text/event-stream',
+    'MCP-Protocol-Version': version,
+  };
+  if (version === '2026-07-28') {
+    headers['Mcp-Method'] = method;
+    if (typeof params.name === 'string') headers['Mcp-Name'] = params.name;
+    params = { ...params, _meta: {
+      'io.modelcontextprotocol/protocolVersion': version,
+      'io.modelcontextprotocol/clientCapabilities': {},
+    } };
+  }
+  return new Request('https://preview.example.test/mcp', {
+    method: 'POST', headers,
+    body: JSON.stringify({ jsonrpc: '2.0', ...(withId ? { id: 'rpc-envelope' } : {}), method, params }),
+  });
+}

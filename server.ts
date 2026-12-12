@@ -869,7 +869,7 @@ async function runModelExecution({
   userPrompt,
   temperature = 0.4,
   jsonMode = false
-}: ModelExecutionParams): Promise<{ text: string; modelUsed: string; provider: string; executionStatus: 'success' | 'unavailable' | 'incomplete'; providerStatus: Record<string, 'connected' | 'unavailable' | 'error'>; providerErrors: string[]; computeError?: string; partialText?: string; completion?: AICompletion }> {
+}: ModelExecutionParams): Promise<{ text: string; modelUsed: string; provider: string; executionStatus: 'success' | 'unavailable' | 'incomplete'; dispatchOutcome: 'not-dispatched' | 'unconfirmed' | 'incomplete' | 'completed'; providerStatus: Record<string, 'connected' | 'unavailable' | 'error'>; providerErrors: string[]; computeError?: string; partialText?: string; completion?: AICompletion }> {
   const chosenModel = normalizeSavedModelPreference(model);
 
   // AI CEO -> Provider Registry -> authenticated providers.
@@ -892,6 +892,7 @@ async function runModelExecution({
       modelUsed: 'not-executed',
       provider: 'none',
       executionStatus: 'unavailable',
+      dispatchOutcome: registryResult.executionOutcome,
       providerStatus: registryResult.providerStatuses,
       providerErrors: registryResult.errors,
       computeError: 'Strict provider constraint prevented alternate-provider compute fallback.',
@@ -909,6 +910,7 @@ async function runModelExecution({
       modelUsed: registryResult.partialResponse.model,
       provider: registryResult.partialResponse.provider,
       executionStatus: 'incomplete',
+      dispatchOutcome: 'incomplete',
       providerStatus: registryResult.providerStatuses,
       providerErrors: registryResult.errors,
       computeError: 'The provider response was incomplete; partial output was preserved and not treated as complete.',
@@ -921,6 +923,7 @@ async function runModelExecution({
       modelUsed: registryResult.response.model,
       provider: registryResult.response.provider,
       executionStatus: 'success',
+      dispatchOutcome: 'completed',
       providerStatus: registryResult.providerStatuses,
       providerErrors: registryResult.errors,
       ...(registryResult.response.completion ? { completion: registryResult.response.completion } : {}),
@@ -938,6 +941,8 @@ async function runModelExecution({
       modelUsed: chosenModel,
       provider: 'No verified provider response',
       executionStatus: 'unavailable',
+      // Compute was not attempted, so only the registry's own outcome applies.
+      dispatchOutcome: registryResult.executionOutcome,
       providerStatus: registryResult.providerStatuses,
       providerErrors: registryResult.errors,
       computeError: requiredProvider
@@ -962,6 +967,7 @@ async function runModelExecution({
       modelUsed: compute.model || chosenModel,
       provider: compute.resourceId === 'ollama-gpu' ? 'Authenticated Ollama' : 'Independent Compute',
       executionStatus: 'success',
+      dispatchOutcome: 'completed',
       providerStatus: registryResult.providerStatuses,
       providerErrors: registryResult.errors
     };
@@ -979,6 +985,8 @@ async function runModelExecution({
     modelUsed: chosenModel,
     provider: 'No verified provider response',
     executionStatus: 'unavailable',
+    // Independent compute may have been entered; never treat this as non-dispatch.
+    dispatchOutcome: 'unconfirmed',
     providerStatus: registryResult.providerStatuses,
     providerErrors: registryResult.errors,
     computeError: compute.error || 'Independent compute unavailable'
@@ -2562,6 +2570,20 @@ app.post('/api/glr-commerce/ai-summary', requireAuthentication, async (req: Requ
         error: 'AI summary outcome could not be confirmed; this payment will not be retried automatically',
         retryable: false,
         reconciliationRequired: true,
+      });
+    }
+    if (execution.executionStatus !== 'success' && execution.dispatchOutcome === 'not-dispatched') {
+      // The registry proved no provider received the prompt. Release only this
+      // payer's in-flight reservation so the settled payment can be redeemed later.
+      await pool.query(
+        `DELETE FROM glorifier_glr_service_redemptions WHERE intent_id=$1 AND payer_uid=$2 AND status='PROCESSING'`,
+        [intent.id, payerUid]
+      );
+      return res.status(503).json({
+        ok: false,
+        error: 'No AI provider was available; the payment was not consumed and may be retried',
+        retryable: true,
+        reconciliationRequired: false,
       });
     }
     if (execution.executionStatus !== 'success' || !execution.text?.trim()) {
@@ -4513,12 +4535,8 @@ async function startServer() {
       console.warn('[GEASArchitectureScientist] daemon init deferred:', error);
     }
 
-    setInterval(() => {
-      void reconcileIntegrationControlPlane('scheduled-reconciliation').catch(error => console.warn('[IntegrationControlPlane] scheduled reconciliation deferred:', error));
-    }, 5 * 60 * 1000);
-    setInterval(() => {
-      void discoverGlobalProviders('scheduled-provider-discovery', { telemetry: 'automatic' }).catch(error => console.warn('[ProviderDiscovery] scheduled discovery deferred:', error));
-    }, 10 * 60 * 1000);
+    // Scheduled integration reconciliation and provider discovery run inside the
+    // global verification fabric (started below), not on separate timers here.
 
     // Autonomous services retain their existing explicit authorization and safety
     // gates; starting their daemons does not authorize external financial actions.
@@ -4541,7 +4559,7 @@ async function startServer() {
       console.warn('[AgentMiner] daemon init deferred:', error);
     }
     try {
-      startAutonomousAuthenticationVerificationDaemon();
+      startAutonomousAuthenticationVerificationDaemon({ ownTimer: false });
     } catch (error) {
       console.warn('[AutonomousVerification] daemon init deferred:', error);
     }

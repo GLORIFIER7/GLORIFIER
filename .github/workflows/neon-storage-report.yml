@@ -1,0 +1,51 @@
+name: GLORIFIER Neon Storage Report
+
+# Owner-started, read-only report of which tables fill the Postgres (Neon) database.
+# It reads catalog statistics inside a READ ONLY transaction and writes the result
+# to the job summary. It never reads table rows, writes, deletes, or deploys.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: glorifier-neon-storage-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: ${{ github.ref == 'refs/heads/main' && github.actor_id == '32674233' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the report query without retained credentials
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/neon-storage-report.sql
+          sparse-checkout-cone-mode: false
+
+      - name: Require the database secret
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${DATABASE_URL:-}" ]]; then
+            echo "::error::DATABASE_URL is unavailable. No storage report was produced."
+            exit 1
+          fi
+          command -v psql >/dev/null || { echo "::error::psql is not available on this runner."; exit 1; }
+
+      - name: Read table sizes (read-only)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" --no-psqlrc --quiet --file scripts/neon-storage-report.sql > "$RUNNER_TEMP/neon-storage-report.md"
+          # Also print to the job log, which can be read through the Actions API.
+          cat "$RUNNER_TEMP/neon-storage-report.md"
+          cat "$RUNNER_TEMP/neon-storage-report.md" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Read-only catalog query; no rows were read and nothing was written or deleted.' >> "$GITHUB_STEP_SUMMARY"

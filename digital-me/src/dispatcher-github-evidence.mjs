@@ -94,7 +94,13 @@ export function createGithubEvidence({api,resolveManifest}={}){
   requireThat((await readMain()).sha===base);
   const changes=(await resolveManifest(fence))?.changes;
   if (!Array.isArray(changes) || changes.length===0 || changes.length>20) throw denied();
-  if(fence.recipeId===schedulerEvidenceId)requireThat(codexScopeMatchesCandidate(fence.codexScope,{missionId,base,recipeId:fence.recipeId,digest:hash,changes}));
+  if(fence.recipeId===schedulerEvidenceId){
+   // Founder lane: only a mission-specific Founder grant, never a standing one,
+   // may publish this recipe without the exact Codex scope, and only its two files.
+   const founderGrant=!Object.hasOwn(fence,'codexScope')&&fence.grantId==='digital-me-grant-'+missionId.slice(15);
+   requireThat(founderGrant?changes.length===schedulerEvidencePaths.length&&changes.every((file,i)=>file?.path===schedulerEvidencePaths[i])
+     :codexScopeMatchesCandidate(fence.codexScope,{missionId,base,recipeId:fence.recipeId,digest:hash,changes}));
+  }
   for (const file of changes) {
    if (!file || !pathOk(file.path,fence.recipeId) || !sha(file.before) || !sha(file.after) || file.before===file.after ||
        typeof file.contents!=='string' || file.contents.length>700000) throw denied();
