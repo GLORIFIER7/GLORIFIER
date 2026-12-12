@@ -6,6 +6,8 @@
 **Handoff record:** `HO-20261212-001` in [`docs/operations/agent-handoff-ledger.json`](../operations/agent-handoff-ledger.json)
 **Founder Decision (architectural alignment, 2026-12-12):** [`founder-decision-2026-12-12-architectural-alignment.verbatim.txt`](./founder-decision-2026-12-12-architectural-alignment.verbatim.txt), kept exactly as the Founder wrote it, recorded in [ADR-0002 to ADR-0005](../decisions/README.md) and handoff `HO-20261212-002`
 **Decision SHA-256:** SHA-256: `d00e77b3628f277d0c3f4c5d12fa344b77317d28c53ba9fae2eafe481c468fbf`
+**Founder Directive (complete architectural alignment, 2026-12-12):** [`founder-directive-2026-12-12-complete-alignment.verbatim.txt`](./founder-directive-2026-12-12-complete-alignment.verbatim.txt), kept as the Founder wrote it except that the successor's name is withheld because this repository is public; recorded in [ADR-0006](../decisions/ADR-0006-agent-startup-handoff-and-acknowledgment.md) and handoff `HO-20261212-003`
+**Complete-alignment SHA-256:** SHA-256: `62ca7be106bb36bef1fc253ce538f577d6fbdeeec957ba4dd74e5e39c2ab7ea3`
 
 This companion page records how the directive fits the existing canonical documents. It does not restate or reword the directive. If this page and the directive text ever disagree, the directive text governs.
 
@@ -67,7 +69,7 @@ The Founder answered all four questions on 2026-12-12 ([decision text](./founder
 
 ## 6. Proposed edits to protected instruction files
 
-These files are owner-controlled, so the changes are proposed here and not made in this pull request:
+These files are owner-controlled, so the changes are proposed here and not made in this pull request. The Founder asked on 2026-12-12 for the full changes to be prepared; they are prepared as one patch for the owner-controlled publication path, with the same mission, authority model, lifecycle vocabulary and startup procedure in every instruction file. In summary:
 
 - `CLAUDE.md` and `AGENTS.md`, "sources of truth": add `docs/architecture/founder-directive-2026-12-12.md` (strategic baseline), `docs/decisions/` (architectural decisions) and `docs/operations/agent-handoff-ledger.json` (handoffs).
 - `GEMINI.md`, authority line: replace with "Human Owner → GEAS → AI CEO (strategic intelligence) → Digital Me (governed execution) → Agent Runtime / Control Plane → Dot / Claude / Codex / GPT / Gemini / specialist agents → Tools & Data", matching `README.md` and [ADR-0002](../decisions/ADR-0002-ai-ceo-and-digital-me-roles.md).
@@ -75,4 +77,5 @@ These files are owner-controlled, so the changes are proposed here and not made 
 - `AGENT_RUNTIME.md`, line 15: "AI CEO (plans) -> Digital Me (orchestrates) -> GPT/Gemini/Dot/specialists -> evidence/artifact -> synthesis -> human approval boundary."
 - `AGENTS.md`, status rule: replace "`implemented`, `configured`, `test-passed`, `live-verified`, and `not-verified`" with the six lifecycle states and five conditions of [ADR-0004](../decisions/ADR-0004-unified-lifecycle-states.md), keeping the sentence that a workflow file, adapter, secret name or model response is not proof of a live operation.
 - `CLAUDE.md`, status labels: keep VERIFIED, PARTIALLY VERIFIED, NOT VERIFIED, DEGRADED and NOT OBSERVABLE only through the ADR-0004 compatibility mapping, and report new work in the six states.
-- `.github/workflows/ci.yml`: add a step `node --test scripts/agent-handoff-ledger.test.mjs` so the ledger, directive and decision hashes, and ADR structure are checked on every pull request.
+- All four instruction files: one shared "Foundational mission and continuity" section pointing to the Founder Directive, `docs/decisions/` and [`AGENT-STARTUP-AND-HANDOFF.md`](../operations/AGENT-STARTUP-AND-HANDOFF.md).
+- `.github/workflows/ci.yml`: add a step `node --test scripts/agent-handoff-ledger.test.mjs` so the ledger, the Founder texts' hashes and the ADR structure are checked on every pull request.

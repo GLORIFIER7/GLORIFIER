@@ -104,10 +104,24 @@ test('each recipient appears once per record and never acknowledges for the send
 
 test('an acknowledgement without the recipient\'s own reference is rejected', () => {
   const record = structuredClone(ledger.records[0]);
-  record.to[0] = { agent: 'dot', acknowledgement: 'ACKNOWLEDGED', acknowledged_at: null, acknowledgement_reference: null };
+  record.to[0] = { agent: 'dot', acknowledgement: 'ACKNOWLEDGED', acknowledged_at: null, acknowledgement_reference: null, acknowledged_by_identity: null };
   const errors = validate(record, schema);
   assert.ok(errors.some((e) => e.includes('acknowledged_at')), errors.join('\n'));
   assert.ok(errors.some((e) => e.includes('acknowledgement_reference')), errors.join('\n'));
+});
+
+test('a delivery attempt is never an acknowledgement', () => {
+  const record = structuredClone(ledger.records[0]);
+  const attempt = { attempted_at: '2026-12-12T03:00:00Z', attempted_by: 'claude', channel: 'GITHUB_ISSUE_COMMENT', outcome: 'SENT', evidence_reference: 'issue comment' };
+  record.to[0] = { agent: 'dot', acknowledgement: 'PENDING', acknowledged_at: null, acknowledgement_reference: null, acknowledged_by_identity: null, delivery_attempts: [attempt] };
+  assert.deepEqual(validate(record, schema), [], 'a sent but unacknowledged handoff stays PENDING');
+  record.to[0] = { ...record.to[0], acknowledgement: 'ACKNOWLEDGED', acknowledged_at: '2026-12-12T03:01:00Z', acknowledgement_reference: 'issue comment', acknowledged_by_identity: null };
+  assert.ok(validate(record, schema).some((e) => e.includes('acknowledged_by_identity')), 'acknowledgement needs the recipient\'s own identity');
+  assert.ok(validate({ ...record, to: [{ ...record.to[0], delivery_attempts: [{ ...attempt, outcome: 'DELIVERED' }] }] }, schema).some((e) => e.includes('not in enum')));
+  for (const entry of ledger.records.flatMap((r) => r.to)) {
+    const sent = (entry.delivery_attempts ?? []).map((a) => a.evidence_reference);
+    if (entry.acknowledgement !== 'PENDING') assert.ok(!sent.includes(entry.acknowledgement_reference), `${entry.agent} acknowledgement cites a delivery attempt`);
+  }
 });
 
 test('a lifecycle state needs a revision and evidence, and BLOCKED needs a named blocker', () => {
@@ -149,6 +163,12 @@ test('Founder Directive text matches its recorded SHA-256', () => {
   const recorded = companion.match(/Directive SHA-256:\*\* SHA-256: `([0-9a-f]{64})`/);
   assert.ok(recorded, 'companion document must record the directive SHA-256');
   assert.equal(sha256Of('docs/architecture/founder-directive-2026-12-12.verbatim.txt'), recorded[1], 'directive text changed without a matching, reviewed hash update');
+});
+
+test('Founder complete-alignment directive matches its recorded SHA-256', () => {
+  const recorded = companion.match(/Complete-alignment SHA-256:\*\* SHA-256: `([0-9a-f]{64})`/);
+  assert.ok(recorded, 'companion document must record the complete-alignment SHA-256');
+  assert.equal(sha256Of('docs/architecture/founder-directive-2026-12-12-complete-alignment.verbatim.txt'), recorded[1]);
 });
 
 test('Founder Decision text matches its recorded SHA-256', () => {

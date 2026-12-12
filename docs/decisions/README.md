@@ -24,8 +24,9 @@ An ADR's own header uses only these values: `PROPOSED` (in review), `ACCEPTED` (
 | [ADR-0003](./ADR-0003-dot-identity-and-access.md) | Dot's role, machine identity and access | PROPOSED |
 | [ADR-0004](./ADR-0004-unified-lifecycle-states.md) | Six canonical lifecycle states, separate conditions, compatibility mappings | PROPOSED |
 | [ADR-0005](./ADR-0005-decision-records-and-succession.md) | This ADR location and the succession and continuity procedure | PROPOSED |
+| [ADR-0006](./ADR-0006-agent-startup-handoff-and-acknowledgment.md) | Agent startup, handoff and evidence-backed acknowledgment | PROPOSED |
 
-ADR-0001 to ADR-0005 become `ACCEPTED` when the Founder merges the pull request that adds them.
+ADR-0001 to ADR-0006 become `ACCEPTED` when the Founder merges the pull request that adds them.
 
 ## Template
 

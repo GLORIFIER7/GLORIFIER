@@ -17,15 +17,18 @@ When authority is unclear, every agent falls back to read-only and propose-only 
 
 ## 1. Founder ownership and designated succession
 
-- Ownership stays with the Founder. Any successor is designated by the Founder in the Founder's own legal arrangements, kept outside this repository.
-- This repository records only, by role, that a designation exists and where custody sits. It holds no names, contact details or legal documents.
-- **Founder action:** confirm that a designated successor and an emergency contact exist for the GitHub organization owner role and for each billing account, and record here only "designation in place" with the date.
+- Ownership stays with the Founder. This repository is public, so it records the designation by role only. It holds no names, contact details or legal documents; those stay in the Founder's private records.
+- **Designation record:** on 2026-12-12 the Founder stated that a designated successor was previously named ([directive](../architecture/founder-directive-2026-12-12-complete-alignment.verbatim.txt), section 2). This record is a governance note, not a legal instrument: it does not transfer ownership, grant access or replace the Founder's own legal arrangements.
+- Until ownership actually passes under those legal arrangements, the successor holds no repository, infrastructure, credential or administrative authority through this procedure. No agent may treat the designation as a grant.
+- **Founder action:** confirm the designation is documented in the Founder's own legal arrangements, and set up the platform succession steps in section 2.
 
 ## 2. Repository and intellectual property continuity
 
 - `GLORIFIER7/GLORIFIER` on `main` is the canonical source ([cross-platform sync baseline](./CROSS-PLATFORM-SYNC.md)). Its history is signed and must not be rewritten.
 - Intellectual property records stay in the repository: [patent disclosure](../GLORIFIER-AI-PATENT-DISCLOSURE.md), [`PATENT_DISCLOSURE_SPECIFICATION.md`](../../PATENT_DISCLOSURE_SPECIFICATION.md), the [canonical asset registry](../canonical-asset-registry.md) and [ADRs](../decisions/README.md).
-- **Founder action:** keep at least two human owners or an owner plus a recovery path on the GitHub organization, so the repository is never held by one account alone.
+- **Verified 2026-12-12:** the GitHub API reports `GLORIFIER7` as a personal account (`owner.type: User`), not an organization. A personal account has one owner and cannot add a second owner, so a "second organization owner" does not apply today.
+- **Founder action (free, no access granted now):** in the `GLORIFIER7` account settings, set the designated successor's own GitHub account under GitHub's account successor setting. The successor must accept, and gains no access while the Founder's account is active.
+- Moving the repository into a GitHub organization with more than one owner is a separate Founder decision. It is a transfer, so no agent proposes it as a step to run, and it waits for the Founder's explicit choice.
 
 ## 3. Secure credential recovery
 

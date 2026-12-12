@@ -12,37 +12,49 @@
           "agent": "dot",
           "acknowledgement": "PENDING",
           "acknowledged_at": null,
-          "acknowledgement_reference": null
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
         },
         {
           "agent": "claude",
           "acknowledgement": "ACKNOWLEDGED",
           "acknowledged_at": "2026-12-12T02:55:00Z",
-          "acknowledgement_reference": "branch ai/claude/founder-directive-baseline (the change that publishes this ledger)"
+          "acknowledgement_reference": "branch ai/claude/founder-directive-baseline (the change that publishes this ledger)",
+          "acknowledged_by_identity": "Claude <noreply@anthropic.com>, signed git author of the commits on that branch (GitHub-verified)",
+          "delivery_attempts": []
         },
         {
           "agent": "claude-code",
           "acknowledgement": "PENDING",
           "acknowledged_at": null,
-          "acknowledgement_reference": null
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
         },
         {
           "agent": "codex",
           "acknowledgement": "PENDING",
           "acknowledged_at": null,
-          "acknowledgement_reference": null
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
         },
         {
           "agent": "chatgpt",
           "acknowledgement": "PENDING",
           "acknowledged_at": null,
-          "acknowledgement_reference": null
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
         },
         {
           "agent": "digital-me",
           "acknowledgement": "PENDING",
           "acknowledged_at": null,
-          "acknowledgement_reference": null
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
         }
       ],
       "subject": "Founder Directive: GLORIFIER unified mission and strategic alignment (effective 2026-12-12)",
@@ -74,37 +86,49 @@
           "agent": "dot",
           "acknowledgement": "PENDING",
           "acknowledged_at": null,
-          "acknowledgement_reference": null
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
         },
         {
           "agent": "claude",
           "acknowledgement": "ACKNOWLEDGED",
           "acknowledged_at": "2026-12-12T02:44:00Z",
-          "acknowledgement_reference": "branch ai/claude/founder-directive-baseline (the change that publishes this ledger)"
+          "acknowledgement_reference": "branch ai/claude/founder-directive-baseline (the change that publishes this ledger)",
+          "acknowledged_by_identity": "Claude <noreply@anthropic.com>, signed git author of the commits on that branch (GitHub-verified)",
+          "delivery_attempts": []
         },
         {
           "agent": "claude-code",
           "acknowledgement": "PENDING",
           "acknowledged_at": null,
-          "acknowledgement_reference": null
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
         },
         {
           "agent": "codex",
           "acknowledgement": "PENDING",
           "acknowledged_at": null,
-          "acknowledgement_reference": null
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
         },
         {
           "agent": "chatgpt",
           "acknowledgement": "PENDING",
           "acknowledged_at": null,
-          "acknowledgement_reference": null
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
         },
         {
           "agent": "digital-me",
           "acknowledgement": "PENDING",
           "acknowledged_at": null,
-          "acknowledgement_reference": null
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
         }
       ],
       "subject": "Founder decision: architectural alignment (AI CEO and Digital Me, Dot identity and access, six lifecycle states, ADRs and succession)",
@@ -126,6 +150,81 @@
       "evidence_references": [],
       "blockers": [],
       "next_action": "Founder review and merge; then Dot publishes its access inventory and acknowledges here with its own identity.",
+      "supersedes": null
+    },
+    {
+      "handoff_id": "HO-20261212-003",
+      "created_at": "2026-12-12T02:55:50Z",
+      "from": "founder",
+      "to": [
+        {
+          "agent": "dot",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
+        },
+        {
+          "agent": "claude",
+          "acknowledgement": "ACKNOWLEDGED",
+          "acknowledged_at": "2026-12-12T02:57:00Z",
+          "acknowledgement_reference": "branch ai/claude/founder-directive-baseline (the change that publishes this ledger)",
+          "acknowledged_by_identity": "Claude <noreply@anthropic.com>, signed git author of the commits on that branch (GitHub-verified)",
+          "delivery_attempts": []
+        },
+        {
+          "agent": "claude-code",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
+        },
+        {
+          "agent": "codex",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
+        },
+        {
+          "agent": "chatgpt",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
+        },
+        {
+          "agent": "digital-me",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
+        }
+      ],
+      "subject": "Founder directive: complete architectural alignment (Dot identity, succession, instruction files, acknowledgment, startup and handoff)",
+      "kind": "STRATEGIC_BASELINE",
+      "authorization_reference": "Founder directive dated 2026-12-12; adopted when the Founder merges the reviewed pull request that adds docs/architecture/founder-directive-2026-12-12-complete-alignment.verbatim.txt",
+      "source_reference": "docs/architecture/founder-directive-2026-12-12-complete-alignment.verbatim.txt; docs/decisions/ADR-0006; docs/operations/AGENT-STARTUP-AND-HANDOFF.md",
+      "acceptance_criteria": [
+        "The directive record, ADR-0006 and the startup and handoff procedure are merged to main through a signed, independently reviewed pull request.",
+        "The Founder creates Dot's GitHub App as specified in docs/operations/DOT-ACCESS-INVENTORY.md, and Dot records its identity there.",
+        "The prepared changes to GEMINI.md, AGENTS.md, CLAUDE.md, AGENT_RUNTIME.md and the CI workflow are published through the owner-controlled path and independently reviewed.",
+        "Each recipient acknowledges with its own identity and published reference; delivery attempts are recorded separately."
+      ],
+      "lifecycle_state": null,
+      "conditions": [
+        "PENDING"
+      ],
+      "revision": null,
+      "independent_verifier": null,
+      "evidence_references": [],
+      "blockers": [],
+      "next_action": "Founder review and merge of the governance pull request; Founder publishes the protected instruction-file patch; Founder creates Dot's GitHub App.",
       "supersedes": null
     }
   ]

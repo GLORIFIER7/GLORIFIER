@@ -127,6 +127,7 @@ The Docker publishing workflow is gated by successful `GLORIFIER CI` on a push t
 - [Agent handoff ledger](docs/operations/agent-handoff-ledger.json)
 - [Architectural decision records](docs/decisions/README.md)
 - [Succession and continuity procedure](docs/operations/SUCCESSION-AND-CONTINUITY.md)
+- [Agent startup, handoff and acknowledgment procedure](docs/operations/AGENT-STARTUP-AND-HANDOFF.md)
 - [Governed AI and GLR economic layer](docs/GLORIFIER-GOVERNED-AI-ECONOMIC-LAYER.md)
 - [Official motto and organizational architecture](docs/official-motto-and-organizational-architecture.md)
 - [Documentation directory](docs/)

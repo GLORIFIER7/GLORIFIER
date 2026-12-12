@@ -255,6 +255,20 @@
             "null"
           ],
           "description": "A reference the recipient itself published: its commit, branch, pull request, issue comment or execution receipt."
+        },
+        "acknowledged_by_identity": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The recipient's own attributable identity that made the acknowledgement, for example its GitHub App bot login or signed git author. Never another agent's identity."
+        },
+        "delivery_attempts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/delivery_attempt"
+          },
+          "description": "Attempts by any party to deliver this handoff to the recipient. Evidence of sending, not of receipt."
         }
       },
       "allOf": [
@@ -275,7 +289,8 @@
           "then": {
             "required": [
               "acknowledged_at",
-              "acknowledgement_reference"
+              "acknowledgement_reference",
+              "acknowledged_by_identity"
             ],
             "properties": {
               "acknowledged_at": {
@@ -284,11 +299,60 @@
               "acknowledgement_reference": {
                 "type": "string",
                 "minLength": 1
+              },
+              "acknowledged_by_identity": {
+                "type": "string",
+                "minLength": 1
               }
             }
           }
         }
       ],
+      "additionalProperties": false,
+      "description": "One recipient of a handoff. delivery_attempts records attempts to reach the recipient; only the recipient's own published change makes acknowledgement ACKNOWLEDGED or DECLINED. A delivery attempt, however successful, is never an acknowledgement."
+    },
+    "delivery_attempt": {
+      "type": "object",
+      "required": [
+        "attempted_at",
+        "attempted_by",
+        "channel",
+        "outcome",
+        "evidence_reference"
+      ],
+      "properties": {
+        "attempted_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "attempted_by": {
+          "$ref": "#/$defs/agent_id"
+        },
+        "channel": {
+          "type": "string",
+          "enum": [
+            "REPOSITORY_LEDGER",
+            "GITHUB_ISSUE_COMMENT",
+            "GITHUB_PULL_REQUEST",
+            "A2A_TASK",
+            "MCP_TOOL",
+            "OPERATOR_MESSAGE"
+          ]
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "SENT",
+            "FAILED",
+            "UNKNOWN"
+          ]
+        },
+        "evidence_reference": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Where the attempt itself is recorded, for example a comment URL, task ID or commit. Not a secret."
+        }
+      },
       "additionalProperties": false
     }
   }

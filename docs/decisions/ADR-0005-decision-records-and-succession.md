@@ -28,7 +28,7 @@ The repository had a short decision-record format in [wiki Governance](../wiki/G
 
 ## Governance and sustainability implications
 
-The procedure keeps Founder ownership and GEAS independence intact during any handover and needs no paid service. Its Founder actions (designated successor, second organization owner) are the Founder's to complete.
+The procedure keeps Founder ownership and GEAS independence intact during any handover and needs no paid service. Its Founder actions (confirming the designated successor and setting GitHub's account successor for the personal `GLORIFIER7` account) are the Founder's to complete.
 
 ## Acceptance criteria
 
