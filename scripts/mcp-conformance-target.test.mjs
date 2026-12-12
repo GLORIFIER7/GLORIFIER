@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validateMcpConformanceTarget } from './mcp-conformance-target.mjs';
+import { validateMcpConformanceTarget, validateMcpStagingTarget } from './mcp-conformance-target.mjs';
 
 const target = 'https://glorifier.pages.dev/mcp';
 const allowed = 'glorifier.pages.dev';
@@ -92,5 +92,64 @@ test('rejects empty entries in comma- and newline-separated allowlists', () => {
     ',,',
   ]) {
     assert.throws(() => validateMcpConformanceTarget(target, invalid), /empty entry/i);
+  }
+});
+
+const stagingHost = 'glorifier-mcp-staging.glorifier.workers.dev';
+const stagingTarget = `https://${stagingHost}/mcp`;
+
+test('staging requires the explicit URL and the separate environment host pin', () => {
+  assert.equal(validateMcpStagingTarget(stagingTarget, stagingHost), stagingTarget);
+  assert.throws(() => validateMcpStagingTarget(stagingTarget, undefined));
+  assert.throws(() => validateMcpStagingTarget(undefined, stagingHost));
+  assert.throws(() => validateMcpStagingTarget(stagingTarget, `${stagingHost},glorifier.pages.dev`));
+});
+
+test('staging denies misconfigured production, preview and arbitrary aliases', () => {
+  for (const host of [
+    'glorifier.pages.dev',
+    'pr-preview.glorifier.pages.dev',
+    'glorifier.glorifier.workers.dev',
+    '12345678-glorifier.glorifier.workers.dev',
+    'glorifier.vercel.app',
+    'arbitrary-staging.workers.dev',
+    `${stagingHost}.example.net`,
+  ]) {
+    assert.throws(() => validateMcpStagingTarget(`https://${host}/mcp`, host), /staging/i);
+    assert.throws(() => validateMcpStagingTarget(`https://${host}/mcp`, stagingHost), /staging/i);
+  }
+});
+
+test('staging rejects alternate paths, credentials, normalization and query or fragment', () => {
+  for (const url of [
+    `http://${stagingHost}/mcp`,
+    `https://${stagingHost}:443/mcp`,
+    `https://${stagingHost}/foo/../mcp`,
+    `https://user@${stagingHost}/mcp`,
+    `${stagingTarget}/`,
+    `${stagingTarget}?`,
+    `${stagingTarget}#`,
+  ]) {
+    assert.throws(() => validateMcpStagingTarget(url, stagingHost), /staging/i);
+  }
+});
+
+test('official runner preload sends only staging requests and never follows redirects', async () => {
+  process.env.MCP_CONFORMANCE_URL = stagingTarget;
+  const originalFetch = globalThis.fetch;
+  const attempted = [];
+  globalThis.fetch = async (request, options) => {
+    attempted.push([request, options.redirect]);
+    return new Response(null, { status: 307, headers: { location: 'https://glorifier.pages.dev/mcp' } });
+  };
+  try {
+    await import('./mcp-staging-fetch-guard.mjs');
+    await assert.rejects(fetch('https://glorifier.pages.dev/mcp'), /outside/i);
+    const request = new Request(stagingTarget, { redirect: 'follow' });
+    await fetch(request, { redirect: 'follow' });
+    assert.deepEqual(attempted, [[request, 'error']]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete process.env.MCP_CONFORMANCE_URL;
   }
 });
