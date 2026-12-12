@@ -1,0 +1,359 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GLORIFIER Agent Handoff Record",
+  "description": "One durable handoff between agents (or from the Founder to agents), kept in docs/operations/agent-handoff-ledger.json. Lifecycle states and conditions follow docs/decisions/ADR-0004-unified-lifecycle-states.md. A recipient is ACKNOWLEDGED only when that recipient has published its own acknowledgement reference. Publishing a record is not evidence that any recipient received it.",
+  "type": "object",
+  "required": [
+    "handoff_id",
+    "created_at",
+    "from",
+    "to",
+    "subject",
+    "kind",
+    "authorization_reference",
+    "source_reference",
+    "acceptance_criteria",
+    "lifecycle_state",
+    "conditions"
+  ],
+  "properties": {
+    "handoff_id": {
+      "type": "string",
+      "pattern": "^HO-[0-9]{8}-[0-9]{3}$"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "from": {
+      "$ref": "#/$defs/agent_id"
+    },
+    "to": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/recipient"
+      }
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "STRATEGIC_BASELINE",
+        "ENGINEERING_TASK",
+        "OPERATIONS_TASK",
+        "VERIFICATION_REQUEST",
+        "EXECUTION_RECEIPT"
+      ]
+    },
+    "authorization_reference": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Where the authority for this handoff is recorded, for example a merged pull request, an issue comment by the owner or a GEAS approval record. Never a secret."
+    },
+    "source_reference": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Repository path, issue, pull request or commit that holds the work being handed off."
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "lifecycle_state": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "IMPLEMENTED",
+        "TESTED",
+        "PUBLISHED",
+        "DEPLOYED",
+        "OPERATIONAL",
+        "INDEPENDENTLY_VERIFIED",
+        null
+      ],
+      "description": "Highest canonical lifecycle state whose acceptance requirement is met for this handoff's scope (ADR-0004). null until the first state is met."
+    },
+    "conditions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "BLOCKED",
+          "FAILED",
+          "DEGRADED",
+          "PENDING",
+          "NOT_APPLICABLE"
+        ]
+      },
+      "description": "Conditions beside the lifecycle state (ADR-0004). Not lifecycle stages."
+    },
+    "revision": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Exact commit SHA or deployment identifier the lifecycle state is attributed to."
+    },
+    "independent_verifier": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+      "description": "Agent or human role, other than the sender and the implementer, that validated the acceptance evidence. Required for INDEPENDENTLY_VERIFIED."
+    },
+    "evidence_references": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "next_action": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "supersedes": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^HO-[0-9]{8}-[0-9]{3}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "lifecycle_state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lifecycle_state"
+        ]
+      },
+      "then": {
+        "required": [
+          "revision",
+          "evidence_references"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_references": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "lifecycle_state": {
+            "const": "INDEPENDENTLY_VERIFIED"
+          }
+        },
+        "required": [
+          "lifecycle_state"
+        ]
+      },
+      "then": {
+        "required": [
+          "independent_verifier"
+        ],
+        "properties": {
+          "independent_verifier": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "conditions": {
+            "contains": {
+              "const": "BLOCKED"
+            }
+          }
+        },
+        "required": [
+          "conditions"
+        ]
+      },
+      "then": {
+        "required": [
+          "blockers"
+        ],
+        "properties": {
+          "blockers": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+      "description": "Stable lower-case agent identifier, for example founder, dot, claude, claude-code, codex, chatgpt, gemini or digital-me."
+    },
+    "recipient": {
+      "type": "object",
+      "required": [
+        "agent",
+        "acknowledgement"
+      ],
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/agent_id"
+        },
+        "acknowledgement": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "ACKNOWLEDGED",
+            "DECLINED"
+          ]
+        },
+        "acknowledged_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "acknowledgement_reference": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A reference the recipient itself published: its commit, branch, pull request, issue comment or execution receipt."
+        },
+        "acknowledged_by_identity": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The recipient's own attributable identity that made the acknowledgement, for example its GitHub App bot login or signed git author. Never another agent's identity."
+        },
+        "delivery_attempts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/delivery_attempt"
+          },
+          "description": "Attempts by any party to deliver this handoff to the recipient. Evidence of sending, not of receipt."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "acknowledgement": {
+                "enum": [
+                  "ACKNOWLEDGED",
+                  "DECLINED"
+                ]
+              }
+            },
+            "required": [
+              "acknowledgement"
+            ]
+          },
+          "then": {
+            "required": [
+              "acknowledged_at",
+              "acknowledgement_reference",
+              "acknowledged_by_identity"
+            ],
+            "properties": {
+              "acknowledged_at": {
+                "type": "string"
+              },
+              "acknowledgement_reference": {
+                "type": "string",
+                "minLength": 1
+              },
+              "acknowledged_by_identity": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ],
+      "additionalProperties": false,
+      "description": "One recipient of a handoff. delivery_attempts records attempts to reach the recipient; only the recipient's own published change makes acknowledgement ACKNOWLEDGED or DECLINED. A delivery attempt, however successful, is never an acknowledgement."
+    },
+    "delivery_attempt": {
+      "type": "object",
+      "required": [
+        "attempted_at",
+        "attempted_by",
+        "channel",
+        "outcome",
+        "evidence_reference"
+      ],
+      "properties": {
+        "attempted_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "attempted_by": {
+          "$ref": "#/$defs/agent_id"
+        },
+        "channel": {
+          "type": "string",
+          "enum": [
+            "REPOSITORY_LEDGER",
+            "GITHUB_ISSUE_COMMENT",
+            "GITHUB_PULL_REQUEST",
+            "A2A_TASK",
+            "MCP_TOOL",
+            "OPERATOR_MESSAGE"
+          ]
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "SENT",
+            "FAILED",
+            "UNKNOWN"
+          ]
+        },
+        "evidence_reference": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Where the attempt itself is recorded, for example a comment URL, task ID or commit. Not a secret."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
