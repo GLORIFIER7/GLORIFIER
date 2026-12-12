@@ -141,7 +141,9 @@ const statefulTool = (name, description, steps, complete) => tool(name, descript
       if (answer === 'missing') {
         return ask(Object.fromEntries(steps[round].map(([k, r]) => [k, r()])), issueRequestState(name, round));
       }
-      if (answer === 'invalid' || answer === 'declined') return invalid(key);
+      if (answer === 'invalid') return invalid(key);
+      // A declined or cancelled request ends the call normally, as singleInputTool does.
+      if (answer === 'declined') return text('No input was provided.');
       answers[key] = answer.value;
     }
     // Round 0 is the initial ask, which the client has not answered yet.
@@ -159,6 +161,7 @@ const userName = ['user_name', () => elicitation('What is your name?', 'name'), 
 const confirmation = ['confirmation', () => elicitation('Confirm to continue.', 'ok'), (r, k) => {
   if (!Object.hasOwn(r, k)) return 'missing';
   const response = r[k];
+  if (isRecord(response) && (response.action === 'decline' || response.action === 'cancel')) return 'declined';
   return isRecord(response) && response.action === 'accept' && isRecord(response.content)
     ? { value: 'confirmed' } : 'invalid';
 }];

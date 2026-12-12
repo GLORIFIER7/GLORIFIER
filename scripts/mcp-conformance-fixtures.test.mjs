@@ -178,6 +178,16 @@ test('signed request state round-trips and rejects any altered byte', async () =
     });
     assert.match(done.body.result.content[0].text, /state-ok/);
 
+    // Declining or cancelling ends the call normally instead of raising an error.
+    for (const action of ['decline', 'cancel']) {
+      const declined = await callFixture('test_input_required_result_request_state', {
+        inputResponses: { [key]: { action } }, requestState,
+      });
+      assert.equal(declined.status, 200);
+      assert.equal(declined.body.result.resultType, 'complete');
+      assert.equal(declined.body.result.content[0].text, 'No input was provided.');
+    }
+
     const tampered = await callFixture('test_input_required_result_tampered_state');
     const forged = await callFixture('test_input_required_result_tampered_state', {
       inputResponses: { confirmation: accept({ ok: true }) },
