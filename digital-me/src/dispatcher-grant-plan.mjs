@@ -94,7 +94,12 @@ export async function planDispatcherGrant({base, recipeInventory, eligibleMissio
   if (!rows) return report('AGENT_EVIDENCE_UNCERTAIN');
   const agents = rows.map(row => ({row, candidate:reviewCandidate(row,base)}))
     .filter(({candidate}) => candidate?.kind === 'agent');
-  if (!agents.length) return report(needed.length ? 'NO_CURRENT_MISSION' : 'NO_REPAIR_REQUIRED');
+  // A pending reviewed pilot repair is work, not idleness. Name the missing input so
+  // the operator can admit a proposal; this remains advisory and grants nothing.
+  const pendingPilot = agentOnly.find(row => row.state === 'repair-required');
+  if (!agents.length) return needed.length ? report('NO_CURRENT_MISSION')
+    : pendingPilot ? report('AGENT_PROPOSAL_REQUIRED',{base,recipeId:pendingPilot.recipeId,maximumCostMicrousd:0})
+    : report('NO_REPAIR_REQUIRED');
   if (agents.length !== 1 || typeof verifyAgent !== 'function') return report('AGENT_EVIDENCE_UNCERTAIN');
   const {row,candidate} = agents[0];
   try {
