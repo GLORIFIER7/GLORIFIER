@@ -109,13 +109,16 @@ jobs:
           # If Neon refuses the rewrite, a plain VACUUM still lets new rows reuse the space.
           # lock_timeout stops VACUUM FULL from queueing behind an app transaction and
           # blocking new reads; on timeout it falls back to the plain VACUUM, which does not block them.
+          # Neon's pooled host rejects startup options such as lock_timeout, so the VACUUM runs
+          # on the direct host, which is the same address without "-pooler".
+          DIRECT_DATABASE_URL="${DATABASE_URL/-pooler./.}"
           export PGOPTIONS='-c lock_timeout=10s'
           for table in public.geas_architecture_scans public.integration_control_snapshots; do
-            if psql "$DATABASE_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 -c "VACUUM (FULL, ANALYZE) $table"; then
+            if psql "$DIRECT_DATABASE_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 -c "VACUUM (FULL, ANALYZE) $table"; then
               echo "Reclaimed space in $table."
             else
               echo "::warning::VACUUM FULL failed for $table; running a plain VACUUM instead."
-              psql "$DATABASE_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 -c "VACUUM (ANALYZE) $table"
+              psql "$DIRECT_DATABASE_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 -c "VACUUM (ANALYZE) $table"
             fi
           done
 
