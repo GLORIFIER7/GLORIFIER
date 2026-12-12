@@ -70,13 +70,28 @@ export function canonicalJson(value: unknown): string {
 const REQUIRED_CARD_LISTS = new Set(['supportedInterfaces', 'defaultInputModes', 'defaultOutputModes', 'skills']);
 const REQUIRED_SKILL_LISTS = new Set(['tags']);
 
-function withoutDefaultLists(value: unknown, required: ReadonlySet<string> = new Set(), path: 'card' | 'skills' | 'other' = 'other'): unknown {
-  if (Array.isArray(value)) return value.map((item) => withoutDefaultLists(item, path === 'skills' ? REQUIRED_SKILL_LISTS : new Set()));
+type CardPath = 'card' | 'skills' | 'capabilities' | 'extensions' | 'extension' | 'other';
+
+function withoutDefaultLists(value: unknown, required: ReadonlySet<string> = new Set(), path: CardPath = 'other'): unknown {
+  if (Array.isArray(value)) {
+    if (path === 'skills') return value.map((item) => withoutDefaultLists(item, REQUIRED_SKILL_LISTS));
+    if (path === 'extensions') return value.map((item) => withoutDefaultLists(item, undefined, 'extension'));
+    return value.map((item) => withoutDefaultLists(item));
+  }
   if (!isRecord(value)) return value;
-  const out: JsonRecord = {};
+  const out: JsonRecord = Object.create(null);
   for (const [key, child] of Object.entries(value)) {
+    if (path === 'extension' && key === 'params') {
+      // This is arbitrary extension-owned JSON, not a protobuf repeated field.
+      out[key] = child;
+      continue;
+    }
     if (Array.isArray(child) && child.length === 0 && !required.has(key)) continue;
-    out[key] = withoutDefaultLists(child, new Set(), path === 'card' && key === 'skills' ? 'skills' : 'other');
+    const next: CardPath = path === 'card' && key === 'skills' ? 'skills'
+      : path === 'card' && key === 'capabilities' ? 'capabilities'
+      : path === 'capabilities' && key === 'extensions' ? 'extensions'
+      : 'other';
+    out[key] = withoutDefaultLists(child, undefined, next);
   }
   return out;
 }

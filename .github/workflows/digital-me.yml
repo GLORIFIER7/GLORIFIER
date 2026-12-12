@@ -16,6 +16,7 @@ permissions:
 jobs:
   digital-me:
     if: ${{ github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' }}
+    environment: digital-me-publish
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
