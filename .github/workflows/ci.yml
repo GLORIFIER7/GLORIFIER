@@ -374,6 +374,9 @@ jobs:
       - name: A2A machine authentication regression tests
         run: npm run test:a2a-machine-auth
 
+      - name: A2A Agent Card signature tests
+        run: npm run test:a2a-card-signature
+
       - name: A2A authenticated exchange integration tests
         run: npm run test:a2a-authenticated-exchange
 

@@ -1,0 +1,122 @@
+name: A2A TCK — local diagnostic conformance
+
+# Runs the pinned official A2A TCK against a loopback copy of the isolated
+# staging handler. No secrets, no network target other than 127.0.0.1, and no
+# deployment. Results are diagnostic: they are not the formal staging score.
+
+on:
+  pull_request:
+    paths:
+      - "src/lib/a2a-v1.ts"
+      - "src/staging/**"
+      - "scripts/a2a-local-tck-server*.mjs"
+      - "scripts/a2a-tck-local-results.py"
+      - "scripts/a2a-tck-patches/**"
+      - "scripts/lockfiles/a2a-tck-uv.lock"
+      - ".github/workflows/a2a-tck-local.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/lib/a2a-v1.ts"
+      - "src/staging/**"
+      - "scripts/a2a-local-tck-server*.mjs"
+      - "scripts/a2a-tck-local-results.py"
+      - "scripts/a2a-tck-patches/**"
+      - "scripts/lockfiles/a2a-tck-uv.lock"
+      - ".github/workflows/a2a-tck-local.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a2a-tck-local-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  local-tck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Test the loopback harness and staging handler
+        run: node --test scripts/a2a-local-tck-server.test.mjs src/staging/a2a-staging.test.mjs
+
+      - name: Checkout official A2A TCK at pinned upstream revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: a2aproject/a2a-tck
+          ref: 5e6f37c2d38eb3d7684686243c34d365c83df49b
+          path: .a2a-tck
+          persist-credentials: false
+
+      - name: Set up Python 3.15
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+        with:
+          python-version: "3.15"
+
+      - name: Install pinned uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+          version: "0.13.6"
+
+      - name: Install official A2A TCK
+        working-directory: .a2a-tck
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 5e6f37c2d38eb3d7684686243c34d365c83df49b
+          cp "$GITHUB_WORKSPACE/scripts/lockfiles/a2a-tck-uv.lock" uv.lock
+          uv venv
+          uv sync --locked --no-dev --no-install-project --no-build
+
+      - name: Start loopback harness with the TCK scenario profile
+        run: |
+          set -euo pipefail
+          A2A_LOCAL_TCK_PROFILE=scenarios A2A_LOCAL_TCK_PORT=8790 node scripts/a2a-local-tck-server.mjs > "$RUNNER_TEMP/a2a-harness.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8790/.well-known/agent-card.json > /dev/null && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/a2a-harness.log"
+          exit 1
+
+      - name: Run pinned TCK and compare with its known upstream fixture defects
+        working-directory: .a2a-tck
+        run: |
+          set -euo pipefail
+          echo 'Diagnostic loopback run of the unmodified pinned TCK; not the formal staging score.'
+          set +e
+          .venv/bin/python run_tck.py --sut-host http://127.0.0.1:8790 --transport jsonrpc
+          set -e
+          python3 "$GITHUB_WORKSPACE/scripts/a2a-tck-local-results.py" pinned reports/compatibility.json reports/junitreport.xml
+          mkdir -p "$RUNNER_TEMP/reports" && cp -r reports "$RUNNER_TEMP/reports/pinned"
+
+      - name: Run TCK with the proposed upstream fixture fixes
+        working-directory: .a2a-tck
+        run: |
+          set -euo pipefail
+          echo 'Diagnostic run with GLORIFIER-proposed upstream fixture fixes applied; not an official TCK revision.'
+          git apply "$GITHUB_WORKSPACE/scripts/a2a-tck-patches/upstream-fixture-fixes.patch"
+          rm -rf reports
+          set +e
+          .venv/bin/python run_tck.py --sut-host http://127.0.0.1:8790 --transport jsonrpc
+          set -e
+          python3 "$GITHUB_WORKSPACE/scripts/a2a-tck-local-results.py" patched reports/compatibility.json reports/junitreport.xml
+          cp -r reports "$RUNNER_TEMP/reports/patched"
+
+      - name: Upload diagnostic reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: a2a-tck-local-diagnostic-reports
+          path: ${{ runner.temp }}/reports/
+          if-no-files-found: ignore
+          retention-days: 14

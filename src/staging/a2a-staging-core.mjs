@@ -44,9 +44,15 @@ function renderArtifact(parts) {
   const marked=parts.filter(part=>record(part)&&record(part.data)&&part.data.operation===ARTIFACT_OPERATION);
   if(!marked.length)return null;
   const part=marked[0],input=part.data;
-  if(parts.length!==1||Object.keys(input).length!==3||!own(input,'value')||!own(input,'format')||
+  const keys=Object.keys(input),optional=keys.filter(k=>!['operation','format','value'].includes(k));
+  if(parts.length!==1||keys.length!==3+optional.length||!own(input,'value')||!own(input,'format')||
      !['text','data','raw','file-url'].includes(input.format)||['text','raw','url','data'].filter(k=>own(part,k)).length!==1)throw Error('Invalid staging artifact request');
+  // File formats may name the file and declare its media type. The metadata is
+  // descriptive only: downloads are always served as an octet-stream attachment.
+  if(optional.some(k=>!['filename','mediaType'].includes(k))||(optional.length&&!['raw','file-url'].includes(input.format))||
+     (own(input,'filename')&&!validFilename(input.filename))||(own(input,'mediaType')&&!validMediaType(input.mediaType)))throw Error('Invalid staging artifact request');
   const {format,value}=input;
+  const file={...(own(input,'filename')?{filename:input.filename}:{}),mediaType:own(input,'mediaType')?input.mediaType.toLowerCase():'application/octet-stream'};
   if(format==='data'){
     const encoded=JSON.stringify(stable(value));
     if(typeof encoded!=='string'||bytes(encoded).length>MAX_ARTIFACT_BYTES)throw Error('Invalid staging artifact value');
@@ -54,8 +60,14 @@ function renderArtifact(parts) {
   }
   if(typeof value!=='string'||bytes(value).length>MAX_ARTIFACT_BYTES)throw Error('Invalid staging artifact value');
   if(format==='text')return {text:value,mediaType:'text/plain'};
-  if(format==='file-url')return {localFile:value};
-  return {raw:btoa(String.fromCharCode(...bytes(value))),mediaType:'application/octet-stream'};
+  if(format==='file-url')return optional.length?{localFile:value,...file}:{localFile:value};
+  return {raw:btoa(String.fromCharCode(...bytes(value))),...file};
+}
+function validFilename(v){
+  return typeof v==='string'&&v.length>=1&&v.length<=255&&v!=='.'&&v!=='..'&&!/[\u0000-\u001f\u007f/\\]/.test(v);
+}
+function validMediaType(v){
+  return typeof v==='string'&&v.length<=127&&/^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$/i.test(v);
 }
 // Only an explicit single data part can request a direct reply.
 function directPart(parts){
@@ -73,7 +85,8 @@ function addRenderedArtifacts(response,payload,deps){
     if(!record(task)||typeof task.id!=='string'||!Array.isArray(task.artifacts)||task.artifacts.length!==1)return task;
     const stored=deps.getTask(task.id),part=stored?.result?.stagingArtifact;
     if(stored?.status!=='completed'||!record(part))return task;
-    const output=typeof part.localFile==='string'?{url:STAGING_ORIGIN+ARTIFACT_PATH+task.id,mediaType:'application/octet-stream'}:part;
+    const output=typeof part.localFile==='string'?{url:STAGING_ORIGIN+ARTIFACT_PATH+task.id,
+      ...(typeof part.filename==='string'?{filename:part.filename}:{}),mediaType:typeof part.mediaType==='string'?part.mediaType:'application/octet-stream'}:part;
     return {...task,artifacts:[{...task.artifacts[0],name:'Staging rendered artifact',parts:[output]}]};
   };
   if(payload.method==='SendMessage'&&record(response.result.task))return {...response,result:{...response.result,task:attach(response.result.task)}};
