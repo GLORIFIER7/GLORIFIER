@@ -263,6 +263,7 @@ jobs:
     if: ${{ github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
       && github.actor_id == '32674233' && github.actor == 'GLORIFIER7' && github.triggering_actor == 'GLORIFIER7' && github.run_attempt
       == 1 && inputs.confirm_publication == true }}
+    environment: digital-me-publish
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
