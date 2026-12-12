@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GLORIFIER Agent Handoff Record",
+  "description": "One durable handoff between agents (or from the Founder to agents), kept in docs/operations/agent-handoff-ledger.json. A recipient is ACKNOWLEDGED only when that recipient has published its own acknowledgement reference. Publishing a record is not evidence that any recipient received it.",
+  "type": "object",
+  "required": [
+    "handoff_id",
+    "created_at",
+    "from",
+    "to",
+    "subject",
+    "kind",
+    "authorization_reference",
+    "source_reference",
+    "acceptance_criteria",
+    "status"
+  ],
+  "properties": {
+    "handoff_id": {
+      "type": "string",
+      "pattern": "^HO-[0-9]{8}-[0-9]{3}$"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "from": {
+      "$ref": "#/$defs/agent_id"
+    },
+    "to": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/recipient"
+      }
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "STRATEGIC_BASELINE",
+        "ENGINEERING_TASK",
+        "OPERATIONS_TASK",
+        "VERIFICATION_REQUEST",
+        "EXECUTION_RECEIPT"
+      ]
+    },
+    "authorization_reference": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Where the authority for this handoff is recorded, for example a merged pull request, an issue comment by the owner or a GEAS approval record. Never a secret."
+    },
+    "source_reference": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Repository path, issue, pull request or commit that holds the work being handed off."
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "OPEN",
+        "IN_PROGRESS",
+        "BLOCKED",
+        "DONE_NOT_VERIFIED",
+        "VERIFIED",
+        "SUPERSEDED"
+      ]
+    },
+    "evidence_references": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "next_action": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "supersedes": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^HO-[0-9]{8}-[0-9]{3}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "VERIFIED"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "evidence_references"
+        ],
+        "properties": {
+          "evidence_references": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "BLOCKED"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "blockers"
+        ],
+        "properties": {
+          "blockers": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+      "description": "Stable lower-case agent identifier, for example founder, dot, claude, claude-code, codex, chatgpt, gemini or digital-me."
+    },
+    "recipient": {
+      "type": "object",
+      "required": [
+        "agent",
+        "acknowledgement"
+      ],
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/agent_id"
+        },
+        "acknowledgement": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "ACKNOWLEDGED",
+            "DECLINED"
+          ]
+        },
+        "acknowledged_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "acknowledgement_reference": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A reference the recipient itself published: its commit, branch, pull request, issue comment or execution receipt."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "acknowledgement": {
+                "enum": [
+                  "ACKNOWLEDGED",
+                  "DECLINED"
+                ]
+              }
+            },
+            "required": [
+              "acknowledgement"
+            ]
+          },
+          "then": {
+            "required": [
+              "acknowledged_at",
+              "acknowledgement_reference"
+            ],
+            "properties": {
+              "acknowledged_at": {
+                "type": "string"
+              },
+              "acknowledgement_reference": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -211,6 +211,7 @@ GLORIFIER should be called universal only with an explicit scope statement. It m
 
 This charter establishes purpose and mission tests. It does not replace technical or governance contracts. Implementation must remain consistent with:
 
+- [Founder Directive (2026-12-12)](./founder-directive-2026-12-12.md): the Founder's permanent strategic baseline, which governs on strategy where this charter or another document describes purpose, priorities or agent roles differently
 - [Universal AI Enterprise Operating Model](./universal-ai-enterprise-operating-model.md)
 - [GEAS Architecture Controls](../GEAS-ARCHITECTURE-CONTROLS.md)
 - [GLORIFIER AI Trust Standard (GATS)](../GLORIFIER-AI-TRUST-STANDARD.md)

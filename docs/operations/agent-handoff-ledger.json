@@ -1,0 +1,64 @@
+{
+  "schema_version": "1.0",
+  "record_schema": "agent-network/agent-handoff-record.schema.json",
+  "description": "Durable handoff and receipt ledger shared by the Founder, Dot, Claude, Claude Code, Codex, ChatGPT, Digital Me and other participating agents. Agents must not rely on shared conversation memory. Rules are in docs/architecture/founder-directive-2026-12-12.md, section 'Durable coordination records'.",
+  "records": [
+    {
+      "handoff_id": "HO-20261212-001",
+      "created_at": "2026-12-12T02:31:52Z",
+      "from": "founder",
+      "to": [
+        {
+          "agent": "dot",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null
+        },
+        {
+          "agent": "claude",
+          "acknowledgement": "ACKNOWLEDGED",
+          "acknowledged_at": "2026-12-12T02:55:00Z",
+          "acknowledgement_reference": "branch ai/claude/founder-directive-baseline (the change that publishes this ledger)"
+        },
+        {
+          "agent": "claude-code",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null
+        },
+        {
+          "agent": "codex",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null
+        },
+        {
+          "agent": "chatgpt",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null
+        },
+        {
+          "agent": "digital-me",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null
+        }
+      ],
+      "subject": "Founder Directive: GLORIFIER unified mission and strategic alignment (effective 2026-12-12)",
+      "kind": "STRATEGIC_BASELINE",
+      "authorization_reference": "Founder directive dated 2026-12-12; adopted when the Founder merges the reviewed pull request that adds docs/architecture/founder-directive-2026-12-12.verbatim.txt",
+      "source_reference": "docs/architecture/founder-directive-2026-12-12.verbatim.txt",
+      "acceptance_criteria": [
+        "The directive text is merged to main through a signed, independently reviewed pull request.",
+        "Each named recipient records its own acknowledgement in this ledger, with a reference it published itself.",
+        "The open Founder questions in docs/architecture/founder-directive-2026-12-12.md are answered or explicitly deferred by the Founder."
+      ],
+      "status": "OPEN",
+      "evidence_references": [],
+      "blockers": [],
+      "next_action": "Founder review and merge; then each recipient acknowledges here in its own reviewed change.",
+      "supersedes": null
+    }
+  ]
+}
