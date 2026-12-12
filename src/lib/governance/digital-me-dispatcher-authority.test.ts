@@ -169,6 +169,12 @@ test('accepts Codex standing scope only from the generation-bound zero-cost exac
     assert.equal(await fixture({ ...scoped, codexScope: { ...codexScope, ...change } }).getAuthorization(request), null);
   }
   assert.equal(await fixture({ ...scoped, standingGeneration: undefined }).getAuthorization(request), null);
-  assert.equal(await fixture({ ...grant, recipeId: codexScope.recipeId }).getAuthorization(request), null);
+  // A Founder-issued mission-specific grant may name the recipe in the owner lane.
+  assert.equal((await fixture({ ...grant, recipeId: codexScope.recipeId }).getAuthorization(request))?.recipeId,
+    codexScope.recipeId);
+  // A standing policy may not, unless it carries the exact Codex scope.
+  assert.equal(await fixture({ ...scoped, codexScope: undefined }).getAuthorization(request), null);
+  const { codexScope: _omitted, ...standingWithoutScope } = scoped;
+  assert.equal(await fixture(standingWithoutScope).getAuthorization(request), null);
   assert.equal(await fixture({ ...scoped, recipeId: 'admission-sqlstate-classification' }).getAuthorization(request), null);
 });

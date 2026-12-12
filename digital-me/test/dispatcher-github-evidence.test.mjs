@@ -20,7 +20,7 @@ function fixture(){
  const jobs={total_count:1,jobs:[{id:13,name:'build',run_id:12,run_attempt:1,head_sha:merge,status:'in_progress'}]};
  const state={repoInfo:{full_name:repo,default_branch:'main'},rules,commit,pr,run,suite,mergeCommit,runs:{total_count:1,workflow_runs:[run]},jobs,manifest:{changes},main:{sha:base,commit:{verification:{verified:true,reason:'valid'}}},file:{path:changes[0].path,type:'file',encoding:'base64',sha:changes[0].after,content:changes[0].contents}};
  const calls=[];
- const api=async p=>{calls.push(p);if(p===root)return state.repoInfo;if(p===root+'/rulesets/28293483')return state.rules;if(p===root+'/commits/main')return state.main;if(p===root+'/commits/'+head)return state.commit;if(p===root+'/commits/'+merge)return state.mergeCommit;if(p===root+'/check-suites/14')return state.suite;if(p===root+'/pulls/9')return state.pr;if(p.startsWith(root+'/contents/'))return state.file;if(p.startsWith(root+'/actions/runs?'))return state.runs;if(p===root+'/actions/runs/12/attempts/1/jobs?per_page=100')return state.jobs;throw Error('unknown route');};
+ const api=async p=>{calls.push(p);if(p===root)return state.repoInfo;if(p===root+'/rulesets/28293483')return state.rules;if(p===root+'/commits/main')return state.main;if(p===root+'/commits/'+head)return state.commit;if(p===root+'/commits/'+merge)return state.mergeCommit;if(p===root+'/check-suites/14')return state.suite;if(p===root+'/pulls/9')return state.pr;if(p.startsWith(root+'/contents/'))return state.files?.[p.slice((root+'/contents/').length).split('?')[0]]??state.file;if(p.startsWith(root+'/actions/runs?'))return state.runs;if(p===root+'/actions/runs/12/attempts/1/jobs?per_page=100')return state.jobs;throw Error('unknown route');};
  return {state,calls,e:createGithubEvidence({api,resolveManifest:async()=>state.manifest})};
 }
 test('current governance and signed main are independently read back',async()=>{let f=fixture();assert.deepEqual(await f.e.readMain(),{sha:base,verified:true,reason:'valid'});});
@@ -196,4 +196,35 @@ test('scheduler-only paths require the exact scoped recipe and cannot enter gene
   await assert.rejects(f.e.readPublication({...fence,recipeId,digest:hash(JSON.stringify(f.state.manifest.changes))},{pr:9,head}));
   assert.equal(f.calls.includes(root+'/commits/'+head),false);
  }
+});
+
+test('a mission-specific Founder grant publishes the scheduler recipe through the full readback; a standing grant cannot',async()=>{
+ const recipeId='scheduler-evidence-exact-name',paths=['scripts/governed-repair-intake.mjs','scripts/governed-repair-intake.test.mjs'];
+ const files=paths.map((path,i)=>({path,before:String(i+1).repeat(40),after:String(i+3).repeat(40),contents:Buffer.from('repaired '+i+'\n').toString('base64')}));
+ const fileDigest=hash(JSON.stringify(files));
+ const setup=()=>{
+  const f=fixture();
+  f.state.manifest.changes=files;
+  f.state.commit.files=files.map(x=>({filename:x.path,sha:x.after,status:'modified'}));
+  f.state.files=Object.fromEntries(files.map(x=>[x.path,{path:x.path,type:'file',encoding:'base64',sha:x.after,content:x.contents}]));
+  const branchFor='digital-me/repair-'+hash(base+id+fileDigest);
+  f.state.pr.head.ref=branchFor;f.state.run.head_branch=branchFor;f.state.suite.head_branch=branchFor;
+  for(const a of [...f.state.run.pull_requests,...f.state.suite.pull_requests])a.head.ref=branchFor;
+  return f;
+ };
+ const founder={...fence,recipeId,digest:fileDigest,grantId:'digital-me-grant-'+'c'.repeat(64)};
+ const published=await setup().e.readPublication(founder,{pr:9,head});
+ assert.equal(published.verified,true);assert.equal(published.ciJobsCreated,true);
+ for(const denied of [
+  {...founder,grantId:'digital-me-standing-'+'e'.repeat(32)+'-'+'c'.repeat(64)},
+  {...founder,grantId:'digital-me-grant-'+'f'.repeat(64)},
+  {...founder,codexScope:undefined},
+ ]){
+  const f=setup();
+  await assert.rejects(f.e.readPublication(denied,{pr:9,head}));
+  assert.equal(f.calls.includes(root+'/commits/'+head),false);
+ }
+ const f=setup();f.state.manifest.changes=[files[1],files[0]];
+ await assert.rejects(f.e.readPublication({...founder,digest:hash(JSON.stringify([files[1],files[0]]))},{pr:9,head}));
+ assert.equal(f.calls.includes(root+'/commits/'+head),false);
 });
