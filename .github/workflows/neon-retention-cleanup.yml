@@ -34,7 +34,8 @@ concurrency:
 
 jobs:
   cleanup:
-    if: ${{ github.ref == 'refs/heads/main' && github.actor_id == '32674233' }}
+    # Reruns keep the original actor_id, so also require the owner to trigger it and block reruns.
+    if: ${{ github.ref == 'refs/heads/main' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -106,6 +107,9 @@ jobs:
           psql "$DATABASE_URL" --no-psqlrc --quiet -v keep_rows="$keep" --file scripts/neon-retention-cleanup.sql
           # VACUUM FULL rewrites each table so the freed space leaves the database files.
           # If Neon refuses the rewrite, a plain VACUUM still lets new rows reuse the space.
+          # lock_timeout stops VACUUM FULL from queueing behind an app transaction and
+          # blocking new reads; on timeout it falls back to the plain VACUUM, which does not block them.
+          export PGOPTIONS='-c lock_timeout=10s'
           for table in public.geas_architecture_scans public.integration_control_snapshots; do
             if psql "$DATABASE_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 -c "VACUUM (FULL, ANALYZE) $table"; then
               echo "Reclaimed space in $table."

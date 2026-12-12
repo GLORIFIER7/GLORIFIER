@@ -12,7 +12,9 @@ const TABLES = ['public.geas_architecture_scans', 'public.integration_control_sn
 test('Neon retention cleanup runs only when the owner starts it on main, as a dry run by default', () => {
   assert.match(workflow, /^on:\n  workflow_dispatch:\n    inputs:/m);
   assert.doesNotMatch(workflow, /^\s+(schedule|push|pull_request|pull_request_target|issue_comment|workflow_run):/m);
-  assert.ok(workflow.includes("github.ref == 'refs/heads/main' && github.actor_id == '32674233'"));
+  assert.ok(workflow.includes(
+    "github.ref == 'refs/heads/main' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && github.run_attempt == 1",
+  ), 'reruns by anyone else, or any rerun, must not reach the delete');
   assert.match(workflow, /options:\n\s+- dry-run\n\s+- delete\n\s+default: dry-run/);
 });
 
@@ -45,6 +47,7 @@ test('Neon retention cleanup only vacuums the two history tables', () => {
   const steps = stripYamlComments(workflow);
   const vacuumed = [...steps.matchAll(/for table in ([^;]+);/g)].flatMap((match) => match[1].trim().split(/\s+/));
   assert.deepEqual(vacuumed, TABLES);
+  assert.match(steps, /export PGOPTIONS='-c lock_timeout=10s'\n\s+for table/, 'VACUUM FULL must not queue behind app locks');
   assert.doesNotMatch(steps, /\b(TRUNCATE|DROP|ALTER|INSERT|UPDATE)\b/);
 });
 
