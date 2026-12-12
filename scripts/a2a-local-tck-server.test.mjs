@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLocalA2AHarness, applyScenarioProfile } from './a2a-local-tck-server.mjs';
+import { createLocalA2AHarness, applyScenarioProfile, localizeUrls } from './a2a-local-tck-server.mjs';
 
 const rpc = (origin, method, params, headers = {}) => fetch(origin + '/api/a2a/v1/', {
   method: 'POST',
@@ -10,8 +10,7 @@ const rpc = (origin, method, params, headers = {}) => fetch(origin + '/api/a2a/v
 const send = (messageId, text = 'hello') => ({ message: { role: 'ROLE_USER', messageId, parts: [{ text }] } });
 
 async function withHarness(profile, fn) {
-  const port = 18000 + Math.floor(Math.random() * 2000);
-  const harness = createLocalA2AHarness({ port, profile });
+  const harness = createLocalA2AHarness({ port: 0, profile });
   await harness.listen();
   try { await fn(harness.origin); } finally { await harness.close(); }
 }
@@ -23,6 +22,8 @@ test('unknown profiles are rejected', () => {
 test('the plain profile serves the staging card and handler on loopback only', async () => {
   await withHarness('plain', async origin => {
     const card = await (await fetch(origin + '/.well-known/agent-card.json')).json();
+    const head = await fetch(origin + '/.well-known/agent-card.json', { method: 'HEAD' });
+    assert.equal(head.status, 200, 'bodyless responses pass through unchanged');
     assert.deepEqual(card.supportedInterfaces.map(i => i.url), [origin + '/api/a2a/v1']);
     assert.doesNotMatch(JSON.stringify(card), /workers\.dev/);
     const sent = await rpc(origin, 'SendMessage', { ...send('tck-artifact-text-x'), configuration: { returnImmediately: true } });
@@ -59,4 +60,19 @@ test('scenario mapping only rewrites SendMessage with a known prefix', () => {
   const unknown = { method: 'SendMessage', params: send('custom-artifact-text-1') };
   assert.equal(applyScenarioProfile(unknown), unknown);
   assert.equal(applyScenarioProfile({ method: 'SendMessage', params: send('tck-artifact-data-1') }).params.message.parts[0].data.format, 'data');
+});
+
+test('only generated staging URLs are rewritten, never message text', () => {
+  const staging = 'https://glorifier-a2a-staging.glorifier.workers.dev';
+  const local = 'http://127.0.0.1:1';
+  const input = {
+    supportedInterfaces: [{ url: staging + '/api/a2a/v1' }],
+    provider: { url: staging },
+    parts: [{ url: staging + '/api/a2a/v1/artifacts/x' }, { text: 'see ' + staging + '/api/a2a/v1' }, { url: staging + '/elsewhere' }],
+  };
+  assert.deepEqual(localizeUrls(input, local), {
+    supportedInterfaces: [{ url: local + '/api/a2a/v1' }],
+    provider: { url: local },
+    parts: [{ url: local + '/api/a2a/v1/artifacts/x' }, { text: 'see ' + staging + '/api/a2a/v1' }, { url: staging + '/elsewhere' }],
+  });
 });
