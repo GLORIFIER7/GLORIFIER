@@ -110,8 +110,13 @@ jobs:
           # lock_timeout stops VACUUM FULL from queueing behind an app transaction and
           # blocking new reads; on timeout it falls back to the plain VACUUM, which does not block them.
           # Neon's pooled host rejects startup options such as lock_timeout, so the VACUUM runs
-          # on the direct host, which is the same address without "-pooler".
-          DIRECT_DATABASE_URL="${DATABASE_URL/-pooler./.}"
+          # on the direct host, which is the same address without "-pooler". Only the host part
+          # changes, so a password or database name that contains "-pooler." stays as it is.
+          db_userinfo="${DATABASE_URL%@*}"
+          db_rest="${DATABASE_URL##*@}"
+          db_host="${db_rest%%[:/?]*}"
+          DIRECT_DATABASE_URL="${db_userinfo}@${db_host/-pooler./.}${db_rest#"$db_host"}"
+          [[ "$DATABASE_URL" == *@* ]] || DIRECT_DATABASE_URL="$DATABASE_URL"
           export PGOPTIONS='-c lock_timeout=10s'
           for table in public.geas_architecture_scans public.integration_control_snapshots; do
             if psql "$DIRECT_DATABASE_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 -c "VACUUM (FULL, ANALYZE) $table"; then
