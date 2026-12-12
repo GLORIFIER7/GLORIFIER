@@ -44,7 +44,8 @@ test('Neon retention cleanup deletes only after the delete mode and the exact co
   assert.match(workflow, /10#\$KEEP_ROWS < 1 \|\| 10#\$KEEP_ROWS > 1000/);
   assert.match(workflow, /\^\[0-9\]\{1,3\}\$/);
   assert.match(workflow, /10#\$PROBE_KEEP_DAYS < 1 \|\| 10#\$PROBE_KEEP_DAYS > 365/);
-  assert.match(workflow, /probe_keep_days:\n(?:\s+.*\n)*?\s+default: '30'/);
+  const probeInput = workflow.slice(workflow.indexOf('      probe_keep_days:'), workflow.indexOf('      confirm:'));
+  assert.match(probeInput, /^        default: '30'$/m);
 });
 
 test('Neon retention cleanup only vacuums the tables it trims', () => {
