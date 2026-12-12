@@ -333,7 +333,7 @@ jobs:
           # behavior (content mapping, isError, SSE progress, resource and
           # prompt reads, completion) instead of passing or failing vacuously.
           failures=()
-          for scenario in tools-call-simple-text tools-call-image tools-call-audio tools-call-embedded-resource tools-call-mixed-content tools-call-error tools-call-with-progress resources-read-text resources-read-binary resources-templates-read prompts-get-simple prompts-get-with-args prompts-get-embedded-resource prompts-get-with-image completion-complete; do
+          for scenario in tools-call-simple-text tools-call-image tools-call-audio tools-call-embedded-resource tools-call-mixed-content tools-call-error tools-call-with-progress resources-read-text resources-read-binary resources-templates-read prompts-get-simple prompts-get-with-args prompts-get-embedded-resource prompts-get-with-image completion-complete server-stateless input-required-result-basic-elicitation input-required-result-basic-sampling input-required-result-basic-list-roots input-required-result-request-state input-required-result-multiple-input-requests input-required-result-multi-round input-required-result-missing-input-response input-required-result-non-tool-request input-required-result-result-type input-required-result-unsupported-methods input-required-result-tampered-state input-required-result-capability-check input-required-result-ignore-extra-params input-required-result-validate-input; do
             echo "::group::Official MCP fixture scenario: $scenario"
             if node dist/index.js server \
               --url "$MCP_FIXTURE_CONFORMANCE_URL" \
