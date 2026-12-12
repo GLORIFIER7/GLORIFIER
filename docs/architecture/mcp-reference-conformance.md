@@ -151,6 +151,22 @@ The guarded production workflow [#42969134766](https://github.com/GLORIFIER7/GLO
 
 **This deployment does not establish MCP protocol conformance.** The workflow explicitly did not probe `POST /mcp`, because protocol transport requires POST and the production smoke is GET-only. No external MCP client handshake, discovery, `tools/list`, or `tools/call` was performed. The capability `protocol.a2a-mcp-adapters` remains **NOT VERIFIED** until the official MCP 2026-07-28 frozen-revision conformance suite and an independent external-client test pass against an authorized endpoint. A2A 1.0.1 external TCK and controlled two-agent tests remain separately required.
 
+## Staging-only external workflow — #471
+
+The current workflow is manual and main-only. It needs the `mcp-conformance-staging`
+GitHub environment with independently approved reviewers, no bypass, and its exact
+`GLORIFIER_MCP_STAGING_HOST` variable. Do not set this variable globally. Once an
+authorized isolated deployment and its served revision have been verified, the
+staging target must be provided explicitly as
+`https://glorifier-mcp-staging.glorifier.workers.dev/mcp`. This is a source-level pin,
+not evidence that the host has been deployed or authorized. A missing configuration,
+an unapproved host, or any production alias is not a fallback. The official runner
+is launched with a same-origin, no-redirect fetch policy. Production-specific
+capability, MRTR and header probes are intentionally not part of this lane.
+
+The following production ingress sections record prior configuration and evidence.
+They are not instructions to run the staging workflow against production.
+
 ## Opt-in external MCP verification automation — 2026-11-11
 
 The repository includes `.github/workflows/external-mcp-conformance.yml`, a **manual-only** GitHub Actions workflow. Its `workflow_dispatch` input defaults to `false`; the external checks run only when an authorized operator explicitly dispatches the workflow with `run_external_mcp_checks=true`.
