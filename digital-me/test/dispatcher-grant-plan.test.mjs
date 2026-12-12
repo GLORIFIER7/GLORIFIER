@@ -175,3 +175,25 @@ test('the applied pilot and applied owner recipes leave planning idle without le
   assert.equal(result.status,'NO_REPAIR_REQUIRED');
   assert.equal(reads,0);
 });
+
+test('a pending pilot repair with no admitted proposal is reported as missing input, not idle',async(t)=>{
+  if (!reviewedDispatcherRecipeIds.includes(agentRecipe)) {t.skip('pilot recipe not registered');return;}
+  let ownerReads=0;
+  const result=await planDispatcherGrant(fixture({
+    recipeInventory:inventory.map(row=>({...row,state:row.recipeId===agentRecipe?'repair-required':'already-applied'})),
+    readBlocked:async()=>{ownerReads++;return [row()];},
+    readAgentBlocked:async()=>[],
+    verifyAgent:async()=>assert.fail('no proposal to verify'),
+  }));
+  assert.deepEqual(result,{status:'AGENT_PROPOSAL_REQUIRED',base,recipeId:agentRecipe,maximumCostMicrousd:0,
+    executionAuthorized:false,publicationAuthorized:false});
+  assert.equal(ownerReads,0);
+  // An owner mission is never recommended the Codex-only recipe through this path.
+  assert.equal(Object.hasOwn(result,'missionId'),false);
+});
+
+test('a pending pilot with an outstanding owner repair still reports the owner lane first',async(t)=>{
+  if (!reviewedDispatcherRecipeIds.includes(agentRecipe)) {t.skip('pilot recipe not registered');return;}
+  const result=await planDispatcherGrant(fixture({readBlocked:async()=>[],readAgentBlocked:async()=>[]}));
+  assert.equal(result.status,'NO_CURRENT_MISSION');
+});
