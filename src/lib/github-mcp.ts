@@ -34,10 +34,26 @@ export type GithubMcpRateLimiter = {
 // (scripts/mcp-local-conformance-server.mjs). The deployed Worker never passes
 // fixtures, so the public catalog, quota and upstream paths are unchanged when
 // this is absent. Fixtures never reach api.github.com or the rate limiter.
+// A fixture call sees only the multi-round input the client sent; fixtures
+// own the integrity of any requestState they issue.
+export type McpFixtureCallContext = {
+  readonly modern: boolean;
+  readonly inputResponses?: JsonRecord;
+  readonly requestState?: string;
+  readonly clientCapabilities: JsonRecord;
+};
+// Content blocks complete the call. The other outcomes are protocol answers
+// the route maps itself: an InputRequiredResult, a -32021 missing-capability
+// error or a -32602 invalid-params error.
+export type McpFixtureOutcome =
+  | JsonRecord[]
+  | { readonly inputRequired: { readonly inputRequests?: JsonRecord; readonly requestState?: string } }
+  | { readonly missingCapabilities: JsonRecord }
+  | { readonly invalidParams: string };
 export type McpConformanceFixtures = {
   readonly tools?: ReadonlyArray<{
     readonly definition: { readonly name: string; readonly description: string; readonly inputSchema: JsonRecord };
-    readonly call: () => Promise<JsonRecord[]>;
+    readonly call: (context: McpFixtureCallContext) => Promise<McpFixtureOutcome>;
   }>;
   readonly resources?: ReadonlyArray<{
     readonly resource: JsonRecord & { readonly uri: string };
@@ -49,7 +65,7 @@ export type McpConformanceFixtures = {
   }>;
   readonly prompts?: ReadonlyArray<{
     readonly prompt: JsonRecord & { readonly name: string };
-    readonly get: (args: JsonRecord) => JsonRecord[] | null;
+    readonly get: (args: JsonRecord, context: McpFixtureCallContext) => McpFixtureOutcome | null;
   }>;
   readonly complete?: (ref: JsonRecord, argument: { name: string; value: string }) => string[] | null;
 };
@@ -662,6 +678,47 @@ export const mcpPublicMedia = {
 } as const;
 const fixtureTool = (fixtures: McpConformanceFixtures | undefined, name: unknown) =>
   typeof name === 'string' ? fixtures?.tools?.find(tool => tool.definition.name === name) : undefined;
+// Protocol checks on multi-round input apply before any fixture runs.
+const fixtureCallContext = (
+  params: JsonRecord, modern: boolean,
+): McpFixtureCallContext | { error: string } => {
+  if (Object.hasOwn(params, 'inputResponses') && !isRecord(params.inputResponses)) {
+    return { error: 'Invalid input responses.' };
+  }
+  if (Object.hasOwn(params, 'requestState') && typeof params.requestState !== 'string') {
+    return { error: 'Invalid request state.' };
+  }
+  const metadata = isRecord(params._meta) ? params._meta : {};
+  const capabilities = metadata['io.modelcontextprotocol/clientCapabilities'];
+  return {
+    modern,
+    ...(isRecord(params.inputResponses) ? { inputResponses: params.inputResponses } : {}),
+    ...(typeof params.requestState === 'string' ? { requestState: params.requestState } : {}),
+    clientCapabilities: isRecord(capabilities) ? capabilities : {},
+  };
+};
+// Maps a non-content fixture outcome to its protocol answer, or returns null
+// when the outcome is content. InputRequiredResult exists only in 2026-07-28.
+const fixtureProtocolResponse = (
+  id: JsonRpcId, outcome: McpFixtureOutcome, modern: boolean,
+): Response | null => {
+  if (Array.isArray(outcome)) return null;
+  if ('invalidParams' in outcome) return rpcError(id, -32602, outcome.invalidParams, modern ? 400 : 200);
+  if ('missingCapabilities' in outcome) {
+    return jsonResponse({ jsonrpc: '2.0', id, error: {
+      code: -32021, message: 'Missing required client capability.',
+      data: { requiredCapabilities: outcome.missingCapabilities },
+    } }, modern ? 400 : 200);
+  }
+  if (!modern) return rpcError(id, -32602, 'Input requests need protocol 2026-07-28.', 200);
+  const { inputRequests, requestState } = outcome.inputRequired;
+  return jsonResponse({ jsonrpc: '2.0', id, result: {
+    resultType: 'input_required',
+    ...(inputRequests ? { inputRequests } : {}),
+    ...(requestState !== undefined ? { requestState } : {}),
+    _meta: modernServerMetadata(),
+  } });
+};
 const listedTools = (fixtures?: McpConformanceFixtures): JsonRecord[] =>
   fixtures?.tools ? [...tools, ...fixtures.tools.map(tool => ({ ...tool.definition }))] : tools;
 const MCP_TOOL_SCHEMA_TEMPLATE = 'glorifier://mcp/tools/{name}';
@@ -731,8 +788,12 @@ const handleModernPrompt = (message: McpMessage, id: JsonRpcId, fixtures?: McpCo
   if (!prompt) {
     const fixture = fixtures?.prompts?.find(candidate => candidate.prompt.name === params.name);
     if (!fixture) return rpcError(id, -32602, 'Prompt not found.', 400);
-    const messages = fixture.get(args);
+    const context = fixtureCallContext(params, true);
+    if ('error' in context) return rpcError(id, -32602, context.error, 400);
+    const messages = fixture.get(args, context);
     if (!messages) return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
+    const protocolResponse = fixtureProtocolResponse(id, messages, true);
+    if (protocolResponse) return protocolResponse;
     return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({
       description: fixture.prompt.description, messages,
     }) });
@@ -890,11 +951,16 @@ const handleToolCall = async (
   if (fixture && params.arguments !== undefined && !isRecord(params.arguments)) {
     return rpcError(id, -32602, 'Invalid tool arguments.', modern ? 400 : 200);
   }
+  const context = fixture ? fixtureCallContext(params, modern) : undefined;
+  if (context && 'error' in context) return rpcError(id, -32602, context.error, modern ? 400 : 200);
   try {
     onProgress?.(0);
     let content: JsonRecord[];
     if (fixture) {
-      content = await fixture.call();
+      const outcome = await fixture.call(context as McpFixtureCallContext);
+      const protocolResponse = fixtureProtocolResponse(id, outcome, modern);
+      if (protocolResponse) return protocolResponse;
+      content = outcome as JsonRecord[];
       onProgress?.(1);
     } else {
       const result = await callTool(params.name, params.arguments, readToken);

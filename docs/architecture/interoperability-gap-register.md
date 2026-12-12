@@ -678,3 +678,16 @@ Local evidence on Linux x86_64, Node 22, source branched from `main` at `afb4244
 The fixture profile passes 15 scenarios that need samples: seven `tools-call-*`, `resources-read-text`, `resources-read-binary`, `resources-templates-read`, four `prompts-get-*` and `completion-complete`. The production result matches the baseline for the same commit.
 
 Not covered, and still failing in both profiles: the `input-required-result-*` scenarios that need sample tools issuing elicitation, sampling or roots requests with request state; the `server-stateless` diagnostic tools (`test_missing_capability`, `test_streaming_elicitation`, `test_logging_tool`); and the unscored tasks extension and pending scenarios. CI now runs the 15 fixture scenarios against the fixture profile only. Fixture results describe route behavior under test samples; they are not evidence about the public catalog. Full MCP conformance remains **NOT VERIFIED**.
+
+## MCP multi-round and stateless fixture checkpoint — 2026-12-12
+
+Issue #471. The reference-fixture profile now also covers the scenarios the 2026-12-11 checkpoint left open.
+
+- **Multi-round tool requests (SEP-2322).** Eight test-only tools and one prompt return `resultType: "input_required"` with elicitation, sampling or roots requests, then complete when the client resends the call with `inputResponses`. Fixtures ask only for capabilities the client declared. Malformed `inputResponses` or `requestState` get JSON-RPC `-32602`.
+- **Request state.** `requestState` is an HMAC-SHA256 token bound to the tool, the round and a five-minute expiry, signed with a random key per harness process and compared in constant time. Tampered, expired or cross-tool state is rejected with `-32602`. Replaying an earlier round's state only repeats that round.
+- **Stateless diagnostics (SEP-2575).** `test_missing_capability` returns `-32021` with `requiredCapabilities` when sampling is not declared; `test_streaming_elicitation` and `test_logging_tool` behave as the runner expects.
+- **Route support.** `githubMcpRoute` gained a fixture-only path for these outcomes. It runs only when a fixture set is passed; the deployed Worker still calls the route with its three production arguments, and production tools are unchanged.
+
+Local evidence on Linux x86_64, Node 22, source branched from `main` at `ba186d93`, pinned runner `96a6f9478b7f2e125cf0360a213383cf57533893`, full 2026-07-28 requirements run against the fixture profile (port 8788): **142 passed, 36 failed**, against 118 / 50 on 2026-12-11. Every scored scenario passes, including all 14 `input-required-result-*` scenarios and `server-stateless` (25 checks passed, 5 subscription checks skipped). The 36 failures are all in unscored scenarios: the tasks extension and two pending scenarios (`json-schema-2020-12`, `http-custom-header-server-validation`). CI now runs `server-stateless` and the 14 `input-required-result-*` scenarios against the fixture profile.
+
+Lifecycle state: **IMPLEMENTED** and **TESTED** offline only. Fixture results describe route behavior under test samples on a loopback harness; they are not evidence about the public catalog, a deployment or an external client. The public catalog still publishes no tool that asks for input, so these scenarios keep failing against production by design. Full MCP conformance remains **NOT VERIFIED**.
