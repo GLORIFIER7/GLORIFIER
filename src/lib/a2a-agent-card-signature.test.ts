@@ -37,6 +37,15 @@ test('canonical JSON follows RFC 8785 ordering and the A2A example output', () =
   assert.throws(() => canonicalJson(Number.NaN));
 });
 
+test('Agent Card signs extension-defined JSON without dropping empty arrays', async () => {
+  const { key, trusted } = await testKey();
+  const params = { filters: [], options: [{ tags: [] }], nested: { values: [] } };
+  const extension = { uri: 'https://example.test/extensions/filter', params };
+  const signed = await signAgentCard({ ...card(), capabilities: { extensions: [extension] } }, key);
+  assert.deepEqual(JSON.parse(agentCardSigningPayload(signed)).capabilities.extensions[0].params, params);
+  assert.equal((await verifyAgentCardSignature(signed, [trusted])).valid, true);
+});
+
 test('the GLORIFIER card signs and verifies, with alg, typ, kid and jku in the protected header', async () => {
   const { key, trusted } = await testKey();
   const signed = await signAgentCard(card(), key, origin + A2A_AGENT_CARD_JWKS_PATH);
