@@ -76,14 +76,13 @@ async function main(env){
   // Owner missions pinned to a superseded main can never run. Invalidate them with a
   // receipt (never rebinding a mission or grant to another commit) so the Founder
   // re-admits at current main. Failure here is reported, never fatal to the tick.
-  const {rows:staleCandidates}=await read(`SELECT payload FROM public.glorifier_autopilot_missions
+  // Oldest 100 per tick; the module invalidates at most 10 and reports the rest deferred.
+  const staleMissions=await read(`SELECT payload FROM public.glorifier_autopilot_missions
     WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$' AND status='blocked'
       AND payload->>'title'='GitHub fix #471' AND lease_owner IS NULL AND lease_expires_at IS NULL
       AND (payload->'dispatcher' IS NULL OR payload->'dispatcher'->>'phase'='retryable')
-    ORDER BY created_at,id LIMIT 101`,[owner]);
-  requireThat(staleCandidates.length<=100);
-  const staleMissions=await invalidateStaleMissions({rows:staleCandidates.map(r=>r.payload),store:ledger,now:Date.now(),
-    sourceSha:base,workerId,isAncestor:createAncestry(api)}).catch(()=>({status:'STALE_INVALIDATION_INCOMPLETE'}));
+    ORDER BY created_at,id LIMIT 100`,[owner]).then(({rows})=>invalidateStaleMissions({rows:rows.map(r=>r.payload),
+    store:ledger,now:Date.now(),sourceSha:base,workerId,isAncestor:createAncestry(api)})).catch(()=>({status:'STALE_INVALIDATION_INCOMPLETE'}));
   // Filter current-base grants before pagination; the existing admission parser
   // rejects malformed or stale objective text per mission without SQL casts. Bounded inventory
   // fails closed instead of silently starving newer eligible missions.

@@ -120,11 +120,15 @@ test('a stale signed checkout is reported before opening the scheduler ledger or
 });
 
 test('stale owner missions are invalidated through the scoped ledger, never by rebinding a grant',()=>{
-  const start=entry.indexOf('const {rows:staleCandidates}'),end=entry.indexOf('const {rows:eligible}');
+  const start=entry.indexOf('const staleMissions=await read('),end=entry.indexOf('const {rows:eligible}');
   assert.ok(start>0&&end>start,'stale invalidation runs before the eligible inventory');
   const block=entry.slice(start,end);
-  for(const anchor of ["status='blocked'","payload->>'title'='GitHub fix #471'",'lease_owner IS NULL','LIMIT 101','store:ledger','createAncestry(api)','sourceSha:base'])
+  for(const anchor of ["status='blocked'","payload->>'title'='GitHub fix #471'",'lease_owner IS NULL','LIMIT 100','store:ledger','createAncestry(api)','sourceSha:base'])
     assert.ok(block.includes(anchor),anchor);
   assert.doesNotMatch(block,/digital_me_dispatcher_grants|read_digital_me_dispatcher_grant|UPDATE|INSERT|DELETE/);
+  // A full page or a failed read is reported, never fatal to the tick.
+  assert.doesNotMatch(block,/requireThat|LIMIT 101/);
+  const statement=block.slice(0,block.indexOf(';\n')+1);
+  assert.match(statement,/\.catch\(\(\)=>\(\{status:'STALE_INVALIDATION_INCOMPLETE'\}\)\);$/);
   assert.ok(entry.includes('reviewRemediation,staleMissions}'));
 });
