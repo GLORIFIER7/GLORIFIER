@@ -86,7 +86,7 @@ export function createLocalA2AHarness({ port = 8790, profile = 'plain' } = {}) {
       const type = response.headers.get('content-type') || '';
       // Rewrite only the staging URLs the handler generates: the card's endpoints and
       // artifact download links. Task and message text is returned unchanged.
-      if (/json/.test(type)) payload = Buffer.from(JSON.stringify(localizeUrls(JSON.parse(payload.toString('utf8')), localOrigin)));
+      if (/json/.test(type) && payload.length > 0) payload = Buffer.from(JSON.stringify(localizeUrls(JSON.parse(payload.toString('utf8')), localOrigin)));
       const out = {};
       response.headers.forEach((value, key) => { if (key !== 'content-length') out[key] = value; });
       res.writeHead(response.status, { ...out, 'content-length': String(payload.length) });

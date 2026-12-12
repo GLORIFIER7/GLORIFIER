@@ -22,6 +22,8 @@ test('unknown profiles are rejected', () => {
 test('the plain profile serves the staging card and handler on loopback only', async () => {
   await withHarness('plain', async origin => {
     const card = await (await fetch(origin + '/.well-known/agent-card.json')).json();
+    const head = await fetch(origin + '/.well-known/agent-card.json', { method: 'HEAD' });
+    assert.equal(head.status, 200, 'bodyless responses pass through unchanged');
     assert.deepEqual(card.supportedInterfaces.map(i => i.url), [origin + '/api/a2a/v1']);
     assert.doesNotMatch(JSON.stringify(card), /workers\.dev/);
     const sent = await rpc(origin, 'SendMessage', { ...send('tck-artifact-text-x'), configuration: { returnImmediately: true } });
