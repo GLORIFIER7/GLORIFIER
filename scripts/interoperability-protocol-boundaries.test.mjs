@@ -99,7 +99,9 @@ test('MCP 2026-07-28 server discovery is implemented without expanding the read-
 
 test('A2A standard Agent Card is served natively and does not claim unverified JWT format', () => {
   assert.match(workerSource, /incomingUrl\.pathname === A2A_AGENT_CARD_PATH/);
-  assert.match(workerSource, /workerNativeReadOnlyJson\(request, \(\) => buildA2AAgentCard\(incomingUrl\.origin\)\)/);
+  // The card is built natively and only signed when the owner provisions a signing key.
+  assert.match(workerSource, /serveAgentCardDiscovery\(request, buildA2AAgentCard\(incomingUrl\.origin\)/);
+  assert.match(workerSource, /env\.A2A_AGENT_CARD_SIGNING_JWK/);
   assert.match(workerSource, /application\/a2a\+json/);
   assert.match(workerSource, /application\/json/);
   assert.match(a2aSource, /A2A_AGENT_CARD_PATH = '\/\.well-known\/agent-card\.json'/);
