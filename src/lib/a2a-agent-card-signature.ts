@@ -65,33 +65,34 @@ export function canonicalJson(value: unknown): string {
   throw new Error('Value is not representable as JSON');
 }
 
-// Default-valued repeated fields are omitted before signing (A2A section 8.4.1),
-// but only where the A2A proto declares an optional repeated field. Values the
-// proto leaves as free-form JSON, such as extension params, are signed verbatim.
-const dropEmpty = (record: JsonRecord, keys: readonly string[]): JsonRecord => {
-  const out: JsonRecord = { ...record };
-  for (const key of keys) if (Array.isArray(out[key]) && (out[key] as unknown[]).length === 0) delete out[key];
-  return out;
-};
-const normalizeList = (value: unknown, item: (entry: JsonRecord) => JsonRecord): unknown =>
-  Array.isArray(value) ? value.map((entry) => (isRecord(entry) ? item(entry) : entry)) : value;
-// SecurityRequirement.schemes is a map of StringList; StringList.list is optional repeated.
-const normalizeSecurityRequirement = (requirement: JsonRecord): JsonRecord => {
-  if (!isRecord(requirement.schemes)) return requirement;
-  const schemes: JsonRecord = {};
-  for (const [name, scopes] of Object.entries(requirement.schemes)) schemes[name] = isRecord(scopes) ? dropEmpty(scopes, ['list']) : scopes;
-  return { ...requirement, schemes };
-};
-const normalizeSkill = (skill: JsonRecord): JsonRecord => {
-  const out = dropEmpty(skill, ['examples', 'inputModes', 'outputModes', 'securityRequirements']);
-  if (out.securityRequirements !== undefined) out.securityRequirements = normalizeList(out.securityRequirements, normalizeSecurityRequirement);
-  return out;
-};
-function withoutDefaultLists(card: JsonRecord): JsonRecord {
-  const out = dropEmpty(card, ['securityRequirements']);
-  if (out.securityRequirements !== undefined) out.securityRequirements = normalizeList(out.securityRequirements, normalizeSecurityRequirement);
-  if (isRecord(out.capabilities)) out.capabilities = dropEmpty(out.capabilities, ['extensions']);
-  if (out.skills !== undefined) out.skills = normalizeList(out.skills, normalizeSkill);
+// Repeated fields the A2A proto marks REQUIRED keep an empty array; every other
+// empty repeated field is a default value and is omitted before signing.
+const REQUIRED_CARD_LISTS = new Set(['supportedInterfaces', 'defaultInputModes', 'defaultOutputModes', 'skills']);
+const REQUIRED_SKILL_LISTS = new Set(['tags']);
+
+type CardPath = 'card' | 'skills' | 'capabilities' | 'extensions' | 'extension' | 'other';
+
+function withoutDefaultLists(value: unknown, required: ReadonlySet<string> = new Set(), path: CardPath = 'other'): unknown {
+  if (Array.isArray(value)) {
+    if (path === 'skills') return value.map((item) => withoutDefaultLists(item, REQUIRED_SKILL_LISTS));
+    if (path === 'extensions') return value.map((item) => withoutDefaultLists(item, undefined, 'extension'));
+    return value.map((item) => withoutDefaultLists(item));
+  }
+  if (!isRecord(value)) return value;
+  const out: JsonRecord = Object.create(null);
+  for (const [key, child] of Object.entries(value)) {
+    if (path === 'extension' && key === 'params') {
+      // This is arbitrary extension-owned JSON, not a protobuf repeated field.
+      out[key] = child;
+      continue;
+    }
+    if (Array.isArray(child) && child.length === 0 && !required.has(key)) continue;
+    const next: CardPath = path === 'card' && key === 'skills' ? 'skills'
+      : path === 'card' && key === 'capabilities' ? 'capabilities'
+      : path === 'capabilities' && key === 'extensions' ? 'extensions'
+      : 'other';
+    out[key] = withoutDefaultLists(child, undefined, next);
+  }
   return out;
 }
 
@@ -100,9 +101,8 @@ function withoutDefaultLists(card: JsonRecord): JsonRecord {
  * and without default-valued (empty, non-required) repeated fields, in RFC 8785 form.
  */
 export function agentCardSigningPayload(card: JsonRecord): string {
-  const unsigned: JsonRecord = { ...card };
-  delete unsigned.signatures;
-  return canonicalJson(withoutDefaultLists(unsigned));
+  const { signatures: _ignored, ...unsigned } = card;
+  return canonicalJson(withoutDefaultLists(unsigned, REQUIRED_CARD_LISTS, 'card'));
 }
 
 function base64url(bytes: Uint8Array): string {
