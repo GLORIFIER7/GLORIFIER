@@ -55,7 +55,12 @@ export function createDispatcherAuthorization(database: Pick<Pool, 'query'>) {
         !includesExactly(envelope.resourceScopes, [repository]) ||
         !includesExactly(envelope.dataScopes, [DATA_SCOPE])) return null;
 
-    if (envelope.recipeId === 'scheduler-evidence-exact-name' && !envelope.codexScope) return null;
+    // Founder decision (first complete mission): this reviewed recipe may run in the
+    // owner lane only under a mission-specific grant the Founder issues for one
+    // admitted /glorifier fix mission. A standing policy without a Codex scope stays
+    // limited to dispatcher-receipt-limit (checked above).
+    if (envelope.recipeId === 'scheduler-evidence-exact-name' && !envelope.codexScope &&
+        Object.hasOwn(envelope, 'standingGeneration')) return null;
 
     if (Object.hasOwn(envelope, 'codexScope') &&
         (!envelope.standingGeneration || !envelope.codexScope ||
