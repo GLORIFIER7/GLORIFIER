@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
+import {schedulerTriggerAllowed} from './dispatcher-scheduler-trigger.mjs';
 import {checkSchedulerStartup,runSchedulerTick,quarantineExpired} from './dispatcher-scheduler-runtime.mjs';
 import {createPublicationFence} from './dispatcher-publication-fence.mjs';
 import {createReceiptPublisher} from './dispatcher-receipt-publisher.mjs';
@@ -54,7 +55,7 @@ function checkoutSession(base){
 async function main(env){
   if(env.DIGITAL_ME_DISPATCHER_ENABLED!=='true'||env.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED!=='true'){console.log(JSON.stringify({status:'DISABLED',fullyVerified:false}));return;}
   requireThat(env.GITHUB_REPOSITORY===repo&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_RUN_ATTEMPT==='1'&&/^[a-f0-9]{40}$/.test(env.GITHUB_SHA??'')&&/^\d+$/.test(env.GITHUB_RUN_ID??'')&&env.NODE_TLS_REJECT_UNAUTHORIZED!=='0');
-  requireThat(env.GITHUB_EVENT_NAME==='schedule'||(env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_ACTOR_ID==='32674233'&&env.GITHUB_TRIGGERING_ACTOR==='GLORIFIER7'));
+  requireThat(schedulerTriggerAllowed(env));
   const base=env.GITHUB_SHA,workerId='github-run-'+env.GITHUB_RUN_ID,db=env.DIGITAL_ME_DISPATCHER_DATABASE_URL,pem=env.DIGITAL_ME_APP_PRIVATE_KEY,token=env.GITHUB_TOKEN;
   delete env.DIGITAL_ME_DISPATCHER_DATABASE_URL;delete env.DIGITAL_ME_APP_PRIVATE_KEY;delete env.GITHUB_TOKEN;
   requireThat(typeof pem==='string'&&pem.length>0&&typeof token==='string'&&token.length>0);

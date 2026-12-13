@@ -132,3 +132,13 @@ test('stale owner missions are invalidated through the scoped ledger, never by r
   assert.match(statement,/\.catch\(\(\)=>\(\{status:'STALE_INVALIDATION_INCOMPLETE'\}\)\);$/);
   assert.ok(entry.includes('reviewRemediation,staleMissions}'));
 });
+
+test('a push to main also starts a tick, because GitHub drops most cron events here',()=>{
+  const trigger=block(workflow,'  push:',/^ {0,2}\S/);
+  assert.equal(trigger.trim(),'push:\n    branches: [main]');
+  assert.doesNotMatch(workflow,/workflow_run|pull_request/);
+  for(const job of ['  ruleset-attestation:','  dispatcher:'])assert.equal(count(block(workflow,job,/^ {0,2}\S/),"github.event_name == 'push')"),1,job);
+  assert.match(entry,/import \{schedulerTriggerAllowed\} from '\.\/dispatcher-scheduler-trigger\.mjs';/);
+  assert.match(entry,/requireThat\(schedulerTriggerAllowed\(env\)\);/);
+  assert.doesNotMatch(entry,/env\.GITHUB_EVENT_NAME==='schedule'\|\|/);
+});

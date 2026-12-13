@@ -3,6 +3,10 @@ on:
   schedule:
     - cron: '22 * * * *'
   workflow_dispatch:
+  # GitHub delivers only a fraction of this repository's cron events, so every
+  # push to main also starts one bounded, idempotent tick.
+  push:
+    branches: [main]
 permissions: {}
 concurrency:
   group: glorifier-digital-me-dispatcher-scheduler
@@ -15,7 +19,8 @@ jobs:
       vars.DIGITAL_ME_DISPATCHER_ENABLED == 'true' &&
       vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED == 'true' &&
       (github.event_name == 'schedule' ||
-       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7'))
+       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7') ||
+       github.event_name == 'push')
     environment: digital-me-ruleset-attest
     permissions:
       contents: read
@@ -59,7 +64,8 @@ jobs:
       vars.DIGITAL_ME_DISPATCHER_ENABLED == 'true' &&
       vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED == 'true' &&
       (github.event_name == 'schedule' ||
-       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7'))
+       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7') ||
+       github.event_name == 'push')
     environment: digital-me-publish
     permissions:
       contents: read
