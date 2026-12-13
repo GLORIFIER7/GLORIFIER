@@ -768,6 +768,31 @@ test('Gemini collaborator pins Antigravity CLI and independently verifies its ar
   assert.ok(geminiCollaboratorWorkflow.includes('last 40 lines; API key redacted'));
   assert.ok(geminiCollaboratorWorkflow.includes('env HOME="$VERSION_HOME"'));
 });
+
+test('Gemini collaborator reads Antigravity release metadata with the step-scoped job token only', () => {
+  const start = geminiCollaboratorWorkflow.indexOf('      - name: Install pinned Antigravity CLI and verify release digest');
+  const end = geminiCollaboratorWorkflow.indexOf('      - name: Prepare filtered Antigravity workspace');
+  assert.ok(start > 0 && end > start, 'install step must precede workspace preparation');
+  const installStep = geminiCollaboratorWorkflow.slice(start, end);
+  assert.match(installStep, /^ {10}RELEASE_API_TOKEN: \$\{\{ github\.token \}\}$/m,
+    'anonymous api.github.com reads hit shared runner IP limits; authenticate with the read-only job token');
+  assert.equal((geminiCollaboratorWorkflow.match(/RELEASE_API_TOKEN: /g) ?? []).length, 1,
+    'the release token must be scoped to the install step only');
+  assert.doesNotMatch(installStep, /secrets\./, 'release metadata lookup must not use a repository secret');
+  const metadataStart = installStep.indexOf('printf \'Authorization: Bearer %s\\n\' "$RELEASE_API_TOKEN" |');
+  const metadataEnd = installStep.indexOf('"$RELEASE_URL" --output "$API_JSON"');
+  assert.ok(metadataStart > 0 && metadataEnd > metadataStart, 'token must be piped into the metadata request');
+  const metadataRequest = installStep.slice(metadataStart, metadataEnd);
+  assert.match(metadataRequest, /-H @-/, 'token header must come from stdin, not the process arguments');
+  assert.doesNotMatch(metadataRequest, /--location/, 'the authenticated request must not follow redirects');
+  assert.match(metadataRequest, /--retry 3 --retry-delay 5 --retry-all-errors/,
+    'GitHub signals secondary rate limits with HTTP 403, which curl only retries with --retry-all-errors');
+  const unset = installStep.indexOf('unset RELEASE_API_TOKEN');
+  assert.ok(unset > metadataEnd, 'token must be cleared after the metadata read');
+  assert.ok(unset < installStep.indexOf('"$DOWNLOAD_URL" --output "$ARCHIVE"'),
+    'token must be cleared before the archive download');
+  assert.equal((installStep.match(/RELEASE_API_TOKEN/g) ?? []).length, 3);
+});
 test('NEURAL dependency audit covers both development and production Neon extras', () => {
   const testJob = neuralJobSection(neuralCiWorkflow, 'test');
   const exportStep = testJob.match(/uv export[^\n]+/);

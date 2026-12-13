@@ -63,7 +63,7 @@ function assertPinnedAction(source, action, sha) {
 }
 
 test('Codex action is pinned to its reviewed immutable commit', () => {
-  assertPinnedAction(codexWorkflow, 'openai/codex-action', '306c6a196a99dcc6582530c396a19d2672d5e9ec');
+  assertPinnedAction(codexWorkflow, 'openai/codex-action', '7c536bb5d85a1862fb9196883f1e73ac7f857114');
 });
 
 test('Gemini collaborator uses the pinned Antigravity binary and exact Gemini model identity', () => {
@@ -665,4 +665,20 @@ test('Gemini CLI installation is isolated from every provider-credential-bearing
     assert.doesNotMatch(inference, /response\.replace\("%", "%25"\)/);
     assert.doesNotMatch(inference, /response\.replace\("\\n", "%0A"\)/);
   }
+});
+
+test('Dependabot moves every Capacitor package together for all version updates', () => {
+  const dependabot = readFileSync(new URL('../.github/dependabot.yml', import.meta.url), 'utf8');
+  const group = dependabot.match(/^ {6}capacitor:\n([\s\S]*?)(?=^ {6}\S|^ {2}- |(?![\s\S]))/m)?.[1];
+  assert.ok(group, 'npm updates must define one Capacitor group');
+  assert.match(group, /applies-to: version-updates/);
+  for (const name of ['android', 'cli', 'core', 'device']) {
+    assert.ok(group.includes('- "@capacitor/' + name + '"'), 'Capacitor group must include @capacitor/' + name);
+  }
+  // @capacitor/android 9.1.1 requires @capacitor/core ^9.1.0, so a lone minor or patch
+  // bump fails npm ci with ERESOLVE (PR 1415); every update type must stay grouped.
+  for (const type of ['major', 'minor', 'patch']) {
+    assert.match(group, new RegExp('^ {10}- ' + type + '$', 'm'), 'Capacitor group must cover ' + type + ' updates');
+  }
+  assert.doesNotMatch(dependabot, /capacitor-major:/, 'the major-only Capacitor group must not split minor bumps');
 });

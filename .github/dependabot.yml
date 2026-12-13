@@ -19,7 +19,10 @@ updates:
       - security
     versioning-strategy: increase
     groups:
-      capacitor-major:
+      # @capacitor/android and @capacitor/cli peer-depend on a matching @capacitor/core
+      # minor (android 9.1.1 needs core ^9.1.0), so single-package bumps fail npm ci with
+      # ERESOLVE. Every Capacitor version update must move together.
+      capacitor:
         applies-to: version-updates
         patterns:
           - "@capacitor/android"
@@ -28,6 +31,8 @@ updates:
           - "@capacitor/device"
         update-types:
           - major
+          - minor
+          - patch
 
   - package-ecosystem: github-actions
     directory: "/"
