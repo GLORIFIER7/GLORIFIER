@@ -15,19 +15,31 @@ function contract(text){
   assert.deepEqual(text.match(/^\s*-\s*cron\s*:[^\n]*$/gm)?.map(x=>x.trim()),["- cron: '22 * * * *'"]);
   assert.equal(schedule.trim(),"schedule:\n    - cron: '22 * * * *'");
   const job=block(text,'  dispatcher:',/^ {0,2}\S/);
-  for(const anchor of ["github.ref == 'refs/heads/main'","github.run_attempt == 1","vars.DIGITAL_ME_DISPATCHER_ENABLED == 'true'","vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED == 'true'",'environment: digital-me-publish','timeout-minutes: 15','persist-credentials: false','needs: ruleset-attestation'])assert.equal(count(job,anchor),1,anchor);
+  const publish=block(text,'  publish:',/^ {0,2}\S/);
+  for(const anchor of ["github.ref == 'refs/heads/main'","github.run_attempt == 1","vars.DIGITAL_ME_DISPATCHER_ENABLED == 'true'","vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED == 'true'",'timeout-minutes: 15','persist-credentials: false','needs: ruleset-attestation','DIGITAL_ME_DISPATCHER_MODE: routine','id: tick',
+    'publication_required: ${{ steps.tick.outputs.publication_required }}'])assert.equal(count(job,anchor),1,anchor);
+  // The routine tick never runs in the signing environment and never receives the App key.
+  assert.doesNotMatch(job,/environment:|DIGITAL_ME_APP_PRIVATE_KEY|DIGITAL_ME_DISPATCHER_MODE: publish/);
+  for(const anchor of ["github.ref == 'refs/heads/main'","github.run_attempt == 1",'environment: digital-me-publish','timeout-minutes: 15','persist-credentials: false',
+    'needs: [dispatcher, publication-attestation]',"needs.dispatcher.outputs.publication_required == 'true'",'DIGITAL_ME_DISPATCHER_MODE: publish','secrets.DIGITAL_ME_APP_PRIVATE_KEY'])assert.equal(count(publish,anchor),1,anchor);
+  assert.doesNotMatch(publish,/DIGITAL_ME_DISPATCHER_MODE: routine/);
   for(const anchor of ['cancel-in-progress: false','permissions: {}'])assert.ok(text.includes(anchor),anchor);
   assert.doesNotMatch(text,/pull_request_target|contents: write|pull-requests: write|administration: write/);
   const verify=block(job,'      - name: Verify existing and new dispatcher contracts without secrets',/^ {6}- /);
   const tick=block(job,'      - name: Run bounded governed mission tick',/^ {6}- /);
   assert.ok(job.indexOf(verify)<job.indexOf(tick));
   assert.equal(count(verify,'node --test digital-me/test/*.test.mjs'),1);
-  for(const anchor of ['secrets.DIGITAL_ME_APP_PRIVATE_KEY','secrets.DIGITAL_ME_DISPATCHER_DATABASE_URL','needs.ruleset-attestation.outputs.attestation','node --import tsx/esm digital-me/src/dispatcher-scheduler-entry.mjs']){
-    assert.equal(count(tick,anchor),1,anchor);assert.equal(count(text,anchor),1,anchor);
+  for(const anchor of ['secrets.DIGITAL_ME_DISPATCHER_DATABASE_URL','node --import tsx/esm digital-me/src/dispatcher-scheduler-entry.mjs']){
+    assert.equal(count(tick,anchor),1,anchor);assert.equal(count(text,anchor),2,anchor);
   }
+  assert.equal(count(tick,'needs.ruleset-attestation.outputs.attestation'),1);assert.equal(count(text,'needs.ruleset-attestation.outputs.attestation'),1);
+  const publishVerify=block(publish,'      - name: Verify existing and new dispatcher contracts without secrets',/^ {6}- /);
+  const publishTick=block(publish,'      - name: Run bounded governed publication tick',/^ {6}- /);
+  assert.ok(publish.indexOf(publishVerify)<publish.indexOf(publishTick));
+  assert.equal(count(publishTick,'secrets.DIGITAL_ME_APP_PRIVATE_KEY'),1);assert.equal(count(text,'secrets.DIGITAL_ME_APP_PRIVATE_KEY'),1);
   const attestation=block(text,'  ruleset-attestation:',/^ {0,2}\S/);
-  assert.equal(count(attestation,'secrets.DIGITAL_ME_RULESET_ATTEST_TOKEN'),1);assert.equal(count(text,'secrets.DIGITAL_ME_RULESET_ATTEST_TOKEN'),1);
-  assert.doesNotMatch(job,/DIGITAL_ME_RULESET_ATTEST_TOKEN/);
+  assert.equal(count(attestation,'secrets.DIGITAL_ME_RULESET_ATTEST_TOKEN'),1);assert.equal(count(text,'secrets.DIGITAL_ME_RULESET_ATTEST_TOKEN'),2);
+  assert.doesNotMatch(job+publish,/DIGITAL_ME_RULESET_ATTEST_TOKEN/);
   assert.doesNotMatch(attestation,/DIGITAL_ME_APP_PRIVATE_KEY|DIGITAL_ME_DISPATCHER_DATABASE_URL/);
 }
 test('native workflow is opt-in, bounded, main-only and separates credentials',()=>contract(workflow));
@@ -137,8 +149,46 @@ test('a push to main also starts a tick, because GitHub drops most cron events h
   const trigger=block(workflow,'  push:',/^ {0,2}\S/);
   assert.equal(trigger.trim(),'push:\n    branches: [main]');
   assert.doesNotMatch(workflow,/workflow_run|pull_request/);
-  for(const job of ['  ruleset-attestation:','  dispatcher:'])assert.equal(count(block(workflow,job,/^ {0,2}\S/),"github.event_name == 'push')"),1,job);
+  for(const job of ['  ruleset-attestation:','  dispatcher:','  publish:'])assert.equal(count(block(workflow,job,/^ {0,2}\S/),"github.event_name == 'push')"),1,job);
   assert.match(entry,/import \{schedulerTriggerAllowed\} from '\.\/dispatcher-scheduler-trigger\.mjs';/);
   assert.match(entry,/requireThat\(schedulerTriggerAllowed\(env\)\);/);
   assert.doesNotMatch(entry,/env\.GITHUB_EVENT_NAME==='schedule'\|\|/);
+});
+
+test('the routine tick runs without the App key and asks for the signing job only when a granted mission waits',()=>{
+  assert.match(entry,/import \{resolveSchedulerMode,publicationOutput\} from '\.\/dispatcher-scheduler-mode\.mjs';/);
+  assert.match(entry,/const mode=resolveSchedulerMode\(env,pem\);/);
+  assert.match(entry,/if\(mode==='routine'\)return \[\];/);
+  assert.match(entry,/publish:async\(candidate,fence\)=>\{requireThat\(mode==='publish'\);/);
+  assert.match(entry,/appendFileSync\(env\.GITHUB_OUTPUT,publicationOutput\(\{mode,eligibleMissions:eligible\.length\}\)\)/);
+  assert.ok(entry.indexOf('const mode=resolveSchedulerMode(env,pem)')<entry.indexOf('const options=config(db)'));
+});
+
+test('a publication approval wait never blocks routine ticks, and publication gets a fresh ruleset attestation after approval',()=>{
+  // No workflow-level group: a run waiting for approval must not hold routine ticks.
+  assert.doesNotMatch(workflow.slice(0,workflow.indexOf('\njobs:')),/concurrency:/);
+  const routine=block(workflow,'  dispatcher:',/^ {0,2}\S/);
+  const approval=block(workflow,'  publication-approval:',/^ {0,2}\S/);
+  const fresh=block(workflow,'  publication-attestation:',/^ {0,2}\S/);
+  const publish=block(workflow,'  publish:',/^ {0,2}\S/);
+  assert.equal(count(routine,'group: glorifier-digital-me-dispatcher-scheduler'),1);
+  assert.equal(count(publish,'group: glorifier-digital-me-dispatcher-publication'),1);
+  for(const job of [routine,publish])assert.equal(count(job,'cancel-in-progress: false'),1);
+  // The approval gate holds no secret, no checkout and no concurrency slot.
+  assert.equal(count(approval,'environment: digital-me-publication-approval'),1);
+  assert.equal(count(approval,'needs: dispatcher'),1);
+  assert.equal(count(approval,"needs.dispatcher.outputs.publication_required == 'true'"),1);
+  assert.doesNotMatch(approval,/secrets\.|concurrency:|actions\/checkout|permissions:\s*\n\s+\w/);
+  assert.match(approval,/permissions: \{\}/);
+  // The fresh attestation runs after approval with the isolated attestation credential only.
+  assert.equal(count(fresh,'needs: [dispatcher, publication-approval]'),1);
+  assert.equal(count(fresh,'environment: digital-me-ruleset-attest'),1);
+  assert.equal(count(fresh,'secrets.DIGITAL_ME_RULESET_ATTEST_TOKEN'),1);
+  assert.doesNotMatch(fresh,/DIGITAL_ME_APP_PRIVATE_KEY|DIGITAL_ME_DISPATCHER_DATABASE_URL/);
+  assert.equal(count(workflow,'secrets.DIGITAL_ME_RULESET_ATTEST_TOKEN'),2);
+  // Publication uses only the post-approval attestation.
+  assert.equal(count(publish,'needs: [dispatcher, publication-attestation]'),1);
+  assert.equal(count(publish,'needs.publication-attestation.outputs.attestation'),1);
+  assert.doesNotMatch(publish,/needs\.ruleset-attestation/);
+  assert.doesNotMatch(publish,/DIGITAL_ME_RULESET_ATTEST_TOKEN/);
 });

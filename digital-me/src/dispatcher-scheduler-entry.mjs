@@ -1,10 +1,11 @@
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {appendFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
 import {schedulerTriggerAllowed} from './dispatcher-scheduler-trigger.mjs';
+import {resolveSchedulerMode,publicationOutput} from './dispatcher-scheduler-mode.mjs';
 import {checkSchedulerStartup,runSchedulerTick,quarantineExpired} from './dispatcher-scheduler-runtime.mjs';
 import {createPublicationFence} from './dispatcher-publication-fence.mjs';
 import {createReceiptPublisher} from './dispatcher-receipt-publisher.mjs';
@@ -58,7 +59,9 @@ async function main(env){
   requireThat(schedulerTriggerAllowed(env));
   const base=env.GITHUB_SHA,workerId='github-run-'+env.GITHUB_RUN_ID,db=env.DIGITAL_ME_DISPATCHER_DATABASE_URL,pem=env.DIGITAL_ME_APP_PRIVATE_KEY,token=env.GITHUB_TOKEN;
   delete env.DIGITAL_ME_DISPATCHER_DATABASE_URL;delete env.DIGITAL_ME_APP_PRIVATE_KEY;delete env.GITHUB_TOKEN;
-  requireThat(typeof pem==='string'&&pem.length>0&&typeof token==='string'&&token.length>0);
+  // Routine ticks never hold the App key; only the separate publication job does.
+  const mode=resolveSchedulerMode(env,pem);
+  requireThat(typeof token==='string'&&token.length>0);
   const encoded=env.DIGITAL_ME_RULESET_ATTESTATION;
   delete env.DIGITAL_ME_RULESET_ATTESTATION;
   requireThat(typeof encoded==='string'&&encoded.length>0&&encoded.length<=100000&&/^[A-Za-z0-9+/]+={0,2}$/.test(encoded));
@@ -99,6 +102,7 @@ async function main(env){
   requireThat(eligible.length<=100);
   const store={get:id=>ledger.get(id),save:(...args)=>ledger.save(...args),listCodingDispatchPage:async(requester,limit,cursor)=>{
     requireThat(requester===owner&&limit===100);
+    if(mode==='routine')return [];
     if(cursor===null)return eligible.map(row=>row.payload);
     const index=eligible.findIndex(row=>row.payload.id===cursor.id&&row.payload.createdAt===cursor.createdAt);requireThat(index>=0);return eligible.slice(index+1).map(row=>row.payload);
   }};
@@ -136,7 +140,7 @@ async function main(env){
     withCheckout,prepare:prepareDispatcherCandidate,
     verify:async(path,request,candidate)=>await verifyDispatcherCandidate(path,request,candidate) &&
       (!request.codexScope || await verifyCodexStandingProposal(request.codexScope,candidate,api)),
-    publish:async(candidate,fence)=>{manifest=candidate;await assertFence(fence);return withDispatcherApp(pem,api=>createReceiptPublisher({api,assertFence})(candidate,fence));},
+    publish:async(candidate,fence)=>{requireThat(mode==='publish');manifest=candidate;await assertFence(fence);return withDispatcherApp(pem,api=>createReceiptPublisher({api,assertFence})(candidate,fence));},
     readPublication:async(fence,written)=>{const deadline=Math.min(Date.now()+90000,Date.parse(fence.leaseExpiresAt)-20000);while(Date.now()<deadline){await assertFence(fence);try{return await evidence.readPublication(fence,written);}catch{const left=deadline-Date.now();if(left<=0)break;await pause(Math.min(5000,left));}}throw Error('DISPATCHER_PUBLICATION_RECONCILIATION_REQUIRED');}
   });
   const reconstruction=result.outcome?.status==='IDLE'
@@ -159,7 +163,8 @@ async function main(env){
   const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,
     verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api),
     readBlocked:()=>blockedForReview(false),readAgentBlocked:()=>blockedForReview(true)});
-  console.log(JSON.stringify({sourceSha:base,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation,staleMissions}));
+  if(env.GITHUB_OUTPUT)appendFileSync(env.GITHUB_OUTPUT,publicationOutput({mode,eligibleMissions:eligible.length}));
+  console.log(JSON.stringify({sourceSha:base,mode,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation,staleMissions}));
   if(result.outcome?.failed!==false)process.exitCode=1;
 }
 try{await main(process.env);}catch(error){console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false,...dispatcherFailureReason(error)}));process.exitCode=1;}
