@@ -54,7 +54,8 @@ export async function verifyPublishingSigner(env=process.env,{fetcher=fetch,sign
   const issued=await request('/app/installations/184709765/access_tokens',jwt,'POST',{
     repositories:['GLORIFIER'],permissions:{contents:'read'},
   });
-  const token=issued?.token;
+  if(issued==null)throw Error('SIGNER_READBACK_TOKEN_MISSING');
+  const token=issued.token;
   check(typeof token==='string'&&token.length>0,'SIGNER_READBACK_TOKEN_MISSING');
   try{
     const expires=Date.parse(issued.expires_at),clock=now();
