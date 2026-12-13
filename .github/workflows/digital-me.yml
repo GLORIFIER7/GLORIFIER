@@ -4,19 +4,18 @@ on:
     - cron: '37 9 * * *'
   workflow_dispatch:
     inputs:
-      run_mode:
-        type: choice
-        options: [audit, signed-probe]
-        default: audit
-      confirm_signed_probe:
+      verify_signer:
+        description: Verify the environment-only signer with a read-only token; no commit or PR
         type: boolean
         default: false
-permissions:
-  contents: read
+permissions: {}
 jobs:
   digital-me:
-    if: ${{ github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' }}
-    environment: digital-me-publish
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    if: ${{ github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.verify_signer != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -27,11 +26,29 @@ jobs:
         with:
           node-version: '24'
       - run: node --test digital-me/test/*.test.mjs
-      - name: Governed Digital Me audit or signed proof
+      - name: Collect read-only operator audit
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          DIGITAL_ME_RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.run_mode || 'audit' }}
-          DIGITAL_ME_CONFIRM_SIGN: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_signed_probe == true && 'true' || 'false' }}
-          DIGITAL_ME_APP_ID: '5876036'
-          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_APP_PRIVATE_KEY }}
+          DIGITAL_ME_RUN_MODE: audit
         run: node digital-me/src/operator.mjs
+  signer-readback:
+    if: ${{ github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && github.run_attempt == 1 && inputs.verify_signer == true }}
+    environment: digital-me-publish
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Read back exact App identity and revoke the read token
+        env:
+          DIGITAL_ME_CONFIRM_SIGNER_READBACK: ${{ inputs.verify_signer }}
+          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY }}
+        run: node digital-me/src/signer-readback.mjs

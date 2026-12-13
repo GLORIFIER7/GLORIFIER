@@ -30,7 +30,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   promote:
-    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && inputs.confirm_reviewed == true
+    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && inputs.confirm_reviewed == true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: digital-me-publish
@@ -226,6 +226,6 @@ jobs:
         if: inputs.publish == true
         shell: bash
         env:
-          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_APP_PRIVATE_KEY }}
+          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY }}
         run: |
           node "$RUNNER_TEMP/glorifier-signed-promotion/promote.mjs" publish "$RUNNER_TEMP/glorifier-signed-promotion/manifest.json"

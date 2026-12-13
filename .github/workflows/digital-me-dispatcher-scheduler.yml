@@ -245,7 +245,7 @@ jobs:
           DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED: ${{ vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED }}
           DIGITAL_ME_DISPATCHER_DATABASE_URL: ${{ secrets.DIGITAL_ME_DISPATCHER_DATABASE_URL }}
           DIGITAL_ME_DISPATCHER_MODE: publish
-          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_APP_PRIVATE_KEY }}
+          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY }}
           DIGITAL_ME_RULESET_ATTESTATION: ${{ needs.publication-attestation.outputs.attestation }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node --import tsx/esm digital-me/src/dispatcher-scheduler-entry.mjs
