@@ -259,7 +259,6 @@ jobs:
         npm run lint
         npm run build:frontend
   publish:
-    environment: digital-me-publish
     needs: validate
     if: ${{ github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
       && github.actor_id == '32674233' && github.actor == 'GLORIFIER7' && github.triggering_actor == 'GLORIFIER7' && github.run_attempt
