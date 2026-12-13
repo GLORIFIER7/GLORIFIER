@@ -12,6 +12,7 @@ export function resolveSchedulerMode(env,pem){
   return mode;
 }
 export function publicationOutput({mode,eligibleMissions}){
+  if(mode!=='routine'&&mode!=='publish')fail('DISPATCHER_MODE_INVALID');
   if(!Number.isSafeInteger(eligibleMissions)||eligibleMissions<0)fail('DISPATCHER_ELIGIBLE_COUNT_INVALID');
   return 'publication_required='+(mode==='routine'&&eligibleMissions>0)+'\n';
 }

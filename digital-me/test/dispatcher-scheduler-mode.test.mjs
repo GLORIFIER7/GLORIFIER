@@ -23,4 +23,6 @@ test('a routine tick asks for the signing job only when a granted mission waits'
   assert.equal(publicationOutput({mode:'routine',eligibleMissions:2}),'publication_required=true\n');
   assert.equal(publicationOutput({mode:'publish',eligibleMissions:2}),'publication_required=false\n');
   assert.throws(()=>publicationOutput({mode:'routine',eligibleMissions:-1}));
+  for(const mode of [undefined,'','unknown','Routine'])
+    assert.throws(()=>publicationOutput({mode,eligibleMissions:0}),/DISPATCHER_MODE_INVALID/);
 });
