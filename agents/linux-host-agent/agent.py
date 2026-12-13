@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable
 
@@ -30,6 +30,7 @@ MAX_RESPONSE_BYTES = 65_536
 REQUEST_TIMEOUT_SECONDS = 8
 DEFAULT_POLL_SECONDS = 15
 SHUTDOWN_GRACE_SECONDS = 12
+STOP_SIGNAL_POLL_SECONDS = 0.1
 
 
 class AgentError(Exception):
@@ -317,6 +318,12 @@ def main() -> int:
                 result = worker.submit(run_agent)
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            # Python runs signal handlers between bytecodes in the main thread.
+            # A stop signal that lands just before an untimed lock wait would
+            # stay pending until the worker finished on its own, so the drain
+            # deadline was never armed. Wake up briefly to run pending handlers.
+            while not wait((result,), timeout=STOP_SIGNAL_POLL_SECONDS, return_when=FIRST_COMPLETED).done:
+                pass
             return result.result()
     finally:
         if stop_requested:
