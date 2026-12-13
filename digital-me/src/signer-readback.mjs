@@ -5,6 +5,12 @@ const repo='GLORIFIER7/GLORIFIER',root='/repos/'+repo;
 const sha=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s);
 const check=(ok,reason)=>{if(!ok)throw Error(reason);};
 
+function signWithScopedKey(env,sign){
+  const key=env.DIGITAL_ME_APP_PRIVATE_KEY;
+  if(env===process.env)delete process.env.DIGITAL_ME_APP_PRIVATE_KEY;
+  return sign('5876036',key);
+}
+
 // Administrative cutover probe, not a publication or mission. The only
 // mutations are issuing and revoking a single short-lived read token.
 export async function verifyPublishingSigner(env=process.env,{fetcher=fetch,sign=appJwt,now=Date.now}={}){
@@ -12,14 +18,34 @@ export async function verifyPublishingSigner(env=process.env,{fetcher=fetch,sign
     env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_ACTOR_ID==='32674233'&&
     env.GITHUB_TRIGGERING_ACTOR==='GLORIFIER7'&&env.GITHUB_RUN_ATTEMPT==='1'&&
     env.DIGITAL_ME_CONFIRM_SIGNER_READBACK==='true'&&sha(env.GITHUB_SHA),'SIGNER_READBACK_CONTEXT_DENIED');
-  const jwt=sign('5876036',env.DIGITAL_ME_APP_PRIVATE_KEY);
-  async function request(path,token,method='GET',body){
-    const response=await fetcher('https://api.github.com'+path,{method,redirect:'error',
+  const jwt=signWithScopedKey(env,sign);
+  function send(path,token,method,body){
+    return fetcher('https://api.github.com'+path,{method,redirect:'error',
       signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+token,
         Accept:'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28'},
       ...(body?{body:JSON.stringify(body)}:{})});
+  }
+  async function request(path,token,method='GET',body){
+    const response=await send(path,token,method,body);
     check(response.ok,'SIGNER_READBACK_REQUEST_DENIED');
     return response.status===204?null:response.json();
+  }
+  // Retry only cleanup, once, for a transient failure. Never mint a second
+  // token, ignore a rate-limit instruction, or infer revocation from a 401.
+  async function revoke(token){
+    for(let attempt=0;attempt<2;attempt++){
+      let response;
+      try{
+        response=await send('/installation/token',token,'DELETE');
+      }catch(error){
+        if(attempt===0&&(error instanceof TypeError||
+          error?.name==='TimeoutError'||error?.name==='AbortError'))continue;
+        break;
+      }
+      if(response.status===204)return;
+      if(response.headers.has('retry-after')||![500,502,503,504].includes(response.status))break;
+    }
+    throw Error('SIGNER_READBACK_REVOKE_UNCONFIRMED');
   }
   const installation=await request(root+'/installation',jwt);
   check(installation?.id===184709765&&installation.app_id===5876036&&
@@ -41,14 +67,15 @@ export async function verifyPublishingSigner(env=process.env,{fetcher=fetch,sign
     check(current?.sha===env.GITHUB_SHA&&current.commit?.verification?.verified===true&&
       current.commit?.verification?.reason==='valid','SIGNER_READBACK_MAIN_DENIED');
   }finally{
-    check(await request('/installation/token',token,'DELETE')===null,'SIGNER_READBACK_REVOKE_UNCONFIRMED');
+    await revoke(token);
   }
   return Object.freeze({status:'PUBLISHING_SIGNER_READBACK_VERIFIED',appId:5876036,
     installationId:184709765,sourceSha:env.GITHUB_SHA,published:false,missionDispatched:false});
 }
 
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
-  verifyPublishingSigner().then(x=>console.log(JSON.stringify(x))).catch(()=>{
-    console.error('SIGNER_READBACK_FAILED_CLOSED');process.exitCode=1;
+  verifyPublishingSigner().then(x=>console.log(JSON.stringify(x))).catch(error=>{
+    console.error(error?.message==='SIGNER_READBACK_REVOKE_UNCONFIRMED'?
+      'SIGNER_READBACK_REVOKE_UNCONFIRMED':'SIGNER_READBACK_FAILED_CLOSED');process.exitCode=1;
   });
 }
