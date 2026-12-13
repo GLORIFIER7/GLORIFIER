@@ -41,7 +41,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish-reviewed:
-    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && inputs.confirm_reviewed == true
+    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && inputs.confirm_reviewed == true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: digital-me-publish
@@ -294,5 +294,5 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_APP_PRIVATE_KEY }}
+          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY }}
         run: node "$RUNNER_TEMP/glorifier-reviewed-publisher/publisher.mjs" publish
