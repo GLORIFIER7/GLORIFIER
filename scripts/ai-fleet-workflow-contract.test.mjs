@@ -785,7 +785,8 @@ test('Gemini collaborator reads Antigravity release metadata with the step-scope
   const metadataRequest = installStep.slice(metadataStart, metadataEnd);
   assert.match(metadataRequest, /-H @-/, 'token header must come from stdin, not the process arguments');
   assert.doesNotMatch(metadataRequest, /--location/, 'the authenticated request must not follow redirects');
-  assert.match(metadataRequest, /--retry 3/);
+  assert.match(metadataRequest, /--retry 3 --retry-delay 5 --retry-all-errors/,
+    'GitHub signals secondary rate limits with HTTP 403, which curl only retries with --retry-all-errors');
   const unset = installStep.indexOf('unset RELEASE_API_TOKEN');
   assert.ok(unset > metadataEnd, 'token must be cleared after the metadata read');
   assert.ok(unset < installStep.indexOf('"$DOWNLOAD_URL" --output "$ARCHIVE"'),

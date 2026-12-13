@@ -185,7 +185,7 @@ jobs:
 
           printf 'Authorization: Bearer %s\n' "$RELEASE_API_TOKEN" |
             curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
-              --retry 3 --retry-delay 5 \
+              --retry 3 --retry-delay 5 --retry-all-errors \
               -H @- \
               -H "Accept: application/vnd.github+json" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
