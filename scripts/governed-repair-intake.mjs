@@ -13,6 +13,7 @@ const MAX_PULLS = 100;
 const MAX_CANDIDATES = 12;
 const MAX_CHECKS_PER_PR = 100;
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9 .:/_()+-]{0,99}$/;
+const GOVERNED_SCHEDULER_WORKFLOW = 'GLORIFIER Digital Me — governed mission scheduler';
 const REPAIR_ROLES = Object.freeze({
   security: 'security-engineer',
   platform: 'platform-engineer',
@@ -22,6 +23,9 @@ const REPAIR_ROLES = Object.freeze({
 
 function safeName(name) {
   return typeof name === 'string' && SAFE_NAME.test(name) ? name : null;
+}
+function safeWorkflowName(name) {
+  return name === GOVERNED_SCHEDULER_WORKFLOW ? name : safeName(name);
 }
 function safeId(id) {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
@@ -112,7 +116,7 @@ export function buildRepairIntake({ repository, observedAt, runs, pulls, deepSou
     && item.headBranch === 'main' && item.status?.toLowerCase() === 'completed'
     && ['success', 'failure'].includes(item.conclusion?.toLowerCase())
     && ['push', 'workflow_dispatch', 'schedule', 'workflow_run'].includes(item.event)
-    && safeName(item.workflowName)).sort(sortNewest);
+    && safeWorkflowName(item.workflowName)).sort(sortNewest);
   const latestByWorkflow = new Map();
   for (const run of completedMainRuns) {
     if (!latestByWorkflow.has(run.workflowName)) latestByWorkflow.set(run.workflowName, run);
@@ -123,7 +127,7 @@ export function buildRepairIntake({ repository, observedAt, runs, pulls, deepSou
     kind: 'ci-failure',
     reference: String(item.databaseId),
     url: `https://github.com/${REPOSITORY}/actions/runs/${item.databaseId}`,
-    workflow: safeName(item.workflowName),
+    workflow: safeWorkflowName(item.workflowName),
     observedConclusion: 'failure',
     gate: 'NOT VERIFIED',
     proposedAction: 'investigate-only',
