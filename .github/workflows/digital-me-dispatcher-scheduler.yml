@@ -3,6 +3,12 @@ on:
   schedule:
     - cron: '22 * * * *'
   workflow_dispatch:
+  # GitHub delivers only a fraction of this repository's cron events, so a
+  # successful CI run for a push to main also starts a bounded, idempotent tick.
+  workflow_run:
+    workflows: ['GLORIFIER CI']
+    types: [completed]
+    branches: [main]
 permissions: {}
 concurrency:
   group: glorifier-digital-me-dispatcher-scheduler
@@ -15,7 +21,10 @@ jobs:
       vars.DIGITAL_ME_DISPATCHER_ENABLED == 'true' &&
       vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED == 'true' &&
       (github.event_name == 'schedule' ||
-       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7'))
+       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7') ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == 'GLORIFIER7/GLORIFIER'))
     environment: digital-me-ruleset-attest
     permissions:
       contents: read
@@ -59,7 +68,10 @@ jobs:
       vars.DIGITAL_ME_DISPATCHER_ENABLED == 'true' &&
       vars.DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED == 'true' &&
       (github.event_name == 'schedule' ||
-       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7'))
+       (github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7') ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == 'GLORIFIER7/GLORIFIER'))
     environment: digital-me-publish
     permissions:
       contents: read
