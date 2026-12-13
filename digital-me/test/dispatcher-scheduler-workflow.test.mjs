@@ -133,14 +133,12 @@ test('stale owner missions are invalidated through the scoped ledger, never by r
   assert.ok(entry.includes('reviewRemediation,staleMissions}'));
 });
 
-test('a successful CI run for a push to main also starts a tick, because GitHub drops most cron events here',()=>{
-  const trigger=block(workflow,'  workflow_run:',/^ {0,2}\S/);
-  assert.equal(trigger.trim(),"workflow_run:\n    workflows: ['GLORIFIER CI']\n    types: [completed]\n    branches: [main]");
-  const gate="(github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&\n"+
-    "        github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' &&\n"+
-    "        github.event.workflow_run.head_repository.full_name == 'GLORIFIER7/GLORIFIER')";
-  for(const job of ['  ruleset-attestation:','  dispatcher:'])assert.equal(count(block(workflow,job,/^ {0,2}\S/),gate),1,job);
+test('a push to main also starts a tick, because GitHub drops most cron events here',()=>{
+  const trigger=block(workflow,'  push:',/^ {0,2}\S/);
+  assert.equal(trigger.trim(),'push:\n    branches: [main]');
+  assert.doesNotMatch(workflow,/workflow_run|pull_request/);
+  for(const job of ['  ruleset-attestation:','  dispatcher:'])assert.equal(count(block(workflow,job,/^ {0,2}\S/),"github.event_name == 'push')"),1,job);
   assert.match(entry,/import \{schedulerTriggerAllowed\} from '\.\/dispatcher-scheduler-trigger\.mjs';/);
-  assert.match(entry,/requireThat\(schedulerTriggerAllowed\(env,\(\)=>JSON\.parse\(readFileSync\(env\.GITHUB_EVENT_PATH,'utf8'\)\)\)\);/);
+  assert.match(entry,/requireThat\(schedulerTriggerAllowed\(env\)\);/);
   assert.doesNotMatch(entry,/env\.GITHUB_EVENT_NAME==='schedule'\|\|/);
 });
