@@ -27,11 +27,13 @@ export function assertIndependentApproval({approvals,triggeringActorId}){
   if(!id(triggeringActorId))fail('GATE_TRIGGERING_ACTOR_UNKNOWN');
   if(!Array.isArray(approvals))fail('GATE_APPROVAL_UNREADABLE');
   const forGate=approvals.filter(a=>Array.isArray(a?.environments)&&a.environments.some(e=>e?.name===PUBLICATION_APPROVAL_ENVIRONMENT));
-  if(forGate.some(a=>a.state!=='approved'))fail('GATE_APPROVAL_NOT_GRANTED');
+  if(forGate.some(a=>a.state==='rejected'))fail('GATE_APPROVAL_REJECTED');
+  // Any other non-approved state still fails closed, under its own code.
+  if(forGate.some(a=>a.state!=='approved'))fail('GATE_APPROVAL_STATE_UNEXPECTED');
   const approved=forGate.filter(a=>a.state==='approved');
   if(approved.length===0)fail('GATE_APPROVAL_MISSING');
   for(const a of approved){
-    if(!id(a.user?.id))fail('GATE_APPROVER_UNKNOWN');
+    if(!id(a.user?.id)||typeof a.user.login!=='string'||!a.user.login)fail('GATE_APPROVER_UNKNOWN');
     if(a.user.id===triggeringActorId)fail('GATE_SELF_APPROVED');
   }
   return {approvers:approved.map(a=>a.user.login)};

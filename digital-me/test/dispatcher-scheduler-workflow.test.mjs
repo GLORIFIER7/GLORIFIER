@@ -200,6 +200,7 @@ test('publication waits on a fail-closed check of the approval gate, run without
   assert.equal(count(gate,'needs: [dispatcher, publication-approval]'),1);
   assert.equal(count(gate,"needs.dispatcher.outputs.publication_required == 'true'"),1);
   assert.equal(count(gate,'node digital-me/src/publication-gate-entry.mjs'),1);
+  assert.equal(count(gate,"needs.publication-approval.result == 'success'"),1);
   assert.equal(count(gate,'GITHUB_TOKEN: ${{ github.token }}'),1);
   assert.match(gate,/permissions:\n      actions: read\n      contents: read\n/);
   assert.doesNotMatch(gate,/secrets\.|environment:|concurrency:|write/);

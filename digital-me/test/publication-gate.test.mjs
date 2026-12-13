@@ -49,8 +49,11 @@ test('this run needs an approval for the gate from someone other than its trigge
   code(()=>assertIndependentApproval({approvals:[],triggeringActorId:1}),'GATE_APPROVAL_MISSING');
   code(()=>assertIndependentApproval({approvals:[{state:'approved',user:{id:7},environments:[{name:'digital-me-publish'}]}],triggeringActorId:1}),'GATE_APPROVAL_MISSING');
   code(()=>assertIndependentApproval({approvals:approvals(),triggeringActorId:7}),'GATE_SELF_APPROVED');
-  code(()=>assertIndependentApproval({approvals:[...approvals(),{state:'rejected',user:{id:9},environments:[{name:'digital-me-publication-approval'}]}],triggeringActorId:1}),'GATE_APPROVAL_NOT_GRANTED');
-  code(()=>assertIndependentApproval({approvals:[{state:'approved',user:{},environments:[{name:'digital-me-publication-approval'}]}],triggeringActorId:1}),'GATE_APPROVER_UNKNOWN');
+  code(()=>assertIndependentApproval({approvals:[...approvals(),{state:'rejected',user:{id:9},environments:[{name:'digital-me-publication-approval'}]}],triggeringActorId:1}),'GATE_APPROVAL_REJECTED');
+  for(const state of ['pending','waiting',undefined])
+    code(()=>assertIndependentApproval({approvals:[...approvals(),{state,user:{id:9,login:'x'},environments:[{name:'digital-me-publication-approval'}]}],triggeringActorId:1}),'GATE_APPROVAL_STATE_UNEXPECTED');
+  for(const user of [{},{id:7},{id:7,login:''},{id:7,login:5}])
+    code(()=>assertIndependentApproval({approvals:[{state:'approved',user,environments:[{name:'digital-me-publication-approval'}]}],triggeringActorId:1}),'GATE_APPROVER_UNKNOWN');
   code(()=>assertIndependentApproval({approvals:null,triggeringActorId:1}),'GATE_APPROVAL_UNREADABLE');
   for(const t of [undefined,0,'32674233'])code(()=>assertIndependentApproval({approvals:approvals(),triggeringActorId:t}),'GATE_TRIGGERING_ACTOR_UNKNOWN');
 });
