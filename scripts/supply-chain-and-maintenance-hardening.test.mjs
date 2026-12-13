@@ -63,7 +63,7 @@ function assertPinnedAction(source, action, sha) {
 }
 
 test('Codex action is pinned to its reviewed immutable commit', () => {
-  assertPinnedAction(codexWorkflow, 'openai/codex-action', '306c6a196a99dcc6582530c396a19d2672d5e9ec');
+  assertPinnedAction(codexWorkflow, 'openai/codex-action', '7c536bb5d85a1862fb9196883f1e73ac7f857114');
 });
 
 test('Gemini collaborator uses the pinned Antigravity binary and exact Gemini model identity', () => {
