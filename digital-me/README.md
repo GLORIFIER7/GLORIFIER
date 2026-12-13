@@ -1,2 +1,17 @@
 # Digital Me — GLORIFIER signed operator
-Repository-scoped GitHub App 5876036. Scheduled audit is read-only. Manual signed proof requires workflow_dispatch confirmation and verified commit. No wallet, billing, merge, deployment or credential transfer. Keep PEM in GitHub Actions secret DIGITAL_ME_APP_PRIVATE_KEY. Issue #471.
+
+GitHub App 5876036 is installed on selected repositories. The scheduled operator
+audit is read-only and does not receive the App key.
+
+For the signer cutover, the repository owner stores the replacement App PEM as
+`DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY` in the protected `digital-me-publish`
+GitHub Actions environment, never as a repository-wide or organization-wide
+secret. Keep the existing credential in place until the replacement probe
+verifies the App, the exact signed main commit, and revocation of the scoped
+read-only installation token. The probe is a first-attempt, owner-confirmed
+workflow dispatch on main. It creates no commit or pull request and does not
+dispatch a mission.
+
+See [#471](https://github.com/GLORIFIER7/GLORIFIER/issues/471) and
+[#1034](https://github.com/GLORIFIER7/GLORIFIER/issues/1034) for acceptance and
+governance evidence.
