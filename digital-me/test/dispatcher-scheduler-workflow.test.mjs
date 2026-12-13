@@ -181,7 +181,7 @@ test('a publication approval wait never blocks routine ticks, and publication ge
   assert.doesNotMatch(approval,/secrets\.|concurrency:|actions\/checkout|permissions:\s*\n\s+\w/);
   assert.match(approval,/permissions: \{\}/);
   // The fresh attestation runs after approval with the isolated attestation credential only.
-  assert.equal(count(fresh,'needs: [dispatcher, publication-approval]'),1);
+  assert.equal(count(fresh,'needs: [dispatcher, publication-gate]'),1);
   assert.equal(count(fresh,'environment: digital-me-ruleset-attest'),1);
   assert.equal(count(fresh,'secrets.DIGITAL_ME_RULESET_ATTEST_TOKEN'),1);
   assert.doesNotMatch(fresh,/DIGITAL_ME_APP_PRIVATE_KEY|DIGITAL_ME_DISPATCHER_DATABASE_URL/);
@@ -191,4 +191,21 @@ test('a publication approval wait never blocks routine ticks, and publication ge
   assert.equal(count(publish,'needs.publication-attestation.outputs.attestation'),1);
   assert.doesNotMatch(publish,/needs\.ruleset-attestation/);
   assert.doesNotMatch(publish,/DIGITAL_ME_RULESET_ATTEST_TOKEN/);
+});
+
+test('publication waits on a fail-closed check of the approval gate, run without any secret',()=>{
+  const approval=block(workflow,'  publication-approval:',/^ {0,2}\S/);
+  const gate=block(workflow,'  publication-gate:',/^ {0,2}\S/);
+  const fresh=block(workflow,'  publication-attestation:',/^ {0,2}\S/);
+  assert.equal(count(gate,'needs: [dispatcher, publication-approval]'),1);
+  assert.equal(count(gate,"needs.dispatcher.outputs.publication_required == 'true'"),1);
+  assert.equal(count(gate,'node digital-me/src/publication-gate-entry.mjs'),1);
+  assert.equal(count(gate,'GITHUB_TOKEN: ${{ github.token }}'),1);
+  assert.match(gate,/permissions:\n      actions: read\n      contents: read\n/);
+  assert.doesNotMatch(gate,/secrets\.|environment:|concurrency:|write/);
+  assert.equal(count(fresh,'needs: [dispatcher, publication-gate]'),1);
+  assert.ok(workflow.indexOf(approval)<workflow.indexOf(gate)&&workflow.indexOf(gate)<workflow.indexOf(fresh));
+  // Nothing but the gate check feeds the fresh attestation, so the key job is transitively gated.
+  assert.doesNotMatch(fresh,/needs: \[dispatcher, publication-approval\]/);
+  assert.equal(count(workflow,'needs: [dispatcher, publication-approval]'),1);
 });
