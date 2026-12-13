@@ -26,7 +26,7 @@ jobs:
 
       - name: Run Codex review/fix
         if: ${{ env.OPENAI_API_KEY != '' }}
-        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec
+        uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114
         with:
           openai-api-key: ${{ env.OPENAI_API_KEY }}
           permission-profile: ":workspace"
