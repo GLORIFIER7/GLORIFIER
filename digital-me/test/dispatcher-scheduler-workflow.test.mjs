@@ -21,7 +21,7 @@ function contract(text){
   // The routine tick never runs in the signing environment and never receives the App key.
   assert.doesNotMatch(job,/environment:|DIGITAL_ME_APP_PRIVATE_KEY|DIGITAL_ME_DISPATCHER_MODE: publish/);
   for(const anchor of ["github.ref == 'refs/heads/main'","github.run_attempt == 1",'environment: digital-me-publish','timeout-minutes: 15','persist-credentials: false',
-    'needs: [dispatcher, publication-attestation]',"needs.dispatcher.outputs.publication_required == 'true'",'DIGITAL_ME_DISPATCHER_MODE: publish','secrets.DIGITAL_ME_APP_PRIVATE_KEY'])assert.equal(count(publish,anchor),1,anchor);
+    'needs: [dispatcher, publication-attestation]',"needs.dispatcher.outputs.publication_required == 'true'",'DIGITAL_ME_DISPATCHER_MODE: publish','secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY'])assert.equal(count(publish,anchor),1,anchor);
   assert.doesNotMatch(publish,/DIGITAL_ME_DISPATCHER_MODE: routine/);
   for(const anchor of ['cancel-in-progress: false','permissions: {}'])assert.ok(text.includes(anchor),anchor);
   assert.doesNotMatch(text,/pull_request_target|contents: write|pull-requests: write|administration: write/);
@@ -36,7 +36,8 @@ function contract(text){
   const publishVerify=block(publish,'      - name: Verify existing and new dispatcher contracts without secrets',/^ {6}- /);
   const publishTick=block(publish,'      - name: Run bounded governed publication tick',/^ {6}- /);
   assert.ok(publish.indexOf(publishVerify)<publish.indexOf(publishTick));
-  assert.equal(count(publishTick,'secrets.DIGITAL_ME_APP_PRIVATE_KEY'),1);assert.equal(count(text,'secrets.DIGITAL_ME_APP_PRIVATE_KEY'),1);
+  assert.doesNotMatch(text,/secrets[.]DIGITAL_ME_APP_PRIVATE_KEY\b/);
+  assert.equal(count(publishTick,'secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY'),1);assert.equal(count(text,'secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY'),1);
   const attestation=block(text,'  ruleset-attestation:',/^ {0,2}\S/);
   assert.equal(count(attestation,'secrets.DIGITAL_ME_RULESET_ATTEST_TOKEN'),1);assert.equal(count(text,'secrets.DIGITAL_ME_RULESET_ATTEST_TOKEN'),2);
   assert.doesNotMatch(job+publish,/DIGITAL_ME_RULESET_ATTEST_TOKEN/);
@@ -48,8 +49,9 @@ test('missing or duplicate schedule is denied',()=>{
   assert.throws(()=>contract(workflow.replace("    - cron: '22 * * * *'","    - cron: '22 * * * *'\n    - cron: '0 * * * *'")));
 });
 test('duplicate or misplaced runtime secrets are denied',()=>{
-  const line=workflow.split('\n').find(l=>l.includes('secrets.DIGITAL_ME_APP_PRIVATE_KEY'));assert.ok(line);
+  const line=workflow.split('\n').find(l=>l.includes('secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY'));assert.ok(line);
   assert.throws(()=>contract(workflow.replace(line,line+'\n'+line)));
+  assert.throws(()=>contract(workflow.replace('secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY','secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY || secrets.DIGITAL_ME_APP_PRIVATE_KEY')));
   assert.throws(()=>contract(workflow.replace(line,'').replace('      - name: Verify existing and new dispatcher contracts without secrets','      - name: Verify existing and new dispatcher contracts without secrets\n        env:\n'+line)));
 });
 test('entry uses scoped store and grant reader, never self-issues grants',()=>{for(const anchor of ['WorkerAutopilotMissionStore','initializeDispatcher()','createDispatcherAuthorization','allowAll:false','public.read_digital_me_dispatcher_grant','verifyDispatcherCandidate','createGithubEvidence','quarantineExpired','withDispatcherApp','rejectUnauthorized:true','createAttestedReadApi'])assert.ok(entry.includes(anchor),anchor);assert.doesNotMatch(entry,/INSERT\s+INTO|UPDATE\s+public\.digital_me_dispatcher_grants|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]0/);});
