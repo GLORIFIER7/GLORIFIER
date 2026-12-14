@@ -241,3 +241,26 @@ test('missing DeepSource credential emits one distinct incident, irrespective of
     assert.equal(q.controls.geasAuthorizedExecution, false);
   }
 });
+
+test('recognizes only the exact governed scheduler title, preserves evidence controls and respects supersession', () => {
+  const workflowName = 'GLORIFIER Digital Me — governed mission scheduler';
+  const failure = { databaseId: 121, workflowName, headBranch: 'main', status: 'completed',
+    conclusion: 'failure', event: 'schedule', createdAt: '2026-11-21T05:00:00Z' };
+  const similarlyNamed = { ...failure, databaseId: 122, workflowName: workflowName + ' — other' };
+  const pulls = [{ ...sample.pulls[0], statusCheckRollup: [
+    { name: workflowName, status: 'COMPLETED', conclusion: 'FAILURE' },
+  ] }];
+  const report = buildRepairIntake({ ...sample, runs: [failure, similarlyNamed], pulls });
+  const ci = report.candidates.filter(item => item.kind === 'ci-failure');
+  assert.deepEqual(ci.map(item => item.workflow), [workflowName], 'official-scheduler-title-missing');
+  assert.equal(ci[0].reference, '121');
+  assert.equal(ci[0].proposedAction, 'investigate-only');
+  assert.deepEqual(report.candidates.find(item => item.kind === 'pull-request-review').failingChecks, []);
+  assert.equal(report.controls.evidenceOnly, true);
+  assert.equal(report.controls.geasAuthorizedExecution, false);
+  assert.equal(report.controls.signingOrPaymentAuthorized, false);
+  const success = { ...failure, databaseId: 123, conclusion: 'success', createdAt: '2026-11-21T05:30:00Z' };
+  const superseded = buildRepairIntake({ ...sample, runs: [failure, similarlyNamed, success], pulls: [] });
+  assert.equal(superseded.observedCounts.failedMainRuns, 0);
+  assert.equal(superseded.candidates.length, 0);
+});
