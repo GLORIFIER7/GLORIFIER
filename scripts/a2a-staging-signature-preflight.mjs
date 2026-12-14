@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { A2A_AGENT_CARD_JWKS_PATH, verifyAgentCardSignature } from '../src/lib/a2a-agent-card-signature.ts';
 
 const ORIGIN = 'https://glorifier-a2a-staging.glorifier.workers.dev';
-const URL = ORIGIN + A2A_AGENT_CARD_JWKS_PATH;
+const JWKS_URL = ORIGIN + A2A_AGENT_CARD_JWKS_PATH;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 const FINGERPRINT = /^[a-f0-9]{64}$/;
 const PUBLIC_FIELDS = ['alg', 'crv', 'kid', 'kty', 'use', 'x', 'y'];
@@ -28,7 +28,7 @@ export async function verifyStagingDiscovery({ origin, card, jwks, expectedKeySh
   let header;
   try { header = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(protectedHeader, 'base64url'))); }
   catch { throw Error('STAGING_SIGNATURE_HEADER_MISMATCH'); }
-  if (header?.jku !== URL || header.kid !== key.kid || header.alg !== 'ES256') {
+  if (header?.jku !== JWKS_URL || header.kid !== key.kid || header.alg !== 'ES256') {
     throw Error('STAGING_SIGNATURE_HEADER_MISMATCH');
   }
   if (!(await verifyAgentCardSignature(card, [{ kid: key.kid, jwk: key }])).valid) throw Error('STAGING_SIGNATURE_INVALID');

@@ -142,9 +142,12 @@ jobs:
           envelope = json.dumps({
               "origin": origin, "card": card, "jwks": jwks, "expectedKeySha256": key_sha256,
           }).encode("utf-8")
-          subprocess.run(["node", "scripts/a2a-staging-signature-preflight.mjs"],
-                         input=envelope, check=True, timeout=10,
-                         env={"PATH": os.environ["PATH"]})
+          try:
+              subprocess.run(["node", "scripts/a2a-staging-signature-preflight.mjs"],
+                             input=envelope, check=True, timeout=10,
+                             env={"PATH": os.environ["PATH"]})
+          except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+              raise SystemExit("Staging Agent Card signature preflight failed.") from None
           interfaces = card.get("supportedInterfaces")
           if not isinstance(interfaces, list):
               raise SystemExit("Agent Card supportedInterfaces must be an array.")
