@@ -12,7 +12,7 @@ export async function verifyStagingDiscovery({ origin, card, jwks, expectedKeySh
   if (origin !== ORIGIN || !FINGERPRINT.test(expectedKeySha256 ?? '')) throw Error('STAGING_PIN_REQUIRED');
   if (!Array.isArray(jwks?.keys) || jwks.keys.length !== 1) throw Error('STAGING_PUBLIC_JWKS_REQUIRED');
   const key = jwks.keys[0];
-  if (!key || Object.keys(key).sort().join(',') !== PUBLIC_FIELDS.join(',')
+  if (!key || Object.keys(key).sort((a, b) => a.localeCompare(b)).join(',') !== PUBLIC_FIELDS.join(',')
       || key.kty !== 'EC' || key.crv !== 'P-256' || key.alg !== 'ES256' || key.use !== 'sig'
       || typeof key.kid !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(key.kid)
       || ![key.x, key.y].every(x => typeof x === 'string' && x.length === 43 && BASE64URL.test(x))) {
