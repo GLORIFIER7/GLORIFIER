@@ -363,6 +363,7 @@ jobs:
       - name: A2A official TCK workflow security contract tests
         run: |
           node --test scripts/a2a-tck-workflow-contract.test.mjs
+          node --import tsx/esm --test scripts/a2a-staging-signature-preflight.test.mjs
           python3 -m unittest discover -s scripts -p test_a2a_tck_agent_card.py
 
       - name: A2A durable runtime regression tests
