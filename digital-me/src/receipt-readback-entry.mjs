@@ -58,7 +58,7 @@ export function canonical(value){
 }
 
 export function buildReceipt(row){
-  requireThat(row&&typeof row==='object'&&is.missionId(row.id)&&row.requester===owner);
+  if(!row||typeof row!=='object'||!is.missionId(row.id)||row.requester!==owner)throw Error('RECEIPT_READBACK_DENIED');
   const omitted=new Set(),p=row.dispatcher??{};
   const {provenance:events,...flat}=p&&typeof p==='object'&&!Array.isArray(p)?p:{};
   const dispatcher=pick(flat,dispatcherFields,'dispatcher.',omitted);
