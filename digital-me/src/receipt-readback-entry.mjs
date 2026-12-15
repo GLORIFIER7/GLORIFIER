@@ -82,9 +82,13 @@ export function buildReceipt(row){
   return {receipt,receiptCanonical:text,receiptSha256:createHash('sha256').update(text).digest('hex')};
 }
 
+// Explicit throws keep the parsed values definitely assigned for static analysis.
+function parseUrl(value){try{return new URL(value);}catch{throw Error('RECEIPT_READBACK_DENIED');}}
+function decodePassword(value){try{return decodeURIComponent(value);}catch{throw Error('RECEIPT_READBACK_DENIED');}}
+
 export function readbackConnectionOptions(value){
   requireThat(typeof value==='string'&&value.length>0);
-  let u;try{u=new URL(value);}catch{deny();}
+  const u=parseUrl(value);
   requireThat(['postgres:','postgresql:'].includes(u.protocol)&&u.hostname===readbackHost&&(!u.port||u.port==='5432')&&
     u.username===readbackRole&&u.password&&u.pathname==='/glorifier'&&!u.hash);
   requireThat([...u.searchParams.keys()].every(k=>['sslmode','channel_binding'].includes(k))&&
@@ -92,7 +96,7 @@ export function readbackConnectionOptions(value){
     [null,'require','verify-full'].includes(u.searchParams.get('sslmode'))&&
     [null,'require','prefer'].includes(u.searchParams.get('channel_binding')));
   // WHATWG URL keeps the password percent-encoded; a malformed escape is denied.
-  let password;try{password=decodeURIComponent(u.password);}catch{deny();}
+  const password=decodePassword(u.password);
   return Object.freeze({host:readbackHost,port:5432,database:'glorifier',user:readbackRole,password,
     ssl:{rejectUnauthorized:true,servername:readbackHost},enableChannelBinding:true,connectionTimeoutMillis:10000,
     query_timeout:8000,statement_timeout:8000,application_name:'digital-me-receipt-readback'});
