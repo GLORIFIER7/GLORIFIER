@@ -123,7 +123,7 @@ index 9cacbab..746297c 100644
          },
      ),
 diff --git a/tck/validators/payload.py b/tck/validators/payload.py
-index 0c2d84c..1b4abe2 100644
+index 0c2d84c..ee3767a 100644
 --- a/tck/validators/payload.py
 +++ b/tck/validators/payload.py
 @@ -87,6 +87,37 @@ def validate_message_response_contains_field(
@@ -150,7 +150,7 @@ index 0c2d84c..1b4abe2 100644
 +            module = _TRANSPORT_MODULES.get(transport)
 +            unwrap = getattr(module, "_unwrap_result", None) or getattr(module, "_unwrap", None)
 +            if unwrap is None:
-+                return []
++                return [f"Cannot validate {field}: no response unwrapper for transport {transport!r}"]
 +            result = unwrap(response)
 +            inner = result.get("task") or result.get("message") or result
 +            actual = inner.get(field) if isinstance(inner, dict) else None
