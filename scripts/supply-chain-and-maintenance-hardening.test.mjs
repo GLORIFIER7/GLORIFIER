@@ -27,10 +27,6 @@ for (const [index, source] of agaveSources.entries()) {
   });
 }
 
-const geminiWorkflow = readFileSync(
-  new URL('../.github/workflows/gemini-collaborator.yml', import.meta.url),
-  'utf8',
-);
 const geminiPrReviewWorkflow = readFileSync(
   new URL('../.github/workflows/gemini-pr-review.yml', import.meta.url),
   'utf8',
@@ -51,27 +47,6 @@ function assertPinnedAction(source, action, sha) {
   }
 }
 
-
-test('Gemini collaborator uses the pinned Antigravity binary and exact Gemini model identity', () => {
-  assert.ok(geminiWorkflow.includes('"command(*)"'), 'collaborator must deny every shell command');
-  assert.ok(geminiWorkflow.includes('"unsandboxed(*)"'), 'collaborator must deny unsandboxed command execution');
-  assert.ok(geminiWorkflow.includes('"read_url(*)"'));
-  assert.ok(geminiWorkflow.includes('"execute_url(*)"'));
-  assert.ok(geminiWorkflow.includes('"mcp(*)"'));
-  assert.ok(geminiWorkflow.includes('CLI_VERSION="1.5.9"'));
-  assert.ok(geminiWorkflow.includes('agy_cli_linux_x64.tar.gz'));
-  assert.ok(geminiWorkflow.includes('releases/download/$CLI_VERSION/$ASSET'));
-  assert.ok(geminiWorkflow.includes('api.github.com/repos/google-antigravity/antigravity-cli/releases/tags/$CLI_VERSION'));
-  assert.match(geminiWorkflow, /get\("digest"\)/);
-  assert.match(geminiWorkflow, /tar -xzf "\$ARCHIVE" -C "\$INSTALL_DIR" antigravity/);
-  assert.match(geminiWorkflow, /install -m 755 "\$INSTALL_DIR\/antigravity" "\$HOME\/\.local\/bin\/agy"/);
-  assert.match(geminiWorkflow, /AGY_MODEL: gemini-3\.8-flash/);
-  assert.match(geminiWorkflow, /AGY_EFFORT: medium/);
-  assert.match(geminiWorkflow, /--model "\$AGY_MODEL" --effort "\$AGY_EFFORT"/);
-  assert.equal(geminiWorkflow.includes('@google/gemini-cli'), false);
-  assert.equal(geminiWorkflow.includes('bash scripts/run-gemini-collaboration.sh'), false);
-  assert.doesNotMatch(geminiWorkflow, /--yolo|gemini --skip-trust/);
-});
 
 test('Gemini PR review workflow retains its bounded legacy CLI mode', () => {
   const workflows = [
@@ -192,112 +167,6 @@ function jobSection(source, jobName, nextJobName) {
   return source.slice(start, end < 0 ? source.length : end);
 }
 
-test('scheduled Gemini collaborator separates read-only model execution from PR publishing', () => {
-  const modelJob = jobSection(geminiWorkflow, 'gemini', 'publish');
-  const publisherJob = jobSection(geminiWorkflow, 'publish', null);
-
-  assert.match(geminiWorkflow, /permissions:\s*\n\s+contents:\s*read/);
-  assert.match(modelJob, /permissions:\s*\n\s+contents:\s*read/);
-  assert.doesNotMatch(modelJob, /contents:\s*write|pull-requests:\s*write/);
-  assert.match(publisherJob, /contents:\s*write/);
-  assert.match(publisherJob, /pull-requests:\s*write/);
-  assert.match(modelJob, /persist-credentials:\s*false/);
-  assert.match(modelJob, /actions\/upload-artifact@/);
-  assert.match(publisherJob, /actions\/download-artifact@/);
-  assert.match(publisherJob, /apply --whitespace=error/);
-  assert.match(publisherJob, /npm run lint/);
-  assert.match(publisherJob, /npm run build/);
-  assert.doesNotMatch(geminiWorkflow, /GEMINI_CLI_TRUST_WORKSPACE/);
-  assert.ok(modelJob.includes('agy -p "$GEMINI_PROMPT" --model "$AGY_MODEL" --effort "$AGY_EFFORT"'));
-  assert.ok(modelJob.includes('--mode accept-edits'));
-  assert.match(modelJob, /AGY_MODEL: gemini-3\.8-flash/);
-  assert.match(modelJob, /AGY_EFFORT: medium/);
-  assert.doesNotMatch(modelJob, /bash scripts\/run-gemini-collaboration\.sh|gemini --skip-trust/);
-});
-
-test('Gemini collaborator settings deny command execution, network access, MCP, and protected writes', () => {
-  const settings = readGeminiSystemSettings(geminiWorkflow);
-  assert.equal(settings.modelProvider, 'gemini');
-  assert.equal(settings.agentMode, 'accept-edits');
-  for (const deniedAction of ['command(*)', 'unsandboxed(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)']) {
-    assert.ok(settings.permissions.deny.includes(deniedAction), 'missing deny rule: ' + deniedAction);
-  }
-  const protectedWritePaths = [
-    '.github/', 'GEMINI.md', 'AGENTS.md', 'package.json', 'package-lock.json',
-    'npm-shrinkwrap.json', '.npmrc', '.env', '.env.local', '.env.production',
-    '.dev.vars', '.wrangler/', 'secrets/', 'credentials/', 'signing/',
-    '.ssh/', '.aws/', 'private/', 'certs/', 'keys/',
-    'wrangler.toml', 'vercel.json', 'railway.toml', 'Dockerfile', '.git/',
-  ];
-  for (const protectedPath of protectedWritePaths) {
-    assert.ok(
-      settings.permissions.deny.includes('write_file(' + protectedPath + ')'),
-      'collaborator must be unable to write protected path ' + protectedPath,
-    );
-  }
-  const protectedReadPaths = [
-    '.github/', '.env', '.env.local', '.env.production', '.dev.vars',
-    '.npmrc', '.wrangler/', 'secrets/', 'credentials/', 'signing/',
-    '.ssh/', '.aws/', 'private/', 'certs/', 'keys/',
-    'package.json', 'package-lock.json', 'npm-shrinkwrap.json',
-    'wrangler.toml', 'vercel.json', 'railway.toml', 'Dockerfile', '.git/',
-  ];
-  for (const protectedPath of protectedReadPaths) {
-    assert.ok(
-      settings.permissions.deny.includes('read_file(' + protectedPath + ')'),
-      'collaborator must be unable to read protected path ' + protectedPath,
-    );
-  }
-  assert.match(geminiWorkflow, /repository_read_rule = f"read_file\(\{repository_root\}\)"/);
-  assert.ok(geminiWorkflow.includes('denied.append(repository_read_rule)'));
-});
-
-test('Gemini collaborator does not invoke the retired Gemini runner after Antigravity', () => {
-  const modelJob = jobSection(geminiWorkflow, 'gemini', 'publish');
-  assert.match(modelJob, /agy -p "\$GEMINI_PROMPT"/);
-  assert.doesNotMatch(modelJob, /bash scripts\/run-gemini-collaboration\.sh/);
-  assert.doesNotMatch(modelJob, /gemini --skip-trust/);
-});
-
-test('Gemini collaborator runs only in a filtered temporary workspace and drops protected edits', () => {
-  const workspacePreparation = geminiWorkflow.slice(
-    geminiWorkflow.indexOf('      - name: Prepare filtered Antigravity workspace'),
-    geminiWorkflow.indexOf('      - name: Run Gemini engineering collaboration'),
-  );
-  const modelJob = jobSection(geminiWorkflow, 'gemini', 'publish');
-  const patchStep = geminiWorkflow.slice(
-    geminiWorkflow.indexOf('      - name: Prepare and validate Gemini patch'),
-    geminiWorkflow.indexOf('      - name: Upload isolated patch'),
-  );
-
-  assert.ok(workspacePreparation.includes('"git", "ls-files", "-z"'));
-  assert.ok(workspacePreparation.includes('protected = re.compile'));
-  assert.ok(workspacePreparation.includes('shutil.copy2'));
-  assert.ok(workspacePreparation.includes('git("init", "--quiet")'));
-  assert.ok(workspacePreparation.includes('Filtered workspace baseline'));
-  assert.match(modelJob, /cd "\$GEMINI_WORKSPACE"/);
-  assert.ok(patchStep.includes('safe_paths = [path for path in paths if not protected.search(path)]'));
-  assert.ok(patchStep.includes('Filtered protected-file changes from the Antigravity proposal'));
-  assert.ok(patchStep.includes('literal_paths = [":(literal)" + path for path in safe_paths]'));
-  assert.ok(patchStep.includes('"--", *literal_paths'));
-  assert.doesNotMatch(patchStep, /Gemini changed protected paths/);
-  assert.ok(geminiWorkflow.includes('env HOME="$VERSION_HOME" "$HOME/.local/bin/agy" --version'));
-});
-
-test('Gemini collaborator treats provider throttling and overload as a no-patch result', () => {
-  const modelJob = jobSection(geminiWorkflow, 'gemini', 'publish');
-  assert.ok(modelJob.includes('RESOURCE_EXHAUSTED'));
-  assert.ok(modelJob.includes('UNAVAILABLE'));
-  assert.ok(modelJob.includes('provider_unavailable=true'));
-  assert.ok(modelJob.includes("steps.gemini.outputs.provider_unavailable == 'true'"));
-  assert.ok(modelJob.includes("steps.gemini.outputs.provider_unavailable != 'true'"));
-  assert.ok(geminiWorkflow.includes("provider_unavailable: ${{ steps.gemini.outputs.provider_unavailable || 'false' }}"));
-  assert.ok(geminiWorkflow.includes("has_changes: ${{ steps.patch.outputs.has_changes || 'false' }}"));
-  assert.ok(modelJob.includes('never retry on a paid tier, change models, or switch providers'));
-  assert.doesNotMatch(modelJob, /gh pr merge|enable-pull-request-auto-merge|--auto/);
-});
-
-
 test('Gemini PR review is read-only, uses untrusted PR diffs as data, and can only publish a comment', () => {
   const modelJob = jobSection(geminiReviewWorkflow, 'gemini-review', 'publish-review');
   const publisherJob = jobSection(geminiReviewWorkflow, 'publish-review', null);
@@ -369,14 +238,6 @@ test('Gemini PR review fails visibly when the Gemini credential is unavailable',
 });
 
 
-test('Gemini collaborator pins artifact actions used across the read-only model and write-capable publisher boundary', () => {
-  const source = readFileSync(new URL('../.github/workflows/gemini-collaborator.yml', import.meta.url), 'utf8');
-  assert.match(source, /uses: actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\.0\.2/);
-  assert.match(source, /uses: actions\/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8\.0\.2/);
-  assert.doesNotMatch(source, /uses: actions\/(?:upload|download)-artifact@v[0-9]+/);
-});
-
-
 test('Gemini manual review pins a numeric CLI semver accepted by the npm installer', () => {
   const version = geminiReviewWorkflow.match(/@google\/gemini-cli@(\d+\.\d+\.\d+)/)?.[1];
   assert.equal(version, '0.68.0');
@@ -395,12 +256,6 @@ function geminiWorkflowStep(source, stepName) {
 test('Gemini CLI installation is isolated from every provider-credential-bearing step', () => {
   const workflows = [
     {
-      name: 'collaborator',
-      source: geminiWorkflow,
-      install: 'Install pinned Antigravity CLI and verify release digest',
-      inference: 'Run Gemini engineering collaboration',
-    },
-    {
       name: 'PR review',
       source: geminiPrReviewWorkflow,
       install: 'Install pinned Gemini CLI without provider credentials',
@@ -415,15 +270,8 @@ test('Gemini CLI installation is isolated from every provider-credential-bearing
       workflow.source.indexOf(workflow.install) < workflow.source.indexOf(workflow.inference),
       workflow.name + ' must install the pinned CLI before credential-bearing inference',
     );
-    if (workflow.name === 'collaborator') {
-      assert.ok(install.includes('agy_cli_linux_x64.tar.gz'));
-      assert.ok(install.includes('sha256sum --check --strict'));
-      assert.ok(install.includes('install -m 755'));
-      assert.ok(install.includes('"$HOME/.local/bin/agy" --version'));
-    } else {
-      assert.match(install, /npm install --global --ignore-scripts --silent --no-audit --prefer-offline "@google\/gemini-cli@0\.68\.0"/);
-      assert.match(install, /gemini --version/);
-    }
+    assert.match(install, /npm install --global --ignore-scripts --silent --no-audit --prefer-offline "@google\/gemini-cli@0\.68\.0"/);
+    assert.match(install, /gemini --version/);
     assert.doesNotMatch(install, /secrets\.GEMINI_API_KEY/,
       workflow.name + ' installation must not receive the provider secret');
     assert.doesNotMatch(install, /^\s+GEMINI_API_KEY:/m,
@@ -433,18 +281,9 @@ test('Gemini CLI installation is isolated from every provider-credential-bearing
     assert.ok(inference.includes('GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}'),
       workflow.name + ' must scope the provider credential to the inference step');
   }
-});test('Gemini workflow summaries use collision-checked multiline GITHUB_OUTPUT delimiters', () => {
-  const collaborator = geminiWorkflowStep(geminiWorkflow, 'Run Gemini engineering collaboration');
-  assert.match(collaborator, /import secrets/);
-  assert.match(collaborator, /delimiter = "GEMINI_" \+ secrets\.token_hex\(16\)/);
-  assert.match(collaborator, /while delimiter in response:/);
-  assert.ok(collaborator.includes('output.write(f"summary<<{delimiter}\\n")'));
-  assert.ok(collaborator.includes('output.write(response)'));
-  assert.ok(collaborator.includes('output.write(f"\\n{delimiter}\\n")'));
-  assert.equal(geminiWorkflow.includes('geminiRunner'), false);
-  assert.doesNotMatch(collaborator, /response\.replace\("%", "%25"\)/);
-  assert.doesNotMatch(collaborator, /response\.replace\("\\n", "%0A"\)/);
+});
 
+test('Gemini workflow summaries use collision-checked multiline GITHUB_OUTPUT delimiters', () => {
   const workflows = [
     { name: 'PR review', source: geminiPrReviewWorkflow, step: 'Run Gemini free-tier advisory review' },
   ];

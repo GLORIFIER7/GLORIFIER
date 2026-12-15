@@ -42,7 +42,6 @@ jobs:
             scripts/free-tier-governance.test.mjs \
             scripts/ai-fleet-diff-policy.test.mjs \
             scripts/ai-fleet-workflow-contract.test.mjs \
-            scripts/intelligence-pipeline-workflow.test.mjs \
             scripts/github-actions-governance.test.mjs \
             scripts/neon-storage-report-workflow.test.mjs \
             scripts/neon-retention-cleanup-workflow.test.mjs

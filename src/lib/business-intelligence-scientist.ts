@@ -438,7 +438,7 @@ export async function runBusinessIntelligenceHealthCheck() {
     storageStatus:'available',
     version:GLORIFIER_BI_SCIENTIST_VERSION,
     continuousOperation:{
-      scheduledRefreshOwner:'GLORIFIER Intelligence Pipeline workflow; endpoint configuration is required',
+      scheduledRefreshOwner:'none; the scheduled refresh workflow was retired on 2026-12-15 because no endpoint was configured',
       runtimeVerified:false,
       watchlistSchedulerImplemented:false,
     },
