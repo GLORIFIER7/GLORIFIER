@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const workflow = readFileSync(new URL('../.github/workflows/ai-coding-fleet.yml', import.meta.url), 'utf8');
 const authorization = readFileSync(new URL('./ai-fleet-authorization.sh', import.meta.url), 'utf8');
 const operatingModel = readFileSync(new URL('../docs/AUTONOMOUS_ENGINEERING_OPERATING_MODEL.md', import.meta.url), 'utf8');
-const claudeWorkflow = readFileSync(new URL('../.github/workflows/claude-development.yml', import.meta.url), 'utf8');
 const ciWorkflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const neuralCiWorkflow = readFileSync(new URL('../.github/workflows/neural-ci.yml', import.meta.url), 'utf8');
 const geminiCollaboratorWorkflow = readFileSync(new URL('../.github/workflows/gemini-collaborator.yml', import.meta.url), 'utf8');
@@ -28,7 +27,6 @@ const geminiPrReviewWorkflow = readFileSync(new URL('../.github/workflows/gemini
 const nvidiaTriageWorkflow = readFileSync(new URL('../.github/workflows/nvidia-ci-triage.yml', import.meta.url), 'utf8');
 const nvidiaMaintenanceWorkflow = readFileSync(new URL('../.github/workflows/nvidia-assisted-maintenance-pr.yml', import.meta.url), 'utf8');
 const codeGuardianWorkflow = readFileSync(new URL('../.github/workflows/glorifier-code-guardian.yml', import.meta.url), 'utf8');
-const claudeRunner = readFileSync(new URL('../scripts/run-claude-workflow.mjs', import.meta.url), 'utf8');
 const dispatchMarker = '\n  dispatch-ci:\n';
 const publicationWindowMarker = '\n  publication-window:\n';
 const publishMarker = '\n  publish-proposal:\n';
@@ -235,52 +233,16 @@ test('automated changes remain draft PRs and are never auto-merged', () => {
   assert.doesNotMatch(workflow, /gh pr merge|enable-pull-request-auto-merge|--auto/);
 });
 
-test('Claude direct runner blocks npm lifecycle-install commands', () => {
-  const allowedTools = claudeRunner.match(/const ALLOWED_TOOLS = \[([\s\S]*?)\];/)?.[1];
-  assert.ok(allowedTools, 'Claude CLI allowlist must be present in the direct runner');
-  const forbiddenInstallTool = /Bash\(npm\s+(?:ci|install|i|add)(?:\s|\))/;
-  for (const command of ['ci', 'install', 'i', 'add']) {
-    assert.match(
-      'Bash(npm ' + command + ')',
-      forbiddenInstallTool,
-      'the denylist must recognize npm ' + command + ' as an install-capable command',
-    );
+test('the retired Claude development workflow and its direct CLI runner stay removed', () => {
+  for (const path of [
+    '../.github/workflows/claude-development.yml',
+    './run-claude-workflow.mjs',
+    './run-claude-workflow.test.mjs',
+  ]) {
+    assert.equal(existsSync(new URL(path, import.meta.url)), false, path + ' was retired and must not return');
   }
-  assert.match(
-    'Bash(npm ci --ignore-scripts)',
-    forbiddenInstallTool,
-    'the denylist must recognize npm ci even when an alternate flag is supplied',
-  );
-  assert.doesNotMatch(
-    allowedTools,
-    forbiddenInstallTool,
-    'Claude must not be able to run npm install commands that execute lifecycle scripts',
-  );
-  assert.match(allowedTools, /Bash\(npm run lint\)/);
-  assert.match(allowedTools, /Bash\(npm run build\)/);
-  assert.doesNotMatch(claudeRunner, /--dangerously-skip-permissions/);
-
-  const dependencyInstall = claudeWorkflow.indexOf('run: npm ci --ignore-scripts');
-  const claudeCli = claudeWorkflow.indexOf('run: node scripts/run-claude-workflow.mjs');
-  assert.ok(
-    dependencyInstall >= 0 && claudeCli > dependencyInstall,
-    'trusted dependencies must be installed with lifecycle scripts disabled before Claude starts',
-  );
-  assert.equal(
-    (claudeWorkflow.match(/run: node scripts\/run-claude-workflow\.mjs/g) || []).length,
-    1,
-    'the Claude workflow must invoke the direct runner exactly once',
-  );
-  assert.doesNotMatch(claudeWorkflow, /uses: anthropics\/claude-code-action@/);
+  assert.doesNotMatch(ciWorkflow, /run-claude-workflow/);
 });
-
-test('CI runs the Claude direct CLI runner regression suite', () => {
-  assert.match(
-    ciWorkflow,
-    /- name: Claude direct CLI runner regression tests\s+run: node --test scripts\/run-claude-workflow\.test\.mjs/,
-  );
-});
-
 
 test('NEURAL CI retains ordinary PR validation and excludes restricted review events', () => {
   assert.ok(neuralCiWorkflow.includes('\n  pull_request:\n'));

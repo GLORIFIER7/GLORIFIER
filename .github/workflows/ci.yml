@@ -105,9 +105,6 @@ jobs:
       - name: Android release workflow signing-boundary regression tests
         run: node --test scripts/android-release-workflow-security.test.mjs
 
-      - name: Claude direct CLI runner regression tests
-        run: node --test scripts/run-claude-workflow.test.mjs
-
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund --ignore-scripts
 

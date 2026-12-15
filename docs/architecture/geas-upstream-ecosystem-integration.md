@@ -45,7 +45,7 @@ GitHub public REST access may be rate-limited. An optional `GITHUB_TOKEN` can in
 | Hugging Face, vLLM, Ollama and LangGraph: P1/P2 | Optional local inference, workflow patterns, model/runtime performance | Local inference still needs hardware/resources; never assert zero financial or compute cost from repository availability |
 | Anthropic Claude Code/SDK/action: P1/P2 | Existing pinned Claude workflow and specialist review | Continue the separate Anthropic assessment in draft [PR #955](https://github.com/GLORIFIER7/GLORIFIER/pull/955); don't overwrite or duplicate that PR |
 
-Priorities are **engineering triage judgments**, not benchmark scores or endorsements. All 35 records remain REVIEW_ONLY. Existing GLORIFIER components, such as `src/lib/ai/registry.ts`, `src/lib/autopilot-orchestrator.ts`, `services/neural/`, GEAS policy tests, and `.github/workflows/claude-development.yml`, should be assessed before introducing any overlapping framework.
+Priorities are **engineering triage judgments**, not benchmark scores or endorsements. All 35 records remain REVIEW_ONLY. Existing GLORIFIER components, such as `src/lib/ai/registry.ts`, `src/lib/autopilot-orchestrator.ts`, `services/neural/`, and GEAS policy tests should be assessed before introducing any overlapping framework.
 
 ## Representative first-party license spot-checks (2026-11-21)
 
