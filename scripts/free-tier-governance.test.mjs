@@ -36,7 +36,6 @@ test('free-tier governance runs local GEAS and provider authorization regression
     'free-tier-governance.test.mjs',
     'ai-fleet-diff-policy.test.mjs',
     'ai-fleet-workflow-contract.test.mjs',
-    'continuous-improvement-workflow-contract.test.mjs',
     'intelligence-pipeline-workflow.test.mjs',
     'github-actions-governance.test.mjs',
   ]) {

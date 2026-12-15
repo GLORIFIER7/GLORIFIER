@@ -1,5 +1,7 @@
 # Octopus Deploy integration
 
+> **Retired 2026-12-15.** The `octopus-deploy.yml` workflow was removed in the December 2026 workflow audit because Octopus was never enabled and every run was skipped. These notes are kept for a future reintroduction.
+
 GitHub Actions remains the CI authority. The GLORIFIER-owned Octopus Cloud instance coordinates releases and executes deployments.
 
 ## Workflow behavior

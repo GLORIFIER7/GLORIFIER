@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { applyUnifiedDiff } from './apply-unified-diff.mjs';
-import './octopus-deploy-task-output.test.mjs';
 import './package-metadata-validation.test.mjs';
 import './run-gemini-collaboration.test.mjs';
 
@@ -30,16 +27,8 @@ for (const [index, source] of agaveSources.entries()) {
   });
 }
 
-const codexWorkflow = readFileSync(
-  new URL('../.github/workflows/codex-gemini-review.yml', import.meta.url),
-  'utf8',
-);
 const geminiWorkflow = readFileSync(
   new URL('../.github/workflows/gemini-collaborator.yml', import.meta.url),
-  'utf8',
-);
-const geminiDevelopmentWorkflow = readFileSync(
-  new URL('../.github/workflows/gemini-development.yml', import.meta.url),
   'utf8',
 );
 const geminiPrReviewWorkflow = readFileSync(
@@ -62,9 +51,6 @@ function assertPinnedAction(source, action, sha) {
   }
 }
 
-test('Codex action is pinned to its reviewed immutable commit', () => {
-  assertPinnedAction(codexWorkflow, 'openai/codex-action', '7c536bb5d85a1862fb9196883f1e73ac7f857114');
-});
 
 test('Gemini collaborator uses the pinned Antigravity binary and exact Gemini model identity', () => {
   assert.ok(geminiWorkflow.includes('"command(*)"'), 'collaborator must deny every shell command');
@@ -87,9 +73,8 @@ test('Gemini collaborator uses the pinned Antigravity binary and exact Gemini mo
   assert.doesNotMatch(geminiWorkflow, /--yolo|gemini --skip-trust/);
 });
 
-test('Gemini development and PR review workflows retain their bounded legacy CLI modes', () => {
+test('Gemini PR review workflow retains its bounded legacy CLI mode', () => {
   const workflows = [
-    { name: 'development', source: geminiDevelopmentWorkflow, mode: 'auto_edit' },
     { name: 'PR review', source: geminiPrReviewWorkflow, mode: 'plan' },
   ];
   for (const { name, source, mode } of workflows) {
@@ -112,18 +97,6 @@ test('all four Foundry workflow actions are pinned to the reviewed immutable com
   }
 });
 
-const maintenanceSources = [
-  readFileSync(new URL('../scripts/continuous-improvement-agent.mjs', import.meta.url), 'utf8'),
-  readFileSync(new URL('../scripts/code-guardian.mjs', import.meta.url), 'utf8'),
-];
-
-for (const source of maintenanceSources) {
-  test('AI maintenance agent applies diffs through stdin without writing a patch file', () => {
-    assert.match(source, /applyUnifiedDiff/);
-    assert.doesNotMatch(source, /\/tmp\/glorifier-/);
-    assert.doesNotMatch(source, /writeFileSync|writeFile\(/);
-  });
-}
 
 const tokenSources = [
   readFileSync(new URL('../solana/revoke-token2022-metadata-authority.mjs', import.meta.url), 'utf8'),
@@ -186,111 +159,6 @@ test('Node loads the isolated module directory from NODE_PATH at process startup
     { encoding: 'utf8', env: { ...process.env, NODE_PATH: probePath } },
   );
   assert.equal(result, 'ok');
-});
-
-
-const nvidiaMaintenanceWorkflow = readFileSync(
-  new URL('../.github/workflows/nvidia-assisted-maintenance-pr.yml', import.meta.url),
-  'utf8',
-);
-const nvidiaTriageWorkflow = readFileSync(
-  new URL('../.github/workflows/nvidia-ci-triage.yml', import.meta.url),
-  'utf8',
-);
-
-test('NVIDIA workflows serialize every dispatch independent of the selected failed run', () => {
-  for (const [name, source, expectedGroup] of [
-    ['assisted maintenance', nvidiaMaintenanceWorkflow, 'nvidia-assisted-maintenance'],
-    ['CI triage', nvidiaTriageWorkflow, 'nvidia-ci-triage'],
-  ]) {
-    const group = source.match(/^  group:\s*(.+)$/m)?.[1] ?? '';
-    assert.equal(group, expectedGroup, name + ' must serialize all dispatches in one fixed concurrency group');
-    assert.equal(group.includes('${{'), false, name + ' concurrency group must not depend on input syntax');
-    assert.equal(group.includes('github.run_id'), false, name + ' must not use a unique key per workflow run');
-    assert.equal(group.includes('inputs.run_id'), false, name + ' must serialize explicit and implicit run IDs together');
-  }
-});
-
-test('NVIDIA maintenance rejects malformed explicit run IDs before selecting the latest failure', () => {
-  const guardStart = nvidiaMaintenanceWorkflow.indexOf(
-    'if [[ -n "$candidate" && ! "$candidate" =~ ^[0-9]+$ ]]; then',
-  );
-  const guardEnd = nvidiaMaintenanceWorkflow.indexOf('\n          fi', guardStart);
-  const fallbackStart = nvidiaMaintenanceWorkflow.indexOf('candidate="$(gh run list');
-  assert.ok(guardStart >= 0, 'an explicit run ID must be validated');
-  assert.ok(guardEnd > guardStart, 'the run ID validation guard must close');
-  assert.match(nvidiaMaintenanceWorkflow.slice(guardStart, guardEnd), /::error::Invalid run_id input/);
-  assert.match(nvidiaMaintenanceWorkflow.slice(guardStart, guardEnd), /exit 1/);
-  assert.ok(fallbackStart > guardEnd, 'latest-failure fallback must happen only after explicit-input validation');
-});
-
-
-test('NVIDIA maintenance executes the explicit run ID guard before fallback', () => {
-  const lines = nvidiaMaintenanceWorkflow.split(String.fromCharCode(10));
-  const stepStart = lines.indexOf('      - name: Validate failed CI run');
-  const runIndex = lines.indexOf('        run: |', stepStart);
-  const nextStepIndex = lines.findIndex((line, index) => index > runIndex && line.startsWith('      - name:'));
-  assert.ok(stepStart >= 0 && runIndex > stepStart && nextStepIndex > runIndex, 'the run-ID validation shell step must be extractable');
-  const script = lines.slice(runIndex + 1, nextStepIndex).map((line) => line.startsWith('          ') ? line.slice(10) : line).join(String.fromCharCode(10));
-  let failure;
-  try {
-    execFileSync('bash', ['-euo', 'pipefail', '-c', script], {
-      encoding: 'utf8',
-      env: { ...process.env, RUN_ID: 'not-a-number', GITHUB_REPOSITORY: 'GLORIFIER7/GLORIFIER', GITHUB_OUTPUT: '/dev/null' },
-    });
-  } catch (error) {
-    failure = error;
-  }
-  assert.ok(failure, 'a malformed explicit run ID must stop the executable workflow step');
-  assert.equal(failure.status, 1);
-  assert.match(failure.stdout.toString(), /Invalid run_id input/);
-});
-
-test('NVIDIA maintenance checks credentials only after identifying a failed CI run', () => {
-  const targetStep = nvidiaMaintenanceWorkflow.indexOf('- name: Validate failed CI run');
-  const credentialStep = nvidiaMaintenanceWorkflow.indexOf('- name: Require NVIDIA credential');
-  const requestStep = nvidiaMaintenanceWorkflow.indexOf('- name: Request a constrained patch from Nemotron');
-  assert.ok(targetStep >= 0 && credentialStep > targetStep, 'target run validation must precede the NVIDIA credential check');
-  assert.ok(requestStep > credentialStep, 'the NVIDIA credential check must precede the model request');
-  const credentialBlock = nvidiaMaintenanceWorkflow.slice(credentialStep, requestStep);
-  assert.match(credentialBlock, /if: steps\.target\.outputs\.skip != 'true'/);
-});
-
-test('NVIDIA maintenance summary reports the selected run ID for manual dispatches', () => {
-  const summaryStep = nvidiaMaintenanceWorkflow.slice(
-    nvidiaMaintenanceWorkflow.indexOf('- name: Summarize and clean up'),
-  );
-  assert.match(summaryStep, /TARGET_RUN_ID: \$\{\{ steps\.target\.outputs\.run_id \|\| 'not-selected' \}\}/);
-  assert.match(summaryStep, /echo "- Run ID: \$TARGET_RUN_ID"/);
-});
-
-test('Gemini development workflow has unique step-level keys', () => {
-  const lines = geminiDevelopmentWorkflow.split(/\r?\n/);
-  let stepIndent = null;
-  let keys = new Set();
-  for (const line of lines) {
-    const step = line.match(/^(\s*)-\s+name:/);
-    if (step) {
-      stepIndent = step[1].length;
-      keys = new Set(['name']);
-      continue;
-    }
-    if (stepIndent === null) continue;
-    const property = line.match(/^(\s+)([A-Za-z0-9_-]+):(?:\s|$)/);
-    if (!property) continue;
-    const indent = property[1].length;
-    if (indent <= stepIndent) {
-      stepIndent = null;
-      continue;
-    }
-    if (indent === stepIndent + 2) {
-      assert.ok(
-        !keys.has(property[2]),
-        `duplicate step-level key "${property[2]}" in Gemini development workflow`,
-      );
-      keys.add(property[2]);
-    }
-  }
 });
 
 
@@ -429,24 +297,6 @@ test('Gemini collaborator treats provider throttling and overload as a no-patch 
   assert.doesNotMatch(modelJob, /gh pr merge|enable-pull-request-auto-merge|--auto/);
 });
 
-test('Gemini development workflow only enables workspace file tools and redacts environment variables', () => {
-  const settings = readGeminiSystemSettings(geminiDevelopmentWorkflow);
-  assert.deepEqual(settings.tools.core, [
-    'read_file',
-    'glob',
-    'grep_search',
-    'list_directory',
-    'read_many_files',
-    'write_file',
-    'replace',
-  ]);
-  assert.equal(settings.general.defaultApprovalMode, 'auto_edit');
-  assert.equal(settings.security.disableYoloMode, true);
-  assert.equal(settings.security.environmentVariableRedaction.enabled, true);
-  assert.equal(settings.security.enableConseca, true);
-  assert.doesNotMatch(JSON.stringify(settings.tools.core), /run_shell_command/);
-  assert.match(geminiDevelopmentWorkflow, /GEMINI_CLI_SYSTEM_SETTINGS_PATH:\s*\/etc\/glorifier\/gemini-system-settings\.json/);
-});
 
 test('Gemini PR review is read-only, uses untrusted PR diffs as data, and can only publish a comment', () => {
   const modelJob = jobSection(geminiReviewWorkflow, 'gemini-review', 'publish-review');
@@ -519,40 +369,6 @@ test('Gemini PR review fails visibly when the Gemini credential is unavailable',
 });
 
 
-test('NVIDIA patch generation disables reasoning only for its documented default model and endpoint', () => {
-  const requestStart = nvidiaMaintenanceWorkflow.indexOf('- name: Request a constrained patch from Nemotron');
-  const pythonStart = nvidiaMaintenanceWorkflow.indexOf('python3 - "$model" "$RUN_URL" "$base" <<\'PY\'', requestStart);
-  const pythonEnd = nvidiaMaintenanceWorkflow.indexOf('\n          PY', pythonStart);
-  assert.ok(requestStart >= 0 && pythonStart > requestStart && pythonEnd > pythonStart,
-    'the Nemotron request must pass its effective model and endpoint into the payload builder');
-  const script = nvidiaMaintenanceWorkflow
-    .slice(pythonStart + 'python3 - "$model" "$RUN_URL" "$base" <<\'PY\'\n'.length, pythonEnd)
-    .split(/\r?\n/)
-    .map(line => line.startsWith('          ') ? line.slice(10) : line)
-    .join('\n');
-  const directory = mkdtempSync(join(tmpdir(), 'glorifier-nvidia-request-'));
-  try {
-    writeFileSync(join(directory, 'logs.redacted'), 'bounded test failure context\n');
-    writeFileSync(join(directory, 'source-context.txt'), 'No eligible changed source files. Return NO_PATCH.\n');
-    const buildPayload = (model, base) => {
-      execFileSync('python3', ['-c', script, model, 'https://github.com/GLORIFIER7/GLORIFIER/actions/runs/1', base], {
-        cwd: directory,
-        encoding: 'utf8',
-      });
-      return JSON.parse(readFileSync(join(directory, 'request.json'), 'utf8'));
-    };
-    const defaultPayload = buildPayload('nvidia/nemotron-3.5-super-vl-120b-a12b', 'https://integrate.api.nvidia.com/v1');
-    assert.equal(defaultPayload.reasoning_effort, 'none');
-    const customModelPayload = buildPayload('example/custom-model', 'https://integrate.api.nvidia.com/v1');
-    assert.equal(Object.hasOwn(customModelPayload, 'reasoning_effort'), false);
-    const customEndpointPayload = buildPayload('nvidia/nemotron-3.5-super-vl-120b-a12b', 'https://custom.example/v1');
-    assert.equal(Object.hasOwn(customEndpointPayload, 'reasoning_effort'), false);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-
 test('Gemini collaborator pins artifact actions used across the read-only model and write-capable publisher boundary', () => {
   const source = readFileSync(new URL('../.github/workflows/gemini-collaborator.yml', import.meta.url), 'utf8');
   assert.match(source, /uses: actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\.0\.2/);
@@ -560,15 +376,6 @@ test('Gemini collaborator pins artifact actions used across the read-only model 
   assert.doesNotMatch(source, /uses: actions\/(?:upload|download)-artifact@v[0-9]+/);
 });
 
-
-test('continuous improvement installs dependencies from the committed npm lockfile', () => {
-  const source = readFileSync(new URL('../.github/workflows/continuous-improvement.yml', import.meta.url), 'utf8');
-  assert.match(source, /cache-dependency-path:\s*package-lock\.json/);
-  assert.match(source, /run:\s*npm ci --ignore-scripts --no-audit --no-fund/);
-  assertPinnedAction(source, 'actions/checkout', '3d3c42e5aac5ba805825da76410c181273ba90b1');
-  assertPinnedAction(source, 'actions/setup-node', '949feb2413d6458794dcd2491c4babbbce0c15c1');
-  assert.doesNotMatch(source, /run:\s*npm install\b/);
-});
 
 test('Gemini manual review pins a numeric CLI semver accepted by the npm installer', () => {
   const version = geminiReviewWorkflow.match(/@google\/gemini-cli@(\d+\.\d+\.\d+)/)?.[1];
@@ -592,12 +399,6 @@ test('Gemini CLI installation is isolated from every provider-credential-bearing
       source: geminiWorkflow,
       install: 'Install pinned Antigravity CLI and verify release digest',
       inference: 'Run Gemini engineering collaboration',
-    },
-    {
-      name: 'development',
-      source: geminiDevelopmentWorkflow,
-      install: 'Install pinned Gemini CLI without provider credentials',
-      inference: 'Run Gemini CLI',
     },
     {
       name: 'PR review',
@@ -645,7 +446,6 @@ test('Gemini CLI installation is isolated from every provider-credential-bearing
   assert.doesNotMatch(collaborator, /response\.replace\("\\n", "%0A"\)/);
 
   const workflows = [
-    { name: 'development', source: geminiDevelopmentWorkflow, step: 'Run Gemini CLI' },
     { name: 'PR review', source: geminiPrReviewWorkflow, step: 'Run Gemini free-tier advisory review' },
   ];
   for (const workflow of workflows) {
