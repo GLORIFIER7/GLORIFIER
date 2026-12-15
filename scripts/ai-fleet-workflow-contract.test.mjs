@@ -5,21 +5,6 @@ import test from 'node:test';
 const authorization = readFileSync(new URL('./ai-fleet-authorization.sh', import.meta.url), 'utf8');
 const ciWorkflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const neuralCiWorkflow = readFileSync(new URL('../.github/workflows/neural-ci.yml', import.meta.url), 'utf8');
-const geminiCollaboratorWorkflow = readFileSync(new URL('../.github/workflows/gemini-collaborator.yml', import.meta.url), 'utf8');
-function sliceAfterMarker(source, marker) {
-  const start = source.indexOf(marker);
-  return start < 0 ? '' : source.slice(start);
-}
-
-const geminiPublishMarker = '\n  publish:\n';
-const geminiPublish = sliceAfterMarker(geminiCollaboratorWorkflow, geminiPublishMarker);
-test('Gemini collaborator declares a separate publisher job', () => {
-  assert.notEqual(geminiPublish, '', 'Gemini collaborator must declare a separate publisher job');
-});
-
-test('a missing Gemini publisher marker cannot turn the final character into a valid publisher section', () => {
-  assert.equal(sliceAfterMarker('jobs:\n  review:\n    steps: []\n', geminiPublishMarker), '');
-});
 const geminiPrReviewWorkflow = readFileSync(new URL('../.github/workflows/gemini-pr-review.yml', import.meta.url), 'utf8');
 
 test('the retired Claude development workflow and its direct CLI runner stay removed', () => {
@@ -47,6 +32,11 @@ test('workflows retired in the December 2026 audit and their dedicated scripts s
     '../.github/workflows/build-test.yml',
     '../.github/workflows/octopus-deploy.yml',
     '../.github/workflows/databricks-api-check.yml',
+    '../.github/workflows/gemini-collaborator.yml',
+    '../.github/workflows/intelligence-pipeline.yml',
+    './intelligence-pipeline-workflow.test.mjs',
+    './validate-intelligence-endpoint.mjs',
+    './validate-intelligence-endpoint.test.mjs',
     './continuous-improvement-agent.mjs',
     './code-guardian.mjs',
     './nvidia-triage-response.cjs',
@@ -142,93 +132,7 @@ test('Gemini manual PR review requires owner-initiated dispatch and trusted sett
   for (const workflow of workflows) assertGeminiAuthorizationWorkflow(workflow);
 });
 
-test('Gemini write-capable publisher pins every action to an immutable commit SHA', () => {
-  const actionRefs = geminiPublish
-    .split(String.fromCharCode(10))
-    .filter((line) => line.trimStart().startsWith('uses:'))
-    .map((line) => line.trim().slice('uses:'.length).trim().split(' ')[0]);
-  assert.equal(actionRefs.length, 3, 'Gemini publisher should use only its three reviewed GitHub actions');
-  for (const actionRef of actionRefs) {
-    assert.ok(/@[0-9a-f]{40}$/.test(actionRef),
-      'Gemini write-capable publisher actions must use immutable 40-character commit SHAs: ' + actionRef);
-  }
-  assert.ok(geminiPublish.includes('uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0'));
-});
 
-test('Gemini engineering collaborator uses the owner-confirmed free-tier API through Antigravity headless mode', () => {
-  assert.ok(geminiCollaboratorWorkflow.includes('  schedule:'));
-  assert.ok(geminiCollaboratorWorkflow.includes('- cron:'));
-  assert.ok(geminiCollaboratorWorkflow.includes('run_free_tier_gemini:'));
-  assert.ok(geminiCollaboratorWorkflow.includes("github.event_name == 'schedule'"));
-  assert.ok(geminiCollaboratorWorkflow.includes('inputs.run_free_tier_gemini == true'));
-  assert.ok(geminiCollaboratorWorkflow.includes('glorifier_gemini_free_tier_authorized'));
-  assert.ok(geminiCollaboratorWorkflow.includes('FREE_TIER_CONFIRMED: ${{ vars.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED }}'));
-  assert.ok(geminiCollaboratorWorkflow.includes('"modelProvider": "gemini"'));
-  assert.ok(geminiCollaboratorWorkflow.includes('"agentMode": "accept-edits"'));
-  const deniedRules = [
-    'command(*)', 'unsandboxed(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)',
-    'read_file(.github/)', 'read_file(.env)', 'read_file(.env.local)',
-    'read_file(.env.production)', 'read_file(.dev.vars)', 'read_file(.npmrc)',
-    'read_file(.wrangler/)', 'read_file(secrets/)', 'read_file(credentials/)',
-    'read_file(signing/)', 'read_file(.ssh/)', 'read_file(.aws/)',
-    'read_file(private/)', 'read_file(certs/)', 'read_file(keys/)',
-    'read_file(package.json)', 'read_file(package-lock.json)',
-    'read_file(npm-shrinkwrap.json)', 'read_file(wrangler.toml)',
-    'read_file(vercel.json)', 'read_file(railway.toml)', 'read_file(Dockerfile)',
-    'read_file(.git/)', 'write_file(.github/)', 'write_file(GEMINI.md)',
-    'write_file(AGENTS.md)', 'write_file(package.json)',
-    'write_file(package-lock.json)', 'write_file(npm-shrinkwrap.json)',
-    'write_file(.npmrc)', 'write_file(.env)', 'write_file(.env.local)',
-    'write_file(.env.production)', 'write_file(.dev.vars)',
-    'write_file(.wrangler/)', 'write_file(secrets/)',
-    'write_file(credentials/)', 'write_file(signing/)', 'write_file(.ssh/)',
-    'write_file(.aws/)', 'write_file(private/)', 'write_file(certs/)',
-    'write_file(keys/)', 'write_file(wrangler.toml)', 'write_file(vercel.json)',
-    'write_file(railway.toml)', 'write_file(Dockerfile)', 'write_file(.git/)',
-  ];
-  for (const denied of deniedRules) {
-    assert.ok(geminiCollaboratorWorkflow.includes('"' + denied + '"'), 'missing Antigravity deny rule: ' + denied);
-  }
-  assert.match(geminiCollaboratorWorkflow, /repository_read_rule = f"read_file\(\{repository_root\}\)"/);
-  assert.ok(geminiCollaboratorWorkflow.includes('denied.append(repository_read_rule)'));
-  assert.ok(geminiCollaboratorWorkflow.includes('AGY_MODEL: gemini-3.8-flash'));
-  assert.ok(geminiCollaboratorWorkflow.includes('AGY_EFFORT: medium'));
-  assert.ok(geminiCollaboratorWorkflow.includes('agy -p "$GEMINI_PROMPT" --model "$AGY_MODEL" --effort "$AGY_EFFORT"'));
-  assert.ok(geminiCollaboratorWorkflow.includes('--mode accept-edits'));
-  assert.ok(geminiCollaboratorWorkflow.includes('--output-format json'));
-  assert.ok(geminiCollaboratorWorkflow.includes('--print-timeout 35m'));
-  assert.ok(geminiCollaboratorWorkflow.includes('status = payload.get("status")'));
-  assert.ok(geminiCollaboratorWorkflow.includes('if status != "SUCCESS":'));
-  assert.ok(geminiCollaboratorWorkflow.includes('CLI_VERSION="1.5.9"'));
-  assert.ok(geminiCollaboratorWorkflow.includes('agy_cli_linux_x64.tar.gz'));
-  assert.ok(geminiCollaboratorWorkflow.includes('releases/download/$CLI_VERSION/$ASSET'));
-  assert.ok(geminiCollaboratorWorkflow.includes('api.github.com/repos/google-antigravity/antigravity-cli/releases/tags/$CLI_VERSION'));
-  assert.ok(geminiCollaboratorWorkflow.includes('get("digest")'));
-  assert.ok(geminiCollaboratorWorkflow.includes('EXPECTED_SHA256="8b1f5e56779f2434a0af36f1b715a8392a084de550f8c68bc79821f95fabf3fa"'));
-  assert.ok(geminiCollaboratorWorkflow.includes('digest != "sha256:" + expected_sha256'));
-  assert.ok(geminiCollaboratorWorkflow.includes('PUBLISHED_DIGEST" != "sha256:$EXPECTED_SHA256'));
-  assert.ok(geminiCollaboratorWorkflow.includes('sha256sum --check --strict'));
-  assert.ok(geminiCollaboratorWorkflow.includes('grep -Eiwq'));
-  assert.ok(geminiCollaboratorWorkflow.includes(String.raw`\b(?:429|503|RESOURCE_EXHAUSTED|UNAVAILABLE)\b`));
-  assert.ok(geminiCollaboratorWorkflow.includes('last 40 lines; API key redacted'));
-  assert.ok(geminiCollaboratorWorkflow.includes('env HOME="$VERSION_HOME"'));
-  assert.ok(geminiCollaboratorWorkflow.includes('tar -xzf "$ARCHIVE" -C "$INSTALL_DIR" antigravity'));
-  assert.ok(geminiCollaboratorWorkflow.includes('never retry on a paid tier, change models, or switch providers'));
-  assert.ok(geminiCollaboratorWorkflow.includes('bash scripts/ai-fleet-authorization.test.sh'));
-  assert.ok(geminiCollaboratorWorkflow.includes('node --test scripts/ai-fleet-workflow-contract.test.mjs'));
-  assert.ok(geminiCollaboratorWorkflow.includes('npm run lint'));
-  assert.ok(geminiCollaboratorWorkflow.includes('npm run build'));
-  assert.ok(geminiCollaboratorWorkflow.includes('gh pr create --draft'));
-  assert.ok(geminiCollaboratorWorkflow.includes('Avoid duplicate open Gemini engineering proposals'));
-  assert.ok(geminiCollaboratorWorkflow.includes('pull-requests: read'));
-  assert.ok(geminiCollaboratorWorkflow.includes('headRefName | startswith("ai/gemini/")'));
-  assert.equal(geminiCollaboratorWorkflow.includes('@google/gemini-cli'), false);
-  assert.equal(geminiCollaboratorWorkflow.includes('GEMINI_CLI_SYSTEM_SETTINGS_PATH'), false);
-  assert.equal(geminiCollaboratorWorkflow.includes('bash scripts/run-gemini-collaboration.sh'), false);
-  assert.equal(geminiCollaboratorWorkflow.includes('--approval-mode auto_edit'), false);
-  assert.doesNotMatch(geminiCollaboratorWorkflow, /allow_paid_inference|MANUAL_PAID_INFERENCE_AUTHORIZATION|OPENAI_API_KEY|NVIDIA_API_KEY|GITHUB_REF:/);
-  assert.doesNotMatch(geminiCollaboratorWorkflow, /gh pr merge|enable-pull-request-auto-merge|--auto/);
-});
 test('Gemini free-tier authorization helper allows only scheduled main and explicitly opted-in owner runs', () => {
   assert.ok(authorization.includes('glorifier_gemini_free_tier_authorized'));
   assert.ok(authorization.includes('free_tier_confirmed'));
@@ -298,8 +202,6 @@ test('GLORIFIER CI runs static Linux host-agent and interoperability contract su
 });
 
 
-
-
 test('NEURAL dependency audit scans the hash-pinned exported lock set', () => {
   const testJob = neuralJobSection(neuralCiWorkflow, 'test');
   assert.ok(testJob, 'NEURAL CI must include its Python validation job');
@@ -309,53 +211,7 @@ test('NEURAL dependency audit scans the hash-pinned exported lock set', () => {
     'the audit must not inspect the installed editable glorifier-neural project itself');
 });
 
-test('Gemini collaborator pins Antigravity CLI and independently verifies its archive digest before extraction', () => {
-  const download = 'DOWNLOAD_URL="https://github.com/google-antigravity/antigravity-cli/releases/download/$CLI_VERSION/$ASSET"';
-  const verify = 'sha256sum --check --strict';
-  const extract = 'tar -xzf "$ARCHIVE" -C "$INSTALL_DIR" antigravity';
-  assert.ok(geminiCollaboratorWorkflow.includes('CLI_VERSION="1.5.9"'));
-  assert.ok(geminiCollaboratorWorkflow.includes('ASSET="agy_cli_linux_x64.tar.gz"'));
-  assert.ok(geminiCollaboratorWorkflow.includes('EXPECTED_SHA256="8b1f5e56779f2434a0af36f1b715a8392a084de550f8c68bc79821f95fabf3fa"'));
-  assert.ok(geminiCollaboratorWorkflow.includes('api.github.com/repos/google-antigravity/antigravity-cli/releases/tags/$CLI_VERSION'));
-  assert.ok(geminiCollaboratorWorkflow.includes(download));
-  assert.ok(geminiCollaboratorWorkflow.includes('assets[0].get("digest")'));
-  assert.ok(geminiCollaboratorWorkflow.includes('digest != "sha256:" + expected_sha256'));
-  assert.ok(geminiCollaboratorWorkflow.includes('printf \'%s  %s\\n\' "$EXPECTED_SHA256" "$ARCHIVE" | sha256sum --check --strict'));
-  assert.ok(geminiCollaboratorWorkflow.includes(extract));
-  assert.ok(geminiCollaboratorWorkflow.indexOf(verify) < geminiCollaboratorWorkflow.indexOf(extract),
-    'archive integrity must be checked before extraction');
-  assert.ok(geminiCollaboratorWorkflow.includes('grep -Eq'));
-  assert.ok(geminiCollaboratorWorkflow.includes('grep -Eq "(^|[^0-9.])${CLI_VERSION//./\\\\.}([^0-9.]|$)"'));
-  assert.ok(geminiCollaboratorWorkflow.includes('grep -Eiwq'));
-  assert.ok(geminiCollaboratorWorkflow.includes('\\b(?:429|503|RESOURCE_EXHAUSTED|UNAVAILABLE)\\b'));
-  assert.ok(geminiCollaboratorWorkflow.includes('last 40 lines; API key redacted'));
-  assert.ok(geminiCollaboratorWorkflow.includes('env HOME="$VERSION_HOME"'));
-});
 
-test('Gemini collaborator reads Antigravity release metadata with the step-scoped job token only', () => {
-  const start = geminiCollaboratorWorkflow.indexOf('      - name: Install pinned Antigravity CLI and verify release digest');
-  const end = geminiCollaboratorWorkflow.indexOf('      - name: Prepare filtered Antigravity workspace');
-  assert.ok(start > 0 && end > start, 'install step must precede workspace preparation');
-  const installStep = geminiCollaboratorWorkflow.slice(start, end);
-  assert.match(installStep, /^ {10}RELEASE_API_TOKEN: \$\{\{ github\.token \}\}$/m,
-    'anonymous api.github.com reads hit shared runner IP limits; authenticate with the read-only job token');
-  assert.equal((geminiCollaboratorWorkflow.match(/RELEASE_API_TOKEN: /g) ?? []).length, 1,
-    'the release token must be scoped to the install step only');
-  assert.doesNotMatch(installStep, /secrets\./, 'release metadata lookup must not use a repository secret');
-  const metadataStart = installStep.indexOf('printf \'Authorization: Bearer %s\\n\' "$RELEASE_API_TOKEN" |');
-  const metadataEnd = installStep.indexOf('"$RELEASE_URL" --output "$API_JSON"');
-  assert.ok(metadataStart > 0 && metadataEnd > metadataStart, 'token must be piped into the metadata request');
-  const metadataRequest = installStep.slice(metadataStart, metadataEnd);
-  assert.match(metadataRequest, /-H @-/, 'token header must come from stdin, not the process arguments');
-  assert.doesNotMatch(metadataRequest, /--location/, 'the authenticated request must not follow redirects');
-  assert.match(metadataRequest, /--retry 3 --retry-delay 5 --retry-all-errors/,
-    'GitHub signals secondary rate limits with HTTP 403, which curl only retries with --retry-all-errors');
-  const unset = installStep.indexOf('unset RELEASE_API_TOKEN');
-  assert.ok(unset > metadataEnd, 'token must be cleared after the metadata read');
-  assert.ok(unset < installStep.indexOf('"$DOWNLOAD_URL" --output "$ARCHIVE"'),
-    'token must be cleared before the archive download');
-  assert.equal((installStep.match(/RELEASE_API_TOKEN/g) ?? []).length, 3);
-});
 test('NEURAL dependency audit covers both development and production Neon extras', () => {
   const testJob = neuralJobSection(neuralCiWorkflow, 'test');
   const exportStep = testJob.match(/uv export[^\n]+/);

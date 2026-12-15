@@ -41,7 +41,6 @@
     "test:business-intelligence-pipeline": "node --import tsx/esm --test src/lib/business-intelligence-pipeline.test.ts",
     "test:geas-focus-invoice-reconciliation": "node --import tsx/esm --test src/lib/governance/geas-focus-invoice-reconciliation.test.ts",
     "test:geas-claim-verification": "node --import tsx/esm --test src/lib/governance/geas-claim-verification.test.ts",
-    "test:intelligence-pipeline-workflow": "node scripts/intelligence-pipeline-workflow.test.mjs",
     "test:otel-runtime-verification": "node --import tsx/esm --test src/lib/governance/otel-runtime-verification.test.ts",
     "test:geas-state-reconciliation": "node --import tsx/esm --test src/lib/governance/geas-architecture-reconciliation.test.ts",
     "daemon:run": "tsx src/lib/glorifier-daemon.ts",

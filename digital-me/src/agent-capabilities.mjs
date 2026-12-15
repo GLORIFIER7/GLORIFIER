@@ -25,7 +25,7 @@ export const COLLABORATORS = Object.freeze([
     sources: ['src/lib/ai/providers/openai-compatible.ts', 'src/lib/ai/provider-discovery.ts'] }),
   entry({ id: 'gemini', name: 'Google Gemini', kind: 'model-provider', providerId: 'gemini', integration: 'source-integrated',
     intents: INTENTS, credentialEnv: ['GEMINI_API_KEY'],
-    sources: ['src/lib/ai/providers/gemini.ts', '.github/workflows/gemini-pr-review.yml', '.github/workflows/gemini-collaborator.yml'] }),
+    sources: ['src/lib/ai/providers/gemini.ts', '.github/workflows/gemini-pr-review.yml'] }),
   entry({ id: 'nemotron', name: 'NVIDIA NIM / Nemotron', kind: 'model-provider', providerId: 'nvidia', integration: 'source-integrated',
     intents: INTENTS, credentialEnv: ['NVIDIA_API_KEY'],
     sources: ['src/lib/ai/providers/openai-compatible.ts', 'src/lib/ai/provider-discovery.ts'] }),
