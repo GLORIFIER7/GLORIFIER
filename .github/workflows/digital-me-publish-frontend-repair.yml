@@ -494,5 +494,5 @@ jobs:
         base64 --decode "$RUNNER_TEMP/frontend-publisher/patch.b64" > "$RUNNER_TEMP/frontend-publisher/repair.patch"
     - name: Sign exact verified source and open draft PR only
       env:
-        DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_APP_PRIVATE_KEY }}
+        DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY }}
       run: node "$RUNNER_TEMP/frontend-publisher/publisher.mjs" publish "$RUNNER_TEMP/frontend-publisher/repair.patch"

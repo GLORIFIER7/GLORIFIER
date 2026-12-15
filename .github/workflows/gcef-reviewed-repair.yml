@@ -41,7 +41,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   reviewed-gcef:
-    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && inputs.confirm_reviewed == true) || (github.event_name == 'schedule' && vars.DIGITAL_ME_AUTO_DISPATCH == 'true') || (github.event_name == 'issue_comment' && vars.DIGITAL_ME_AUTO_DISPATCH == 'true' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && github.event.comment.user.id == 32674233 && github.event.issue.number == 1034 && github.event.issue.pull_request == null && startsWith(github.event.comment.body, '/glorifier publish-gcef ')))
+    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && inputs.confirm_reviewed == true) || (github.event_name == 'schedule' && vars.DIGITAL_ME_AUTO_DISPATCH == 'true') || (github.event_name == 'issue_comment' && vars.DIGITAL_ME_AUTO_DISPATCH == 'true' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && github.event.comment.user.id == 32674233 && github.event.issue.number == 1034 && github.event.issue.pull_request == null && startsWith(github.event.comment.body, '/glorifier publish-gcef ')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: digital-me-publish
@@ -407,7 +407,7 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_APP_PRIVATE_KEY }}
+          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           node "$RUNNER_TEMP/gcef-reviewed-publisher/publisher.mjs" publish
