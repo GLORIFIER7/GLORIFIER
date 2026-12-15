@@ -274,6 +274,26 @@ test('Claude direct runner blocks npm lifecycle-install commands', () => {
   assert.doesNotMatch(claudeWorkflow, /uses: anthropics\/claude-code-action@/);
 });
 
+test('Claude workflow runs the pinned native binary without npm lifecycle scripts', () => {
+  assert.match(
+    claudeWorkflow,
+    /npm install --global --ignore-scripts [^\n]*"@anthropic-ai\/claude-code@\$\{CLAUDE_CODE_VERSION\}"/,
+    'the Claude Code CLI must be installed from the pinned version with lifecycle scripts disabled',
+  );
+  assert.doesNotMatch(
+    claudeWorkflow,
+    /install\.cjs|CLI="\$\(command -v claude/,
+    'with lifecycle scripts disabled, the claude command on PATH is a placeholder stub and the postinstall must not be run',
+  );
+  assert.match(claudeWorkflow, /NATIVE_PACKAGE="@anthropic-ai\/claude-code-linux-x64"/);
+  assert.match(
+    claudeWorkflow,
+    /if \[ "\$NATIVE_VERSION" != "\$CLAUDE_CODE_VERSION" \]; then/,
+    'the native binary package must match the pinned Claude Code version',
+  );
+  assert.match(claudeWorkflow, /CLI="\$NATIVE_DIR\/claude"/);
+});
+
 test('CI runs the Claude direct CLI runner regression suite', () => {
   assert.match(
     ciWorkflow,

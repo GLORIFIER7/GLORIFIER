@@ -57,9 +57,28 @@ jobs:
         run: |
           set -euo pipefail
           npm install --global --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
-          CLI="$(command -v claude || true)"
-          if [ -z "$CLI" ] || [ ! -x "$CLI" ]; then
-            echo "::error::Pinned Claude Code npm package did not install an executable claude command."
+          # With --ignore-scripts the package's postinstall never replaces its bin/claude
+          # placeholder, so `claude` on PATH is a stub that exits 1. Use the pinned
+          # platform-native binary from the package's own optional dependency instead,
+          # without running any npm lifecycle script.
+          if [ "$(uname -s)-$(uname -m)" != "Linux-x86_64" ]; then
+            echo "::error::This workflow expects a linux-x64 runner for the pinned Claude Code native binary."
+            exit 1
+          fi
+          NATIVE_PACKAGE="@anthropic-ai/claude-code-linux-x64"
+          WRAPPER_PACKAGE_DIR="$(npm root --global)/@anthropic-ai/claude-code"
+          NATIVE_DIR="$(node -e 'const { createRequire } = require("node:module"); const path = require("node:path"); const req = createRequire(path.join(process.argv[1], "package.json")); process.stdout.write(path.dirname(req.resolve(process.argv[2] + "/package.json")));' "$WRAPPER_PACKAGE_DIR" "$NATIVE_PACKAGE")" || {
+            echo "::error::Pinned Claude Code npm package did not install its $NATIVE_PACKAGE native dependency."
+            exit 1
+          }
+          NATIVE_VERSION="$(node -p 'require(process.argv[1]).version' "$NATIVE_DIR/package.json")"
+          if [ "$NATIVE_VERSION" != "$CLAUDE_CODE_VERSION" ]; then
+            echo "::error::Claude Code native package version $NATIVE_VERSION does not match pinned $CLAUDE_CODE_VERSION."
+            exit 1
+          fi
+          CLI="$NATIVE_DIR/claude"
+          if [ ! -f "$CLI" ] || [ ! -x "$CLI" ]; then
+            echo "::error::Pinned Claude Code native package did not provide an executable claude binary."
             exit 1
           fi
           "$CLI" --version
