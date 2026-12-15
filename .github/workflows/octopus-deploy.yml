@@ -146,7 +146,7 @@ jobs:
       - name: Create release for a database-backed Octopus project
         id: create_release_db
         if: env.OCTOPUS_CONFIG_AS_CODE != 'true'
-        uses: OctopusDeploy/create-release-action@8c532ccb330c3964ea8729c35e4e232c46d1f77f # v4
+        uses: OctopusDeploy/create-release-action@a2ba5ed9a6b641a537ab3f3ff83a82f38a6088d5 # v4
         with:
           space: ${{ env.OCTOPUS_SPACE }}
           project: ${{ env.OCTOPUS_PROJECT }}
@@ -159,7 +159,7 @@ jobs:
       - name: Create release for a Config as Code Octopus project
         id: create_release_cac
         if: env.OCTOPUS_CONFIG_AS_CODE == 'true'
-        uses: OctopusDeploy/create-release-action@8c532ccb330c3964ea8729c35e4e232c46d1f77f # v4
+        uses: OctopusDeploy/create-release-action@a2ba5ed9a6b641a537ab3f3ff83a82f38a6088d5 # v4
         with:
           space: ${{ env.OCTOPUS_SPACE }}
           project: ${{ env.OCTOPUS_PROJECT }}
