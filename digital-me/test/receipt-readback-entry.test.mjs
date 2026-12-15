@@ -56,7 +56,7 @@ test('another requester or a malformed id is refused',()=>{
 });
 
 test('runs only on the owner dispatch of signed main, first attempt, and drops the secret from env',async()=>{
-  const seen=[];const read=async(options,missionId)=>{seen.push({options,missionId});return row();};
+  const seen=[];const read=async(options,missionId)=>{seen.push({options,missionId});return {id:missionId,payload:row()};};
   const e=env();const result=await runReceiptReadback(e,{readMissionRow:read});
   assert.equal(result.status,'RECEIPT_READBACK');assert.equal(result.readOnly,true);assert.equal(result.fullyVerified,false);
   assert.equal(result.sourceSha,base);assert.equal(result.runId,'77');
@@ -74,10 +74,26 @@ test('a missing row is reported, not invented',async()=>{
   assert.equal(result.status,'RECEIPT_NOT_FOUND');assert.equal(result.receipt,undefined);
 });
 
+test('the database id decides; a payload naming another or no id is refused',async()=>{
+  for(const found of [{id,payload:{...row(),id:'mission-coding-'+'b'.repeat(64)}},{id,payload:Object.fromEntries(Object.entries(row()).filter(([k])=>k!=='id'))},
+    {id:'mission-coding-'+'b'.repeat(64),payload:row()}]){
+    const result=await runReceiptReadback(env(),{readMissionRow:async()=>found});
+    assert.equal(result.status,'RECEIPT_ID_MISMATCH');assert.equal(result.receipt,undefined);
+  }
+});
+
+test('withheld provenance fields are named by their stored position',()=>{
+  const r=row();const extra={...r.dispatcher.provenance[1]};
+  r.dispatcher.provenance=[extra,extra,extra,...r.dispatcher.provenance];
+  const {receipt}=buildReceipt(r);
+  assert.equal(receipt.dispatcher.provenance.length,5);
+  assert.deepEqual(receipt.omitted,['dispatcher.note','dispatcher.provenance[3].candidateVerification.log','dispatcher.provenance[5].error']);
+});
+
 test('connection is pinned to the dispatcher login, host and TLS',()=>{
   assert.equal(readbackConnectionOptions(url).host,readbackHost);
   for(const bad of [url.replace(readbackRole,'other'),url.replace(readbackHost,'evil.example'),url.replace('/glorifier','/other'),
-    url+'&sslrootcert=x',url.replace('postgresql:','http:'),'not a url',''])
+    url+'&sslrootcert=x',url.replace('postgresql:','http:'),url.replace('p%40ss','p%ZZ'),'not a url',''])
     assert.throws(()=>readbackConnectionOptions(bad),/RECEIPT_READBACK_DENIED/);
 });
 

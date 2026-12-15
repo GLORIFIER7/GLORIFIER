@@ -49,9 +49,11 @@ function pick(source,fields,path,omitted){
   return out;
 }
 
+const byCodeUnit=(a,b)=>(a<b?-1:a>b?1:0);
+
 export function canonical(value){
   if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
-  if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}';
+  if(value&&typeof value==='object')return '{'+Object.keys(value).sort(byCodeUnit).map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}';
   return JSON.stringify(value);
 }
 
@@ -60,7 +62,10 @@ export function buildReceipt(row){
   const omitted=new Set(),p=row.dispatcher??{};
   const {provenance:events,...flat}=p&&typeof p==='object'&&!Array.isArray(p)?p:{};
   const dispatcher=pick(flat,dispatcherFields,'dispatcher.',omitted);
-  const provenance=(Array.isArray(events)?events.slice(-5):[]).map((event,i)=>{
+  // Keep the last five events, but name each by its position in the stored array.
+  const all=Array.isArray(events)?events:[],start=Math.max(0,all.length-5);
+  const provenance=all.slice(start).map((event,offset)=>{
+    const i=start+offset;
     const picked=pick(Object.fromEntries(Object.entries(event??{}).filter(([k])=>k!=='candidateVerification')),eventFields,`dispatcher.provenance[${i}].`,omitted);
     if(event?.candidateVerification!==undefined)picked.candidateVerification=pick(event.candidateVerification,candidateFields,`dispatcher.provenance[${i}].candidateVerification.`,omitted);
     return picked;
@@ -72,7 +77,7 @@ export function buildReceipt(row){
     version:is.count(row.version)?row.version:null,
     verificationState:is.label(row.verificationState)?row.verificationState:null,
     updatedAt:is.time(row.updatedAt)?row.updatedAt:null,
-    dispatcher:{...dispatcher,provenance},evidenceRefs,omitted:[...omitted].sort()};
+    dispatcher:{...dispatcher,provenance},evidenceRefs,omitted:[...omitted].sort(byCodeUnit)};
   const text=canonical(receipt);
   return {receipt,receiptCanonical:text,receiptSha256:createHash('sha256').update(text).digest('hex')};
 }
@@ -86,7 +91,9 @@ export function readbackConnectionOptions(value){
     u.searchParams.getAll('sslmode').length<=1&&u.searchParams.getAll('channel_binding').length<=1&&
     [null,'require','verify-full'].includes(u.searchParams.get('sslmode'))&&
     [null,'require','prefer'].includes(u.searchParams.get('channel_binding')));
-  return Object.freeze({host:readbackHost,port:5432,database:'glorifier',user:readbackRole,password:decodeURIComponent(u.password),
+  // WHATWG URL keeps the password percent-encoded; a malformed escape is denied.
+  let password;try{password=decodeURIComponent(u.password);}catch{deny();}
+  return Object.freeze({host:readbackHost,port:5432,database:'glorifier',user:readbackRole,password,
     ssl:{rejectUnauthorized:true,servername:readbackHost},enableChannelBinding:true,connectionTimeoutMillis:10000,
     query_timeout:8000,statement_timeout:8000,application_name:'digital-me-receipt-readback'});
 }
@@ -104,11 +111,11 @@ async function readMissionRow(options,missionId){
     await client.query('BEGIN READ ONLY');
     try{
       await client.query("SELECT set_config('glorifier.requester',$1,true),set_config('glorifier.allow_all','false',true)",[owner]);
-      const {rows}=await client.query(`SELECT payload FROM public.glorifier_autopilot_missions
+      const {rows}=await client.query(`SELECT id, payload FROM public.glorifier_autopilot_missions
         WHERE id=$1 AND requester=$2 LIMIT 2`,[missionId,owner]);
       await client.query('ROLLBACK');
       requireThat(rows.length<=1);
-      return rows[0]?.payload??null;
+      return rows[0]?{id:rows[0].id,payload:rows[0].payload}:null;
     }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}
   }finally{await client.end().catch(()=>{});}
 }
@@ -125,10 +132,12 @@ export async function runReceiptReadback(env,overrides={}){
   requireThat(is.missionId(missionId));
   const db=env.DIGITAL_ME_DISPATCHER_DATABASE_URL;
   delete env.DIGITAL_ME_DISPATCHER_DATABASE_URL;
-  const row=await d.readMissionRow(readbackConnectionOptions(db),missionId);
+  const found=await d.readMissionRow(readbackConnectionOptions(db),missionId);
   const base={sourceSha:env.GITHUB_SHA,runId:env.GITHUB_RUN_ID,missionId,readOnly:true,fullyVerified:false};
-  if(!row||row.id!==missionId)return {status:'RECEIPT_NOT_FOUND',...base};
-  return {status:'RECEIPT_READBACK',...base,...buildReceipt(row)};
+  if(!found)return {status:'RECEIPT_NOT_FOUND',...base};
+  // The database column decides which row was read; a payload naming another id is refused.
+  if(found.id!==missionId||found.payload?.id!==found.id)return {status:'RECEIPT_ID_MISMATCH',...base};
+  return {status:'RECEIPT_READBACK',...base,...buildReceipt(found.payload)};
 }
 
 if(process.argv[1]===fileURLToPath(import.meta.url)){
