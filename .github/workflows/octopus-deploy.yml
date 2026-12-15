@@ -173,7 +173,7 @@ jobs:
 
       - name: Deploy the created release
         id: deploy_release
-        uses: OctopusDeploy/deploy-release-action@18537a27317fbfabc10609a34e8452184da68dd0 # v4
+        uses: OctopusDeploy/deploy-release-action@b34b340ad7d2260926ed6c6cbe37cb7f24c02fda # v4
         with:
           space: ${{ env.OCTOPUS_SPACE }}
           project: ${{ env.OCTOPUS_PROJECT }}
