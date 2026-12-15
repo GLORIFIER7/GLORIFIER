@@ -111,7 +111,7 @@
 - [PR #954](https://github.com/GLORIFIER7/GLORIFIER/pull/954) prepares **read-only zero-inference intake**, not AI execution.
 - [PR #946](https://github.com/GLORIFIER7/GLORIFIER/pull/946) prepares **shared local agent instructions**, not proof that remote accounts are authenticated.
 - [PR #942](https://github.com/GLORIFIER7/GLORIFIER/pull/942) proposes **Claude architecture-role selection when eligible**, not evidence of a successful Claude request.
-- The existing [AI Coding Fleet workflow](https://github.com/GLORIFIER7/GLORIFIER/blob/main/.github/workflows/ai-coding-fleet.yml) is **Codex-focused and gated**: scheduled paid inference is disabled and manual provider use requires explicit authorization. Do not trigger it merely because a packet appears here.
+- The former AI Coding Fleet workflow (`ai-coding-fleet.yml`) was retired on 2026-12-15 because its only working path was paid OpenAI inference, which the zero-budget rule excludes. No scheduled or manual paid AI maintenance workflow remains; do not recreate one merely because a packet appears here.
 - The [Cloudflare Autopilot migration](./AUTOPILOT-CLOUDFLARE-MIGRATION.md) documents a bounded read-only path, **not** multi-provider mission execution.
 - Candidate providers outside the principal leads (Grok, Qwen, DeepSeek, Mistral, OpenRouter, Hugging Face, Groq, local Llama/Ollama) are **optional independent reviewers when eligible**, not guaranteed concurrent workers.
 

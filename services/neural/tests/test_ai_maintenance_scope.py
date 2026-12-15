@@ -646,20 +646,10 @@ def test_manual_ci_dispatch_validates_pr_number_and_exact_head_before_checkout()
 
 
 @pytest.mark.skipif(not IS_MONOREPO, reason="monorepo-specific maintenance contracts")
-def test_monorepo_nvidia_maintenance_proposals_remain_human_governed():
-    maintenance = WORKFLOW.read_text(encoding="utf-8")
+def test_monorepo_nvidia_maintenance_workflow_stays_retired_and_neural_ci_stays_read_only():
+    # The paid NVIDIA maintenance workflow was retired in the December 2026 workflow audit.
+    assert not WORKFLOW.exists()
     neural_ci = CI_WORKFLOW.read_text(encoding="utf-8")
-
-    assert "workflow_dispatch:" in maintenance
-    assert "workflow_run:" not in maintenance
-    assert "github.event_name == 'workflow_dispatch'" in maintenance
-    assert "github.ref == 'refs/heads/main'" in maintenance
-    assert "inputs.allow_paid_inference == true" in maintenance
-    assert "gh pr create" in maintenance
-    assert "gh pr merge" not in maintenance
-    assert "--auto" not in maintenance
-    assert "No auto-merge, deployment, secret changes" in maintenance
-    assert "Production health: NOT VERIFIED" in maintenance
 
     assert "pull_request:" in neural_ci
     assert "pull_request_review:" not in neural_ci

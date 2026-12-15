@@ -1,5 +1,7 @@
 # NVIDIA NIM + Brev evaluation for GLORIFIER
 
+> **Retired 2026-12-15.** The NVIDIA CI Failure Triage and NVIDIA Assisted Maintenance PR workflows were removed in the December 2026 workflow audit because they could incur provider charges. This page is kept as a historical evaluation record; the workflow links below no longer resolve.
+
 ## Goal
 
 Use the existing hosted NVIDIA NIM API for low-cost CI failure diagnosis first. Evaluate NVIDIA Brev as optional GPU compute only after checking available credits and storage costs. This plan does not provision a GPU, create a Brev instance, or change production deployment.

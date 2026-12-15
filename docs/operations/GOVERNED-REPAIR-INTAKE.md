@@ -10,7 +10,7 @@ This is the **observation and deterministic triage** stage of the intended Autop
 
 The JSON report also contains `autopilotObservationProposals` in the existing `AutopilotObservation` shape (`source: ci`, a stable source event ID, bounded severity and summary, canonical UTC observation time, and the corresponding GitHub evidence URL). These are **proposals only**, not durable mission records: no backend mission store is called. A PR without a validated immutable head SHA does not produce a mission proposal.
 
-The existing `.github/workflows/ai-coding-fleet.yml` remains the owner-authorized optional AI patch generator. Its paid-provider guard and isolated draft PR publisher are unchanged. The intake workflow provides useful failure evidence even when that generator is disabled under the zero-budget default.
+The former `ai-coding-fleet.yml` paid AI patch generator was retired on 2026-12-15 under the zero-budget rule. The intake workflow still provides failure evidence without any AI provider.
 
 ## Limitations and follow-up
 
