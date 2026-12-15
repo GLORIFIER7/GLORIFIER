@@ -12,7 +12,7 @@
 ## Existing GLORIFIER integrations: do not duplicate
 
 - `src/lib/ai/providers/anthropic.ts`, `src/lib/ai/registry.ts`, and `services/neural/app/providers/anthropic.py`: existing provider adapters and runtime integration points; configuration is not evidence of a successful external inference.
-- `.github/workflows/claude-development.yml` and `scripts/run-claude-workflow.mjs`: existing owner-triggered Claude CLI, patch artifact and isolated PR publisher. The workflow requires `ANTHROPIC_API_KEY` and must not be treated as cost-free or connected merely because it exists.
+- The owner-triggered `.github/workflows/claude-development.yml` and its `scripts/run-claude-workflow.mjs` runner were retired on 2026-12-15 by owner decision: the workflow existed only for paid Anthropic API inference, which the $0 expenditure directive excludes. Restoring it requires an explicit owner spending authorization.
 - Open PR [#942](https://github.com/GLORIFIER7/GLORIFIER/pull/942) already proposes a Claude architecture council specialist; open PR [#945](https://github.com/GLORIFIER7/GLORIFIER/pull/945) addresses free-tier workflow behavior. Review these before creating overlapping changes.
 
 ## Refinement queue

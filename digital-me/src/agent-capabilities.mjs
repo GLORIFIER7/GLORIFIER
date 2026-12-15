@@ -16,7 +16,7 @@ const entry = (value) => Object.freeze({
 export const COLLABORATORS = Object.freeze([
   entry({ id: 'claude', name: 'Anthropic Claude', kind: 'model-provider', providerId: 'anthropic', integration: 'source-integrated',
     intents: INTENTS, credentialEnv: ['ANTHROPIC_API_KEY'],
-    sources: ['src/lib/ai/providers/anthropic.ts', '.github/workflows/claude-development.yml'] }),
+    sources: ['src/lib/ai/providers/anthropic.ts'] }),
   entry({ id: 'codex', name: 'OpenAI Codex', kind: 'coding-agent', providerId: 'openai', integration: 'source-integrated',
     intents: ['plan', 'fix', 'review'], credentialEnv: ['OPENAI_API_KEY'],
     sources: ['.github/workflows/ai-coding-fleet.yml', '.github/workflows/codex-gemini-review.yml'] }),
