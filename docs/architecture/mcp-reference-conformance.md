@@ -164,6 +164,31 @@ an unapproved host, or any production alias is not a fallback. The official runn
 is launched with a same-origin, no-redirect fetch policy. Production-specific
 capability, MRTR and header probes are intentionally not part of this lane.
 
+### Isolated MCP staging Worker
+
+`wrangler.mcp-staging.jsonc` defines the pinned `glorifier-mcp-staging` Worker. Its
+entry, `src/staging/mcp-staging-worker.mjs`, serves only the same stateless,
+read-only `/mcp` route as production (`src/lib/github-mcp.ts`) and returns 404 for
+every other path. It has no assets, database, Hyperdrive, service bindings, cron
+triggers, inference, observability or production secrets. Its one binding is its
+own `MCP_RATE_LIMITER` namespace (`2026121601`), separate from production and
+previews; tool calls fail closed with JSON-RPC `-32003` without it. It reads the
+public repository anonymously; `GITHUB_MCP_READ_TOKEN` is optional and not
+provisioned by this config.
+
+`src/staging/mcp-staging-worker.test.mjs` (run in CI) checks route parity with
+production, the 404 surface, the fail-closed rate limiter and that the config
+name matches the source pin. `.github/workflows/mcp-staging-preflight.yml` builds
+a dry-run bundle with SHA256 provenance and never deploys.
+
+Deployment is an owner action and is not performed by any workflow. On the
+Cloudflare Workers Free plan a `workers.dev` Worker has no charge within the
+free request allowance; confirm the account plan before deploying. After a
+signed commit lands on main, the owner deploys that exact commit with
+`wrangler deploy --config wrangler.mcp-staging.jsonc`, records the deployed
+version and source SHA, and only then sets `GLORIFIER_MCP_STAGING_HOST` on the
+`mcp-conformance-staging` environment and dispatches the external workflow.
+
 The following production ingress sections record prior configuration and evidence.
 They are not instructions to run the staging workflow against production.
 

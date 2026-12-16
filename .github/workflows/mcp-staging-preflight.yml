@@ -1,0 +1,57 @@
+name: MCP staging Wrangler preflight
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/mcp-staging-preflight.yml'
+      - 'wrangler.mcp-staging.jsonc'
+      - 'src/staging/mcp-staging-*'
+      - 'src/lib/github-mcp.ts'
+      - 'scripts/mcp-conformance-target.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  staging-dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install pinned Wrangler CLI without lifecycle scripts
+        run: npm install --global --ignore-scripts --no-audit --no-fund wrangler@4.151.1
+      - name: Validate isolated staging bundle without deploying
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: wrangler deploy --dry-run --config wrangler.mcp-staging.jsonc --outdir "$RUNNER_TEMP/mcp-staging-bundle"
+      - name: Record exact dry-run bundle provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/mcp-staging-bundle"
+          test -d "$bundle"
+          git rev-parse HEAD > "$bundle/source-commit.txt"
+          printf '%s\n' "$GITHUB_RUN_ID" > "$bundle/workflow-run-id.txt"
+          wrangler --version > "$bundle/wrangler-version.txt"
+          cd "$bundle"
+          manifest="$(mktemp "$RUNNER_TEMP/mcp-staging-sha256.XXXXXX")"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > "$manifest"
+          test -s "$manifest"
+          mv -- "$manifest" SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Preserve verified staging bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mcp-staging-bundle-${{ github.sha }}
+          path: ${{ runner.temp }}/mcp-staging-bundle/
+          if-no-files-found: error
+          retention-days: 1
