@@ -464,6 +464,21 @@ test('oversized or deeply nested arguments are denied after the call id is claim
   assert.equal(runs, 0);
 });
 
+test('accessor, proxy and non-plain arguments are denied without being invoked', async () => {
+  let getterRuns = 0;
+  let runs = 0;
+  const tools = [fakeTool({ validateArgs: (value: unknown): value is ReadArgs => true, handler: async () => { runs += 1; return null; } })];
+  const { gate } = harness({ tools });
+  const withGetter = { path: 'x', nested: {} as Record<string, unknown> };
+  Object.defineProperty(withGetter.nested, 'secret', { enumerable: true, get() { getterRuns += 1; throw new Error('getter ran'); } });
+  assert.equal((await gate.execute(call({ args: withGetter }))).reason, 'invalid-arguments');
+  const proxy = new Proxy({}, { ownKeys() { throw new Error('trap'); } });
+  assert.equal((await gate.execute(call({ args: { path: 'x', proxy } }))).reason, 'invalid-arguments');
+  assert.equal((await gate.execute(call({ args: { when: new Date(0) } }))).reason, 'invalid-arguments');
+  assert.equal(getterRuns, 0);
+  assert.equal(runs, 0);
+});
+
 test('trusted-store calls are bounded and cancellable', async () => {
   const hung = harness({ overrides: { storeTimeoutMs: 20, resolveGrant: () => new Promise(() => {}) } });
   assert.equal((await hung.gate.execute(call())).reason, 'grant-lookup-failed');
@@ -474,13 +489,16 @@ test('trusted-store calls are bounded and cancellable', async () => {
   const controller = new AbortController();
   const cancelDuringQuota = harness({
     tools: [fakeTool({ handler: async () => { runs += 1; return null; } })],
-    overrides: { consumeQuota: async () => { controller.abort(); return true; } },
+    // Quota resolves first and the abort lands just after, so only the post-quota recheck can stop the attempt.
+    overrides: { consumeQuota: () => ({ then(resolve: (value: boolean) => void) { resolve(true); queueMicrotask(() => controller.abort()); } }) as unknown as Promise<boolean> },
   });
   const outcome = await cancelDuringQuota.gate.execute(call(), { signal: controller.signal });
   assert.equal(outcome.status, 'cancelled');
   assert.equal(outcome.receipt.attempts, 0);
   assert.equal(runs, 0);
   assert.throws(() => harness({ overrides: { storeTimeoutMs: 0 } }), /storeTimeoutMs/);
+  const hungQuota = harness({ overrides: { storeTimeoutMs: 20, consumeQuota: () => new Promise(() => {}) } });
+  assert.equal((await hungQuota.gate.execute(call())).reason, 'quota-lookup-failed');
 });
 
 test('pre-tool hooks can only deny, cannot change arguments, and fail closed', async () => {

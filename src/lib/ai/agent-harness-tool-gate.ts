@@ -164,30 +164,44 @@ const MAX_ARG_NODES = 10_000;
 const MAX_ARG_STRING_UNITS = 1_048_576;
 const CANCELLED = 'cancelled';
 
-function argumentsWithinBounds(root: unknown): boolean {
-  const stack: Array<[unknown, number]> = [[root, 0]];
-  let nodes = 0;
-  let stringUnits = 0;
-  while (stack.length > 0) {
-    const [value, depth] = stack.pop() as [unknown, number];
-    nodes += 1;
-    if (nodes > MAX_ARG_NODES || depth > MAX_ARG_DEPTH) return false;
-    if (typeof value === 'string') {
-      stringUnits += value.length;
-      if (stringUnits > MAX_ARG_STRING_UNITS) return false;
-    } else if (Array.isArray(value)) {
-      if (value.length > MAX_ARG_NODES) return false;
-      for (let index = 0; index < value.length; index += 1) stack.push([value[index], depth + 1]);
-    } else if (value !== null && typeof value === 'object') {
+type ArgumentShape = 'ok' | 'too-large' | 'invalid-shape';
+
+/** Walks own data properties only: getters and setters are never invoked, and any throw (for example from a proxy) fails closed. */
+function inspectArguments(root: unknown): ArgumentShape {
+  try {
+    const stack: Array<[unknown, number]> = [[root, 0]];
+    let nodes = 0;
+    let stringUnits = 0;
+    while (stack.length > 0) {
+      const [value, depth] = stack.pop() as [unknown, number];
+      nodes += 1;
+      if (nodes > MAX_ARG_NODES || depth > MAX_ARG_DEPTH) return 'too-large';
+      if (typeof value === 'string') {
+        stringUnits += value.length;
+        if (stringUnits > MAX_ARG_STRING_UNITS) return 'too-large';
+        continue;
+      }
+      if (value === null || typeof value !== 'object') {
+        if (typeof value === 'function' || typeof value === 'symbol' || typeof value === 'bigint') return 'invalid-shape';
+        continue;
+      }
+      const isArray = Array.isArray(value);
       const prototype = Object.getPrototypeOf(value);
-      if (prototype !== Object.prototype && prototype !== null) return false;
-      for (const key of Object.keys(value)) {
+      if (!isArray && prototype !== Object.prototype && prototype !== null) return 'invalid-shape';
+      if (isArray && (value as unknown[]).length > MAX_ARG_NODES) return 'too-large';
+      for (const key of Reflect.ownKeys(value)) {
+        if (typeof key === 'symbol') return 'invalid-shape';
+        if (isArray && key === 'length') continue;
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (!descriptor || !Object.hasOwn(descriptor, 'value')) return 'invalid-shape';
         stringUnits += key.length;
-        stack.push([(value as Record<string, unknown>)[key], depth + 1]);
+        stack.push([descriptor.value, depth + 1]);
       }
     }
+    return 'ok';
+  } catch {
+    return 'invalid-shape';
   }
-  return true;
 }
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,239}$/.test(value);
@@ -336,7 +350,8 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     let argsSha256: string | null = null;
     // The bounded snapshot is taken synchronously, before any await, so the arguments are fixed at the
     // moment of the call. Digesting waits until the call id is claimed.
-    const argsBounded = valid && argumentsWithinBounds(raw.args);
+    const argsShape: ArgumentShape = valid ? inspectArguments(raw.args) : 'invalid-shape';
+    const argsBounded = argsShape === 'ok';
     let argsSnapshot: unknown = null;
     let snapshotOk = false;
     if (argsBounded) {
@@ -387,7 +402,8 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     }
     if (!claimed) return deny('duplicate-call');
     if (!valid) return deny('invalid-call');
-    if (!argsBounded) return deny('arguments-too-large');
+    if (argsShape === 'too-large') return deny('arguments-too-large');
+    if (!argsBounded) return deny('invalid-arguments');
     // That one private snapshot is validated, digested and handed to hooks and the handler.
     if (snapshotOk) argsSha256 = digestOrNull(argsSnapshot);
     call = Object.freeze({ ...call, args: argsSnapshot });
@@ -458,7 +474,7 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
         quotaOk = await store(() => dependencies.consumeQuota({ principal: call.principal, missionId: call.missionId, tool: call.tool })) === true;
       } catch (error) {
         if (error instanceof AttemptCancelled) return cancelled('cancelled-before-attempt', afterAttempt);
-        quotaOk = false;
+        return finish('denied', 'quota-lookup-failed', { reconciliationRequired: afterAttempt });
       }
       if (!quotaOk) return finish('denied', 'quota-exhausted', { reconciliationRequired: afterAttempt });
       // A cancellation that arrived while quota was being consumed still stops the attempt.
