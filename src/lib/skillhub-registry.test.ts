@@ -297,6 +297,8 @@ test('a skill version is releasable only when its own evaluation passed on saved
   assert.equal(missingEvaluation.releasable, false);
   const impossibleDate = evaluateSkillVersionRelease({ ...base, evaluation: { ...base.evaluation, evaluatedAt: '2026-02-30T08:00:00.000Z' } });
   assert.ok(impossibleDate.blockers.some((blocker) => /timestamp/.test(blocker)));
+  const earlyYear = evaluateSkillVersionRelease({ ...base, evaluation: { ...base.evaluation, evaluatedAt: '0050-01-01T00:00:00.000Z' } });
+  assert.equal(earlyYear.blockers.some((blocker) => /timestamp/.test(blocker)), false);
   const malformedEvidenceRef = evaluateSkillVersionRelease({
     ...base, previousApproved: undefined, permissionReviewReference: 'GEAS-PERM-007',
     evaluation: { ...base.evaluation, evidenceRef: 42 as never },

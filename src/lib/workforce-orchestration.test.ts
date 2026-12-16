@@ -130,6 +130,8 @@ test('delegation is tenant-isolated and validates its own shape', () => {
   }), { goals, now: NOW });
   // Date.parse would silently turn February 30 into March 2.
   assert.ok(reasonsOf(planWorkforceDelegation(request({ dueAt: '2026-02-30T09:00:00.000Z' }), { goals, now: NOW })).includes('invalid_due_at'));
+  // Years 0001-0099 are valid ISO years and must not be remapped to the 1900s.
+  assert.equal(reasonsOf(planWorkforceDelegation(request({ dueAt: '0050-01-01T00:00:00.000Z' }), { goals, now: NOW })).includes('invalid_due_at'), false);
   assert.ok(reasonsOf(planWorkforceDelegation(request({ assigneeAgentId: 'wf-not-registered' }), { goals, now: NOW })).includes('assignee_not_registered'));
   assert.equal(bad.ok, false);
   for (const reason of ['invalid_assignment_id', 'invalid_role', 'capabilities_required', 'invalid_due_at']) {

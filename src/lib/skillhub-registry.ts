@@ -499,7 +499,9 @@ function isStrictIsoTimestamp(value: unknown): value is string {
   const match = STRICT_ISO_TIMESTAMP.exec(value);
   if (!match || !Number.isFinite(Date.parse(value))) return false;
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
-  const calendar = new Date(Date.UTC(year, month - 1, day));
+  // setUTCFullYear keeps years 0-99 as written; Date.UTC would map them to 1900-1999.
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(year, month - 1, day);
   return calendar.getUTCFullYear() === year && calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day &&
     hour <= 23 && minute <= 59 && second <= 59;
 }
