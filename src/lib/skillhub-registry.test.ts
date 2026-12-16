@@ -295,6 +295,13 @@ test('a skill version is releasable only when its own evaluation passed on saved
   assert.ok(malformed.blockers.some((blocker) => /must be an object/.test(blocker)));
   const missingEvaluation = evaluateSkillVersionRelease({ ...base, evaluation: undefined as never });
   assert.equal(missingEvaluation.releasable, false);
+  const impossibleDate = evaluateSkillVersionRelease({ ...base, evaluation: { ...base.evaluation, evaluatedAt: '2026-02-30T08:00:00.000Z' } });
+  assert.ok(impossibleDate.blockers.some((blocker) => /timestamp/.test(blocker)));
+  const malformedEvidenceRef = evaluateSkillVersionRelease({
+    ...base, previousApproved: undefined, permissionReviewReference: 'GEAS-PERM-007',
+    evaluation: { ...base.evaluation, evidenceRef: 42 as never },
+  });
+  assert.equal(malformedEvidenceRef.releasable, false);
   // The permission review cannot reuse the automated evaluation evidence.
   const reusedReview = evaluateSkillVersionRelease({ ...base, previousApproved: undefined, permissionReviewReference: base.evaluation.evidenceRef });
   assert.ok(reusedReview.blockers.some((blocker) => /separate from the evaluation evidence/.test(blocker)));

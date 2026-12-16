@@ -289,9 +289,12 @@ export interface WorkforceSchedulingPolicy {
   maxBatch: number;
 }
 
+/** Absolute backoff ceiling: no policy may wait longer than one hour between retries. */
+export const WORKFORCE_MAX_BACKOFF_CEILING_MS = 60 * 60_000;
+
 export const WORKFORCE_SCHEDULING_DEFAULTS: Readonly<WorkforceSchedulingPolicy> = Object.freeze({
   baseBackoffMs: 30_000,
-  maxBackoffMs: 60 * 60_000,
+  maxBackoffMs: WORKFORCE_MAX_BACKOFF_CEILING_MS,
   maxAttempts: 5,
   maxBatch: 16,
 });
@@ -309,6 +312,7 @@ export function planWorkforceWake(
   const currentTime = requireNow(now);
   if (!Number.isFinite(policy.baseBackoffMs) || policy.baseBackoffMs < 0 ||
       !Number.isFinite(policy.maxBackoffMs) || policy.maxBackoffMs < policy.baseBackoffMs ||
+      policy.maxBackoffMs > WORKFORCE_MAX_BACKOFF_CEILING_MS ||
       !Number.isSafeInteger(policy.maxAttempts) || policy.maxAttempts < 1 ||
       !Number.isSafeInteger(policy.maxBatch) || policy.maxBatch < 1) {
     throw new Error('invalid workforce scheduling policy');

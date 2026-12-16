@@ -235,7 +235,7 @@ test('scheduling wakes only for due work, backs off within bounds and never wake
   assert.equal(batch.dueNow.length, WORKFORCE_SCHEDULING_DEFAULTS.maxBatch);
   assert.equal(batch.nextWakeAt, NOW);
   assert.throws(() => planWorkforceWake([], 'not-a-time'), /now/);
-  for (const broken of [{ maxBatch: 0 }, { maxAttempts: Number.NaN }, { baseBackoffMs: -1 }, { maxBackoffMs: 1, baseBackoffMs: 10 }]) {
+  for (const broken of [{ maxBatch: 0 }, { maxAttempts: Number.NaN }, { baseBackoffMs: -1 }, { maxBackoffMs: 1, baseBackoffMs: 10 }, { maxBackoffMs: 2 * 60 * 60_000 }]) {
     assert.throws(() => planWorkforceWake(many, NOW, { ...WORKFORCE_SCHEDULING_DEFAULTS, ...broken }), /invalid workforce scheduling policy/);
   }
 });

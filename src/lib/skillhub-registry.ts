@@ -491,6 +491,18 @@ export interface SkillVersionReleaseDecision {
 }
 
 const SKILL_FINGERPRINT = /^sha256:[a-f0-9]{64}$/;
+const STRICT_ISO_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** Rejects impossible calendar dates (such as February 30) that Date.parse would normalize. */
+function isStrictIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = STRICT_ISO_TIMESTAMP.exec(value);
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  return calendar.getUTCFullYear() === year && calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day &&
+    hour <= 23 && minute <= 59 && second <= 59;
+}
 
 /**
  * Decide whether a new skill version may replace the approved one (issue #1033).
@@ -530,7 +542,7 @@ export function evaluateSkillVersionRelease(input: SkillVersionReleaseInput): Sk
   if (typeof evaluation?.evidenceRef !== 'string' || !evaluation.evidenceRef.trim()) {
     blockers.push('an evaluation evidence reference is required');
   }
-  if (typeof evaluation?.evaluatedAt !== 'string' || !Number.isFinite(Date.parse(evaluation.evaluatedAt))) {
+  if (!isStrictIsoTimestamp(evaluation?.evaluatedAt)) {
     blockers.push('evaluation timestamp is invalid');
   }
 
@@ -542,7 +554,8 @@ export function evaluateSkillVersionRelease(input: SkillVersionReleaseInput): Sk
   const permissionReview = typeof input.permissionReviewReference === 'string' ? input.permissionReviewReference.trim() : '';
   if (permissionExpansion.length > 0 && !permissionReview) {
     blockers.push('new permissions need a separate human permission review: ' + permissionExpansion.join(', '));
-  } else if (permissionExpansion.length > 0 && permissionReview === evaluation?.evidenceRef?.trim()) {
+  } else if (permissionExpansion.length > 0 && typeof evaluation?.evidenceRef === 'string' &&
+      permissionReview === evaluation.evidenceRef.trim()) {
     blockers.push('the permission review must be separate from the evaluation evidence');
   }
 
