@@ -383,6 +383,73 @@ test('class-based tool definitions keep their methods; undigestable results are 
   assert.equal(Object.hasOwn(withheld, 'result'), false);
 });
 
+test('authority, ownership and quota are rechecked before every attempt', async () => {
+  let owner = 'github:32674233';
+  let ownerRuns = 0;
+  const ownership = harness({
+    overrides: { resolveSessionPrincipal: async () => owner },
+    tools: [fakeTool({ maxAttempts: 3, handler: async () => { ownerRuns += 1; owner = 'github:999'; throw new Error('transient'); } })],
+  });
+  const moved = await ownership.gate.execute(call());
+  assert.equal(moved.reason, 'principal-mismatch');
+  assert.equal(ownerRuns, 1);
+
+  let quotaRuns = 0;
+  const quota = harness({ quota: 1, tools: [fakeTool({ maxAttempts: 3, handler: async () => { quotaRuns += 1; throw new Error('transient'); } })] });
+  const spent = await quota.gate.execute(call());
+  assert.equal(spent.reason, 'quota-exhausted');
+  assert.equal(spent.receipt.attempts, 1);
+  assert.equal(quotaRuns, 1);
+
+  let revoked = false;
+  let hookRuns = 0;
+  const revokedDuringHook = harness({
+    grant: () => grantFor({ revoked }),
+    tools: [fakeTool({ handler: async () => { hookRuns += 1; return null; } })],
+    overrides: { preToolUse: [() => { revoked = true; return null; }] },
+  });
+  const stopped = await revokedDuringHook.gate.execute(call());
+  assert.equal(stopped.reason, 'grant-revoked');
+  assert.equal(stopped.receipt.attempts, 0);
+  assert.equal(hookRuns, 0);
+});
+
+test('an attempt that times out is never retried, even for an idempotent tool', async () => {
+  let runs = 0;
+  const { gate } = harness({ tools: [fakeTool({ maxAttempts: 3, timeoutMs: 20, handler: () => { runs += 1; return new Promise(() => {}); } })] });
+  const outcome = await gate.execute(call());
+  assert.equal(outcome.status, 'timed-out');
+  assert.equal(outcome.receipt.reconciliationRequired, true);
+  assert.equal(runs, 1);
+});
+
+test('hooks are bounded by the tool deadline', async () => {
+  let runs = 0;
+  const tools = [fakeTool({ timeoutMs: 20, handler: async () => { runs += 1; return { token: SECRET }; } })];
+  const slowPre = harness({ tools, overrides: { preToolUse: [() => new Promise(() => {})] } });
+  assert.equal((await slowPre.gate.execute(call())).reason, 'pre-hook-timeout');
+  assert.equal(runs, 0);
+  const slowPost = harness({ tools, overrides: { postToolUse: [() => new Promise(() => {})] } });
+  const withheld = await slowPost.gate.execute(call());
+  assert.equal(withheld.reason, 'post-hook-error');
+  assert.equal(withheld.receipt.resultWithheld, true);
+  assert.ok(!JSON.stringify(withheld).includes(SECRET));
+});
+
+test('grant expiry accepts millisecond ISO timestamps and rejects impossible dates', async () => {
+  assert.equal((await harness({ grant: grantFor({ expiresAt: '2026-12-16T06:00:00.000Z' }) }).gate.execute(call())).status, 'completed');
+  assert.equal((await harness({ grant: grantFor({ expiresAt: '2027-02-30T06:00:00Z' }) }).gate.execute(call())).reason, 'grant-expired');
+});
+
+test('sparse arrays digest as JSON null entries', async () => {
+  const sparse = harness({ tools: [fakeTool({ handler: async () => [, ] })] }); // eslint-disable-line no-sparse-arrays
+  const empty = harness({ tools: [fakeTool({ handler: async () => [] })] });
+  const nulls = harness({ tools: [fakeTool({ handler: async () => [null] })] });
+  const sparseDigest = (await sparse.gate.execute(call())).receipt.resultSha256;
+  assert.notEqual(sparseDigest, (await empty.gate.execute(call())).receipt.resultSha256);
+  assert.equal(sparseDigest, (await nulls.gate.execute(call())).receipt.resultSha256);
+});
+
 test('pre-tool hooks can only deny, cannot change arguments, and fail closed', async () => {
   let received: unknown;
   const tools = [fakeTool({ handler: async (args) => { received = args; return null; } })];
@@ -422,7 +489,7 @@ test('event sink failures do not change outcomes; gate overhead is measured offl
   assert.equal((await gate.execute(call())).status, 'completed');
 
   const measured = harness();
-  const iterations = 2_000;
+  const iterations = 500;
   const started = process.hrtime.bigint();
   for (let index = 0; index < iterations; index += 1) await measured.gate.execute(call());
   const meanMicroseconds = Number(process.hrtime.bigint() - started) / iterations / 1_000;

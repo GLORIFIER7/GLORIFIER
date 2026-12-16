@@ -158,7 +158,7 @@ const CALL_KEYS = ['callId', 'principal', 'sessionId', 'missionId', 'tool', 'tar
 const MAX_TIMEOUT_MS = 120_000;
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,239}$/.test(value);
-const isoSecond = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+const isoUtc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 
 function plainExact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -179,7 +179,7 @@ function canonicalJson(value: unknown): string {
   }
   // Mirrors JSON.stringify: undefined is null at the top level and in arrays, and omitted from objects.
   if (value === undefined) return 'null';
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (Array.isArray(value)) return `[${Array.from(value, canonicalJson).join(',')}]`;
   if (typeof value === 'object') {
     const prototype = Object.getPrototypeOf(value);
     // Only plain objects have a faithful JSON form; a Map, Date or class instance is not digested.
@@ -233,8 +233,9 @@ function grantDenial(grant: GovernedToolGrant | null, call: GovernedToolCall, to
   if (grant.principal !== call.principal || grant.missionId !== call.missionId ||
       grant.tool !== call.tool || grant.target !== call.target) return 'grant-scope-mismatch';
   if (grant.revoked !== false) return 'grant-revoked';
-  const expiry = typeof grant.expiresAt === 'string' && isoSecond.test(grant.expiresAt) ? Date.parse(grant.expiresAt) : Number.NaN;
-  if (!Number.isFinite(expiry) || expiry <= nowMs) return 'grant-expired';
+  const expiry = typeof grant.expiresAt === 'string' && isoUtc.test(grant.expiresAt) ? Date.parse(grant.expiresAt) : Number.NaN;
+  // Reject impossible dates such as 2026-02-30, which Date.parse silently rolls over.
+  if (!Number.isFinite(expiry) || new Date(expiry).toISOString().slice(0, 19) !== grant.expiresAt.slice(0, 19) || expiry <= nowMs) return 'grant-expired';
   if (grant.evidence !== 'VERIFIED' || grant.zeroCost !== true) return 'grant-unverified';
   if ((tool.risk === 'high' || tool.risk === 'irreversible') && grant.humanApproved !== true) return 'human-approval-required';
   return null;
@@ -242,6 +243,27 @@ function grantDenial(grant: GovernedToolGrant | null, call: GovernedToolCall, to
 
 class AttemptTimeout extends Error {}
 class AttemptCancelled extends Error {}
+
+/** Runs work against a deadline and an optional cancellation signal; it cannot stop the work itself. */
+async function withinDeadline<T>(work: () => Promise<T> | T, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let removeAbortListener = () => {};
+  const stop = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new AttemptTimeout()), timeoutMs);
+    if (!signal) return;
+    const onAbort = () => { clearTimeout(timer); reject(new AttemptCancelled()); };
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    removeAbortListener = () => signal.removeEventListener('abort', onAbort);
+  });
+  stop.catch(() => {});
+  try {
+    return await Promise.race([Promise.resolve().then(work), stop]);
+  } finally {
+    clearTimeout(timer);
+    removeAbortListener();
+  }
+}
 
 export function createGovernedToolGate(dependencies: GovernedToolGateDependencies) {
   const catalog = validateCatalog(dependencies.catalog);
@@ -349,17 +371,18 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     const initialDenial = await authorize();
     if (initialDenial) return deny(initialDenial);
 
-    let quotaOk = false;
-    try { quotaOk = await dependencies.consumeQuota({ principal: call.principal, missionId: call.missionId, tool: call.tool }) === true; } catch { quotaOk = false; }
-    if (!quotaOk) return deny('quota-exhausted');
-
     const hookInput = (): GovernedToolHookInput => Object.freeze({
       callId: call.callId, sessionId: call.sessionId, missionId: call.missionId, principal: call.principal,
       tool: call.tool, target: call.target, risk: tool.risk, args: structuredClone(call.args),
     });
     for (const hook of preHooks) {
       let verdict: Awaited<ReturnType<GovernedPreToolHook>>;
-      try { verdict = await hook(hookInput()); } catch { return deny('pre-hook-error'); }
+      try {
+        verdict = await withinDeadline(() => hook(hookInput()), tool.timeoutMs, options.signal);
+      } catch (error) {
+        if (error instanceof AttemptCancelled) return finish('cancelled', 'cancelled-before-attempt');
+        return deny(error instanceof AttemptTimeout ? 'pre-hook-timeout' : 'pre-hook-error');
+      }
       if (verdict && verdict.decision === 'deny') return deny('hook-denied');
     }
 
@@ -367,60 +390,49 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     let sessionState = sessionStates.get(key);
     if (!sessionState) { sessionState = new Map(); sessionStates.set(key, sessionState); }
 
-    let lastFailure: 'failed' | 'timed-out' = 'failed';
     while (attempts < tool.maxAttempts) {
-      if (options.signal?.aborted) return finish('cancelled', 'cancelled-before-attempt', { reconciliationRequired: attempts > 0 && !tool.idempotent });
-      // Authority is re-read immediately before every attempt; a grant revoked or expired since admission stops the call.
-      const recheck = attempts === 0 ? null : await authorize();
-      if (recheck) return finish('denied', recheck, { reconciliationRequired: !tool.idempotent });
+      const afterAttempt = attempts > 0 && !tool.idempotent;
+      if (options.signal?.aborted) return finish('cancelled', 'cancelled-before-attempt', { reconciliationRequired: afterAttempt });
+      // Authority and quota are checked immediately before every attempt, the first included:
+      // a grant revoked, an owner changed or a quota spent while hooks ran stops the call.
+      const denial = await authorize();
+      if (denial) return finish('denied', denial, { reconciliationRequired: afterAttempt });
+      let quotaOk = false;
+      try { quotaOk = await dependencies.consumeQuota({ principal: call.principal, missionId: call.missionId, tool: call.tool }) === true; } catch { quotaOk = false; }
+      if (!quotaOk) return finish('denied', 'quota-exhausted', { reconciliationRequired: afterAttempt });
       attempts += 1;
       emit(eventBase('tool.attempt.started', null));
 
       const controller = new AbortController();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let removeAbortListener = () => {};
-      const stop = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => { controller.abort(); reject(new AttemptTimeout()); }, tool.timeoutMs);
-        if (options.signal) {
-          const onAbort = () => { clearTimeout(timer); controller.abort(); reject(new AttemptCancelled()); };
-          if (options.signal.aborted) onAbort();
-          else {
-            options.signal.addEventListener('abort', onAbort, { once: true });
-            removeAbortListener = () => options.signal?.removeEventListener('abort', onAbort);
-          }
-        }
+      const context: GovernedToolContext = Object.freeze({
+        signal: controller.signal, callId: call.callId, sessionId: call.sessionId, missionId: call.missionId,
+        principal: call.principal, target: call.target, attempt: attempts, sessionState,
       });
-      stop.catch(() => {});
+      let result: unknown;
       try {
-        const context: GovernedToolContext = Object.freeze({
-          signal: controller.signal, callId: call.callId, sessionId: call.sessionId, missionId: call.missionId,
-          principal: call.principal, target: call.target, attempt: attempts, sessionState,
-        });
-        let result: unknown = await Promise.race([Promise.resolve().then(() => tool.handler(structuredClone(call.args), context)), stop]);
-        try {
-          for (const hook of postHooks) {
-            const transformed = await hook({ ...hookInput(), result: structuredClone(result) });
-            if (transformed && Object.hasOwn(transformed, 'result')) result = transformed.result;
-          }
-        } catch {
-          return finish('completed', 'post-hook-error', { resultWithheld: true });
-        }
-        if (digestOrNull(result) === null) return finish('completed', 'result-not-digestable', { resultWithheld: true });
-        return finish('completed', 'completed', { result });
+        result = await withinDeadline(() => tool.handler(structuredClone(call.args), context), tool.timeoutMs, options.signal);
       } catch (error) {
-        if (error instanceof AttemptCancelled) {
-          return finish('cancelled', 'cancelled-during-attempt', { reconciliationRequired: !tool.idempotent });
-        }
-        lastFailure = error instanceof AttemptTimeout ? 'timed-out' : 'failed';
-        if (!tool.idempotent) break;
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
-        removeAbortListener();
+        controller.abort();
+        // An attempt that did not settle may still be running, so it is never retried and always needs reconciliation.
+        if (error instanceof AttemptCancelled) return finish('cancelled', 'cancelled-during-attempt', { reconciliationRequired: true });
+        if (error instanceof AttemptTimeout) return finish('timed-out', 'attempt-timed-out', { reconciliationRequired: true });
+        // The handler settled with an error, so a retry of an idempotent tool cannot overlap it.
+        if (tool.idempotent && attempts < tool.maxAttempts) continue;
+        return finish('failed', 'handler-failed', { reconciliationRequired: !tool.idempotent });
       }
+      try {
+        for (const hook of postHooks) {
+          const current = result;
+          const transformed = await withinDeadline(() => hook({ ...hookInput(), result: structuredClone(current) }), tool.timeoutMs, options.signal);
+          if (transformed && Object.hasOwn(transformed, 'result')) result = transformed.result;
+        }
+      } catch {
+        return finish('completed', 'post-hook-error', { resultWithheld: true });
+      }
+      if (digestOrNull(result) === null) return finish('completed', 'result-not-digestable', { resultWithheld: true });
+      return finish('completed', 'completed', { result });
     }
-    return finish(lastFailure, lastFailure === 'timed-out' ? 'attempt-timed-out' : 'handler-failed', {
-      reconciliationRequired: !tool.idempotent,
-    });
+    return finish('failed', 'handler-failed', { reconciliationRequired: !tool.idempotent });
   }
 
   return Object.freeze({
