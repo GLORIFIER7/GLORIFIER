@@ -148,6 +148,8 @@ export interface GovernedToolGateDependencies {
   claimCall(callId: string): Promise<boolean>;
   consumeQuota(input: { principal: string; missionId: string; tool: string }): Promise<boolean>;
   now?: () => number;
+  /** Deadline for each call to a trusted store (ledger, owner, grant, quota). Default 10 s, at most 120 s. */
+  storeTimeoutMs?: number;
   preToolUse?: readonly GovernedPreToolHook[];
   postToolUse?: readonly GovernedPostToolHook[];
   onEvent?: (event: GovernedToolEvent) => void;
@@ -156,6 +158,37 @@ export interface GovernedToolGateDependencies {
 const RISKS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'irreversible']);
 const CALL_KEYS = ['callId', 'principal', 'sessionId', 'missionId', 'tool', 'target', 'args'];
 const MAX_TIMEOUT_MS = 120_000;
+// Bounds checked before arguments are cloned or hashed, so one request cannot stall the event loop.
+const MAX_ARG_DEPTH = 32;
+const MAX_ARG_NODES = 10_000;
+const MAX_ARG_STRING_UNITS = 1_048_576;
+const CANCELLED = 'cancelled';
+
+function argumentsWithinBounds(root: unknown): boolean {
+  const stack: Array<[unknown, number]> = [[root, 0]];
+  let nodes = 0;
+  let stringUnits = 0;
+  while (stack.length > 0) {
+    const [value, depth] = stack.pop() as [unknown, number];
+    nodes += 1;
+    if (nodes > MAX_ARG_NODES || depth > MAX_ARG_DEPTH) return false;
+    if (typeof value === 'string') {
+      stringUnits += value.length;
+      if (stringUnits > MAX_ARG_STRING_UNITS) return false;
+    } else if (Array.isArray(value)) {
+      if (value.length > MAX_ARG_NODES) return false;
+      for (let index = 0; index < value.length; index += 1) stack.push([value[index], depth + 1]);
+    } else if (value !== null && typeof value === 'object') {
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype !== Object.prototype && prototype !== null) return false;
+      for (const key of Object.keys(value)) {
+        stringUnits += key.length;
+        stack.push([(value as Record<string, unknown>)[key], depth + 1]);
+      }
+    }
+  }
+  return true;
+}
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,239}$/.test(value);
 const isoUtc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
@@ -271,6 +304,10 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     if (typeof dependencies[name] !== 'function') throw new Error(`Governed tool gate requires ${name}.`);
   }
   const now = dependencies.now ?? Date.now;
+  const storeTimeoutMs = dependencies.storeTimeoutMs ?? 10_000;
+  if (!Number.isSafeInteger(storeTimeoutMs) || storeTimeoutMs < 1 || storeTimeoutMs > MAX_TIMEOUT_MS) {
+    throw new Error(`storeTimeoutMs must be between 1 and ${MAX_TIMEOUT_MS} ms.`);
+  }
   const preHooks = [...(dependencies.preToolUse ?? [])];
   const postHooks = [...(dependencies.postToolUse ?? [])];
   const sessionStates = new Map<string, Map<string, unknown>>();
@@ -287,22 +324,24 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     const shapeOk = plainExact(callInput, CALL_KEYS);
     const callIdOk = shapeOk && identifier(raw.callId);
     const valid = shapeOk && ['callId', 'principal', 'sessionId', 'missionId', 'tool', 'target'].every((key) => identifier(raw[key]));
-    // One private snapshot of the arguments is validated, digested and handed to hooks and the handler,
-    // so a caller cannot change them after admission.
-    let argsSnapshot: unknown = null;
-    let snapshotOk = false;
-    if (valid) {
-      try { argsSnapshot = structuredClone(raw.args); snapshotOk = true; } catch { snapshotOk = false; }
-    }
     const placeholder = 'invalid';
-    const call: GovernedToolCall = Object.freeze(valid ? {
+    // Arguments are attached only after the call id is claimed and they pass the size bounds.
+    let call: GovernedToolCall = Object.freeze(valid ? {
       callId: raw.callId as string, principal: raw.principal as string, sessionId: raw.sessionId as string,
-      missionId: raw.missionId as string, tool: raw.tool as string, target: raw.target as string, args: argsSnapshot,
+      missionId: raw.missionId as string, tool: raw.tool as string, target: raw.target as string, args: null,
     } : {
       callId: callIdOk ? raw.callId as string : placeholder, principal: placeholder, sessionId: placeholder,
       missionId: placeholder, tool: placeholder, target: placeholder, args: null,
     });
-    const argsSha256 = snapshotOk ? digestOrNull(argsSnapshot) : null;
+    let argsSha256: string | null = null;
+    // The bounded snapshot is taken synchronously, before any await, so the arguments are fixed at the
+    // moment of the call. Digesting waits until the call id is claimed.
+    const argsBounded = valid && argumentsWithinBounds(raw.args);
+    let argsSnapshot: unknown = null;
+    let snapshotOk = false;
+    if (argsBounded) {
+      try { argsSnapshot = structuredClone(raw.args); snapshotOk = true; } catch { snapshotOk = false; }
+    }
     let grantId: string | null = null;
     let attempts = 0;
 
@@ -335,12 +374,23 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     };
     const deny = (reason: string) => finish('denied', reason);
 
+    const cancelled = (reason = 'cancelled-before-attempt', reconciliationRequired = false) =>
+      finish('cancelled', reason, { reconciliationRequired });
+    // Every trusted-store call runs under a deadline and the caller's cancellation signal.
+    const store = <T>(work: () => Promise<T>) => withinDeadline(work, storeTimeoutMs, options.signal);
+
     if (!callIdOk) return deny('invalid-call');
     // Claim the call id before any other check so a denied, malformed or failed call can never be replayed.
     let claimed = false;
-    try { claimed = await dependencies.claimCall(call.callId) === true; } catch { return deny('claim-failed'); }
+    try { claimed = await store(() => dependencies.claimCall(call.callId)) === true; } catch (error) {
+      return error instanceof AttemptCancelled ? cancelled() : deny('claim-failed');
+    }
     if (!claimed) return deny('duplicate-call');
     if (!valid) return deny('invalid-call');
+    if (!argsBounded) return deny('arguments-too-large');
+    // That one private snapshot is validated, digested and handed to hooks and the handler.
+    if (snapshotOk) argsSha256 = digestOrNull(argsSnapshot);
+    call = Object.freeze({ ...call, args: argsSnapshot });
     emit(eventBase('tool.requested', null));
 
     const tool = catalog.get(call.tool);
@@ -354,11 +404,15 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
 
     const authorize = async (): Promise<string | null> => {
       let owner: string | null = null;
-      try { owner = await dependencies.resolveSessionPrincipal(call.sessionId); } catch { return 'session-lookup-failed'; }
+      try { owner = await store(() => dependencies.resolveSessionPrincipal(call.sessionId)); } catch (error) {
+        return error instanceof AttemptCancelled ? CANCELLED : 'session-lookup-failed';
+      }
       if (owner === null || owner === undefined) return 'unknown-session';
       if (owner !== call.principal) return 'principal-mismatch';
       let grant: GovernedToolGrant | null = null;
-      try { grant = await dependencies.resolveGrant(call); } catch { return 'grant-lookup-failed'; }
+      try { grant = await store(() => dependencies.resolveGrant(call)); } catch (error) {
+        return error instanceof AttemptCancelled ? CANCELLED : 'grant-lookup-failed';
+      }
       const denial = grantDenial(grant, call, tool, now());
       if (denial) return denial;
       const resolvedId = (grant as GovernedToolGrant).grantId;
@@ -369,6 +423,7 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     };
 
     const initialDenial = await authorize();
+    if (initialDenial === CANCELLED) return cancelled();
     if (initialDenial) return deny(initialDenial);
 
     const hookInput = (): GovernedToolHookInput => Object.freeze({
@@ -396,10 +451,18 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
       // Authority and quota are checked immediately before every attempt, the first included:
       // a grant revoked, an owner changed or a quota spent while hooks ran stops the call.
       const denial = await authorize();
+      if (denial === CANCELLED) return cancelled('cancelled-before-attempt', afterAttempt);
       if (denial) return finish('denied', denial, { reconciliationRequired: afterAttempt });
       let quotaOk = false;
-      try { quotaOk = await dependencies.consumeQuota({ principal: call.principal, missionId: call.missionId, tool: call.tool }) === true; } catch { quotaOk = false; }
+      try {
+        quotaOk = await store(() => dependencies.consumeQuota({ principal: call.principal, missionId: call.missionId, tool: call.tool })) === true;
+      } catch (error) {
+        if (error instanceof AttemptCancelled) return cancelled('cancelled-before-attempt', afterAttempt);
+        quotaOk = false;
+      }
       if (!quotaOk) return finish('denied', 'quota-exhausted', { reconciliationRequired: afterAttempt });
+      // A cancellation that arrived while quota was being consumed still stops the attempt.
+      if (options.signal?.aborted) return cancelled('cancelled-before-attempt', afterAttempt);
       attempts += 1;
       emit(eventBase('tool.attempt.started', null));
 

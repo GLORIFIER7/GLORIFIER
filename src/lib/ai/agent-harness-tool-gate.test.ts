@@ -450,6 +450,39 @@ test('sparse arrays digest as JSON null entries', async () => {
   assert.equal(sparseDigest, (await nulls.gate.execute(call())).receipt.resultSha256);
 });
 
+test('oversized or deeply nested arguments are denied after the call id is claimed', async () => {
+  let runs = 0;
+  const tools = [fakeTool({ validateArgs: (value: unknown): value is ReadArgs => true, handler: async () => { runs += 1; return null; } })];
+  const { gate } = harness({ tools });
+  let deep: Record<string, unknown> = { path: 'x' };
+  for (let level = 0; level < 40; level += 1) deep = { nested: deep };
+  const nested = call({ args: deep });
+  assert.equal((await gate.execute(nested)).reason, 'arguments-too-large');
+  assert.equal((await gate.execute({ ...nested, args: { path: 'ok' } })).reason, 'duplicate-call');
+  assert.equal((await gate.execute(call({ args: { path: 'x'.repeat(1_048_577) } }))).reason, 'arguments-too-large');
+  assert.equal((await gate.execute(call({ args: { items: Array.from({ length: 10_001 }, () => 0) } }))).reason, 'arguments-too-large');
+  assert.equal(runs, 0);
+});
+
+test('trusted-store calls are bounded and cancellable', async () => {
+  const hung = harness({ overrides: { storeTimeoutMs: 20, resolveGrant: () => new Promise(() => {}) } });
+  assert.equal((await hung.gate.execute(call())).reason, 'grant-lookup-failed');
+  const hungLedger = harness({ overrides: { storeTimeoutMs: 20, claimCall: () => new Promise(() => {}) } });
+  assert.equal((await hungLedger.gate.execute(call())).reason, 'claim-failed');
+
+  let runs = 0;
+  const controller = new AbortController();
+  const cancelDuringQuota = harness({
+    tools: [fakeTool({ handler: async () => { runs += 1; return null; } })],
+    overrides: { consumeQuota: async () => { controller.abort(); return true; } },
+  });
+  const outcome = await cancelDuringQuota.gate.execute(call(), { signal: controller.signal });
+  assert.equal(outcome.status, 'cancelled');
+  assert.equal(outcome.receipt.attempts, 0);
+  assert.equal(runs, 0);
+  assert.throws(() => harness({ overrides: { storeTimeoutMs: 0 } }), /storeTimeoutMs/);
+});
+
 test('pre-tool hooks can only deny, cannot change arguments, and fail closed', async () => {
   let received: unknown;
   const tools = [fakeTool({ handler: async (args) => { received = args; return null; } })];
