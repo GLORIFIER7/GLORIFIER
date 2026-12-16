@@ -475,8 +475,17 @@ test('accessor, proxy and non-plain arguments are denied without being invoked',
   const proxy = new Proxy({}, { ownKeys() { throw new Error('trap'); } });
   assert.equal((await gate.execute(call({ args: { path: 'x', proxy } }))).reason, 'invalid-arguments');
   assert.equal((await gate.execute(call({ args: { when: new Date(0) } }))).reason, 'invalid-arguments');
+  const sparse = [] as unknown[];
+  sparse.length = 5_000;
+  assert.equal((await gate.execute(call({ args: { items: sparse } }))).reason, 'invalid-arguments');
+  const hugeSparse = [] as unknown[];
+  hugeSparse.length = 1_000_000;
+  assert.equal((await gate.execute(call({ args: { items: hugeSparse } }))).reason, 'arguments-too-large');
+  const named = Object.assign([1, 2], { hidden: 'not digested' });
+  assert.equal((await gate.execute(call({ args: { items: named } }))).reason, 'invalid-arguments');
+  assert.equal((await gate.execute(call({ args: { items: [1, [2, 3]] } }))).status, 'completed');
   assert.equal(getterRuns, 0);
-  assert.equal(runs, 0);
+  assert.equal(runs, 1);
 });
 
 test('trusted-store calls are bounded and cancellable', async () => {
@@ -498,7 +507,9 @@ test('trusted-store calls are bounded and cancellable', async () => {
   assert.equal(runs, 0);
   assert.throws(() => harness({ overrides: { storeTimeoutMs: 0 } }), /storeTimeoutMs/);
   const hungQuota = harness({ overrides: { storeTimeoutMs: 20, consumeQuota: () => new Promise(() => {}) } });
-  assert.equal((await hungQuota.gate.execute(call())).reason, 'quota-lookup-failed');
+  const quotaFailure = await hungQuota.gate.execute(call());
+  assert.equal(quotaFailure.reason, 'quota-lookup-failed');
+  assert.equal(quotaFailure.receipt.reconciliationRequired, true);
 });
 
 test('pre-tool hooks can only deny, cannot change arguments, and fail closed', async () => {

@@ -188,10 +188,18 @@ function inspectArguments(root: unknown): ArgumentShape {
       const isArray = Array.isArray(value);
       const prototype = Object.getPrototypeOf(value);
       if (!isArray && prototype !== Object.prototype && prototype !== null) return 'invalid-shape';
-      if (isArray && (value as unknown[]).length > MAX_ARG_NODES) return 'too-large';
-      for (const key of Reflect.ownKeys(value)) {
+      const keys = Reflect.ownKeys(value);
+      if (isArray) {
+        const length = (value as unknown[]).length;
+        // Every slot counts toward the node budget, and arrays must be dense with index keys only,
+        // so the digest covers exactly what the handler receives.
+        if (nodes + stack.length + length > MAX_ARG_NODES) return 'too-large';
+        if (keys.length !== length + 1) return 'invalid-shape';
+      }
+      for (const key of keys) {
         if (typeof key === 'symbol') return 'invalid-shape';
         if (isArray && key === 'length') continue;
+        if (isArray && !(/^(?:0|[1-9]\d*)$/.test(key) && Number(key) < (value as unknown[]).length)) return 'invalid-shape';
         const descriptor = Object.getOwnPropertyDescriptor(value, key);
         if (!descriptor || !Object.hasOwn(descriptor, 'value')) return 'invalid-shape';
         stringUnits += key.length;
@@ -474,7 +482,8 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
         quotaOk = await store(() => dependencies.consumeQuota({ principal: call.principal, missionId: call.missionId, tool: call.tool })) === true;
       } catch (error) {
         if (error instanceof AttemptCancelled) return cancelled('cancelled-before-attempt', afterAttempt);
-        return finish('denied', 'quota-lookup-failed', { reconciliationRequired: afterAttempt });
+        // The store may still have consumed quota after the deadline, so the reservation is unknown.
+        return finish('denied', 'quota-lookup-failed', { reconciliationRequired: true });
       }
       if (!quotaOk) return finish('denied', 'quota-exhausted', { reconciliationRequired: afterAttempt });
       // A cancellation that arrived while quota was being consumed still stops the attempt.
