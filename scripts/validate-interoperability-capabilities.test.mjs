@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { validateInteroperabilityRegistry } from './validate-interoperability-registry.mjs';
 
+const verificationLedger = new URL('../docs/architecture/issue-471-verification-ledger.json', import.meta.url);
 const documents = [
   new URL('../docs/architecture/interoperability-capabilities.json', import.meta.url),
   new URL('../docs/architecture/interoperability-capabilities.schema.json', import.meta.url),
   new URL('../docs/architecture/openapi/glorifier-neural-adapter.openapi.json', import.meta.url),
+  verificationLedger,
 ];
 
 const gapRegister = new URL('../docs/architecture/interoperability-gap-register.md', import.meta.url);
@@ -260,6 +263,45 @@ test('Issue 471 A2A and NEURAL branch evidence does not promote external capabil
   assert.match(gap, /Issue #471 remains OPEN/);
 });
 
+
+test('Issue 471 keeps A2A staging failures separate from diagnostic passes and NOT_APPLICABLE skips', async () => {
+  const registry = JSON.parse(await readFile(documents[0], 'utf8'));
+  const ledger = JSON.parse(await readFile(verificationLedger, 'utf8'));
+  const protocol = registry.capabilities.find((item) => item.id === 'protocol.a2a-mcp-adapters');
+  const staging = ledger.capabilities.find((item) => item.id === 'a2a-1.0');
+  const job = 'https://github.com/GLORIFIER7/GLORIFIER/actions/runs/49269863527/job/151585044380';
+  assert.equal(protocol.status, 'NOT VERIFIED');
+  assert.equal(staging.status, 'FAILED');
+  assert.deepEqual(staging.tests, { passed: 52, failed: 10, skipped: 199, expected_failures: 2 });
+  assert.equal(staging.origin, 'OFFICIAL_STAGING');
+  assert.ok(staging.evidence.includes(job));
+  assert.equal(staging.tck_sha, '5e6f37c2d38eb3d7684686243c34d365c83df49b');
+
+  const local = staging.diagnostic;
+  assert.equal(local.origin, 'LOCAL_DIAGNOSTIC');
+  assert.equal(local.base_sha, '104a7b4ae0d83f65c075e3793e322953a830eaba');
+  assert.equal(local.tree_sha, '7eb4f80573402658a44135f368d1c53a6283071b');
+  assert.equal(local.reference, 'https://github.com/GLORIFIER7/GLORIFIER/issues/471#issuecomment-7703486225');
+  assert.deepEqual(local.tests, { passed: 58, failed: 0, skipped: 204, expected_failures: 1 });
+  assert.deepEqual(local.jsonrpc_reference_scenarios, {
+    outcome: 'NOT_APPLICABLE', included_in: 'skipped', by_requirement: { 'DM-ART-001': 4, 'DM-MSG-001': 1 },
+  });
+  const excluded = Object.values(local.jsonrpc_reference_scenarios.by_requirement).reduce((a, b) => a + b, 0);
+  assert.equal(local.tests.skipped, staging.tests.skipped + excluded);
+
+  for (const [report, reference] of [[staging, job], [local, local.reference]]) {
+    const entries = protocol.evidence.filter((item) => item.reference === reference);
+    assert.equal(entries.length, 1);
+    const [entry] = entries;
+    assert.equal(entry.targetEnvironment, report.origin);
+    assert.equal(entry.kind, 'documentation');
+    assert.ok(entry.notes.includes(`${report.tests.passed} passed, ${report.tests.failed} failed`));
+    // A historical report alone cannot substantiate VERIFIED, even on an exact target match.
+    const claim = { ...protocol, status: 'VERIFIED', evidence: entries, targetEnvironments: [report.origin] };
+    const errors = validateInteroperabilityRegistry({ ...registry, capabilities: [claim] });
+    assert.ok(errors.some((error) => error.path === 'capabilities[0].evidence'));
+  }
+});
 
 test('MCP 2026-07-28 TCK runs are recorded as failed evidence without upgrading conformance', async () => {
   const registry = JSON.parse(await readFile(documents[0], 'utf8'));
