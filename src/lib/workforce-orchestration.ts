@@ -74,8 +74,17 @@ function isExactId(value: unknown, max = MAX_ID_CHARS): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max && value === value.trim();
 }
 
+const ISO_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** Strict ISO-8601 timestamp: impossible calendar dates are rejected rather than normalized by Date.parse. */
 function isTimestamp(value: unknown): value is string {
-  return typeof value === 'string' && Number.isFinite(Date.parse(value)) && /^\d{4}-\d{2}-\d{2}T/.test(value);
+  if (typeof value !== 'string') return false;
+  const match = ISO_TIMESTAMP.exec(value);
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  return calendar.getUTCFullYear() === year && calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day &&
+    hour <= 23 && minute <= 59 && second <= 59;
 }
 
 function requireNow(now: string): number {
@@ -87,6 +96,7 @@ export function resolveGoalAncestry(
   goals: readonly WorkforceGoal[],
   goalId: string,
   tenantId: string,
+  lookupAgent: AgentLookup = getAgent,
 ): { ok: true; ancestry: string[]; accountablePrincipalId: string } | { ok: false; reason: string } {
   const byId = new Map(goals.map(goal => [goal.goalId, goal]));
   const chain: WorkforceGoal[] = [];
@@ -97,6 +107,8 @@ export function resolveGoalAncestry(
     if (seen.has(current.goalId)) return { ok: false, reason: 'goal_cycle' };
     if (current.tenantId !== tenantId) return { ok: false, reason: 'goal_tenant_mismatch' };
     if (!isExactId(current.accountablePrincipalId)) return { ok: false, reason: 'goal_accountable_principal_missing' };
+    // Accountability belongs to a human; a registered agent identity cannot hold it.
+    if (lookupAgent(current.accountablePrincipalId) !== null) return { ok: false, reason: 'goal_accountable_principal_not_human' };
     seen.add(current.goalId);
     chain.push(current);
     if (chain.length > MAX_WORKFORCE_GOAL_DEPTH) return { ok: false, reason: 'goal_depth_exceeded' };
@@ -141,7 +153,7 @@ export function planWorkforceDelegation(
   }
   if (new Set(capabilities).size !== capabilities.length) reasons.push('duplicate_capabilities');
 
-  const goal = resolveGoalAncestry(options.goals, request.goalId, request.tenantId);
+  const goal = resolveGoalAncestry(options.goals, request.goalId, request.tenantId, lookupAgent);
   if ('reason' in goal) reasons.push(goal.reason);
 
   if (!isHumanPrincipal(request.escalationOwner, lookupAgent)) reasons.push('escalation_owner_must_be_human');
@@ -205,8 +217,13 @@ export function planWorkforceDelegation(
 export function admitWorkforceClaim(
   assignment: WorkforceAssignment,
   agentId: string,
-  lookupAgent: AgentLookup = getAgent,
+  options: {
+    /** Assignments whose work is completed with verified evidence. Required when the assignment has dependencies. */
+    verifiedAssignmentIds?: ReadonlySet<string>;
+    lookupAgent?: AgentLookup;
+  } = {},
 ): { admitted: boolean; reason: string } {
+  const lookupAgent = options.lookupAgent ?? getAgent;
   if (agentId !== assignment.assigneeAgentId) return { admitted: false, reason: 'not_assignee' };
   const agent = lookupAgent(agentId);
   if (!agent) return { admitted: false, reason: 'agent_not_registered' };
@@ -214,6 +231,11 @@ export function admitWorkforceClaim(
   if (!agent.allowedDataScopes.includes(tenantScope(assignment.tenantId))) return { admitted: false, reason: 'tenant_scope_revoked' };
   const missing = assignment.capabilities.find(capability => !agent.capabilities.includes(capability));
   if (missing) return { admitted: false, reason: `capability_revoked:${missing}` };
+  // Prerequisites must be verified, not merely reported complete; unknown state fails closed.
+  const verified = options.verifiedAssignmentIds;
+  if (assignment.dependsOn.some(dependency => !verified?.has(dependency))) {
+    return { admitted: false, reason: 'dependencies_not_verified' };
+  }
   return { admitted: true, reason: 'admitted' };
 }
 
@@ -227,6 +249,11 @@ export interface WorkforceLeaseState {
  * Fencing check before an effect is applied: the worker must hold an unexpired
  * lease on the exact version it observed, and the effect key must not already
  * be recorded. A stale lease or a replay cannot produce a duplicate effect.
+ *
+ * This is a pure predicate over one consistent snapshot. It is only a fence when
+ * the caller evaluates it inside the ledger's own compare-and-set (for example the
+ * mission store's version-checked save, or one database transaction) that also
+ * records the effect key; on its own it does not serialize concurrent callers.
  */
 export function checkWorkforceEffect(
   lease: WorkforceLeaseState,
@@ -280,6 +307,12 @@ export function planWorkforceWake(
   policy: WorkforceSchedulingPolicy = WORKFORCE_SCHEDULING_DEFAULTS,
 ): { dueNow: string[]; nextWakeAt: string | null; escalate: string[]; invalid: string[] } {
   const currentTime = requireNow(now);
+  if (!Number.isFinite(policy.baseBackoffMs) || policy.baseBackoffMs < 0 ||
+      !Number.isFinite(policy.maxBackoffMs) || policy.maxBackoffMs < policy.baseBackoffMs ||
+      !Number.isSafeInteger(policy.maxAttempts) || policy.maxAttempts < 1 ||
+      !Number.isSafeInteger(policy.maxBatch) || policy.maxBatch < 1) {
+    throw new Error('invalid workforce scheduling policy');
+  }
   const due: Array<{ id: string; at: number }> = [];
   const escalate: string[] = [];
   const invalid: string[] = [];
@@ -316,7 +349,10 @@ export function planWorkforceWake(
 }
 
 export type WorkforceMissionSnapshot = Pick<AutopilotMission, 'status' | 'verificationState'> &
-  Partial<Pick<AutopilotMission, 'leaseOwner' | 'leaseExpiresAt' | 'lastError'>>;
+  Partial<Pick<AutopilotMission, 'leaseOwner' | 'leaseExpiresAt' | 'lastError'>> & {
+    /** Tenant that owns the mission. A snapshot from another tenant is never projected. */
+    tenantId: string;
+  };
 
 export interface WorkforceObservation {
   lastHeartbeatAt?: string;
@@ -383,7 +419,9 @@ export function projectWorkforce(input: {
     .map((assignment) => {
       const agent = lookupAgent(assignment.assigneeAgentId);
       const observation = input.observations.get(assignment.assigneeAgentId);
-      const mission = assignment.missionId === undefined ? undefined : input.missions.get(assignment.missionId);
+      const candidate = assignment.missionId === undefined ? undefined : input.missions.get(assignment.missionId);
+      // A mission that belongs to another tenant is treated as unknown; its status and errors are not shown.
+      const mission = candidate?.tenantId === input.tenantId ? candidate : undefined;
       const work = assignment.missionId === undefined ? 'not-started' : projectWork(mission, currentTime);
 
       const seen = observation?.lastHeartbeatAt;

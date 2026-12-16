@@ -501,14 +501,20 @@ const SKILL_FINGERPRINT = /^sha256:[a-f0-9]{64}$/;
  */
 export function evaluateSkillVersionRelease(input: SkillVersionReleaseInput): SkillVersionReleaseDecision {
   const blockers: string[] = [];
-  const minimumCases = input.minimumCases ?? 3;
-  const evaluation = input.evaluation;
+  // A caller may raise the case floor but never lower it below three.
+  const requestedMinimum = input.minimumCases;
+  const minimumCases = typeof requestedMinimum === 'number' && Number.isSafeInteger(requestedMinimum) && requestedMinimum > 3
+    ? requestedMinimum
+    : 3;
+  const evaluation = isRecord(input.evaluation) ? input.evaluation : undefined;
 
   if (!SKILL_FINGERPRINT.test(input.candidateFingerprint)) blockers.push('candidate fingerprint must be a sha256 package fingerprint');
   if (evaluation?.skillFingerprint !== input.candidateFingerprint) {
     blockers.push('evaluation evidence does not match the candidate version');
   }
-  const cases = Array.isArray(evaluation?.cases) ? evaluation.cases : [];
+  const rawCases: readonly unknown[] = Array.isArray(evaluation?.cases) ? evaluation.cases : [];
+  if (rawCases.some((entry) => !isRecord(entry))) blockers.push('every evaluation case must be an object');
+  const cases = rawCases.filter(isRecord) as unknown as SkillEvaluationCase[];
   if (cases.length < minimumCases) blockers.push(`at least ${minimumCases} saved evaluation cases are required`);
   if (new Set(cases.map((entry) => entry.caseId)).size !== cases.length ||
       cases.some((entry) => typeof entry.caseId !== 'string' || !entry.caseId.trim())) {
@@ -516,8 +522,10 @@ export function evaluateSkillVersionRelease(input: SkillVersionReleaseInput): Sk
   }
   if (cases.some((entry) => typeof entry.inputSha256 !== 'string' || !HEX_SHA256.test(entry.inputSha256))) {
     blockers.push('every evaluation case needs a SHA-256 input digest');
+  } else if (new Set(cases.map((entry) => entry.inputSha256.toLowerCase().replace(/^sha256:/, ''))).size !== cases.length) {
+    blockers.push('evaluation cases must use distinct saved inputs');
   }
-  const failed = cases.filter((entry) => entry.passed !== true).map((entry) => entry.caseId);
+  const failed = cases.filter((entry) => entry.passed !== true).map((entry) => String(entry.caseId));
   if (failed.length > 0) blockers.push('evaluation cases failed: ' + failed.join(', '));
   if (typeof evaluation?.evidenceRef !== 'string' || !evaluation.evidenceRef.trim()) {
     blockers.push('an evaluation evidence reference is required');
@@ -531,12 +539,18 @@ export function evaluateSkillVersionRelease(input: SkillVersionReleaseInput): Sk
   const permissionExpansion = [...new Set(input.candidatePermissions)]
     .filter((permission) => !previousPermissions.has(permission))
     .sort(compareCodeUnits);
-  if (permissionExpansion.length > 0 && !input.permissionReviewReference?.trim()) {
+  const permissionReview = typeof input.permissionReviewReference === 'string' ? input.permissionReviewReference.trim() : '';
+  if (permissionExpansion.length > 0 && !permissionReview) {
     blockers.push('new permissions need a separate human permission review: ' + permissionExpansion.join(', '));
+  } else if (permissionExpansion.length > 0 && permissionReview === evaluation?.evidenceRef?.trim()) {
+    blockers.push('the permission review must be separate from the evaluation evidence');
   }
 
   const rollbackFingerprint = previous && SKILL_FINGERPRINT.test(previous.fingerprint) ? previous.fingerprint : null;
   if (previous && rollbackFingerprint === null) blockers.push('previous approved fingerprint is invalid; rollback target unavailable');
+  if (rollbackFingerprint !== null && rollbackFingerprint === input.candidateFingerprint) {
+    blockers.push('candidate is already the approved version; there is nothing to release');
+  }
 
   return {
     releasable: blockers.length === 0,

@@ -280,6 +280,31 @@ test('a skill version is releasable only when its own evaluation passed on saved
   assert.equal(firstReviewed.installationAuthorized, false);
   const badCandidate = evaluateSkillVersionRelease({ ...base, candidateFingerprint: 'v2' });
   assert.ok(badCandidate.blockers.some((blocker) => /fingerprint/.test(blocker)));
+
+  // The three-case floor cannot be lowered by the caller.
+  for (const minimumCases of [0, -1, Number.NaN, 2]) {
+    const lowered = evaluateSkillVersionRelease({ ...base, minimumCases, evaluation: { ...base.evaluation, cases: cases.slice(0, 1) } });
+    assert.ok(lowered.blockers.some((blocker) => /at least 3/.test(blocker)), String(minimumCases));
+  }
+  // Three cases that replay one saved input are one input.
+  const replayed = evaluateSkillVersionRelease({ ...base, evaluation: { ...base.evaluation, cases: cases.map((entry) => ({ ...entry, inputSha256: cases[0].inputSha256 })) } });
+  assert.ok(replayed.blockers.some((blocker) => /distinct saved inputs/.test(blocker)));
+  // Malformed evidence fails closed instead of throwing.
+  const malformed = evaluateSkillVersionRelease({ ...base, evaluation: { ...base.evaluation, cases: [null, ...cases] as never } });
+  assert.equal(malformed.releasable, false);
+  assert.ok(malformed.blockers.some((blocker) => /must be an object/.test(blocker)));
+  const missingEvaluation = evaluateSkillVersionRelease({ ...base, evaluation: undefined as never });
+  assert.equal(missingEvaluation.releasable, false);
+  // The permission review cannot reuse the automated evaluation evidence.
+  const reusedReview = evaluateSkillVersionRelease({ ...base, previousApproved: undefined, permissionReviewReference: base.evaluation.evidenceRef });
+  assert.ok(reusedReview.blockers.some((blocker) => /separate from the evaluation evidence/.test(blocker)));
+  // Re-releasing the approved version leaves no rollback target.
+  const same = evaluateSkillVersionRelease({ ...base, previousApproved: { fingerprint: fp('v2'), permissions: ['read.repository'] } });
+  assert.ok(same.blockers.some((blocker) => /already the approved version/.test(blocker)));
+  // An invalid previous fingerprint means no rollback target and no release.
+  const noRollback = evaluateSkillVersionRelease({ ...base, previousApproved: { fingerprint: 'v1', permissions: ['read.repository'] } });
+  assert.equal(noRollback.rollbackFingerprint, null);
+  assert.ok(noRollback.blockers.some((blocker) => /rollback target unavailable/.test(blocker)));
 });
 
 test('checked-in policy keeps the SkillHub connector disabled and fail-closed', async () => {

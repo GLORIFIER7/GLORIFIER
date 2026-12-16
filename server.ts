@@ -3719,7 +3719,11 @@ app.post('/api/agents/control-plane/register', requireOwner, (req: Request, res:
     });
     if (!agent.agentId || !agent.role) return res.status(400).json({ ok:false, error:'agentId and role are required' });
     return res.status(201).json({ ok:true, agent });
-  } catch (error) { return apiError(res,400,'Unable to register agent',error); }
+  } catch (error) {
+    // A revoked identity is a state conflict, matching the quarantine route.
+    const revoked = error instanceof Error && /revoked/.test(error.message);
+    return apiError(res,revoked ? 409 : 400,'Unable to register agent',error);
+  }
 });
 
 app.get('/api/agents/control-plane/:agentId', (req: Request, res: Response) => {

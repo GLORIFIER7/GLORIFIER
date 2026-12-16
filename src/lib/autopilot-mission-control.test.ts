@@ -21,6 +21,7 @@ import {
   type AutopilotMission,
   type AutopilotMissionStore,
 } from './autopilot-mission-control.ts';
+import { registerAgent } from './governance/agent-control-plane.ts';
 
 class MemoryMissionStore implements AutopilotMissionStore {
   readonly records = new Map<string, AutopilotMission>();
@@ -232,6 +233,14 @@ test('Autopilot denies self-approval and future-dated approval of an irreversibl
   const self = await claimAutopilotMissionStep(store, planned.id, 'deploy', 'worker-1', { approvedBy: ' Worker-1 ', approvedAt: '2026-11-13T08:03:00.000Z' }, '2026-11-13T08:03:00.000Z');
   assert.equal(self.claimed, false);
   assert.equal(self.reason, 'self-approval-denied');
+  const aiCeo = await claimAutopilotMissionStep(store, planned.id, 'deploy', 'worker-1', { approvedBy: 'AI-CEO', approvedAt: '2026-11-13T08:03:00.000Z' }, '2026-11-13T08:03:00.000Z');
+  assert.equal(aiCeo.reason, 'self-approval-denied');
+  registerAgent({
+    agentId: 'approver-agent-1', role: 'specialist', capabilities: [], allowedTools: [], allowedDataScopes: [],
+    riskLevel: 'low', lifecycle: 'active', humanApprovalRequired: true,
+  });
+  const agentApprover = await claimAutopilotMissionStep(store, planned.id, 'deploy', 'worker-1', { approvedBy: 'approver-agent-1', approvedAt: '2026-11-13T08:03:00.000Z' }, '2026-11-13T08:03:00.000Z');
+  assert.equal(agentApprover.reason, 'self-approval-denied');
   const future = await claimAutopilotMissionStep(store, planned.id, 'deploy', 'worker-1', { approvedBy: 'owner-1', approvedAt: '2026-11-13T09:00:00.000Z' }, '2026-11-13T08:03:00.000Z');
   assert.equal(future.claimed, false);
   assert.equal(future.reason, 'human-approval-required');

@@ -93,8 +93,9 @@ function transitionAgent(agentId: string, lifecycle: AgentLifecycle, allowedFrom
     if (lifecycle === 'revoked') return cloneAgent(agent);
     throw new Error('agent is revoked; revocation is terminal');
   }
+  if (agent.lifecycle === lifecycle) return cloneAgent(agent);
   if (allowedFrom && !allowedFrom.has(agent.lifecycle)) {
-    throw new Error(`only a paused agent can be resumed (current lifecycle: ${agent.lifecycle})`);
+    throw new Error(`cannot move agent from ${agent.lifecycle} to ${lifecycle}; allowed from: ${[...allowedFrom].join(', ')}`);
   }
   const next = { ...agent, lifecycle, updatedAt: new Date().toISOString() };
   agents.set(agentId, next);
@@ -103,9 +104,13 @@ function transitionAgent(agentId: string, lifecycle: AgentLifecycle, allowedFrom
 export function quarantineAgent(agentId: string) {
   return transitionAgent(agentId, 'quarantined');
 }
-/** Pause stops new claims and actions; lifecycle is re-checked at every authorization. */
+/**
+ * Pause stops new claims and actions; lifecycle is re-checked at every authorization.
+ * Only an active agent can be paused, so pause and resume can never lift a quarantine
+ * or activate an agent that the owner has not yet activated.
+ */
 export function pauseAgent(agentId: string) {
-  return transitionAgent(agentId, 'paused');
+  return transitionAgent(agentId, 'paused', new Set<AgentLifecycle>(['active']));
 }
 /** Resume restores only a paused agent. Quarantined agents need owner re-registration; revoked agents never return. */
 export function resumeAgent(agentId: string) {

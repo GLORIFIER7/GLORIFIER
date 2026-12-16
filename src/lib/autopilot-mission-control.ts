@@ -7,6 +7,7 @@ import { completionFromEvidence, findProviderCompletionRejection } from './ai/co
 import { getRepositoryFreeContributorPolicy, normalizeRepositoryProviderEndpoint } from './ai/repository-contributor-policy.mjs';
 import { hasGithubAppWriteConfiguration } from './github-app-auth';
 import { MAX_GRAPH_NODES, MAX_LEGACY_MISSION_STEPS, normalizeAutopilotGraph } from './autopilot-graph';
+import { getAgent } from './governance/agent-control-plane';
 
 export type AutopilotMissionStatus =
   | 'queued'
@@ -689,8 +690,12 @@ export async function claimAutopilotMissionStep(
         Date.parse(approval.approvedAt) > Date.parse(currentTime)) {
       return { claimed: false, reason: 'human-approval-required', mission };
     }
-    // The worker that holds the lease cannot be the approver of its own irreversible step.
-    if (approver.toLowerCase() === worker.toLowerCase()) {
+    // An irreversible step needs a human approver. The lease holder, the AI CEO requester
+    // identity and any registered control-plane agent cannot approve it.
+    const normalizedApprover = approver.toLowerCase();
+    if (normalizedApprover === worker.toLowerCase() ||
+        normalizedApprover === AUTOPILOT_ANALYSIS_REQUESTER ||
+        getAgent(approver) !== null) {
       return { claimed: false, reason: 'self-approval-denied', mission };
     }
   }

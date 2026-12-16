@@ -87,6 +87,9 @@ test('goal ancestry is root-first, tenant-bound and rejects cycles, unknown goal
   assert.deepEqual(resolveGoalAncestry(deep, 'd9', 'acme'), { ok: false, reason: 'goal_depth_exceeded' });
   const unowned: WorkforceGoal[] = [{ goalId: 'u', tenantId: 'acme', title: 'U', accountablePrincipalId: ' ' }];
   assert.deepEqual(resolveGoalAncestry(unowned, 'u', 'acme'), { ok: false, reason: 'goal_accountable_principal_missing' });
+  const agentOwned: WorkforceGoal[] = [{ goalId: 'ag', tenantId: 'acme', title: 'AG', accountablePrincipalId: 'wf-ceo' }];
+  assert.deepEqual(resolveGoalAncestry(agentOwned, 'ag', 'acme'), { ok: false, reason: 'goal_accountable_principal_not_human' });
+  assert.ok(reasonsOf(planWorkforceDelegation(request({ goalId: 'ag' }), { goals: agentOwned, now: NOW })).includes('goal_accountable_principal_not_human'));
 });
 
 test('delegation records goal, role, escalation owner and accountable human without granting permissions', () => {
@@ -125,6 +128,9 @@ test('delegation is tenant-isolated and validates its own shape', () => {
   const bad = planWorkforceDelegation(request({
     assignmentId: ' asg ', role: '', capabilities: [], dependsOn: ['asg-1'], dueAt: 'tomorrow',
   }), { goals, now: NOW });
+  // Date.parse would silently turn February 30 into March 2.
+  assert.ok(reasonsOf(planWorkforceDelegation(request({ dueAt: '2026-02-30T09:00:00.000Z' }), { goals, now: NOW })).includes('invalid_due_at'));
+  assert.ok(reasonsOf(planWorkforceDelegation(request({ assigneeAgentId: 'wf-not-registered' }), { goals, now: NOW })).includes('assignee_not_registered'));
   assert.equal(bad.ok, false);
   for (const reason of ['invalid_assignment_id', 'invalid_role', 'capabilities_required', 'invalid_due_at']) {
     assert.ok(reasonsOf(bad).includes(reason), reason);
@@ -150,6 +156,17 @@ test('paused and revoked agents can neither receive nor claim work, and revocati
   revokeAgent('wf-claimer');
   assert.deepEqual(admitWorkforceClaim(claimable, 'wf-claimer'), { admitted: false, reason: 'agent_revoked' });
   assert.deepEqual(admitWorkforceClaim(claimable, 'wf-unknown'), { admitted: false, reason: 'not_assignee' });
+
+  // An assignee that has left the control plane cannot claim.
+  const orphan = assignmentOf(planWorkforceDelegation(request({ assignmentId: 'asg-orphan', assigneeAgentId: 'wf-engineer' }), { goals, now: NOW }));
+  assert.deepEqual(admitWorkforceClaim(orphan, 'wf-engineer', { lookupAgent: () => null }), { admitted: false, reason: 'agent_not_registered' });
+});
+
+test('claims wait until every prerequisite assignment has verified evidence', () => {
+  const dependent = assignmentOf(planWorkforceDelegation(request({ assignmentId: 'asg-dependent', dependsOn: ['asg-a', 'asg-b'] }), { goals, now: NOW }));
+  assert.deepEqual(admitWorkforceClaim(dependent, 'wf-engineer'), { admitted: false, reason: 'dependencies_not_verified' });
+  assert.deepEqual(admitWorkforceClaim(dependent, 'wf-engineer', { verifiedAssignmentIds: new Set(['asg-a']) }), { admitted: false, reason: 'dependencies_not_verified' });
+  assert.deepEqual(admitWorkforceClaim(dependent, 'wf-engineer', { verifiedAssignmentIds: new Set(['asg-a', 'asg-b']) }), { admitted: true, reason: 'admitted' });
 });
 
 test('claim admission re-checks capabilities and tenant scope that were narrowed after assignment', () => {
@@ -218,6 +235,9 @@ test('scheduling wakes only for due work, backs off within bounds and never wake
   assert.equal(batch.dueNow.length, WORKFORCE_SCHEDULING_DEFAULTS.maxBatch);
   assert.equal(batch.nextWakeAt, NOW);
   assert.throws(() => planWorkforceWake([], 'not-a-time'), /now/);
+  for (const broken of [{ maxBatch: 0 }, { maxAttempts: Number.NaN }, { baseBackoffMs: -1 }, { maxBackoffMs: 1, baseBackoffMs: 10 }]) {
+    assert.throws(() => planWorkforceWake(many, NOW, { ...WORKFORCE_SCHEDULING_DEFAULTS, ...broken }), /invalid workforce scheduling policy/);
+  }
 });
 
 function assignment(id: string, overrides: Partial<WorkforceAssignment> = {}): WorkforceAssignment {
@@ -231,11 +251,12 @@ function assignment(id: string, overrides: Partial<WorkforceAssignment> = {}): W
 
 test('workforce projection reports unknown telemetry and spend as unknown and never fabricates completion', () => {
   const missions = new Map<string, WorkforceMissionSnapshot>([
-    ['m-done-unverified', { status: 'completed', verificationState: 'pending-external-evidence' }],
-    ['m-verified', { status: 'completed', verificationState: 'verified' }],
-    ['m-running', { status: 'executing', verificationState: 'not-started', leaseOwner: 'w', leaseExpiresAt: '2026-12-16T08:05:00.000Z' }],
-    ['m-expired', { status: 'executing', verificationState: 'not-started', leaseOwner: 'w', leaseExpiresAt: '2026-12-16T07:00:00.000Z' }],
-    ['m-blocked', { status: 'blocked', verificationState: 'not-started', lastError: 'needs owner approval' }],
+    ['m-done-unverified', { tenantId: 'acme', status: 'completed', verificationState: 'pending-external-evidence' }],
+    ['m-verified', { tenantId: 'acme', status: 'completed', verificationState: 'verified' }],
+    ['m-running', { tenantId: 'acme', status: 'executing', verificationState: 'not-started', leaseOwner: 'w', leaseExpiresAt: '2026-12-16T08:05:00.000Z' }],
+    ['m-expired', { tenantId: 'acme', status: 'executing', verificationState: 'not-started', leaseOwner: 'w', leaseExpiresAt: '2026-12-16T07:00:00.000Z' }],
+    ['m-blocked', { tenantId: 'acme', status: 'blocked', verificationState: 'not-started', lastError: 'needs owner approval' }],
+    ['m-foreign', { tenantId: 'globex', status: 'blocked', verificationState: 'verified', lastError: 'globex internal detail' }],
   ]);
   const rows = projectWorkforce({
     tenantId: 'acme',
@@ -255,10 +276,13 @@ test('workforce projection reports unknown telemetry and spend as unknown and ne
       assignment('a-expired', { missionId: 'm-expired', assigneeAgentId: 'wf-future' }),
       assignment('a-blocked', { missionId: 'm-blocked', assigneeAgentId: 'wf-never-seen' }),
       assignment('a-foreign', { tenantId: 'globex' }),
+      assignment('a-linked-foreign', { missionId: 'm-foreign' }),
     ],
   });
   const byId = new Map(rows.map(row => [row.assignmentId, row]));
   assert.equal(byId.has('a-foreign'), false, 'other tenants are never projected');
+  assert.equal(byId.get('a-linked-foreign')?.work, 'unknown', 'a mission from another tenant is not projected');
+  assert.equal(byId.get('a-linked-foreign')?.blockedReason, null);
   assert.equal(byId.get('a-none')?.work, 'not-started');
   assert.equal(byId.get('a-missing')?.work, 'unknown');
   assert.equal(byId.get('a-unverified')?.work, 'completed-unverified');
@@ -287,7 +311,7 @@ test('projection flags work held by an agent that is no longer active', () => {
   revokeAgent('wf-revoked-holder');
   const [row] = projectWorkforce({
     tenantId: 'acme', now: NOW, observations: new Map(),
-    missions: new Map<string, WorkforceMissionSnapshot>([['m-held', { status: 'executing', verificationState: 'not-started', leaseOwner: 'w', leaseExpiresAt: '2026-12-16T08:05:00.000Z' }]]),
+    missions: new Map<string, WorkforceMissionSnapshot>([['m-held', { tenantId: 'acme', status: 'executing', verificationState: 'not-started', leaseOwner: 'w', leaseExpiresAt: '2026-12-16T08:05:00.000Z' }]]),
     assignments: [assignment('a-held', { missionId: 'm-held', assigneeAgentId: 'wf-revoked-holder' })],
   });
   assert.equal(row.agentLifecycle, 'revoked');

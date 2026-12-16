@@ -262,8 +262,16 @@ test('paused agents are denied until resumed; resume only applies to paused agen
 
   registerTestAgent('agent-resume-quarantined');
   quarantineAgent('agent-resume-quarantined');
-  assert.throws(() => resumeAgent('agent-resume-quarantined'), /only a paused agent/);
+  assert.throws(() => resumeAgent('agent-resume-quarantined'), /cannot move agent from quarantined to active/);
+  // Pausing a quarantined agent would let resume lift the quarantine, so it is refused.
+  assert.throws(() => pauseAgent('agent-resume-quarantined'), /cannot move agent from quarantined to paused/);
   assert.equal(getAgent('agent-resume-quarantined')?.lifecycle, 'quarantined');
+  registerTestAgent('agent-pause-registered', { lifecycle: 'registered' });
+  assert.throws(() => pauseAgent('agent-pause-registered'), /cannot move agent from registered to paused/);
+  assert.equal(getAgent('agent-pause-registered')?.lifecycle, 'registered');
+  registerTestAgent('agent-pause-idempotent');
+  pauseAgent('agent-pause-idempotent');
+  assert.equal(pauseAgent('agent-pause-idempotent')?.lifecycle, 'paused');
   assert.equal(pauseAgent('missing-agent'), null);
   assert.equal(resumeAgent('missing-agent'), null);
 });
