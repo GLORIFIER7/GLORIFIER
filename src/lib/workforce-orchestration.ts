@@ -105,7 +105,7 @@ export function resolveGoalAncestry(
   const seen = new Set<string>();
   let current = byId.get(goalId);
   if (!current) return { ok: false, reason: 'goal_not_found' };
-  while (current) {
+  for (;;) {
     if (seen.has(current.goalId)) return { ok: false, reason: 'goal_cycle' };
     if (current.tenantId !== tenantId) return { ok: false, reason: 'goal_tenant_mismatch' };
     if (!isExactId(current.accountablePrincipalId)) return { ok: false, reason: 'goal_accountable_principal_missing' };
