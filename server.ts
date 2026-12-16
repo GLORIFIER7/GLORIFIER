@@ -3748,7 +3748,10 @@ app.post('/api/agents/control-plane/:agentId/authorize', requireAuthentication, 
 });
 
 app.post('/api/agents/control-plane/:agentId/quarantine', requireOwner, (req: Request, res: Response) => {
-  const agent = quarantineAgent(String(req.params.agentId));
+  let agent: ReturnType<typeof quarantineAgent>;
+  // A revoked agent stays revoked; quarantine must not downgrade a terminal revocation.
+  try { agent = quarantineAgent(String(req.params.agentId)); }
+  catch (error) { return apiError(res,409,'Unable to quarantine agent',error); }
   if (!agent) return res.status(404).json({ ok:false, error:'Agent not found' });
   recordAgentTrace({ traceId: randomUUID(), agentId: agent.agentId, event:'quarantine', status:'completed', metadata:{actor:String(req.body?.actor || 'human-owner')} });
   return res.json({ ok:true, agent });

@@ -685,8 +685,13 @@ export async function claimAutopilotMissionStep(
   }
   if (step.effect === 'irreversible') {
     const approver = approval && typeof approval.approvedBy === 'string' ? approval.approvedBy.trim() : '';
-    if (!approver || !approval?.approvedAt || !Number.isFinite(Date.parse(approval.approvedAt))) {
+    if (!approver || !approval?.approvedAt || !Number.isFinite(Date.parse(approval.approvedAt)) ||
+        Date.parse(approval.approvedAt) > Date.parse(currentTime)) {
       return { claimed: false, reason: 'human-approval-required', mission };
+    }
+    // The worker that holds the lease cannot be the approver of its own irreversible step.
+    if (approver.toLowerCase() === worker.toLowerCase()) {
+      return { claimed: false, reason: 'self-approval-denied', mission };
     }
   }
   const updatedSteps = mission.steps.map((entry, position) => position === index

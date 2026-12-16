@@ -217,6 +217,29 @@ test('Autopilot blocks irreversible steps unless an explicit human approval is r
   assert.equal(allowed.mission.steps[0].status, 'running');
 });
 
+test('Autopilot denies self-approval and future-dated approval of an irreversible step', async () => {
+  const store = new MemoryMissionStore();
+  const created = await createAutopilotMission(store, {
+    requester: 'owner',
+    idempotencyKey: 'approval-self-001',
+    objective: 'Deploy a production release.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  const claimed = await claimNextAutopilotMission(store, 'worker-1', 300_000, '2026-11-13T08:01:00.000Z');
+  const planned = await recordAutopilotMissionPlan(store, claimed!.id, claimed!.version, 'worker-1', [
+    { id: 'deploy', capability: 'deploy.production', objective: 'Deploy approved production release.', effect: 'irreversible' },
+  ], '2026-11-13T08:02:00.000Z');
+  const self = await claimAutopilotMissionStep(store, planned.id, 'deploy', 'worker-1', { approvedBy: ' Worker-1 ', approvedAt: '2026-11-13T08:03:00.000Z' }, '2026-11-13T08:03:00.000Z');
+  assert.equal(self.claimed, false);
+  assert.equal(self.reason, 'self-approval-denied');
+  const future = await claimAutopilotMissionStep(store, planned.id, 'deploy', 'worker-1', { approvedBy: 'owner-1', approvedAt: '2026-11-13T09:00:00.000Z' }, '2026-11-13T08:03:00.000Z');
+  assert.equal(future.claimed, false);
+  assert.equal(future.reason, 'human-approval-required');
+  const stored = await getAutopilotMission(store, created.id, 'owner');
+  assert.equal(stored?.steps[0].status, 'pending');
+  assert.equal(stored?.steps[0].attemptCount ?? 0, 0);
+});
+
 test('Autopilot only completes steps with evidence and closes a mission after every step is verified', async () => {
   const store = new MemoryMissionStore();
   await createAutopilotMission(store, {

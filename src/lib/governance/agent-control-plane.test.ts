@@ -3,8 +3,11 @@ import {
   authorizeAgentAction,
   getAgent,
   listControlledAgents,
+  pauseAgent,
   quarantineAgent,
   registerAgent,
+  resumeAgent,
+  revokeAgent,
   type AgentActionRisk,
   type AgentLifecycle,
 } from './agent-control-plane';
@@ -247,4 +250,35 @@ test('agent registration rejects unrecognised risk levels, lifecycles and missin
   assert.equal(getAgent('agent-registration-validation'), null);
   assert.equal(getAgent('  '), null);
   assert.equal(registerAgent(valid).riskLevel, 'low');
+});
+
+test('paused agents are denied until resumed; resume only applies to paused agents', () => {
+  registerTestAgent('agent-pause-resume');
+  const paused = pauseAgent('agent-pause-resume');
+  assert.equal(paused?.lifecycle, 'paused');
+  assert.equal(authorizeAgentAction('agent-pause-resume', { capability: 'read.repository' }).reason, 'agent_paused');
+  assert.equal(resumeAgent('agent-pause-resume')?.lifecycle, 'active');
+  assert.equal(authorizeAgentAction('agent-pause-resume', { capability: 'read.repository' }).allowed, true);
+
+  registerTestAgent('agent-resume-quarantined');
+  quarantineAgent('agent-resume-quarantined');
+  assert.throws(() => resumeAgent('agent-resume-quarantined'), /only a paused agent/);
+  assert.equal(getAgent('agent-resume-quarantined')?.lifecycle, 'quarantined');
+  assert.equal(pauseAgent('missing-agent'), null);
+  assert.equal(resumeAgent('missing-agent'), null);
+});
+
+test('revocation is terminal: a revoked agent cannot be paused, resumed or re-registered', () => {
+  registerTestAgent('agent-revoked-terminal');
+  const revoked = revokeAgent('agent-revoked-terminal');
+  assert.equal(revoked?.lifecycle, 'revoked');
+  assert.equal(authorizeAgentAction('agent-revoked-terminal', { capability: 'read.repository' }).reason, 'agent_revoked');
+  assert.throws(() => resumeAgent('agent-revoked-terminal'), /revoked/);
+  assert.throws(() => pauseAgent('agent-revoked-terminal'), /revoked/);
+  assert.throws(() => quarantineAgent('agent-revoked-terminal'), /revoked/);
+  assert.throws(() => registerTestAgent('agent-revoked-terminal'), /revoked/);
+  assert.equal(getAgent('agent-revoked-terminal')?.lifecycle, 'revoked');
+  assert.equal(authorizeAgentAction('agent-revoked-terminal', { capability: 'read.repository' }).reason, 'agent_revoked');
+  assert.equal(revokeAgent('agent-revoked-terminal')?.lifecycle, 'revoked');
+  assert.equal(revokeAgent('missing-agent'), null);
 });

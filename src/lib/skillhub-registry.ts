@@ -458,3 +458,92 @@ export function evaluateSkillPromotion(evidence: SkillPromotionEvidence): SkillP
     runtimeExecutionAuthorized: false
   };
 }
+
+export interface SkillEvaluationCase {
+  caseId: string;
+  /** SHA-256 of the saved representative input, so the same inputs can be replayed later. */
+  inputSha256: string;
+  passed: boolean;
+}
+
+export interface SkillVersionReleaseInput {
+  candidateFingerprint: string;
+  candidatePermissions: readonly string[];
+  previousApproved?: { fingerprint: string; permissions: readonly string[] };
+  evaluation: {
+    skillFingerprint: string;
+    cases: readonly SkillEvaluationCase[];
+    evaluatedAt: string;
+    evidenceRef: string;
+  };
+  /** Reference to a separate human permission review; required for any new permission. */
+  permissionReviewReference?: string;
+  minimumCases?: number;
+}
+
+export interface SkillVersionReleaseDecision {
+  releasable: boolean;
+  blockers: string[];
+  rollbackFingerprint: string | null;
+  permissionExpansion: string[];
+  installationAuthorized: false;
+  runtimeExecutionAuthorized: false;
+}
+
+const SKILL_FINGERPRINT = /^sha256:[a-f0-9]{64}$/;
+
+/**
+ * Decide whether a new skill version may replace the approved one (issue #1033).
+ * The evaluation must be bound to this exact version, cover saved representative
+ * inputs and pass every case. The previous approved version is kept as the
+ * rollback target. A passing evaluation never expands permissions by itself, and
+ * a release decision never authorizes installation or execution.
+ */
+export function evaluateSkillVersionRelease(input: SkillVersionReleaseInput): SkillVersionReleaseDecision {
+  const blockers: string[] = [];
+  const minimumCases = input.minimumCases ?? 3;
+  const evaluation = input.evaluation;
+
+  if (!SKILL_FINGERPRINT.test(input.candidateFingerprint)) blockers.push('candidate fingerprint must be a sha256 package fingerprint');
+  if (evaluation?.skillFingerprint !== input.candidateFingerprint) {
+    blockers.push('evaluation evidence does not match the candidate version');
+  }
+  const cases = Array.isArray(evaluation?.cases) ? evaluation.cases : [];
+  if (cases.length < minimumCases) blockers.push(`at least ${minimumCases} saved evaluation cases are required`);
+  if (new Set(cases.map((entry) => entry.caseId)).size !== cases.length ||
+      cases.some((entry) => typeof entry.caseId !== 'string' || !entry.caseId.trim())) {
+    blockers.push('evaluation case ids must be unique and non-empty');
+  }
+  if (cases.some((entry) => typeof entry.inputSha256 !== 'string' || !HEX_SHA256.test(entry.inputSha256))) {
+    blockers.push('every evaluation case needs a SHA-256 input digest');
+  }
+  const failed = cases.filter((entry) => entry.passed !== true).map((entry) => entry.caseId);
+  if (failed.length > 0) blockers.push('evaluation cases failed: ' + failed.join(', '));
+  if (typeof evaluation?.evidenceRef !== 'string' || !evaluation.evidenceRef.trim()) {
+    blockers.push('an evaluation evidence reference is required');
+  }
+  if (typeof evaluation?.evaluatedAt !== 'string' || !Number.isFinite(Date.parse(evaluation.evaluatedAt))) {
+    blockers.push('evaluation timestamp is invalid');
+  }
+
+  const previous = input.previousApproved;
+  const previousPermissions = new Set(previous?.permissions ?? []);
+  const permissionExpansion = [...new Set(input.candidatePermissions)]
+    .filter((permission) => !previousPermissions.has(permission))
+    .sort(compareCodeUnits);
+  if (permissionExpansion.length > 0 && !input.permissionReviewReference?.trim()) {
+    blockers.push('new permissions need a separate human permission review: ' + permissionExpansion.join(', '));
+  }
+
+  const rollbackFingerprint = previous && SKILL_FINGERPRINT.test(previous.fingerprint) ? previous.fingerprint : null;
+  if (previous && rollbackFingerprint === null) blockers.push('previous approved fingerprint is invalid; rollback target unavailable');
+
+  return {
+    releasable: blockers.length === 0,
+    blockers,
+    rollbackFingerprint,
+    permissionExpansion,
+    installationAuthorized: false,
+    runtimeExecutionAuthorized: false
+  };
+}

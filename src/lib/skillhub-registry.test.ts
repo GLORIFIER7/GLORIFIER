@@ -6,6 +6,7 @@ import {
   createSkillFingerprint,
   diffSkillFiles,
   evaluateSkillPromotion,
+  evaluateSkillVersionRelease,
   normalizeSkillEntryPath,
   validateSkillCandidate
 } from './skillhub-registry.js';
@@ -224,6 +225,61 @@ test('promotion requires every review gate and never authorizes execution', () =
   assert.equal(blocked.eligible, false);
   assert.equal(blocked.blockers.length, 6);
   assert.equal(blocked.runtimeExecutionAuthorized, false);
+});
+
+test('a skill version is releasable only when its own evaluation passed on saved inputs, and keeps a rollback target', () => {
+  const fp = (label: string) => 'sha256:' + createHash('sha256').update(label).digest('hex');
+  const input = (label: string) => createHash('sha256').update(label).digest('hex');
+  const cases = ['a', 'b', 'c'].map((id) => ({ caseId: id, inputSha256: input(id), passed: true }));
+  const base = {
+    candidateFingerprint: fp('v2'),
+    candidatePermissions: ['read.repository'],
+    previousApproved: { fingerprint: fp('v1'), permissions: ['read.repository', 'analyze.code'] },
+    evaluation: { skillFingerprint: fp('v2'), cases, evaluatedAt: '2026-12-16T08:00:00.000Z', evidenceRef: 'EVAL-2026-12-16-001' }
+  };
+
+  const released = evaluateSkillVersionRelease(base);
+  assert.equal(released.releasable, true);
+  assert.deepEqual(released.blockers, []);
+  assert.equal(released.rollbackFingerprint, fp('v1'));
+  assert.deepEqual(released.permissionExpansion, []);
+  assert.equal(released.installationAuthorized, false);
+  assert.equal(released.runtimeExecutionAuthorized, false);
+
+  // Evidence for a different version does not count.
+  const wrongVersion = evaluateSkillVersionRelease({ ...base, evaluation: { ...base.evaluation, skillFingerprint: fp('v1') } });
+  assert.equal(wrongVersion.releasable, false);
+  assert.ok(wrongVersion.blockers.some((blocker) => /does not match/.test(blocker)));
+
+  // A failing, missing or duplicated case blocks release.
+  const failing = evaluateSkillVersionRelease({ ...base, evaluation: { ...base.evaluation, cases: [...cases.slice(0, 2), { ...cases[2], passed: false }] } });
+  assert.ok(failing.blockers.some((blocker) => /failed/.test(blocker)));
+  const tooFew = evaluateSkillVersionRelease({ ...base, evaluation: { ...base.evaluation, cases: cases.slice(0, 2) } });
+  assert.ok(tooFew.blockers.some((blocker) => /at least 3/.test(blocker)));
+  const duplicate = evaluateSkillVersionRelease({ ...base, evaluation: { ...base.evaluation, cases: [cases[0], cases[0], cases[1]] } });
+  assert.ok(duplicate.blockers.some((blocker) => /unique/.test(blocker)));
+  const badInput = evaluateSkillVersionRelease({ ...base, evaluation: { ...base.evaluation, cases: [...cases.slice(0, 2), { ...cases[2], inputSha256: 'abc' }] } });
+  assert.ok(badInput.blockers.some((blocker) => /input digest/.test(blocker)));
+  const noEvidence = evaluateSkillVersionRelease({ ...base, evaluation: { ...base.evaluation, evidenceRef: ' ', evaluatedAt: 'yesterday' } });
+  assert.ok(noEvidence.blockers.some((blocker) => /evidence reference/.test(blocker)));
+  assert.ok(noEvidence.blockers.some((blocker) => /timestamp/.test(blocker)));
+
+  // New permissions are never granted automatically by a passing evaluation.
+  const expanded = evaluateSkillVersionRelease({ ...base, candidatePermissions: ['read.repository', 'write.repository'] });
+  assert.equal(expanded.releasable, false);
+  assert.deepEqual(expanded.permissionExpansion, ['write.repository']);
+  assert.ok(expanded.blockers.some((blocker) => /permission review/.test(blocker)));
+
+  // A first version has no rollback target and every permission it declares needs review.
+  const first = evaluateSkillVersionRelease({ ...base, previousApproved: undefined });
+  assert.equal(first.rollbackFingerprint, null);
+  assert.deepEqual(first.permissionExpansion, ['read.repository']);
+  assert.equal(first.releasable, false);
+  const firstReviewed = evaluateSkillVersionRelease({ ...base, previousApproved: undefined, permissionReviewReference: 'GEAS-PERM-007' });
+  assert.equal(firstReviewed.releasable, true);
+  assert.equal(firstReviewed.installationAuthorized, false);
+  const badCandidate = evaluateSkillVersionRelease({ ...base, candidateFingerprint: 'v2' });
+  assert.ok(badCandidate.blockers.some((blocker) => /fingerprint/.test(blocker)));
 });
 
 test('checked-in policy keeps the SkillHub connector disabled and fail-closed', async () => {
