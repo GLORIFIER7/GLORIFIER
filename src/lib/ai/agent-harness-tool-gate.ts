@@ -177,10 +177,15 @@ function canonicalJson(value: unknown): string {
     if (!Number.isFinite(value)) throw new TypeError('non-finite number');
     return JSON.stringify(value);
   }
+  // Mirrors JSON.stringify: undefined is null at the top level and in arrays, and omitted from objects.
+  if (value === undefined) return 'null';
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (typeof value === 'object') {
     const record = value as Record<string, unknown>;
-    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
+    // Code-unit order, independent of locale, so digests are stable across hosts.
+    const keys = Object.keys(record).filter((key) => record[key] !== undefined)
+      .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
   }
   throw new TypeError(`unsupported value type: ${typeof value}`);
 }
@@ -310,7 +315,10 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
       try { grant = await dependencies.resolveGrant(call); } catch { return 'grant-lookup-failed'; }
       const denial = grantDenial(grant, call, tool, now());
       if (denial) return denial;
-      grantId = (grant as GovernedToolGrant).grantId;
+      const resolvedId = (grant as GovernedToolGrant).grantId;
+      // Every attempt runs under the grant admitted first; a replaced grant needs a new call.
+      if (grantId !== null && resolvedId !== grantId) return 'grant-changed';
+      grantId = resolvedId;
       return null;
     };
 

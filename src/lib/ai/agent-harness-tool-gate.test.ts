@@ -22,7 +22,7 @@ after(() => {
 });
 
 const NOW = Date.parse('2026-12-16T05:00:00Z');
-const SECRET = 'ghp_unitTestSecretValue000000000000';
+const SECRET = 'unit-test-secret-value-not-a-credential';
 
 type ReadArgs = { path: string };
 const isReadArgs = (value: unknown): value is ReadArgs =>
@@ -315,6 +315,30 @@ test('retries are bounded, idempotent-only and recheck authority each attempt', 
   assert.equal(stopped.reason, 'grant-revoked');
   assert.equal(stopped.receipt.attempts, 1);
   assert.equal(revokedRuns, 1);
+});
+
+test('retries stay bound to the first admitted grant', async () => {
+  let rotated = false;
+  let runs = 0;
+  const { gate } = harness({
+    grant: () => grantFor({ grantId: rotated ? 'grant-2' : 'grant-1' }),
+    tools: [fakeTool({ maxAttempts: 3, handler: async () => { runs += 1; rotated = true; throw new Error('transient'); } })],
+  });
+  const outcome = await gate.execute(call());
+  assert.equal(outcome.status, 'denied');
+  assert.equal(outcome.reason, 'grant-changed');
+  assert.equal(outcome.receipt.grantId, 'grant-1');
+  assert.equal(runs, 1);
+});
+
+test('digests follow JSON semantics for undefined values', async () => {
+  const { gate } = harness({ tools: [fakeTool({ handler: async () => undefined })] });
+  const empty = await gate.execute(call());
+  assert.equal(empty.status, 'completed');
+  assert.match(empty.receipt.resultSha256 ?? '', /^[a-f0-9]{64}$/);
+  const sparse = harness({ tools: [fakeTool({ handler: async () => ({ a: 1, b: undefined }) })] });
+  const dense = harness({ tools: [fakeTool({ handler: async () => ({ a: 1 }) })] });
+  assert.equal((await sparse.gate.execute(call())).receipt.resultSha256, (await dense.gate.execute(call())).receipt.resultSha256);
 });
 
 test('pre-tool hooks can only deny, cannot change arguments, and fail closed', async () => {
