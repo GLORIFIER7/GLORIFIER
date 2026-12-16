@@ -1,0 +1,401 @@
+import { createHash } from 'node:crypto';
+
+/**
+ * GLORIFIER governed tool-call gate (agent harness execution boundary).
+ *
+ * Adapts tool-call patterns documented by microsoft/copilot-sdk (MIT) at revision
+ * 99cddbb6ef74016031e1538d02693e02de0441ac: an explicit per-session tool catalog
+ * ("empty" mode, no ambient tools), pre/post tool hooks, per-principal session state
+ * and structured lifecycle events. No upstream source is copied or imported. Unlike
+ * upstream, where a hook that returns nothing allows the call, every decision here is
+ * deny-by-default: a call runs only when the catalog, the session owner, a trusted GEAS
+ * grant bound to principal + mission + tool + target, the zero-cost quota and every hook
+ * agree. The grant and session owner are re-read immediately before each attempt.
+ *
+ * Authority stays outside this module and outside agent control: grants, session owners,
+ * quota and the replay ledger are supplied by the caller's trusted stores. The gate has
+ * no network access of its own and never authorizes publication, merge, deployment,
+ * spending or live inference. Tool handlers are the only side effects it invokes.
+ * See docs/architecture/geas-copilot-sdk-pattern-gap-matrix.md.
+ */
+
+export type GovernedToolRisk = 'low' | 'medium' | 'high' | 'irreversible';
+
+export interface GovernedToolContext {
+  readonly signal: AbortSignal;
+  readonly callId: string;
+  readonly sessionId: string;
+  readonly missionId: string;
+  readonly principal: string;
+  readonly target: string;
+  readonly attempt: number;
+  /** State visible only to this principal's session in this gate instance. */
+  readonly sessionState: Map<string, unknown>;
+}
+
+export interface GovernedToolDefinition<A = unknown, R = unknown> {
+  readonly name: string;
+  readonly capability: string;
+  /** Catalog-owned risk. Callers cannot lower it. */
+  readonly risk: GovernedToolRisk;
+  /** Zero-budget default: any other value is rejected when the gate is created. */
+  readonly costMicrousd: number;
+  readonly timeoutMs: number;
+  /** 1 to 3. More than 1 is allowed only for idempotent tools. */
+  readonly maxAttempts: number;
+  readonly idempotent: boolean;
+  validateTarget(target: string): boolean;
+  validateArgs(args: unknown): args is A;
+  handler(args: A, context: GovernedToolContext): Promise<R>;
+}
+
+export interface GovernedToolCall {
+  readonly callId: string;
+  readonly principal: string;
+  readonly sessionId: string;
+  readonly missionId: string;
+  readonly tool: string;
+  readonly target: string;
+  readonly args: unknown;
+}
+
+/** A grant from a trusted, authenticated GEAS authorization store. Agent input is never a grant. */
+export interface GovernedToolGrant {
+  readonly grantId: string;
+  readonly principal: string;
+  readonly missionId: string;
+  readonly tool: string;
+  readonly target: string;
+  readonly expiresAt: string;
+  readonly revoked: boolean;
+  readonly evidence: string;
+  readonly zeroCost: boolean;
+  readonly humanApproved: boolean;
+}
+
+export interface GovernedToolHookInput {
+  readonly callId: string;
+  readonly sessionId: string;
+  readonly missionId: string;
+  readonly principal: string;
+  readonly tool: string;
+  readonly target: string;
+  readonly risk: GovernedToolRisk;
+  /** A private copy. Hooks cannot change the arguments the handler receives. */
+  readonly args: unknown;
+}
+
+export type GovernedPreToolHook = (input: GovernedToolHookInput) =>
+  Promise<{ decision: 'deny'; reason: string } | null | undefined> | { decision: 'deny'; reason: string } | null | undefined;
+export type GovernedPostToolHook = (input: GovernedToolHookInput & { result: unknown }) =>
+  Promise<{ result: unknown } | null | undefined> | { result: unknown } | null | undefined;
+
+export type GovernedToolEventType =
+  | 'tool.requested' | 'tool.denied' | 'tool.attempt.started'
+  | 'tool.completed' | 'tool.failed' | 'tool.timed-out' | 'tool.cancelled';
+
+export interface GovernedToolEvent {
+  readonly type: GovernedToolEventType;
+  readonly at: string;
+  readonly callId: string;
+  readonly sessionId: string;
+  readonly missionId: string;
+  readonly principal: string;
+  readonly tool: string;
+  readonly target: string;
+  readonly grantId: string | null;
+  readonly attempt: number;
+  readonly reason: string | null;
+}
+
+export type GovernedToolStatus = 'denied' | 'completed' | 'failed' | 'timed-out' | 'cancelled';
+
+export interface GovernedToolReceipt {
+  readonly receiptVersion: 'glorifier.tool-call-receipt/v1';
+  readonly callId: string;
+  readonly sessionId: string;
+  readonly missionId: string;
+  readonly principal: string;
+  readonly tool: string;
+  readonly target: string;
+  readonly grantId: string | null;
+  readonly status: GovernedToolStatus;
+  readonly reason: string;
+  readonly attempts: number;
+  /** SHA-256 of canonical JSON. Raw arguments and results never enter receipts or events. */
+  readonly argsSha256: string | null;
+  readonly resultSha256: string | null;
+  readonly resultWithheld: boolean;
+  readonly reconciliationRequired: boolean;
+  readonly costMicrousd: 0;
+  readonly requestedAt: string;
+  readonly finishedAt: string;
+  readonly receiptSha256: string;
+}
+
+export interface GovernedToolOutcome {
+  readonly status: GovernedToolStatus;
+  readonly reason: string;
+  readonly result?: unknown;
+  readonly receipt: GovernedToolReceipt;
+}
+
+export interface GovernedToolGateDependencies {
+  readonly catalog: readonly GovernedToolDefinition<any, any>[];
+  resolveGrant(call: GovernedToolCall): Promise<GovernedToolGrant | null>;
+  resolveSessionPrincipal(sessionId: string): Promise<string | null>;
+  /** Must return true at most once per callId, across processes, for the lifetime of the ledger. */
+  claimCall(callId: string): Promise<boolean>;
+  consumeQuota(input: { principal: string; missionId: string; tool: string }): Promise<boolean>;
+  now?: () => number;
+  preToolUse?: readonly GovernedPreToolHook[];
+  postToolUse?: readonly GovernedPostToolHook[];
+  onEvent?: (event: GovernedToolEvent) => void;
+}
+
+const RISKS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'irreversible']);
+const CALL_KEYS = ['callId', 'principal', 'sessionId', 'missionId', 'tool', 'target', 'args'];
+const MAX_TIMEOUT_MS = 120_000;
+const identifier = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,239}$/.test(value);
+const isoSecond = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+function plainExact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  const own = Reflect.ownKeys(value);
+  return own.length === keys.length && keys.every((key) => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return descriptor !== undefined && Object.hasOwn(descriptor, 'value');
+  });
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new TypeError('non-finite number');
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
+  }
+  throw new TypeError(`unsupported value type: ${typeof value}`);
+}
+
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+function digestOrNull(value: unknown): string | null {
+  try { return sha256(canonicalJson(value)); } catch { return null; }
+}
+
+function validateCatalog(catalog: readonly GovernedToolDefinition<any, any>[]): Map<string, GovernedToolDefinition<any, any>> {
+  if (!Array.isArray(catalog) || catalog.length === 0) throw new Error('Tool catalog must list at least one tool explicitly.');
+  const byName = new Map<string, GovernedToolDefinition<any, any>>();
+  for (const tool of catalog) {
+    if (!identifier(tool?.name) || byName.has(tool.name)) throw new Error(`Invalid or duplicate tool name: ${String(tool?.name)}`);
+    if (!identifier(tool.capability)) throw new Error(`Tool ${tool.name} needs a capability.`);
+    if (!RISKS.has(tool.risk)) throw new Error(`Tool ${tool.name} has an unrecognised risk.`);
+    if (tool.costMicrousd !== 0) throw new Error(`Tool ${tool.name} is not zero-cost; spending is not authorized.`);
+    if (!Number.isSafeInteger(tool.timeoutMs) || tool.timeoutMs < 1 || tool.timeoutMs > MAX_TIMEOUT_MS) {
+      throw new Error(`Tool ${tool.name} needs a timeout between 1 and ${MAX_TIMEOUT_MS} ms.`);
+    }
+    if (typeof tool.idempotent !== 'boolean' || !Number.isSafeInteger(tool.maxAttempts) || tool.maxAttempts < 1 || tool.maxAttempts > 3 ||
+        (tool.maxAttempts > 1 && !tool.idempotent)) {
+      throw new Error(`Tool ${tool.name} may retry only when idempotent, and at most 3 attempts.`);
+    }
+    if (typeof tool.validateTarget !== 'function' || typeof tool.validateArgs !== 'function' || typeof tool.handler !== 'function') {
+      throw new Error(`Tool ${tool.name} needs target and argument validators and a handler.`);
+    }
+    byName.set(tool.name, Object.freeze({ ...tool }));
+  }
+  return byName;
+}
+
+function grantDenial(grant: GovernedToolGrant | null, call: GovernedToolCall, tool: GovernedToolDefinition<any, any>, nowMs: number): string | null {
+  if (grant === null || grant === undefined) return 'no-authority';
+  if (typeof grant !== 'object' || !identifier(grant.grantId)) return 'grant-invalid';
+  if (grant.principal !== call.principal || grant.missionId !== call.missionId ||
+      grant.tool !== call.tool || grant.target !== call.target) return 'grant-scope-mismatch';
+  if (grant.revoked !== false) return 'grant-revoked';
+  const expiry = typeof grant.expiresAt === 'string' && isoSecond.test(grant.expiresAt) ? Date.parse(grant.expiresAt) : Number.NaN;
+  if (!Number.isFinite(expiry) || expiry <= nowMs) return 'grant-expired';
+  if (grant.evidence !== 'VERIFIED' || grant.zeroCost !== true) return 'grant-unverified';
+  if ((tool.risk === 'high' || tool.risk === 'irreversible') && grant.humanApproved !== true) return 'human-approval-required';
+  return null;
+}
+
+class AttemptTimeout extends Error {}
+class AttemptCancelled extends Error {}
+
+export function createGovernedToolGate(dependencies: GovernedToolGateDependencies) {
+  const catalog = validateCatalog(dependencies.catalog);
+  for (const name of ['resolveGrant', 'resolveSessionPrincipal', 'claimCall', 'consumeQuota'] as const) {
+    if (typeof dependencies[name] !== 'function') throw new Error(`Governed tool gate requires ${name}.`);
+  }
+  const now = dependencies.now ?? Date.now;
+  const preHooks = [...(dependencies.preToolUse ?? [])];
+  const postHooks = [...(dependencies.postToolUse ?? [])];
+  const sessionStates = new Map<string, Map<string, unknown>>();
+  const stateKey = (principal: string, sessionId: string) => `${principal}\u0000${sessionId}`;
+
+  function emit(event: GovernedToolEvent) {
+    if (!dependencies.onEvent) return;
+    try { dependencies.onEvent(Object.freeze(event)); } catch { /* observability never changes an outcome */ }
+  }
+
+  async function execute(callInput: GovernedToolCall, options: { signal?: AbortSignal } = {}): Promise<GovernedToolOutcome> {
+    const requestedAt = new Date(now()).toISOString();
+    const valid = plainExact(callInput, CALL_KEYS) &&
+      ['callId', 'principal', 'sessionId', 'missionId', 'tool', 'target'].every((key) => identifier((callInput as Record<string, unknown>)[key]));
+    const call = valid ? callInput : {
+      callId: 'invalid', principal: 'invalid', sessionId: 'invalid', missionId: 'invalid', tool: 'invalid', target: 'invalid', args: null,
+    };
+    const argsSha256 = valid ? digestOrNull(call.args) : null;
+    let grantId: string | null = null;
+    let attempts = 0;
+
+    const eventBase = (type: GovernedToolEventType, reason: string | null, attempt = attempts): GovernedToolEvent => ({
+      type, at: new Date(now()).toISOString(), callId: call.callId, sessionId: call.sessionId, missionId: call.missionId,
+      principal: call.principal, tool: call.tool, target: call.target, grantId, attempt, reason,
+    });
+
+    const finish = (status: GovernedToolStatus, reason: string, extra: {
+      result?: unknown; resultWithheld?: boolean; reconciliationRequired?: boolean;
+    } = {}): GovernedToolOutcome => {
+      const hasResult = status === 'completed' && !extra.resultWithheld;
+      const body = {
+        receiptVersion: 'glorifier.tool-call-receipt/v1' as const,
+        callId: call.callId, sessionId: call.sessionId, missionId: call.missionId, principal: call.principal,
+        tool: call.tool, target: call.target, grantId, status, reason, attempts, argsSha256,
+        resultSha256: hasResult ? digestOrNull(extra.result) : null,
+        resultWithheld: extra.resultWithheld === true,
+        reconciliationRequired: extra.reconciliationRequired === true,
+        costMicrousd: 0 as const,
+        requestedAt, finishedAt: new Date(now()).toISOString(),
+      };
+      const receipt = Object.freeze({ ...body, receiptSha256: sha256(canonicalJson(body)) });
+      const eventType: GovernedToolEventType = status === 'denied' ? 'tool.denied'
+        : status === 'completed' ? 'tool.completed'
+          : status === 'timed-out' ? 'tool.timed-out'
+            : status === 'cancelled' ? 'tool.cancelled' : 'tool.failed';
+      emit(eventBase(eventType, status === 'completed' ? null : reason));
+      return Object.freeze(hasResult ? { status, reason, result: extra.result, receipt } : { status, reason, receipt });
+    };
+    const deny = (reason: string) => finish('denied', reason);
+
+    if (!valid) return deny('invalid-call');
+    emit(eventBase('tool.requested', null));
+    // Claim the call id before any other check so a denied or failed call can never be replayed.
+    let claimed = false;
+    try { claimed = await dependencies.claimCall(call.callId) === true; } catch { claimed = false; }
+    if (!claimed) return deny('duplicate-call');
+
+    const tool = catalog.get(call.tool);
+    if (!tool) return deny('unknown-tool');
+    let targetOk = false;
+    let argsOk = false;
+    try { targetOk = tool.validateTarget(call.target) === true; } catch { targetOk = false; }
+    if (!targetOk) return deny('target-not-allowed');
+    try { argsOk = tool.validateArgs(call.args) === true; } catch { argsOk = false; }
+    if (!argsOk || argsSha256 === null) return deny('invalid-arguments');
+
+    const authorize = async (): Promise<string | null> => {
+      let owner: string | null = null;
+      try { owner = await dependencies.resolveSessionPrincipal(call.sessionId); } catch { return 'session-lookup-failed'; }
+      if (owner === null || owner === undefined) return 'unknown-session';
+      if (owner !== call.principal) return 'principal-mismatch';
+      let grant: GovernedToolGrant | null = null;
+      try { grant = await dependencies.resolveGrant(call); } catch { return 'grant-lookup-failed'; }
+      const denial = grantDenial(grant, call, tool, now());
+      if (denial) return denial;
+      grantId = (grant as GovernedToolGrant).grantId;
+      return null;
+    };
+
+    const initialDenial = await authorize();
+    if (initialDenial) return deny(initialDenial);
+
+    let quotaOk = false;
+    try { quotaOk = await dependencies.consumeQuota({ principal: call.principal, missionId: call.missionId, tool: call.tool }) === true; } catch { quotaOk = false; }
+    if (!quotaOk) return deny('quota-exhausted');
+
+    const hookInput = (): GovernedToolHookInput => Object.freeze({
+      callId: call.callId, sessionId: call.sessionId, missionId: call.missionId, principal: call.principal,
+      tool: call.tool, target: call.target, risk: tool.risk, args: structuredClone(call.args),
+    });
+    for (const hook of preHooks) {
+      let verdict: Awaited<ReturnType<GovernedPreToolHook>>;
+      try { verdict = await hook(hookInput()); } catch { return deny('pre-hook-error'); }
+      if (verdict && verdict.decision === 'deny') return deny('hook-denied');
+    }
+
+    const key = stateKey(call.principal, call.sessionId);
+    let sessionState = sessionStates.get(key);
+    if (!sessionState) { sessionState = new Map(); sessionStates.set(key, sessionState); }
+
+    let lastFailure: 'failed' | 'timed-out' = 'failed';
+    while (attempts < tool.maxAttempts) {
+      if (options.signal?.aborted) return finish('cancelled', 'cancelled-before-attempt', { reconciliationRequired: attempts > 0 && !tool.idempotent });
+      // Authority is re-read immediately before every attempt; a grant revoked or expired since admission stops the call.
+      const recheck = attempts === 0 ? null : await authorize();
+      if (recheck) return finish('denied', recheck, { reconciliationRequired: !tool.idempotent });
+      attempts += 1;
+      emit(eventBase('tool.attempt.started', null));
+
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let removeAbortListener = () => {};
+      const stop = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { controller.abort(); reject(new AttemptTimeout()); }, tool.timeoutMs);
+        if (options.signal) {
+          const onAbort = () => { controller.abort(); reject(new AttemptCancelled()); };
+          if (options.signal.aborted) onAbort();
+          else {
+            options.signal.addEventListener('abort', onAbort, { once: true });
+            removeAbortListener = () => options.signal?.removeEventListener('abort', onAbort);
+          }
+        }
+      });
+      stop.catch(() => {});
+      try {
+        const context: GovernedToolContext = Object.freeze({
+          signal: controller.signal, callId: call.callId, sessionId: call.sessionId, missionId: call.missionId,
+          principal: call.principal, target: call.target, attempt: attempts, sessionState,
+        });
+        let result: unknown = await Promise.race([Promise.resolve().then(() => tool.handler(structuredClone(call.args), context)), stop]);
+        try {
+          for (const hook of postHooks) {
+            const transformed = await hook({ ...hookInput(), result: structuredClone(result) });
+            if (transformed && Object.hasOwn(transformed, 'result')) result = transformed.result;
+          }
+        } catch {
+          return finish('completed', 'post-hook-error', { resultWithheld: true });
+        }
+        return finish('completed', 'completed', { result });
+      } catch (error) {
+        if (error instanceof AttemptCancelled) {
+          return finish('cancelled', 'cancelled-during-attempt', { reconciliationRequired: !tool.idempotent });
+        }
+        lastFailure = error instanceof AttemptTimeout ? 'timed-out' : 'failed';
+        if (!tool.idempotent) break;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        removeAbortListener();
+      }
+    }
+    return finish(lastFailure, lastFailure === 'timed-out' ? 'attempt-timed-out' : 'handler-failed', {
+      reconciliationRequired: !tool.idempotent,
+    });
+  }
+
+  return Object.freeze({
+    execute,
+    /** Explicit catalog only: there is no discovery of ambient tools. */
+    listTools: () => [...catalog.values()].map(({ name, capability, risk, idempotent, maxAttempts, timeoutMs }) =>
+      Object.freeze({ name, capability, risk, idempotent, maxAttempts, timeoutMs })),
+    /** Ends a session's gate-held state. Grants and session ownership stay in their own stores. */
+    endSession: (principal: string, sessionId: string) => sessionStates.delete(stateKey(principal, sessionId)),
+  });
+}

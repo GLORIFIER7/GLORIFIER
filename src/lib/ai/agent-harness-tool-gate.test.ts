@@ -1,0 +1,365 @@
+import { strict as assert } from 'node:assert';
+import { after, test } from 'node:test';
+import {
+  createGovernedToolGate,
+  type GovernedToolDefinition,
+  type GovernedToolEvent,
+  type GovernedToolGrant,
+  type GovernedToolGateDependencies,
+} from './agent-harness-tool-gate.ts';
+
+// Model-free, offline tests: a deterministic fake transport stands in for every tool.
+// Any network attempt during this file is recorded and fails the final assertion.
+const originalFetch = globalThis.fetch;
+let networkAttempts = 0;
+globalThis.fetch = (async () => {
+  networkAttempts += 1;
+  throw new Error('network access is not allowed in governed tool gate tests');
+}) as typeof fetch;
+after(() => {
+  globalThis.fetch = originalFetch;
+  assert.equal(networkAttempts, 0, 'governed tool gate tests must make no network calls');
+});
+
+const NOW = Date.parse('2026-12-16T05:00:00Z');
+const SECRET = 'ghp_unitTestSecretValue000000000000';
+
+type ReadArgs = { path: string };
+const isReadArgs = (value: unknown): value is ReadArgs =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) &&
+  Object.keys(value).length === 1 && typeof (value as ReadArgs).path === 'string';
+
+function fakeTool(overrides: Partial<GovernedToolDefinition<ReadArgs, unknown>> = {}): GovernedToolDefinition<ReadArgs, unknown> {
+  return {
+    name: 'repo.read_file',
+    capability: 'repository.inspect',
+    risk: 'low',
+    costMicrousd: 0,
+    timeoutMs: 200,
+    maxAttempts: 1,
+    idempotent: true,
+    validateTarget: (target) => target === 'github:GLORIFIER7/GLORIFIER',
+    validateArgs: isReadArgs,
+    handler: async (args) => ({ path: args.path, bytes: 12 }),
+    ...overrides,
+  };
+}
+
+function grantFor(overrides: Partial<GovernedToolGrant> = {}): GovernedToolGrant {
+  return {
+    grantId: 'grant-1',
+    principal: 'github:32674233',
+    missionId: 'mission-1',
+    tool: 'repo.read_file',
+    target: 'github:GLORIFIER7/GLORIFIER',
+    expiresAt: '2026-12-16T06:00:00Z',
+    revoked: false,
+    evidence: 'VERIFIED',
+    zeroCost: true,
+    humanApproved: false,
+    ...overrides,
+  };
+}
+
+let callSequence = 0;
+function call(overrides: Record<string, unknown> = {}) {
+  callSequence += 1;
+  return {
+    callId: `call-${callSequence}`,
+    principal: 'github:32674233',
+    sessionId: 'session-a',
+    missionId: 'mission-1',
+    tool: 'repo.read_file',
+    target: 'github:GLORIFIER7/GLORIFIER',
+    args: { path: 'README.md' },
+    ...overrides,
+  } as Parameters<ReturnType<typeof createGovernedToolGate>['execute']>[0];
+}
+
+function harness(options: {
+  tools?: GovernedToolDefinition<any, any>[];
+  grant?: GovernedToolGrant | null | ((request: { principal: string }) => GovernedToolGrant | null);
+  owners?: Record<string, string>;
+  quota?: number;
+  overrides?: Partial<GovernedToolGateDependencies>;
+} = {}) {
+  const claimed = new Set<string>();
+  const events: GovernedToolEvent[] = [];
+  let quota = options.quota ?? Number.POSITIVE_INFINITY;
+  const owners = options.owners ?? { 'session-a': 'github:32674233' };
+  const grant = options.grant === undefined ? grantFor() : options.grant;
+  const gate = createGovernedToolGate({
+    catalog: options.tools ?? [fakeTool()],
+    resolveGrant: async (request) => (typeof grant === 'function' ? grant(request) : grant),
+    resolveSessionPrincipal: async (sessionId) => owners[sessionId] ?? null,
+    claimCall: async (callId) => {
+      if (claimed.has(callId)) return false;
+      claimed.add(callId);
+      return true;
+    },
+    consumeQuota: async () => {
+      if (quota <= 0) return false;
+      quota -= 1;
+      return true;
+    },
+    now: () => NOW,
+    onEvent: (event) => events.push(event),
+    ...options.overrides,
+  });
+  return { gate, events };
+}
+
+test('catalog must be explicit, zero-cost and bounded', () => {
+  const deps = { resolveGrant: async () => null, resolveSessionPrincipal: async () => null, claimCall: async () => true, consumeQuota: async () => true };
+  assert.throws(() => createGovernedToolGate({ ...deps, catalog: [] }), /at least one tool/);
+  assert.throws(() => createGovernedToolGate({ ...deps, catalog: [fakeTool({ costMicrousd: 1 })] }), /not zero-cost/);
+  assert.throws(() => createGovernedToolGate({ ...deps, catalog: [fakeTool({ idempotent: false, maxAttempts: 2 })] }), /only when idempotent/);
+  assert.throws(() => createGovernedToolGate({ ...deps, catalog: [fakeTool({ maxAttempts: 4 })] }), /at most 3/);
+  assert.throws(() => createGovernedToolGate({ ...deps, catalog: [fakeTool({ timeoutMs: 0 })] }), /timeout/);
+  assert.throws(() => createGovernedToolGate({ ...deps, catalog: [fakeTool(), fakeTool()] }), /duplicate tool/);
+  assert.throws(() => createGovernedToolGate({ ...deps, catalog: [fakeTool({ risk: 'none' as never })] }), /risk/);
+  assert.throws(() => createGovernedToolGate({ ...deps, catalog: [fakeTool()], consumeQuota: undefined as never }), /consumeQuota/);
+});
+
+test('an authorized low-risk call completes with a correlated, redacted receipt', async () => {
+  const { gate, events } = harness();
+  const outcome = await gate.execute(call({ args: { path: SECRET } }));
+  assert.equal(outcome.status, 'completed');
+  assert.deepEqual(outcome.result, { path: SECRET, bytes: 12 });
+  const { receipt } = outcome;
+  assert.equal(receipt.receiptVersion, 'glorifier.tool-call-receipt/v1');
+  assert.equal(receipt.grantId, 'grant-1');
+  assert.equal(receipt.missionId, 'mission-1');
+  assert.equal(receipt.attempts, 1);
+  assert.equal(receipt.costMicrousd, 0);
+  assert.match(receipt.argsSha256 ?? '', /^[a-f0-9]{64}$/);
+  assert.match(receipt.resultSha256 ?? '', /^[a-f0-9]{64}$/);
+  assert.match(receipt.receiptSha256, /^[a-f0-9]{64}$/);
+  assert.ok(Object.isFrozen(receipt));
+  assert.deepEqual(events.map((event) => event.type), ['tool.requested', 'tool.attempt.started', 'tool.completed']);
+  assert.ok(events.every((event) => event.callId === receipt.callId && event.sessionId === 'session-a'));
+  assert.ok(!JSON.stringify(receipt).includes(SECRET), 'receipt must not contain raw arguments');
+  assert.ok(!JSON.stringify(events).includes(SECRET), 'events must not contain raw arguments');
+  assert.deepEqual(gate.listTools().map((tool) => tool.name), ['repo.read_file']);
+});
+
+test('unknown tools, disallowed targets and invalid arguments are denied before execution', async () => {
+  let runs = 0;
+  const { gate } = harness({ tools: [fakeTool({ handler: async () => { runs += 1; return null; } })] });
+  assert.equal((await gate.execute(call({ tool: 'shell.exec' }))).reason, 'unknown-tool');
+  assert.equal((await gate.execute(call({ target: 'github:someone/else' }))).reason, 'target-not-allowed');
+  assert.equal((await gate.execute(call({ args: { path: 1 } }))).reason, 'invalid-arguments');
+  assert.equal((await gate.execute(call({ args: { path: 'a', extra: true } }))).reason, 'invalid-arguments');
+  assert.equal((await gate.execute({ ...call(), extra: 1 } as never)).reason, 'invalid-call');
+  assert.equal((await gate.execute(call({ principal: ' padded' }))).reason, 'invalid-call');
+  assert.equal(runs, 0);
+});
+
+test('grants are bound to principal, mission, tool and target', async () => {
+  let runs = 0;
+  const tools = [fakeTool({ handler: async () => { runs += 1; return null; } })];
+  for (const grant of [grantFor({ tool: 'repo.write_file' }), grantFor({ target: 'github:other/repo' }),
+    grantFor({ missionId: 'mission-2' }), grantFor({ principal: 'github:1' })]) {
+    const { gate } = harness({ tools, grant });
+    const outcome = await gate.execute(call());
+    assert.equal(outcome.status, 'denied');
+    assert.equal(outcome.reason, 'grant-scope-mismatch');
+  }
+  assert.equal(runs, 0);
+});
+
+test('a principal cannot drive a session it does not own', async () => {
+  const { gate } = harness({ owners: { 'session-a': 'github:999' } });
+  assert.equal((await gate.execute(call())).reason, 'principal-mismatch');
+  assert.equal((await gate.execute(call({ sessionId: 'session-missing' }))).reason, 'unknown-session');
+});
+
+test('absent, stale, revoked or unverified authority denies the call', async () => {
+  const cases: Array<[GovernedToolGrant | null, string]> = [
+    [null, 'no-authority'],
+    [grantFor({ expiresAt: '2026-12-16T05:00:00Z' }), 'grant-expired'],
+    [grantFor({ expiresAt: '2026-12-16 06:00:00' }), 'grant-expired'],
+    [grantFor({ revoked: true }), 'grant-revoked'],
+    [grantFor({ evidence: 'NOT VERIFIED' }), 'grant-unverified'],
+    [grantFor({ zeroCost: false }), 'grant-unverified'],
+  ];
+  for (const [grant, reason] of cases) {
+    const { gate } = harness({ grant });
+    const outcome = await gate.execute(call());
+    assert.equal(outcome.status, 'denied');
+    assert.equal(outcome.reason, reason);
+    assert.equal(outcome.receipt.attempts, 0);
+  }
+  const { gate } = harness({ overrides: { resolveGrant: async () => { throw new Error('store down'); } } });
+  assert.equal((await gate.execute(call())).reason, 'grant-lookup-failed');
+});
+
+test('high-risk and irreversible tools need a human-approved grant', async () => {
+  const tools = [fakeTool({ name: 'repo.write_file', risk: 'irreversible', idempotent: false })];
+  const denied = harness({ tools, grant: grantFor({ tool: 'repo.write_file' }) });
+  assert.equal((await denied.gate.execute(call({ tool: 'repo.write_file' }))).reason, 'human-approval-required');
+  const approved = harness({ tools, grant: grantFor({ tool: 'repo.write_file', humanApproved: true }) });
+  assert.equal((await approved.gate.execute(call({ tool: 'repo.write_file' }))).status, 'completed');
+});
+
+test('quota exhaustion denies further calls', async () => {
+  const { gate } = harness({ quota: 1 });
+  assert.equal((await gate.execute(call())).status, 'completed');
+  assert.equal((await gate.execute(call())).reason, 'quota-exhausted');
+});
+
+test('replayed and concurrent duplicate call ids execute at most once', async () => {
+  let runs = 0;
+  const { gate } = harness({ tools: [fakeTool({ handler: async () => { runs += 1; return runs; } })] });
+  const first = call();
+  assert.equal((await gate.execute(first)).status, 'completed');
+  assert.equal((await gate.execute({ ...first })).reason, 'duplicate-call');
+  const concurrent = call();
+  const outcomes = await Promise.all([gate.execute(concurrent), gate.execute({ ...concurrent }), gate.execute({ ...concurrent })]);
+  assert.equal(outcomes.filter((outcome) => outcome.status === 'completed').length, 1);
+  assert.equal(outcomes.filter((outcome) => outcome.reason === 'duplicate-call').length, 2);
+  assert.equal(runs, 2);
+  // A denied call's id is spent too, so it cannot be replayed once authority appears.
+  const deniedId = call({ tool: 'shell.exec' });
+  assert.equal((await gate.execute(deniedId)).reason, 'unknown-tool');
+  assert.equal((await gate.execute({ ...deniedId, tool: 'repo.read_file' })).reason, 'duplicate-call');
+});
+
+test('session state never leaks across sessions or principals', async () => {
+  const seen: Array<unknown> = [];
+  const tools = [fakeTool({
+    handler: async (args, context) => {
+      seen.push(context.sessionState.get('marker') ?? null);
+      context.sessionState.set('marker', `${context.principal}/${context.sessionId}/${args.path}`);
+      return null;
+    },
+  })];
+  const owners = { 'session-a': 'github:32674233', 'session-b': 'github:32674233', 'session-c': 'github:2' };
+  const { gate } = harness({ tools, owners, grant: (request) => grantFor({ principal: request.principal }) });
+  await gate.execute(call({ args: { path: 'one' } }));
+  await gate.execute(call({ sessionId: 'session-b', args: { path: 'two' } }));
+  await gate.execute(call({ sessionId: 'session-c', principal: 'github:2' }));
+  await gate.execute(call({ args: { path: 'three' } }));
+  assert.deepEqual(seen, [null, null, null, 'github:32674233/session-a/one']);
+  assert.equal(gate.endSession('github:32674233', 'session-a'), true);
+  await gate.execute(call({ args: { path: 'four' } }));
+  assert.equal(seen.at(-1), null, 'ended session state is dropped');
+});
+
+test('a non-idempotent call that times out is aborted and needs reconciliation', async () => {
+  let handlerSignal: AbortSignal | undefined;
+  const tools = [fakeTool({
+    idempotent: false,
+    timeoutMs: 20,
+    handler: (_args, context) => { handlerSignal = context.signal; return new Promise(() => {}); },
+  })];
+  const { gate } = harness({ tools });
+  const outcome = await gate.execute(call());
+  assert.equal(outcome.status, 'timed-out');
+  assert.equal(outcome.receipt.reconciliationRequired, true);
+  assert.equal(outcome.receipt.attempts, 1);
+  assert.equal(handlerSignal?.aborted, true);
+});
+
+test('external cancellation stops the attempt and is never retried', async () => {
+  let runs = 0;
+  const tools = [fakeTool({
+    maxAttempts: 3,
+    timeoutMs: 5_000,
+    handler: () => { runs += 1; return new Promise(() => {}); },
+  })];
+  const { gate } = harness({ tools });
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 10);
+  const outcome = await gate.execute(call(), { signal: controller.signal });
+  assert.equal(outcome.status, 'cancelled');
+  assert.equal(outcome.reason, 'cancelled-during-attempt');
+  assert.equal(runs, 1);
+  const already = new AbortController();
+  already.abort();
+  const before = await gate.execute(call(), { signal: already.signal });
+  assert.equal(before.reason, 'cancelled-before-attempt');
+  assert.equal(runs, 1);
+});
+
+test('retries are bounded, idempotent-only and recheck authority each attempt', async () => {
+  let flaky = 0;
+  const retrying = harness({ tools: [fakeTool({ maxAttempts: 3, handler: async () => { flaky += 1; if (flaky < 3) throw new Error('transient'); return 'ok'; } })] });
+  const recovered = await retrying.gate.execute(call());
+  assert.equal(recovered.status, 'completed');
+  assert.equal(recovered.receipt.attempts, 3);
+
+  let failing = 0;
+  const exhausted = harness({ tools: [fakeTool({ maxAttempts: 3, handler: async () => { failing += 1; throw new Error('down'); } })] });
+  const gaveUp = await exhausted.gate.execute(call());
+  assert.equal(gaveUp.status, 'failed');
+  assert.equal(gaveUp.receipt.attempts, 3);
+  assert.equal(gaveUp.receipt.reconciliationRequired, false);
+  assert.equal(failing, 3);
+
+  let once = 0;
+  const single = harness({ tools: [fakeTool({ idempotent: false, handler: async () => { once += 1; throw new Error('down'); } })] });
+  const noRetry = await single.gate.execute(call());
+  assert.equal(noRetry.status, 'failed');
+  assert.equal(noRetry.receipt.reconciliationRequired, true);
+  assert.equal(once, 1);
+
+  let revoked = false;
+  let revokedRuns = 0;
+  const revocation = harness({
+    grant: () => grantFor({ revoked }),
+    tools: [fakeTool({ maxAttempts: 3, handler: async () => { revokedRuns += 1; revoked = true; throw new Error('transient'); } })],
+  });
+  const stopped = await revocation.gate.execute(call());
+  assert.equal(stopped.status, 'denied');
+  assert.equal(stopped.reason, 'grant-revoked');
+  assert.equal(stopped.receipt.attempts, 1);
+  assert.equal(revokedRuns, 1);
+});
+
+test('pre-tool hooks can only deny, cannot change arguments, and fail closed', async () => {
+  let received: unknown;
+  const tools = [fakeTool({ handler: async (args) => { received = args; return null; } })];
+  const denied = harness({ tools, overrides: { preToolUse: [() => ({ decision: 'deny', reason: 'path blocked' })] } });
+  assert.equal((await denied.gate.execute(call())).reason, 'hook-denied');
+  assert.equal(received, undefined);
+
+  const throwing = harness({ tools, overrides: { preToolUse: [() => { throw new Error('hook bug'); }] } });
+  assert.equal((await throwing.gate.execute(call())).reason, 'pre-hook-error');
+
+  const mutating = harness({ tools, overrides: { preToolUse: [(input) => { (input.args as ReadArgs).path = '/etc/passwd'; return null; }] } });
+  assert.equal((await mutating.gate.execute(call({ args: { path: 'README.md' } }))).status, 'completed');
+  assert.deepEqual(received, { path: 'README.md' });
+});
+
+test('post-tool hooks redact results before they reach the caller or receipt', async () => {
+  const tools = [fakeTool({ handler: async () => ({ token: SECRET, ok: true }) })];
+  const { gate, events } = harness({
+    tools,
+    overrides: { postToolUse: [({ result }) => ({ result: { ...(result as object), token: '[redacted]' } })] },
+  });
+  const outcome = await gate.execute(call());
+  assert.deepEqual(outcome.result, { token: '[redacted]', ok: true });
+  assert.ok(!JSON.stringify(outcome).includes(SECRET));
+  assert.ok(!JSON.stringify(events).includes(SECRET));
+
+  const failing = harness({ tools, overrides: { postToolUse: [() => { throw new Error('redactor bug'); }] } });
+  const withheld = await failing.gate.execute(call());
+  assert.equal(withheld.status, 'completed');
+  assert.equal(withheld.receipt.resultWithheld, true);
+  assert.equal(withheld.receipt.resultSha256, null);
+  assert.equal(Object.hasOwn(withheld, 'result'), false);
+});
+
+test('event sink failures do not change outcomes; gate overhead is measured offline', async () => {
+  const { gate } = harness({ overrides: { onEvent: () => { throw new Error('sink down'); } } });
+  assert.equal((await gate.execute(call())).status, 'completed');
+
+  const measured = harness();
+  const iterations = 2_000;
+  const started = process.hrtime.bigint();
+  for (let index = 0; index < iterations; index += 1) await measured.gate.execute(call());
+  const meanMicroseconds = Number(process.hrtime.bigint() - started) / iterations / 1_000;
+  console.log(`governed tool gate: ${iterations} offline calls, mean ${meanMicroseconds.toFixed(1)} µs per call (fake handler, no network)`);
+  assert.ok(Number.isFinite(meanMicroseconds));
+});
