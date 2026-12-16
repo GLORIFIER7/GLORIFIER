@@ -302,6 +302,7 @@ test('a skill version is releasable only when its own evaluation passed on saved
     evaluation: { ...base.evaluation, evidenceRef: 42 as never },
   });
   assert.equal(malformedEvidenceRef.releasable, false);
+  assert.ok(malformedEvidenceRef.blockers.some((blocker) => /evidence reference/.test(blocker)));
   // The permission review cannot reuse the automated evaluation evidence.
   const reusedReview = evaluateSkillVersionRelease({ ...base, previousApproved: undefined, permissionReviewReference: base.evaluation.evidenceRef });
   assert.ok(reusedReview.blockers.some((blocker) => /separate from the evaluation evidence/.test(blocker)));
