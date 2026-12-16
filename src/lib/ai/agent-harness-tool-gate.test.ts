@@ -341,6 +341,48 @@ test('digests follow JSON semantics for undefined values', async () => {
   assert.equal((await sparse.gate.execute(call())).receipt.resultSha256, (await dense.gate.execute(call())).receipt.resultSha256);
 });
 
+test('a malformed request spends its call id, and ledger failures are reported as such', async () => {
+  let runs = 0;
+  const { gate } = harness({ tools: [fakeTool({ handler: async () => { runs += 1; return null; } })] });
+  const malformed = call({ tool: ' padded' });
+  assert.equal((await gate.execute(malformed)).reason, 'invalid-call');
+  assert.equal((await gate.execute({ ...malformed, tool: 'repo.read_file' })).reason, 'duplicate-call');
+  assert.equal(runs, 0);
+  const failing = harness({ overrides: { claimCall: async () => { throw new Error('ledger down'); } } });
+  assert.equal((await failing.gate.execute(call())).reason, 'claim-failed');
+});
+
+test('arguments are snapshotted at admission', async () => {
+  let received: unknown;
+  const { gate } = harness({
+    tools: [fakeTool({ handler: async (args) => { received = args; return null; } })],
+    overrides: { preToolUse: [async () => { await new Promise((resolve) => setTimeout(resolve, 5)); return null; }] },
+  });
+  const args = { path: 'README.md' };
+  const pending = gate.execute(call({ args }));
+  args.path = '/etc/passwd';
+  const outcome = await pending;
+  assert.equal(outcome.status, 'completed');
+  assert.deepEqual(received, { path: 'README.md' });
+});
+
+test('class-based tool definitions keep their methods; undigestable results are withheld', async () => {
+  class ReadTool {
+    name = 'repo.read_file'; capability = 'repository.inspect'; risk = 'low' as const; costMicrousd = 0;
+    timeoutMs = 200; maxAttempts = 1; idempotent = true;
+    validateTarget(target: string) { return target === 'github:GLORIFIER7/GLORIFIER'; }
+    validateArgs(args: unknown): args is ReadArgs { return isReadArgs(args); }
+    async handler(args: ReadArgs) { return { path: args.path }; }
+  }
+  const { gate } = harness({ tools: [new ReadTool()] });
+  assert.equal((await gate.execute(call())).status, 'completed');
+  const mapResult = harness({ tools: [fakeTool({ handler: async () => new Map([['a', 1]]) })] });
+  const withheld = await mapResult.gate.execute(call());
+  assert.equal(withheld.reason, 'result-not-digestable');
+  assert.equal(withheld.receipt.resultWithheld, true);
+  assert.equal(Object.hasOwn(withheld, 'result'), false);
+});
+
 test('pre-tool hooks can only deny, cannot change arguments, and fail closed', async () => {
   let received: unknown;
   const tools = [fakeTool({ handler: async (args) => { received = args; return null; } })];

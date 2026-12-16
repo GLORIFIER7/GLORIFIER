@@ -14,7 +14,7 @@ Requested in [#1034 comment 7757455215](https://github.com/GLORIFIER7/GLORIFIER/
 
 ## Matrix
 
-"Existing" names the GLORIFIER primitive that already covers the pattern. "Gap" is what was missing on the base commit.
+"Existing" names the GLORIFIER primitive that already covers the pattern. "Gap" is what was missing on the base commit. "Action" describes what the new gate implements. The gate has no production caller yet, so these gaps stay **open** on the live harness, Autopilot and Digital Me paths until a caller is wired in, reviewed and verified.
 
 | Pattern (upstream source) | Existing in GLORIFIER | Gap on base | Action |
 | --- | --- | --- | --- |
@@ -34,11 +34,11 @@ Requested in [#1034 comment 7757455215](https://github.com/GLORIFIER7/GLORIFIER/
 
 ## Optional Copilot adapter: not warranted now
 
-The gaps above are closed with existing primitives, so a Copilot SDK adapter adds no required capability. It would also need, before any work: a separately sandboxed runtime host (the in-process native runtime is not a sandbox), proof that the runtime runs on an eligible host (Cloudflare Workers support is not shown), and an independently verified hard $0 account and quota boundary. None of these is verified, so no adapter, dependency, key or service is added.
+The gate implements the controls above with existing primitives, as a source-only module with no production caller; the live paths remain ungated until that wiring is done and verified. A Copilot SDK adapter is not needed for these controls. It would also need, before any work: a separately sandboxed runtime host (the in-process native runtime is not a sandbox), proof that the runtime runs on an eligible host (Cloudflare Workers support is not shown), and an independently verified hard $0 account and quota boundary. None of these is verified, so no adapter, dependency, key or service is added.
 
 ## Candidate change
 
-- `src/lib/ai/agent-harness-tool-gate.ts`: the governed tool-call gate described above. It has no network access of its own and no production caller yet; wiring it into Autopilot or Digital Me is separate work that needs its own review.
+- `src/lib/ai/agent-harness-tool-gate.ts`: the governed tool-call gate described above (implemented and tested offline; not deployed or wired). It has no network access of its own and no production caller yet; wiring it into Autopilot or Digital Me is separate work that needs its own review.
 - `src/lib/ai/agent-harness-tool-gate.test.ts`: offline tests with a fake transport. They cover unauthorized tools, principal mismatch, replay, stale and revoked grants, quota exhaustion, absent authority, cross-session state, timeout, cancellation, bounded retries, redaction, duplicate execution and the absence of network calls. They run inside the existing `npm run test:harness` CI step.
 
 ## Follow-ups that need the owner path

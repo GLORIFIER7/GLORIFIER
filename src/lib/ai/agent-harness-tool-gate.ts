@@ -181,6 +181,9 @@ function canonicalJson(value: unknown): string {
   if (value === undefined) return 'null';
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (typeof value === 'object') {
+    const prototype = Object.getPrototypeOf(value);
+    // Only plain objects have a faithful JSON form; a Map, Date or class instance is not digested.
+    if (prototype !== Object.prototype && prototype !== null) throw new TypeError('non-plain object');
     const record = value as Record<string, unknown>;
     // Code-unit order, independent of locale, so digests are stable across hosts.
     const keys = Object.keys(record).filter((key) => record[key] !== undefined)
@@ -213,7 +216,13 @@ function validateCatalog(catalog: readonly GovernedToolDefinition<any, any>[]): 
     if (typeof tool.validateTarget !== 'function' || typeof tool.validateArgs !== 'function' || typeof tool.handler !== 'function') {
       throw new Error(`Tool ${tool.name} needs target and argument validators and a handler.`);
     }
-    byName.set(tool.name, Object.freeze({ ...tool }));
+    // Copy fields explicitly and bind methods, so class-based definitions keep their behaviour
+    // and later changes to the caller's object cannot alter the catalog.
+    byName.set(tool.name, Object.freeze({
+      name: tool.name, capability: tool.capability, risk: tool.risk, costMicrousd: tool.costMicrousd,
+      timeoutMs: tool.timeoutMs, maxAttempts: tool.maxAttempts, idempotent: tool.idempotent,
+      validateTarget: tool.validateTarget.bind(tool), validateArgs: tool.validateArgs.bind(tool), handler: tool.handler.bind(tool),
+    }) as GovernedToolDefinition<any, any>);
   }
   return byName;
 }
@@ -252,12 +261,26 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
 
   async function execute(callInput: GovernedToolCall, options: { signal?: AbortSignal } = {}): Promise<GovernedToolOutcome> {
     const requestedAt = new Date(now()).toISOString();
-    const valid = plainExact(callInput, CALL_KEYS) &&
-      ['callId', 'principal', 'sessionId', 'missionId', 'tool', 'target'].every((key) => identifier((callInput as Record<string, unknown>)[key]));
-    const call = valid ? callInput : {
-      callId: 'invalid', principal: 'invalid', sessionId: 'invalid', missionId: 'invalid', tool: 'invalid', target: 'invalid', args: null,
-    };
-    const argsSha256 = valid ? digestOrNull(call.args) : null;
+    const raw = callInput as unknown as Record<string, unknown>;
+    const shapeOk = plainExact(callInput, CALL_KEYS);
+    const callIdOk = shapeOk && identifier(raw.callId);
+    const valid = shapeOk && ['callId', 'principal', 'sessionId', 'missionId', 'tool', 'target'].every((key) => identifier(raw[key]));
+    // One private snapshot of the arguments is validated, digested and handed to hooks and the handler,
+    // so a caller cannot change them after admission.
+    let argsSnapshot: unknown = null;
+    let snapshotOk = false;
+    if (valid) {
+      try { argsSnapshot = structuredClone(raw.args); snapshotOk = true; } catch { snapshotOk = false; }
+    }
+    const placeholder = 'invalid';
+    const call: GovernedToolCall = Object.freeze(valid ? {
+      callId: raw.callId as string, principal: raw.principal as string, sessionId: raw.sessionId as string,
+      missionId: raw.missionId as string, tool: raw.tool as string, target: raw.target as string, args: argsSnapshot,
+    } : {
+      callId: callIdOk ? raw.callId as string : placeholder, principal: placeholder, sessionId: placeholder,
+      missionId: placeholder, tool: placeholder, target: placeholder, args: null,
+    });
+    const argsSha256 = snapshotOk ? digestOrNull(argsSnapshot) : null;
     let grantId: string | null = null;
     let attempts = 0;
 
@@ -290,12 +313,13 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     };
     const deny = (reason: string) => finish('denied', reason);
 
+    if (!callIdOk) return deny('invalid-call');
+    // Claim the call id before any other check so a denied, malformed or failed call can never be replayed.
+    let claimed = false;
+    try { claimed = await dependencies.claimCall(call.callId) === true; } catch { return deny('claim-failed'); }
+    if (!claimed) return deny('duplicate-call');
     if (!valid) return deny('invalid-call');
     emit(eventBase('tool.requested', null));
-    // Claim the call id before any other check so a denied or failed call can never be replayed.
-    let claimed = false;
-    try { claimed = await dependencies.claimCall(call.callId) === true; } catch { claimed = false; }
-    if (!claimed) return deny('duplicate-call');
 
     const tool = catalog.get(call.tool);
     if (!tool) return deny('unknown-tool');
@@ -303,7 +327,7 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     let argsOk = false;
     try { targetOk = tool.validateTarget(call.target) === true; } catch { targetOk = false; }
     if (!targetOk) return deny('target-not-allowed');
-    try { argsOk = tool.validateArgs(call.args) === true; } catch { argsOk = false; }
+    try { argsOk = snapshotOk && tool.validateArgs(structuredClone(argsSnapshot)) === true; } catch { argsOk = false; }
     if (!argsOk || argsSha256 === null) return deny('invalid-arguments');
 
     const authorize = async (): Promise<string | null> => {
@@ -358,7 +382,7 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
       const stop = new Promise<never>((_, reject) => {
         timer = setTimeout(() => { controller.abort(); reject(new AttemptTimeout()); }, tool.timeoutMs);
         if (options.signal) {
-          const onAbort = () => { controller.abort(); reject(new AttemptCancelled()); };
+          const onAbort = () => { clearTimeout(timer); controller.abort(); reject(new AttemptCancelled()); };
           if (options.signal.aborted) onAbort();
           else {
             options.signal.addEventListener('abort', onAbort, { once: true });
@@ -381,6 +405,7 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
         } catch {
           return finish('completed', 'post-hook-error', { resultWithheld: true });
         }
+        if (digestOrNull(result) === null) return finish('completed', 'result-not-digestable', { resultWithheld: true });
         return finish('completed', 'completed', { result });
       } catch (error) {
         if (error instanceof AttemptCancelled) {
