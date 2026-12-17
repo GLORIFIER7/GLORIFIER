@@ -179,11 +179,18 @@ provisioned by this config.
 `src/staging/mcp-staging-worker.test.mjs` (run in CI) checks route parity with
 production, the 404 surface, the fail-closed rate limiter and that the config
 name matches the source pin. `.github/workflows/mcp-staging-preflight.yml` builds
-a dry-run bundle with SHA256 provenance and never deploys.
+a dry-run bundle with SHA256 provenance and never deploys. PR artifacts are
+labeled `PR_MERGE_DRY_RUN` and identify the synthetic merge revision; do not
+use them as release evidence. For an exact main candidate, dispatch on canonical
+`main` and compare the artifact's `MAIN_DRY_RUN` classification and
+`source-commit.txt` with the independently reviewed, signed SHA. Neither
+classification proves a deployed version, billing headroom, or conformance.
 
 Deployment is an owner action and is not performed by any workflow. On the
 Cloudflare Workers Free plan a `workers.dev` Worker has no charge within the
-free request allowance; confirm the account plan before deploying. After a
+free request allowance. Before proceeding, verify the actual account plan and
+remaining no-cost capacity for deployment, health checks and the bounded
+conformance run. If either cannot be verified, stop without deploying. After a
 signed commit lands on main, the owner deploys that exact commit with
 `wrangler deploy --config wrangler.mcp-staging.jsonc`, records the deployed
 version and source SHA, and only then sets `GLORIFIER_MCP_STAGING_HOST` on the
