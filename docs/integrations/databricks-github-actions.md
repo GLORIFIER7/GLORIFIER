@@ -1,5 +1,7 @@
 # Databricks API integration for GLORIFIER
 
+> **Retired 2026-12-15.** The `databricks-api-check.yml` workflow (Databricks API Verification) was removed in the December 2026 workflow audit; its last run on 2026-11-21 failed and nothing else used it. The setup notes below are kept for a future reintroduction.
+
 This integration starts with a manual, read-only GitHub Actions authentication check. It does not deploy resources, run jobs, query tables, or modify data.
 
 ## App source is separate from GitHub Actions federation

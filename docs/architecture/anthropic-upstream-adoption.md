@@ -12,7 +12,7 @@
 ## Existing GLORIFIER integrations: do not duplicate
 
 - `src/lib/ai/providers/anthropic.ts`, `src/lib/ai/registry.ts`, and `services/neural/app/providers/anthropic.py`: existing provider adapters and runtime integration points; configuration is not evidence of a successful external inference.
-- `.github/workflows/claude-development.yml` and `scripts/run-claude-workflow.mjs`: existing owner-triggered Claude CLI, patch artifact and isolated PR publisher. The workflow requires `ANTHROPIC_API_KEY` and must not be treated as cost-free or connected merely because it exists.
+- The owner-triggered `.github/workflows/claude-development.yml` and its `scripts/run-claude-workflow.mjs` runner were retired on 2026-12-15 by owner decision: the workflow existed only for paid Anthropic API inference, which the $0 expenditure directive excludes. Restoring it requires an explicit owner spending authorization.
 - Open PR [#942](https://github.com/GLORIFIER7/GLORIFIER/pull/942) already proposes a Claude architecture council specialist; open PR [#945](https://github.com/GLORIFIER7/GLORIFIER/pull/945) addresses free-tier workflow behavior. Review these before creating overlapping changes.
 
 ## Refinement queue
@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | [anthropic-sdk-typescript](https://github.com/anthropics/anthropic-sdk-typescript) | Apache-2.0 in `LICENSE` | Existing TypeScript provider adapter | **Evaluate later** as a maintained client dependency only if it reduces measured maintenance/security risk. Preserve permission and budget checks. |
 | [claude-agent-sdk-python](https://github.com/anthropics/claude-agent-sdk-python) | MIT in `LICENSE` | `services/neural/` in a scoped adapter | **Evaluate later**. Separate sandbox/tool authorization from inference; no broad filesystem or network grants. |
-| [claude-code-action](https://github.com/anthropics/claude-code-action) | MIT in `LICENSE` | GitHub Actions / Claude development | **Reference only for now**. Do not replace the deliberately pinned CLI runner without reproducing/fixing the existing Action-path failure. |
+| [claude-code-action](https://github.com/anthropics/claude-code-action) | MIT in `LICENSE` | GitHub Actions / Claude development (retired 2026-12-15) | **Reference only**. The Claude development workflow and its CLI runner were retired; any revival needs explicit owner spending authorization and must reproduce/fix the earlier Action-path failure first. |
 | [claude-code-security-review](https://github.com/anthropics/claude-code-security-review) | MIT in `LICENSE` | Security review pipeline | **Evaluate later**, read-only first, report evidence as findings rather than merging fixes. |
 | [claude-cookbooks](https://github.com/anthropics/claude-cookbooks) | MIT in `LICENSE` | Eval and provider smoke tests | **Adapt patterns, not examples wholesale**. Add focused, deterministic tests to existing tests. |
 | [sandbox-runtime](https://github.com/anthropics/sandbox-runtime) | Apache-2.0 in `LICENSE` | GEAS least-privilege sandbox | **Architecture evaluation only** until containment, platform support, and threat model are independently tested. |
@@ -29,7 +29,7 @@
 | [skills](https://github.com/anthropics/skills) | Item-specific licenses (example: `skills/pdf/LICENSE.txt` has separate terms) | Specialist Council skills | **Manual per-item review**. Do not assume a repository-wide permission to copy skill content. |
 | [evals](https://github.com/anthropics/evals) | CC-BY-4.0 in `LICENSE` | GEAS evaluation methodology | **Review separately** before using data or materials; ensure attribution and applicable rights. |
 | [claude-agent-sdk-typescript](https://github.com/anthropics/claude-agent-sdk-typescript) | `LICENSE.md` invokes Anthropic Commercial Terms | Autonomous engineering agents | **Do not vendor**; evaluate vendor terms and runtime authorization before any dependency decision. |
-| [claude-code](https://github.com/anthropics/claude-code) | `LICENSE.md` invokes Anthropic Commercial Terms | Existing Claude CLI workflow | **Do not vendor or claim open-source reuse rights**; using the supported CLI is separate from copying its distribution. |
+| [claude-code](https://github.com/anthropics/claude-code) | `LICENSE.md` invokes Anthropic Commercial Terms | None (the Claude CLI workflow was retired 2026-12-15) | **Do not vendor or claim open-source reuse rights**; using the supported CLI is separate from copying its distribution. |
 
 The remaining repositories in the catalog are **not reviewed or approved**. Archival status and GitHub's license metadata alone do not grant permission or establish fitness for production.
 
