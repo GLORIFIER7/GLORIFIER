@@ -274,6 +274,9 @@ test('Issue 471 keeps A2A staging failures separate from diagnostic passes and N
   assert.equal(staging.status, 'FAILED');
   assert.deepEqual(staging.tests, { passed: 52, failed: 10, skipped: 199, expected_failures: 2 });
   assert.equal(staging.origin, 'OFFICIAL_STAGING');
+  assert.match(staging.remaining_blocker, /upstream fixture disposition/i);
+  assert.match(staging.next_executable_action, /exact approved staging release/);
+  assert.match(staging.next_executable_action, /confirmed zero-cost capacity/);
   assert.ok(staging.evidence.includes(job));
   assert.equal(staging.tck_sha, '5e6f37c2d38eb3d7684686243c34d365c83df49b');
 
@@ -296,11 +299,47 @@ test('Issue 471 keeps A2A staging failures separate from diagnostic passes and N
     assert.equal(entry.targetEnvironment, report.origin);
     assert.equal(entry.kind, 'documentation');
     assert.ok(entry.notes.includes(`${report.tests.passed} passed, ${report.tests.failed} failed`));
-    // A historical report alone cannot substantiate VERIFIED, even on an exact target match.
+    if (report.origin === 'OFFICIAL_STAGING') {
+      assert.ok(entry.notes.includes(staging.commit_sha));
+      assert.ok(entry.notes.includes(staging.workflow_sha));
+      assert.ok(entry.notes.includes(staging.tck_sha));
+    }
+    // A documented result is not qualifying live evidence.
     const claim = { ...protocol, status: 'VERIFIED', evidence: entries, targetEnvironments: [report.origin] };
     const errors = validateInteroperabilityRegistry({ ...registry, capabilities: [claim] });
     assert.ok(errors.some((error) => error.path === 'capabilities[0].evidence'));
   }
+});
+
+test('Issue 471 staging evidence must be fresh even when the evidence kind qualifies', async (t) => {
+  const registry = JSON.parse(await readFile(documents[0], 'utf8'));
+  const protocol = registry.capabilities.find((item) => item.id === 'protocol.a2a-mcp-adapters');
+  const targetEnvironment = 'Synthetic staging validator fixture';
+  const now = Date.parse('2026-12-17T00:00:00.000Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const check = (ageMs) => validateInteroperabilityRegistry({
+    ...registry,
+    capabilities: [{
+      ...protocol,
+      scope: 'staging',
+      status: 'VERIFIED',
+      targetEnvironments: [targetEnvironment],
+      evidence: [{
+        kind: 'live-probe',
+        reference: 'synthetic-fixture-only',
+        targetEnvironment,
+        observedAt: new Date(now - ageMs).toISOString(),
+        notes: 'Synthetic test input, not an actual conformance result.',
+      }],
+    }],
+  });
+  const hourMs = 60 * 60 * 1000;
+  const limitMs = 24 * hourMs;
+  assert.deepEqual(check(hourMs), []);
+  assert.deepEqual(check(limitMs), []);
+  const expired = check(limitMs + 1);
+  assert.deepEqual(expired.map((error) => error.path), ['capabilities[0].evidence']);
+  assert.match(expired[0].message, /no older than 24 hours/);
 });
 
 test('MCP 2026-07-28 TCK runs are recorded as failed evidence without upgrading conformance', async () => {
