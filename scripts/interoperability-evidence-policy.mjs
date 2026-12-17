@@ -163,12 +163,8 @@ export function hasEvidenceForDeclaredTargetEnvironment(
       Object.keys(declared.runtimes).length > 0;
 
     if (!hasIdentity) {
-      const normalize = (value) => value.toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim().replace(/\s+/g, ' ');
-      const targetText = normalize(target);
-      const evidenceText = normalize(evidenceTargetEnvironment);
-      return targetText === evidenceText ||
-        evidenceText.includes(targetText) ||
-        targetText.includes(evidenceText);
+      // Identity-free labels are opaque: do not infer equivalence from substrings.
+      return target.trim() === evidenceTargetEnvironment.trim();
     }
 
     const platformHints = /\b(?:linux|windows|macos|os\s+x|darwin|ubuntu|debian|alpine|fedora|centos|rhel|red\s+hat|amazon\s+linux|arch\s+linux|opensuse|suse\s+linux|android|ios|freebsd|openbsd|netbsd|unix)\b/i;
