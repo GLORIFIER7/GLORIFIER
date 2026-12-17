@@ -32,6 +32,9 @@ export function registerAgent(input: Omit<AgentIdentity, 'registeredAt' | 'updat
   if (typeof input.humanApprovalRequired !== 'boolean') throw new Error('humanApprovalRequired must be a boolean');
   const now = new Date().toISOString();
   const existing = agents.get(input.agentId);
+  // Revocation is terminal. Re-registering the same identity must not silently restore its authority;
+  // a replacement agent needs a new identity and a fresh owner review.
+  if (existing?.lifecycle === 'revoked') throw new Error('agent is revoked; register a new agent identity instead');
   const value: AgentIdentity = {
     ...input,
     capabilities: [...input.capabilities],
@@ -84,9 +87,36 @@ export function authorizeAgentAction(agentId: string, action: {
   }
   return { allowed: true as const, reason: 'authorized' as const };
 }
-export function quarantineAgent(agentId: string) {
+function transitionAgent(agentId: string, lifecycle: AgentLifecycle, allowedFrom?: ReadonlySet<AgentLifecycle>) {
   const agent = agents.get(agentId); if (!agent) return null;
-  const next = { ...agent, lifecycle: 'quarantined' as const, updatedAt: new Date().toISOString() };
+  if (agent.lifecycle === 'revoked') {
+    if (lifecycle === 'revoked') return cloneAgent(agent);
+    throw new Error('agent is revoked; revocation is terminal');
+  }
+  if (agent.lifecycle === lifecycle) return cloneAgent(agent);
+  if (allowedFrom && !allowedFrom.has(agent.lifecycle)) {
+    throw new Error(`cannot move agent from ${agent.lifecycle} to ${lifecycle}; allowed from: ${[...allowedFrom].join(', ')}`);
+  }
+  const next = { ...agent, lifecycle, updatedAt: new Date().toISOString() };
   agents.set(agentId, next);
   return cloneAgent(next);
+}
+export function quarantineAgent(agentId: string) {
+  return transitionAgent(agentId, 'quarantined');
+}
+/**
+ * Pause stops new claims and actions; lifecycle is re-checked at every authorization.
+ * Only an active agent can be paused, so pause and resume can never lift a quarantine
+ * or activate an agent that the owner has not yet activated.
+ */
+export function pauseAgent(agentId: string) {
+  return transitionAgent(agentId, 'paused', new Set<AgentLifecycle>(['active']));
+}
+/** Resume restores only a paused agent. Quarantined agents need owner re-registration; revoked agents never return. */
+export function resumeAgent(agentId: string) {
+  return transitionAgent(agentId, 'active', new Set<AgentLifecycle>(['paused']));
+}
+/** Revocation is terminal and idempotent. */
+export function revokeAgent(agentId: string) {
+  return transitionAgent(agentId, 'revoked');
 }
