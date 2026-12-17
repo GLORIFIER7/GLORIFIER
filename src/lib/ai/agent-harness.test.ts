@@ -12,6 +12,8 @@ import {
 } from './agent-harness.ts';
 import type { PostgresAgentStateStore } from '../agent-state-store';
 import { before, test } from 'node:test';
+// The governed tool-call gate runs under the same CI step (npm run test:harness).
+import './agent-harness-tool-gate.test.ts';
 
 let assertionsCompleted = false;
 

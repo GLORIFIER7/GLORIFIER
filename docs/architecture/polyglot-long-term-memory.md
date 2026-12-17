@@ -8,13 +8,61 @@
 | --- | --- | --- |
 | TypeScript / Node.js | Primary server-side memory API (`src/lib/memory/long-term-memory.ts`) | Query-adapter unit tests locally; production NOT VERIFIED |
 | PostgreSQL | Durable tenant/subject-keyed records using shared `DATABASE_URL` pool policy | SQL provided; live database migrations, backups and failover NOT VERIFIED |
-| Python | Stdlib-only JSON record / bounded-byte JSONL contract validation (`scripts/memory/memory_contract.py`) | Shared fixture tests locally; no runtime Neural integration |
-| C / SQLite | Separate offline prototype in pending PR #1017 | No automatic synchronization with PostgreSQL; not a Cloudflare Worker native runtime |
+| Python | Stdlib-only contract validation, read-only v1 snapshot export and offline verification (`scripts/memory/`) | Local contract and snapshot tests passed; no runtime Neural integration |
+| C / SQLite | Offline native memory store and backup CLI (`native/memory/`) | Local native CLI tests passed; no PostgreSQL sync or Worker runtime |
 | Other first-party SDKs | Existing Neural HTTP/JSON clients | No new memory endpoint or memory capability claimed |
 
 The stable cross-language interchange format is `glorifier-memory-v1.schema.json`. The shared contract fixture file is `glorifier-memory-v1-fixtures.json`. Both TypeScript and Python enforce a canonical UTC timestamp representation, strict record fields, bounded UTF-8 values, safe identifiers, four memory categories, explicit provenance, and `NOT VERIFIED` evidence status. The JSON schema describes structure but cannot independently enforce UTF-8 byte size, provenance authenticity, or authorization.
 
-The C/SQLite prototype stores records with its own column format. No implicit cross-database synchronization or JSON parity is claimed. A future migration must use an explicit reviewed mapper and identity authorization for every record.
+The C/SQLite prototype stores records with its own column format. For a private
+snapshot, an authorized local operator can map **one** native scope to explicit
+tenant and subject identifiers and a category:
+
+```sh
+umask 077
+python3 scripts/memory/export_native_memory.py memory.sqlite \
+  --scope example --tenant example --subject archive --category fact \
+  --snapshot private.zip --source-id office-archive
+python3 scripts/memory/verify_native_snapshot.py private.zip --expect-source office-archive
+```
+
+The exporter opens SQLite read-only and preserves keys, text, source references
+and timestamps. Because the native format does not carry the canonical revision
+counter, each snapshot record has version 1 and status `NOT VERIFIED`. The
+mapper validates table columns and the binary composite key. Stdout refuses
+scopes over 1,000 rows and unrepresentable records, without emitting partial
+validation results. Use `--snapshot private.zip --source-id office-archive` for a private atomic archive
+with `records.jsonl` and an integrity manifest. This mode uses bounded keyset
+pages in one SQLite read transaction and caps the `records.jsonl` payload at
+64 MiB. The manifest and ZIP metadata add to the total archive size. Verify
+without extracting archive members:
+
+```sh
+python3 scripts/memory/verify_native_snapshot.py private.zip --expect-source office-archive
+```
+
+The source ID is an operator assertion, not an authenticated database identity.
+The manifest ties the scoped mapping and JSONL bytes together; a matching digest
+does not establish authenticity or truth. To bind all operator context, use
+`--expect-config` with a separately trusted JSON object containing exactly
+`source_id`, `source_scope`, `tenant_id`, `subject_id`, and `category`. An
+independently managed signer can sign the exact manifest bytes under SSH
+namespace `glorifier-memory-snapshot-v1`; verify using `--signature`,
+`--allowed-signers`, and `--signer` in addition to the trusted configuration.
+Do not trust keys or expected configuration supplied by the archive. This
+interface does not create keys, grant signing authority, or establish a live signing lane. If publication reports unconfirmed
+directory durability, a complete file can already be present. Do not overwrite it;
+verify the artifact and confirm persistence after recovery before use. Check
+the command's exit status before using its output. The export is not an import,
+an authentication boundary, a database backup, or permission to publish. Keep
+it out of public catalogs and never use it for automatic synchronization.
+
+For records that cannot fit v1, preserve the complete native database with the
+existing C `backup` command and verify restoration before attempting a mapping.
+Do not truncate, normalize or overwrite those records. No mapper can reconstruct
+versions already overwritten by a native update. To preserve historical state
+going forward, retain independently verified native backups at approved
+checkpoints; full record-level history and governed import remain separate work.
 
 ## Safety and governance
 

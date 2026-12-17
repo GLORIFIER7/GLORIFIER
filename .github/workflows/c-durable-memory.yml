@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - 'native/memory/**'
+      - 'scripts/memory/export_native_memory.py'
+      - 'scripts/memory/memory_contract.py'
+      - 'scripts/memory/verify_native_snapshot.py'
+      - 'scripts/memory/test_export_native_memory.py'
       - '.github/workflows/c-durable-memory.yml'
   workflow_dispatch:
 
