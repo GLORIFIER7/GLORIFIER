@@ -1110,7 +1110,7 @@
           "reference": "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/49269863527/job/151585044380",
           "targetEnvironment": "OFFICIAL_STAGING",
           "observedAt": "2026-12-14T10:55:41Z",
-          "notes": "A2A JSON-RPC on staging v13 with TCK 5e6f37c2d38eb3d7684686243c34d365c83df49b. Agent Card signature verification passed. The official suite recorded 52 passed, 10 failed, 199 skipped and 2 expected failures."
+          "notes": "A2A JSON-RPC on staging v13: deployed source b70cac9c76c05b790047059e3753947e646c42bd; workflow db7d92484367a283d74012c477c69ac803f50ee1; TCK 5e6f37c2d38eb3d7684686243c34d365c83df49b. Agent Card signature verification passed. The official suite recorded 52 passed, 10 failed, 199 skipped and 2 expected failures."
         },
         {
           "kind": "documentation",
