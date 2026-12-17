@@ -1,10 +1,19 @@
 # GEAS upstream ecosystem discovery and selective integration
 
-**Observed:** 2026-11-21. **Scope:** An extensible source registry and a **read-only** repository discovery tool. **Status:** Proposed implementation in a review branch; NOT VERIFIED in GLORIFIER production.
+**Baseline observed:** 2026-11-21. **Pin expansion observed:** 2026-12-17. **Scope:** An extensible source registry and a **read-only** repository discovery tool. **Status:** Proposed implementation in a review branch; NOT VERIFIED in GLORIFIER production.
 
 ## Outcome and limitations
 
 The committed registry identifies **17 GitHub organizations** spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with **35 curated review-only candidates**.
+
+The first incremental expansion adds four review-only sources for portable
+telemetry, supply-chain provenance, schema contracts, and embedded persistence:
+OpenTelemetry, SPDX, JSON Schema, and SQLite. The registry now has 21
+configured organizations and 39 curated candidates. The four observations
+record exact revisions, root license paths and SHA-256 hashes, archive status,
+and commit timestamps. They do not certify maintenance, dependency safety,
+file-specific reuse rights or runtime compatibility. No source was imported or
+executed. SQLite remains a reference within the existing #1468 lane.
 
 This is **not** an inventory of every public repository on the internet. Public repositories can be created, deleted, moved, archived, made private, or restricted at any time. GitHub is not the entire internet, and official organizations are not automatically exhaustive of a vendor's projects. No attempt was made to scrape private or restricted content, download model weights, mirror source, or bypass rate limits.
 
@@ -21,8 +30,11 @@ node scripts/geas-upstream-discovery.mjs --list
 # Online, read only: fetch every available public page for one approved GitHub org
 node scripts/geas-upstream-discovery.mjs --org openai > /tmp/geas-openai-inventory.json
 
-# Online, read only: fetch every page for all 17 orgs (can require many requests)
+# Online, read only: fetch every page for all configured orgs (not the default)
 node scripts/geas-upstream-discovery.mjs --all > /tmp/geas-upstream-inventory.json
+
+# Offline: compare the committed registry with a previous trusted snapshot
+node scripts/geas-upstream-discovery.mjs --pin-delta < /tmp/geas-prior-registry.json
 
 # Focused offline tests
 node --test scripts/geas-upstream-discovery.test.mjs
@@ -31,6 +43,14 @@ node --test scripts/geas-upstream-discovery.test.mjs
 GitHub public REST access may be rate-limited. An optional `GITHUB_TOKEN` can increase applicable rate limits but does **not** authorize source import, GitHub writes, model inference, subscriptions or bypasses. The tool targets only `api.github.com`, validates the repository owner and canonical URL, pages conservatively, and **fails without producing a purportedly complete output** if GitHub returns an error or the 100-page/100-items-per-page cap is hit for any configured organization. The `--all` operation stops on the first incomplete organization instead of silently certifying a partial catalog. Outputs are JSON to stdout; no automatic commit, install, merge, execution, or deployment.
 
 **Privacy/security:** GitHub responses are untrusted; repository descriptions and URLs must never be executed as instructions, shell commands, package names, or workflow steps. Do not commit access tokens, private records, downloaded sources, or private API responses.
+
+The pin delta makes no network requests. It flags additions, removals, pin
+or license-digest changes, and archive transitions. Legacy entries unpinned on
+both sides are counted separately, never reported as unchanged revisions.
+The previous registry should come from a reviewed Git revision. Input is
+bounded, case-insensitive duplicate repositories are rejected, and the
+output cannot grant approval. Use this in the existing Architecture Watch
+handoff to avoid reprocessing identical evidence; no new scheduler is needed.
 
 ## Candidate refinement and GLORIFIER destinations
 
@@ -45,7 +65,7 @@ GitHub public REST access may be rate-limited. An optional `GITHUB_TOKEN` can in
 | Hugging Face, vLLM, Ollama and LangGraph: P1/P2 | Optional local inference, workflow patterns, model/runtime performance | Local inference still needs hardware/resources; never assert zero financial or compute cost from repository availability |
 | Anthropic Claude Code/SDK/action: P1/P2 | Existing pinned Claude workflow and specialist review | Continue the separate Anthropic assessment in draft [PR #955](https://github.com/GLORIFIER7/GLORIFIER/pull/955); don't overwrite or duplicate that PR |
 
-Priorities are **engineering triage judgments**, not benchmark scores or endorsements. All 35 records remain REVIEW_ONLY. Existing GLORIFIER components, such as `src/lib/ai/registry.ts`, `src/lib/autopilot-orchestrator.ts`, `services/neural/`, and GEAS policy tests should be assessed before introducing any overlapping framework.
+Priorities are **engineering triage judgments**, not benchmark scores or endorsements. All records remain REVIEW_ONLY. Existing GLORIFIER components, such as `src/lib/ai/registry.ts`, `src/lib/autopilot-orchestrator.ts`, `services/neural/`, and GEAS policy tests should be assessed before introducing any overlapping framework.
 
 ## Representative first-party license spot-checks (2026-11-21)
 
