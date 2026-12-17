@@ -108,8 +108,87 @@ export async function discoverOrganization(owner, {
   };
 }
 
+const MAX_REGISTRY_BYTES = 1024 * 1024;
+const MAX_CANDIDATES = 5000;
+const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/;
+const REVISION = /^[a-f0-9]{40}$/;
+const SHA256 = /^[a-f0-9]{64}$/;
+
+function indexReviewCandidates(snapshot) {
+  if (snapshot?.schema !== registry.schema || !Array.isArray(snapshot.candidates) ||
+      snapshot.candidates.length > MAX_CANDIDATES) {
+    throw new Error('Invalid or oversized source-registry snapshot');
+  }
+  const index = new Map();
+  for (const row of snapshot.candidates) {
+    const repository = row?.repository;
+    if (typeof repository !== 'string' || !REPOSITORY.test(repository) ||
+        ['.', '..'].includes(repository.split('/')[1]) || row.adoption_status !== 'REVIEW_ONLY' ||
+        row.source_code_imported !== false || row.license_cleared !== false || row.runtime_verified !== false) {
+      throw new Error('Invalid review-only candidate');
+    }
+    const observation = row.upstream_observation;
+    if (observation !== undefined && (!observation || typeof observation.revision !== 'string' ||
+        !REVISION.test(observation.revision) || typeof observation.license_sha256 !== 'string' ||
+        !SHA256.test(observation.license_sha256) || typeof observation.archived !== 'boolean')) {
+      throw new Error('Invalid candidate provenance');
+    }
+    const key = repository.toLowerCase();
+    if (index.has(key)) throw new Error('Duplicate repository candidate');
+    index.set(key, observation === undefined ? null : {
+      revision: observation.revision,
+      license_sha256: observation.license_sha256,
+      archived: observation.archived,
+    });
+  }
+  return index;
+}
+
+/** Local delta of observed pins, not a crawl, legal clearance, or review result. */
+export function diffUpstreamCandidatePins(previous, current = registry) {
+  const before = indexReviewCandidates(previous);
+  const after = indexReviewCandidates(current);
+  const added = [], removed = [], changed = [];
+  let unchanged = 0;
+  let unpinnedInBoth = 0;
+  for (const key of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+    const oldPin = before.get(key);
+    const newPin = after.get(key);
+    if (!before.has(key)) added.push({ repository: key, observation: newPin });
+    else if (!after.has(key)) removed.push({ repository: key, observation: oldPin });
+    else if (oldPin === null && newPin === null) unpinnedInBoth++;
+    else if (JSON.stringify(oldPin) !== JSON.stringify(newPin)) {
+      changed.push({ repository: key, previous: oldPin, current: newPin });
+    } else unchanged++;
+  }
+  return {
+    schema: 'glorifier.geas.upstream-pin-delta.v1',
+    adoption_approved: false,
+    added, removed, changed, unchanged_pins: unchanged, unpinned_in_both: unpinnedInBoth,
+  };
+}
+
+async function readPriorRegistry() {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += chunk.length;
+    if (size > MAX_REGISTRY_BYTES) throw new Error('Prior registry exceeds 1 MiB');
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+  } catch {
+    throw new Error('Prior registry is not valid UTF-8 JSON');
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === '--pin-delta') {
+    process.stdout.write(JSON.stringify(diffUpstreamCandidatePins(await readPriorRegistry()), null, 2) + '\n');
+    return;
+  }
   if (args.length === 1 && args[0] === '--list') {
     process.stdout.write(JSON.stringify({
       schema: registry.schema,
@@ -122,7 +201,7 @@ async function main() {
   }
   if ((args.length !== 1 || args[0] !== '--all') &&
       (args.length !== 2 || args[0] !== '--org')) {
-    throw new Error('Use --list, --org <registered-owner>, or --all (read-only GitHub discovery)');
+    throw new Error('Use --list, --pin-delta < prior-registry.json, --org <registered-owner>, or --all');
   }
   const selected = args[0] === '--all'
     ? SOURCE_ORGANIZATIONS

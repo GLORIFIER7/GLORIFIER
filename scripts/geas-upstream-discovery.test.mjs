@@ -99,3 +99,32 @@ test('no authorization header is sent without an explicit token', async () => {
   assert.equal(evaluateAdoptionGate({license_review: 'NOT_VERIFIED'}).approved, false);
   assert.equal(evaluateAdoptionGate({license_review: 'VERIFIED'}).approved, false);
 });
+
+test('pin delta separates unchanged exact observations from legacy and changed candidates', async () => {
+  const { diffUpstreamCandidatePins } = await import('./geas-upstream-discovery.mjs');
+  const row = (repository, observation) => ({
+    repository, adoption_status: 'REVIEW_ONLY', source_code_imported: false,
+    license_cleared: false, runtime_verified: false,
+    ...(observation === undefined ? {} : { upstream_observation: observation }),
+  });
+  const snapshot = (...candidates) => ({ schema: config.schema, candidates });
+  const pin = (value, archived = false) => ({ revision: value.repeat(40), license_sha256: 'c'.repeat(64), archived });
+  const prior = snapshot(row('OpenAI/source', pin('a')), row('openai/legacy'), row('openai/remove'),
+    row('openai/archive', pin('b')), row('openai/unchanged', pin('a')), row('openai/terms', pin('a')));
+  const current = snapshot(row('openai/source', pin('b')), row('openai/LEGACY'), row('openai/add', pin('a')),
+    row('openai/archive', pin('b', true)), row('OPENAI/unchanged', pin('a')),
+    row('openai/terms', { ...pin('a'), license_sha256: 'd'.repeat(64) }));
+  const result = diffUpstreamCandidatePins(prior, current);
+  assert.deepEqual(result.added.map(x => x.repository), ['openai/add']);
+  assert.deepEqual(result.removed.map(x => x.repository), ['openai/remove']);
+  assert.deepEqual(result.changed.map(x => x.repository), ['openai/archive', 'openai/source', 'openai/terms']);
+  assert.equal(result.unchanged_pins, 1);
+  assert.equal(result.unpinned_in_both, 1);
+  assert.equal(result.adoption_approved, false);
+  assert.throws(() => diffUpstreamCandidatePins(snapshot(row('a/b'), row('A/B')), current), /Duplicate/);
+  assert.throws(() => diffUpstreamCandidatePins(snapshot(row('a/..')), current), /Invalid/);
+  assert.throws(() => diffUpstreamCandidatePins(snapshot(row('a/b', pin('z'))), current), /Invalid candidate provenance/);
+  assert.throws(() => diffUpstreamCandidatePins(snapshot({ ...row('a/b'), license_cleared: true }), current), /Invalid review-only/);
+  assert.equal(diffUpstreamCandidatePins(config, config).unchanged_pins, 4);
+  assert.equal(config.observed_on, '2026-11-21', 'new pins must not refresh the legacy baseline');
+});
