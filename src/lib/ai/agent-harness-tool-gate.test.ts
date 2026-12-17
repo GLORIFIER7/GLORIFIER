@@ -488,6 +488,38 @@ test('accessor, proxy and non-plain arguments are denied without being invoked',
   assert.equal(runs, 1);
 });
 
+test('long property names count toward the string budget', async () => {
+  let runs = 0;
+  const { gate } = harness({ tools: [fakeTool({ validateArgs: (value: unknown): value is ReadArgs => true, handler: async () => { runs += 1; return null; } })] });
+  assert.equal((await gate.execute(call({ args: { ['x'.repeat(1_048_577)]: 1 } }))).reason, 'arguments-too-large');
+  assert.equal(runs, 0);
+});
+
+test('a grant that expires while quota is consumed stops the attempt', async () => {
+  let clock = NOW;
+  let runs = 0;
+  const { gate } = harness({
+    tools: [fakeTool({ handler: async () => { runs += 1; return null; } })],
+    overrides: { now: () => clock, consumeQuota: async () => { clock = Date.parse('2026-12-16T07:00:00Z'); return true; } },
+  });
+  const outcome = await gate.execute(call());
+  assert.equal(outcome.reason, 'grant-expired');
+  assert.equal(outcome.receipt.attempts, 0);
+  assert.equal(runs, 0);
+});
+
+test('a cancellation raised just before dispatch never starts the handler', async () => {
+  let runs = 0;
+  const controller = new AbortController();
+  const { gate } = harness({
+    tools: [fakeTool({ idempotent: false, handler: async () => { runs += 1; return null; } })],
+    overrides: { onEvent: (event) => { if (event.type === 'tool.attempt.started') controller.abort(); } },
+  });
+  const outcome = await gate.execute(call(), { signal: controller.signal });
+  assert.equal(outcome.status, 'cancelled');
+  assert.equal(runs, 0);
+});
+
 test('trusted-store calls are bounded and cancellable', async () => {
   const hung = harness({ overrides: { storeTimeoutMs: 20, resolveGrant: () => new Promise(() => {}) } });
   assert.equal((await hung.gate.execute(call())).reason, 'grant-lookup-failed');

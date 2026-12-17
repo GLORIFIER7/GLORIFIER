@@ -203,6 +203,7 @@ function inspectArguments(root: unknown): ArgumentShape {
         const descriptor = Object.getOwnPropertyDescriptor(value, key);
         if (!descriptor || !Object.hasOwn(descriptor, 'value')) return 'invalid-shape';
         stringUnits += key.length;
+        if (stringUnits > MAX_ARG_STRING_UNITS) return 'too-large';
         stack.push([descriptor.value, depth + 1]);
       }
     }
@@ -313,7 +314,11 @@ async function withinDeadline<T>(work: () => Promise<T> | T, timeoutMs: number, 
   });
   stop.catch(() => {});
   try {
-    return await Promise.race([Promise.resolve().then(work), stop]);
+    // Recheck inside the scheduled callback: racing a rejected promise does not stop work that was already queued.
+    return await Promise.race([Promise.resolve().then(() => {
+      if (signal?.aborted) throw new AttemptCancelled();
+      return work();
+    }), stop]);
   } finally {
     clearTimeout(timer);
     removeAbortListener();
@@ -486,6 +491,11 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
         return finish('denied', 'quota-lookup-failed', { reconciliationRequired: true });
       }
       if (!quotaOk) return finish('denied', 'quota-exhausted', { reconciliationRequired: afterAttempt });
+      // Authority is read once more after quota, which can take up to the store deadline, so a grant that
+      // expired or was revoked meanwhile still stops the attempt.
+      const finalDenial = await authorize();
+      if (finalDenial === CANCELLED) return cancelled('cancelled-before-attempt', afterAttempt);
+      if (finalDenial) return finish('denied', finalDenial, { reconciliationRequired: afterAttempt });
       // A cancellation that arrived while quota was being consumed still stops the attempt.
       if (options.signal?.aborted) return cancelled('cancelled-before-attempt', afterAttempt);
       attempts += 1;
