@@ -295,6 +295,8 @@ jobs:
         run: npm run test:autopilot-observation-intake
       - name: Autopilot mission control
         run: npm run test:autopilot-mission-control
+      - name: Test workforce orchestration contracts
+        run: npm run test:workforce-orchestration
       - name: Autopilot orchestrator
         run: npm run test:autopilot-orchestrator
 
