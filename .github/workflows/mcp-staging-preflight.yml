@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   staging-dry-run:
+    if: github.event_name == 'pull_request' || (github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -23,6 +24,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Verify exact event revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -39,7 +46,16 @@ jobs:
           set -euo pipefail
           bundle="$RUNNER_TEMP/mcp-staging-bundle"
           test -d "$bundle"
-          git rev-parse HEAD > "$bundle/source-commit.txt"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s\n' "$GITHUB_SHA" > "$bundle/source-commit.txt"
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) printf '%s\n' PR_MERGE_DRY_RUN ;;
+            workflow_dispatch)
+              test "$GITHUB_REF" = refs/heads/main
+              printf '%s\n' MAIN_DRY_RUN
+              ;;
+            *) exit 1 ;;
+          esac > "$bundle/evidence-class.txt"
           printf '%s\n' "$GITHUB_RUN_ID" > "$bundle/workflow-run-id.txt"
           wrangler --version > "$bundle/wrangler-version.txt"
           cd "$bundle"
