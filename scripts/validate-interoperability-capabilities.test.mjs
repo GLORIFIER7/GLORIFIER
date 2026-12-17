@@ -277,7 +277,7 @@ test('Issue 471 keeps A2A staging failures separate from diagnostic passes and N
   assert.match(staging.remaining_blocker, /upstream fixture disposition/i);
   assert.match(staging.next_executable_action, /exact approved staging release/);
   assert.match(staging.next_executable_action, /confirmed zero-cost capacity/);
-  assert.ok(staging.evidence.includes(job));
+  assert.ok(Array.isArray(staging.evidence) && staging.evidence.some((url) => url === job));
   assert.equal(staging.tck_sha, '5e6f37c2d38eb3d7684686243c34d365c83df49b');
 
   const local = staging.diagnostic;
