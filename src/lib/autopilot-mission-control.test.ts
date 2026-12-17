@@ -241,6 +241,8 @@ test('Autopilot denies self-approval and future-dated approval of an irreversibl
   });
   const agentApprover = await claimAutopilotMissionStep(store, planned.id, 'deploy', 'worker-1', { approvedBy: 'approver-agent-1', approvedAt: '2026-11-13T08:03:00.000Z' }, '2026-11-13T08:03:00.000Z');
   assert.equal(agentApprover.reason, 'self-approval-denied');
+  const agentApproverCase = await claimAutopilotMissionStep(store, planned.id, 'deploy', 'worker-1', { approvedBy: 'APPROVER-AGENT-1', approvedAt: '2026-11-13T08:03:00.000Z' }, '2026-11-13T08:03:00.000Z');
+  assert.equal(agentApproverCase.reason, 'self-approval-denied');
   const future = await claimAutopilotMissionStep(store, planned.id, 'deploy', 'worker-1', { approvedBy: 'owner-1', approvedAt: '2026-11-13T09:00:00.000Z' }, '2026-11-13T08:03:00.000Z');
   assert.equal(future.claimed, false);
   assert.equal(future.reason, 'human-approval-required');
