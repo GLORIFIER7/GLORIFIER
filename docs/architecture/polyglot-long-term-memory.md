@@ -8,8 +8,8 @@
 | --- | --- | --- |
 | TypeScript / Node.js | Primary server-side memory API (`src/lib/memory/long-term-memory.ts`) | Query-adapter unit tests locally; production NOT VERIFIED |
 | PostgreSQL | Durable tenant/subject-keyed records using shared `DATABASE_URL` pool policy | SQL provided; live database migrations, backups and failover NOT VERIFIED |
-| Python | Stdlib-only JSON record / bounded-byte JSONL contract validation (`scripts/memory/memory_contract.py`) | Shared fixture tests locally; no runtime Neural integration |
-| C / SQLite | Offline prototype in `native/memory/` | Explicit read-only v1 snapshot mapper; no PostgreSQL sync or Worker runtime |
+| Python | Stdlib-only contract validation, read-only v1 snapshot export and offline verification (`scripts/memory/`) | Local contract and snapshot tests passed; no runtime Neural integration |
+| C / SQLite | Offline native memory store and backup CLI (`native/memory/`) | Local native CLI tests passed; no PostgreSQL sync or Worker runtime |
 | Other first-party SDKs | Existing Neural HTTP/JSON clients | No new memory endpoint or memory capability claimed |
 
 The stable cross-language interchange format is `glorifier-memory-v1.schema.json`. The shared contract fixture file is `glorifier-memory-v1-fixtures.json`. Both TypeScript and Python enforce a canonical UTC timestamp representation, strict record fields, bounded UTF-8 values, safe identifiers, four memory categories, explicit provenance, and `NOT VERIFIED` evidence status. The JSON schema describes structure but cannot independently enforce UTF-8 byte size, provenance authenticity, or authorization.
@@ -33,7 +33,9 @@ mapper validates table columns and the binary composite key. Stdout refuses
 scopes over 1,000 rows and unrepresentable records, without emitting partial
 validation results. Use `--snapshot private.zip --source-id office-archive` for a private atomic archive
 with `records.jsonl` and an integrity manifest. This mode uses bounded keyset
-pages in one SQLite read transaction and refuses output above 64 MiB. Verify without extracting archive members:
+pages in one SQLite read transaction and caps the `records.jsonl` payload at
+64 MiB. The manifest and ZIP metadata add to the total archive size. Verify
+without extracting archive members:
 
 ```sh
 python3 scripts/memory/verify_native_snapshot.py private.zip --expect-source office-archive
