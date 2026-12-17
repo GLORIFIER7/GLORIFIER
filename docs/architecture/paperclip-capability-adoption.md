@@ -27,9 +27,9 @@ The README describes four pillars (task manager, org chart, agent training, agen
 |---|---|---|---|
 | Goal alignment and goal ancestry | Autopilot missions (`src/lib/autopilot-mission-control.ts`) | Missions carry no goal, parent goal, role, escalation owner or accountable human. | `resolveGoalAncestry` and `planWorkforceDelegation` in `src/lib/workforce-orchestration.ts`: tenant-bound ancestry (depth ≤ 8, no cycles, strict ISO dates), accountable principal from the goal that must not be a registered agent, human escalation owner. |
 | Org chart, roles, reporting lines | Specialist Council (`src/lib/ai/specialist-council.ts`), agent control plane | No delegation record; nothing stops a high-"rank" agent from handing out capabilities it lacks. | Delegation can only narrow: the delegator agent and the assignee must both hold every delegated capability in the control plane. `rank` is accepted for display and never consulted. An assignment has `grantsPermissions: false`. |
-| Atomic checkout, durable task ownership | Mission ledger: leases, versions, idempotency, recovery (`claimNext`, `renewLease`, `recoverExpired`) | Ledger already prevents double claims (covered by existing tests). Claims do not re-check agent lifecycle; an irreversible step could be approved by the worker that claims it. | `admitWorkforceClaim` re-reads lifecycle, tenant scope and capabilities at claim time and admits a dependent assignment only when every prerequisite has verified evidence. `checkWorkforceEffect` checks lease owner, lease expiry, exact version and effect key; it is a fence only when evaluated inside the ledger's own compare-and-set that records the key. `claimAutopilotMissionStep` now rejects approval of an irreversible step by the lease holder, by the AI CEO requester identity or by any registered control-plane agent (`self-approval-denied`), and rejects future-dated approvals. Binding approvals to an authenticated human principal is a separate change. |
+| Atomic checkout, durable task ownership | Mission ledger: leases, versions, idempotency, recovery (`claimNext`, `renewLease`, `recoverExpired`) | Ledger already prevents double claims (covered by existing tests). Claims do not re-check agent lifecycle; an irreversible step could be approved by the worker that claims it. | `admitWorkforceClaim` re-reads lifecycle, tenant scope and capabilities at claim time and admits a dependent assignment only when every prerequisite has verified evidence. `checkWorkforceEffect` checks lease owner, lease expiry, exact version and effect key; it is a fence only when evaluated inside the ledger's own compare-and-set that records the key. `claimAutopilotMissionStep` now rejects approval of an irreversible step by the lease holder, by the AI CEO requester identity or by any registered control-plane agent, matched without regard to case (`self-approval-denied`), and rejects future-dated approvals. Binding approvals to an authenticated human principal is a separate change. |
 | Pause, reassign, stop | Agent control plane (`src/lib/governance/agent-control-plane.ts`) | Only `quarantineAgent` existed. A revoked agent could be re-registered as active, and quarantine could overwrite a revocation. | `pauseAgent` (active only), `resumeAgent` (paused only), `revokeAgent`. Pause and resume cannot lift a quarantine or activate a newly registered agent. Revocation is terminal: re-registration, pause, resume and quarantine of a revoked identity are refused. The quarantine route returns 409 for a revoked agent. |
-| Heartbeats and scheduled wake-ups | Worker cron (`src/worker.ts` scheduled handler), daemon, mission `nextRunAt` | No due-work contract with bounded backoff, escalation and an idle state. | `planWorkforceWake`: only due work, exponential backoff capped at one hour (no policy may raise the cap), escalation after 5 consecutive failures, batch bound of 16, and `nextWakeAt: null` when nothing is pending, so no session is woken to stay warm. |
+| Heartbeats and scheduled wake-ups | Worker cron (`src/worker.ts` scheduled handler), daemon, mission `nextRunAt` | No due-work contract with bounded backoff, escalation and an idle state. | `planWorkforceWake`: only due work, exponential backoff capped at one hour (no policy may raise the cap), escalation after a bounded number of consecutive failures and a bounded batch size (defaults 5 and 16 in `WORKFORCE_SCHEDULING_DEFAULTS`; a caller policy may set other positive whole numbers), and `nextWakeAt: null` when nothing is pending, so no session is woken to stay warm. |
 | Dashboard and live status | Autopilot status, observability | No workforce read model that keeps missing telemetry explicit. | `projectWorkforce`: one tenant per call (a mission snapshot from another tenant is shown as unknown), status from the ledger, heartbeat `fresh`/`stale`/`unknown` (future timestamps are not trusted), spend `unknown` unless reported, `verified` only when the mission is completed **and** `verificationState` is `verified`. |
 | Budgets and cost control | `src/lib/ai/repository-provider-budget.ts`, provider policy | None found. Reservation happens before inference, in one transaction, and fails closed on exhausted, zero, invalid or unsafe limits (existing tests). Paid budget stays $0. | No change. |
 | Approval gates, connections | GEAS, capability authorization, authenticated A2A/MCP | Server-side scope, risk and human approval already enforced by `authorizeAgentAction` and capability policy. | No change beyond the lifecycle and self-approval fixes above. |
@@ -59,25 +59,13 @@ The README describes four pillars (task manager, org chart, agent training, agen
 | Dependencies honoured | "claims wait until every prerequisite assignment has verified evidence" |
 | Skill versions evaluated, rollback retained, no permission expansion | `skillhub-registry.test.ts`: "a skill version is releasable only when its own evaluation passed…" |
 
-`package.json` and `.github/workflows` are protected paths for coding agents. Registering the new suite therefore needs the owner-controlled path. The proposed change is:
-
-```diff
-# package.json "scripts"
-+    "test:workforce-orchestration": "node --import tsx/esm --test src/lib/workforce-orchestration.test.ts",
-
-# .github/workflows/ci.yml, build job, next to the other Autopilot suites
-+      - name: Test workforce orchestration contracts
-+        run: npm run test:workforce-orchestration
-```
-
-Until then the new suite runs with `node --import tsx/esm --test src/lib/workforce-orchestration.test.ts`. The control-plane and SkillHub additions run inside their existing registered suites (`test:agent-control-plane`, `test:skillhub-registry`), and the self-approval test inside `test:autopilot-mission-control`.
+The owner registered the new suite in this PR: `npm run test:workforce-orchestration` in `package.json`, run by the CI step "Test workforce orchestration contracts". The control-plane and SkillHub additions run inside their existing registered suites (`test:agent-control-plane`, `test:skillhub-registry`), and the self-approval test inside `test:autopilot-mission-control`.
 
 ## Remaining acceptance steps (owner and reviewer)
 
-1. Register the new suite (diff above) through the owner-controlled path.
-2. Required CI, CodeQL, Dependency Review and an independent required review on the exact PR head. Signed commits only; no branch-rule changes; no self-approval.
-3. Wire the contracts into the orchestrator, daemon and UI in separately reviewed changes, each with its own tests.
-4. Verify on an actual deployed release and authorized runtime before any "live" or "fully verified" claim. Keep any external adapter off until authenticated, scoped, replay-safe conformance is demonstrated.
+1. Required CI, CodeQL, Dependency Review and an independent required review on the exact PR head. Signed commits only; no branch-rule changes; no self-approval.
+2. Wire the contracts into the orchestrator, daemon and UI in separately reviewed changes, each with its own tests.
+3. Verify on an actual deployed release and authorized runtime before any "live" or "fully verified" claim. Keep any external adapter off until authenticated, scoped, replay-safe conformance is demonstrated.
 
 ## Non-goals (unchanged from #1033)
 
