@@ -7,6 +7,7 @@ import { completionFromEvidence, findProviderCompletionRejection } from './ai/co
 import { getRepositoryFreeContributorPolicy, normalizeRepositoryProviderEndpoint } from './ai/repository-contributor-policy.mjs';
 import { hasGithubAppWriteConfiguration } from './github-app-auth';
 import { MAX_GRAPH_NODES, MAX_LEGACY_MISSION_STEPS, normalizeAutopilotGraph } from './autopilot-graph';
+import { listControlledAgents } from './governance/agent-control-plane';
 
 export type AutopilotMissionStatus =
   | 'queued'
@@ -685,8 +686,17 @@ export async function claimAutopilotMissionStep(
   }
   if (step.effect === 'irreversible') {
     const approver = approval && typeof approval.approvedBy === 'string' ? approval.approvedBy.trim() : '';
-    if (!approver || !approval?.approvedAt || !Number.isFinite(Date.parse(approval.approvedAt))) {
+    if (!approver || !approval?.approvedAt || !Number.isFinite(Date.parse(approval.approvedAt)) ||
+        Date.parse(approval.approvedAt) > Date.parse(currentTime)) {
       return { claimed: false, reason: 'human-approval-required', mission };
+    }
+    // An irreversible step needs a human approver. The lease holder, the AI CEO requester
+    // identity and any registered control-plane agent (matched without regard to case) cannot approve it.
+    const normalizedApprover = approver.toLowerCase();
+    if (normalizedApprover === worker.toLowerCase() ||
+        normalizedApprover === AUTOPILOT_ANALYSIS_REQUESTER ||
+        listControlledAgents().some((agent) => agent.agentId.toLowerCase() === normalizedApprover)) {
+      return { claimed: false, reason: 'self-approval-denied', mission };
     }
   }
   const updatedSteps = mission.steps.map((entry, position) => position === index
