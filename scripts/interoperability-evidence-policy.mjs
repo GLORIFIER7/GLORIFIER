@@ -143,7 +143,9 @@ function versionMatches(declaredVersion, observedVersion) {
 /**
  * Returns true only when an evidence record identifies at least one
  * declared target environment by platform, architecture, and any declared
- * runtime family/version. Extra run metadata in evidence labels is ignored.
+ * runtime family/version. For identity-bearing labels, extra run metadata is ignored.
+ * Identity-free labels require exact equality after trimming and lowercasing;
+ * punctuation and additional metadata must not change the declared label.
  */
 export function hasEvidenceForDeclaredTargetEnvironment(
   evidenceTargetEnvironment,
@@ -164,7 +166,7 @@ export function hasEvidenceForDeclaredTargetEnvironment(
 
     if (!hasIdentity) {
       // Identity-free labels are opaque: do not infer equivalence from substrings.
-      return target.trim() === evidenceTargetEnvironment.trim();
+      return target.trim().toLowerCase() === evidenceTargetEnvironment.trim().toLowerCase();
     }
 
     const platformHints = /\b(?:linux|windows|macos|os\s+x|darwin|ubuntu|debian|alpine|fedora|centos|rhel|red\s+hat|amazon\s+linux|arch\s+linux|opensuse|suse\s+linux|android|ios|freebsd|openbsd|netbsd|unix)\b/i;

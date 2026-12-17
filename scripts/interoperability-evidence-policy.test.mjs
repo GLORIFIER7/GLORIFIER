@@ -311,3 +311,11 @@ test('identity-free target labels require an exact match, not a substring', () =
   assert.equal(hasEvidenceForDeclaredTargetEnvironment('staging/alpha', ['staging-alpha']), false);
   assert.equal(hasEvidenceForDeclaredTargetEnvironment('   staging alpha  ', ['staging alpha']), true);
 });
+
+test('identity-free labels ignore case but not suffixes or punctuation', () => {
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('Staging Alpha', ['staging alpha']), true);
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('  staging alpha  ', ['STAGING ALPHA']), true);
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('STAGING', ['staging alpha']), false);
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('Staging Alpha; run 42', ['staging alpha']), false);
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('STAGING/ALPHA', ['staging-alpha']), false);
+});
