@@ -997,8 +997,8 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "Official staging has ten failures. Independent review of the diagnostic tree and external acceptance remain open.",
-      "next_executable_action": "Review the exact diagnostic tree and raw reports under #471 before considering any separately authorized staging run.",
+      "remaining_blocker": "Official staging has ten failures. Upstream fixture disposition, independent review of the exact diagnostic tree, exact-release staging approval and GEAS zero-cost capacity verification remain open.",
+      "next_executable_action": "Review the exact diagnostic tree, immutable upstream fixture revisions and raw reports under #471. Rerun only the official suite on the exact approved staging release after independent review and confirmed zero-cost capacity.",
       "scope": "A2A follow-up to the December 4 snapshot. Only official staging contributes to the primary test counts."
     },
     {
