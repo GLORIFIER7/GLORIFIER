@@ -458,3 +458,121 @@ export function evaluateSkillPromotion(evidence: SkillPromotionEvidence): SkillP
     runtimeExecutionAuthorized: false
   };
 }
+
+export interface SkillEvaluationCase {
+  caseId: string;
+  /** SHA-256 of the saved representative input, so the same inputs can be replayed later. */
+  inputSha256: string;
+  passed: boolean;
+}
+
+export interface SkillVersionReleaseInput {
+  candidateFingerprint: string;
+  candidatePermissions: readonly string[];
+  previousApproved?: { fingerprint: string; permissions: readonly string[] };
+  evaluation: {
+    skillFingerprint: string;
+    cases: readonly SkillEvaluationCase[];
+    evaluatedAt: string;
+    evidenceRef: string;
+  };
+  /** Reference to a separate human permission review; required for any new permission. */
+  permissionReviewReference?: string;
+  minimumCases?: number;
+}
+
+export interface SkillVersionReleaseDecision {
+  releasable: boolean;
+  blockers: string[];
+  rollbackFingerprint: string | null;
+  permissionExpansion: string[];
+  installationAuthorized: false;
+  runtimeExecutionAuthorized: false;
+}
+
+const SKILL_FINGERPRINT = /^sha256:[a-f0-9]{64}$/;
+const STRICT_ISO_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** Rejects impossible calendar dates (such as February 30) that Date.parse would normalize. */
+function isStrictIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = STRICT_ISO_TIMESTAMP.exec(value);
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  // setUTCFullYear keeps years 0-99 as written; Date.UTC would map them to 1900-1999.
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(year, month - 1, day);
+  return calendar.getUTCFullYear() === year && calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day &&
+    hour <= 23 && minute <= 59 && second <= 59;
+}
+
+/**
+ * Decide whether a new skill version may replace the approved one (issue #1033).
+ * The evaluation must be bound to this exact version, cover saved representative
+ * inputs and pass every case. The previous approved version is kept as the
+ * rollback target. A passing evaluation never expands permissions by itself, and
+ * a release decision never authorizes installation or execution.
+ */
+export function evaluateSkillVersionRelease(input: SkillVersionReleaseInput): SkillVersionReleaseDecision {
+  const blockers: string[] = [];
+  // A caller may raise the case floor but never lower it below three.
+  const requestedMinimum = input.minimumCases;
+  const minimumCases = typeof requestedMinimum === 'number' && Number.isSafeInteger(requestedMinimum) && requestedMinimum > 3
+    ? requestedMinimum
+    : 3;
+  const evaluation = isRecord(input.evaluation) ? input.evaluation : undefined;
+
+  if (!SKILL_FINGERPRINT.test(input.candidateFingerprint)) blockers.push('candidate fingerprint must be a sha256 package fingerprint');
+  if (evaluation?.skillFingerprint !== input.candidateFingerprint) {
+    blockers.push('evaluation evidence does not match the candidate version');
+  }
+  const rawCases: readonly unknown[] = Array.isArray(evaluation?.cases) ? evaluation.cases : [];
+  if (rawCases.some((entry) => !isRecord(entry))) blockers.push('every evaluation case must be an object');
+  const cases = rawCases.filter(isRecord) as unknown as SkillEvaluationCase[];
+  if (cases.length < minimumCases) blockers.push(`at least ${minimumCases} saved evaluation cases are required`);
+  if (new Set(cases.map((entry) => entry.caseId)).size !== cases.length ||
+      cases.some((entry) => typeof entry.caseId !== 'string' || !entry.caseId.trim())) {
+    blockers.push('evaluation case ids must be unique and non-empty');
+  }
+  if (cases.some((entry) => typeof entry.inputSha256 !== 'string' || !HEX_SHA256.test(entry.inputSha256))) {
+    blockers.push('every evaluation case needs a SHA-256 input digest');
+  } else if (new Set(cases.map((entry) => entry.inputSha256.toLowerCase().replace(/^sha256:/, ''))).size !== cases.length) {
+    blockers.push('evaluation cases must use distinct saved inputs');
+  }
+  const failed = cases.filter((entry) => entry.passed !== true).map((entry) => String(entry.caseId));
+  if (failed.length > 0) blockers.push('evaluation cases failed: ' + failed.join(', '));
+  if (typeof evaluation?.evidenceRef !== 'string' || !evaluation.evidenceRef.trim()) {
+    blockers.push('an evaluation evidence reference is required');
+  }
+  if (!isStrictIsoTimestamp(evaluation?.evaluatedAt)) {
+    blockers.push('evaluation timestamp is invalid');
+  }
+
+  const previous = input.previousApproved;
+  const previousPermissions = new Set(previous?.permissions ?? []);
+  const permissionExpansion = [...new Set(input.candidatePermissions)]
+    .filter((permission) => !previousPermissions.has(permission))
+    .sort(compareCodeUnits);
+  const permissionReview = typeof input.permissionReviewReference === 'string' ? input.permissionReviewReference.trim() : '';
+  if (permissionExpansion.length > 0 && !permissionReview) {
+    blockers.push('new permissions need a separate human permission review: ' + permissionExpansion.join(', '));
+  } else if (permissionExpansion.length > 0 && typeof evaluation?.evidenceRef === 'string' &&
+      permissionReview === evaluation.evidenceRef.trim()) {
+    blockers.push('the permission review must be separate from the evaluation evidence');
+  }
+
+  const rollbackFingerprint = previous && SKILL_FINGERPRINT.test(previous.fingerprint) ? previous.fingerprint : null;
+  if (previous && rollbackFingerprint === null) blockers.push('previous approved fingerprint is invalid; rollback target unavailable');
+  if (rollbackFingerprint !== null && rollbackFingerprint === input.candidateFingerprint) {
+    blockers.push('candidate is already the approved version; there is nothing to release');
+  }
+
+  return {
+    releasable: blockers.length === 0,
+    blockers,
+    rollbackFingerprint,
+    permissionExpansion,
+    installationAuthorized: false,
+    runtimeExecutionAuthorized: false
+  };
+}
