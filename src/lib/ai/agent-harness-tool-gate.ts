@@ -216,15 +216,26 @@ const identifier = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,239}$/.test(value);
 const isoUtc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 
-function plainExact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return false;
-  const own = Reflect.ownKeys(value);
-  return own.length === keys.length && keys.every((key) => {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    return descriptor !== undefined && Object.hasOwn(descriptor, 'value');
-  });
+/**
+ * Reads an exact set of own data properties once, through descriptors, so no getter or proxy `get` trap
+ * runs. Any other shape, or a proxy trap that throws, yields null instead of escaping.
+ */
+function readExact(value: unknown, keys: readonly string[]): Record<string, unknown> | null {
+  try {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return null;
+    if (Reflect.ownKeys(value).length !== keys.length) return null;
+    const fields: Record<string, unknown> = {};
+    for (const key of keys) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (descriptor === undefined || !Object.hasOwn(descriptor, 'value')) return null;
+      fields[key] = descriptor.value;
+    }
+    return fields;
+  } catch {
+    return null;
+  }
 }
 
 function canonicalJson(value: unknown): string {
@@ -242,9 +253,11 @@ function canonicalJson(value: unknown): string {
     if (prototype !== Object.prototype && prototype !== null) throw new TypeError('non-plain object');
     const record = value as Record<string, unknown>;
     // Code-unit order, independent of locale, so digests are stable across hosts.
-    const keys = Object.keys(record).filter((key) => record[key] !== undefined)
-      .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
-    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
+    // Each value is read once, so the digest describes one consistent view of the object.
+    const entries = Object.keys(record).map((key) => [key, record[key]] as const)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(',')}}`;
   }
   throw new TypeError(`unsupported value type: ${typeof value}`);
 }
@@ -347,8 +360,9 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
 
   async function execute(callInput: GovernedToolCall, options: { signal?: AbortSignal } = {}): Promise<GovernedToolOutcome> {
     const requestedAt = new Date(now()).toISOString();
-    const raw = callInput as unknown as Record<string, unknown>;
-    const shapeOk = plainExact(callInput, CALL_KEYS);
+    const fields = readExact(callInput, CALL_KEYS);
+    const raw = fields ?? {};
+    const shapeOk = fields !== null;
     const callIdOk = shapeOk && identifier(raw.callId);
     const valid = shapeOk && ['callId', 'principal', 'sessionId', 'missionId', 'tool', 'target'].every((key) => identifier(raw[key]));
     const placeholder = 'invalid';
@@ -379,14 +393,14 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     });
 
     const finish = (status: GovernedToolStatus, reason: string, extra: {
-      result?: unknown; resultWithheld?: boolean; reconciliationRequired?: boolean;
+      result?: unknown; resultSha256?: string; resultWithheld?: boolean; reconciliationRequired?: boolean;
     } = {}): GovernedToolOutcome => {
       const hasResult = status === 'completed' && !extra.resultWithheld;
       const body = {
         receiptVersion: 'glorifier.tool-call-receipt/v1' as const,
         callId: call.callId, sessionId: call.sessionId, missionId: call.missionId, principal: call.principal,
         tool: call.tool, target: call.target, grantId, status, reason, attempts, argsSha256,
-        resultSha256: hasResult ? digestOrNull(extra.result) : null,
+        resultSha256: hasResult ? extra.resultSha256 ?? null : null,
         resultWithheld: extra.resultWithheld === true,
         reconciliationRequired: extra.reconciliationRequired === true,
         costMicrousd: 0 as const,
@@ -527,8 +541,15 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
       } catch {
         return finish('completed', 'post-hook-error', { resultWithheld: true });
       }
-      if (digestOrNull(result) === null) return finish('completed', 'result-not-digestable', { resultWithheld: true });
-      return finish('completed', 'completed', { result });
+      // The caller gets one detached copy, and the receipt digests that same copy, so a getter or a
+      // later mutation cannot make the returned value differ from what the receipt describes.
+      const withheld = () => finish('completed', 'result-not-digestable', { resultWithheld: true });
+      if (digestOrNull(result) === null) return withheld();
+      let settled: unknown;
+      try { settled = structuredClone(result); } catch { return withheld(); }
+      const resultSha256 = digestOrNull(settled);
+      if (resultSha256 === null) return withheld();
+      return finish('completed', 'completed', { result: settled, resultSha256 });
     }
     return finish('failed', 'handler-failed', { reconciliationRequired: !tool.idempotent });
   }
