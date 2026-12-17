@@ -298,3 +298,16 @@ test('generic openSUSE and Linux targets still accept openSUSE edition evidence'
   assert.equal(hasEvidenceForDeclaredTargetEnvironment('openSUSE Tumbleweed arm64', ['openSUSE Tumbleweed arm64']), true);
   assert.equal(hasEvidenceForDeclaredTargetEnvironment('openSUSE Leap arm64', ['openSUSE Tumbleweed arm64']), false);
 });
+
+test('identity-free target labels require an exact match, not a substring', () => {
+  const targets = ['staging alpha', 'staging beta'];
+  const probe = (targetEnvironment) => ({
+    kind: 'live-probe', reference: 'fixture', targetEnvironment,
+    observedAt: '2026-10-28T11:00:00.000Z',
+  });
+  assert.equal(hasEvidenceForEveryDeclaredTargetEnvironment([probe('staging')], targets, { live: true, now }), false);
+  assert.equal(hasEvidenceForEveryDeclaredTargetEnvironment([probe('staging alpha'), probe('staging beta')], targets, { live: true, now }), true);
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('staging alpha unrelated', ['staging alpha']), false);
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('staging/alpha', ['staging-alpha']), false);
+  assert.equal(hasEvidenceForDeclaredTargetEnvironment('   staging alpha  ', ['staging alpha']), true);
+});
