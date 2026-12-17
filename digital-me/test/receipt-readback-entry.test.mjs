@@ -1,0 +1,111 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {buildReceipt,canonical,readbackConnectionOptions,readbackHost,readbackRole,runReceiptReadback} from '../src/receipt-readback-entry.mjs';
+
+const base='c'.repeat(40),head='e'.repeat(40),merge='f'.repeat(40),digest='a'.repeat(64);
+const id='mission-coding-'+'d'.repeat(64);
+const url=`postgresql://${readbackRole}:p%40ss@${readbackHost}/glorifier?sslmode=verify-full`;
+const common={schemaVersion:1,missionId:id,repository:'GLORIFIER7/GLORIFIER',base,recipeId:'scheduler-evidence-exact-name',
+  grantId:'digital-me-grant-'+'d'.repeat(64),attempt:1,maximumCostMicrousd:0,candidateDigest:digest};
+const row=()=>({id,requester:'github:32674233',title:'GitHub fix #471',objective:'free text that must never be printed',
+  status:'completed',version:6,verificationState:'pending-external-evidence',updatedAt:'2026-12-14T09:47:01.123Z',
+  lastError:'secret-looking error',leaseOwner:null,
+  evidenceRefs:['https://github.com/GLORIFIER7/GLORIFIER/pull/1452','https://github.com/GLORIFIER7/GLORIFIER/commit/'+merge,'https://evil.example/x'],
+  dispatcher:{phase:'merged-reconciled',base,head,pr:1452,digest,recipeId:'scheduler-evidence-exact-name',grantId:common.grantId,
+    attempts:1,mergeSha:merge,note:'unexpected',provenance:[
+      {...common,phase:'publishing',outcome:'CANDIDATE_VERIFIED',at:'2026-12-14T09:20:00.000Z',workerId:'github-run-49253387984',
+        candidateVerification:{baselinePassed:true,redReproduced:true,greenPassed:true,independentVerifierPassed:true,log:'x'}},
+      {...common,phase:'awaiting-review',outcome:'SIGNED_DRAFT_VERIFIED',at:'2026-12-14T09:22:00.000Z',workerId:'github-run-49253387984',
+        head,pr:1452,signatureVerified:true,ciJobsCreated:true},
+      {...common,phase:'merged-reconciled',outcome:'PROTECTED_MERGE_RECONCILED',at:'2026-12-14T09:47:01.123Z',workerId:'github-run-49255855183',
+        head,pr:1452,mergeSha:merge,mainSha:merge,mergedAt:'2026-12-14T09:35:47Z',reviewerId:32674233,checkIds:[1,2,3,4,5,6],
+        protectedSourceVerified:true,repairRuntimeVerified:true,error:'drop me'}]}});
+const env=(extra={})=>({GITHUB_REPOSITORY:'GLORIFIER7/GLORIFIER',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:base,
+  GITHUB_RUN_ID:'77',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_ACTOR_ID:'32674233',GITHUB_TRIGGERING_ACTOR:'GLORIFIER7',
+  DIGITAL_ME_RECEIPT_MISSION_ID:id,DIGITAL_ME_DISPATCHER_DATABASE_URL:url,...extra});
+
+test('receipt keeps only allow-listed, format-checked fields and lists what was withheld',()=>{
+  const {receipt,receiptCanonical,receiptSha256}=buildReceipt(row());
+  const text=JSON.stringify(receipt);
+  for(const hidden of ['free text','secret-looking','evil.example','unexpected','drop me','"log"'])assert.ok(!text.includes(hidden),hidden);
+  assert.equal(receipt.status,'completed');assert.equal(receipt.version,6);
+  assert.equal(receipt.dispatcher.phase,'merged-reconciled');assert.equal(receipt.dispatcher.mergeSha,merge);
+  assert.equal(receipt.dispatcher.digest,digest);assert.equal(receipt.dispatcher.pr,1452);
+  assert.deepEqual(receipt.dispatcher.provenance.map(e=>e.outcome),['CANDIDATE_VERIFIED','SIGNED_DRAFT_VERIFIED','PROTECTED_MERGE_RECONCILED']);
+  assert.deepEqual(receipt.dispatcher.provenance[2].checkIds,[1,2,3,4,5,6]);
+  assert.equal(receipt.dispatcher.provenance[0].candidateVerification.independentVerifierPassed,true);
+  assert.deepEqual(receipt.evidenceRefs,['https://github.com/GLORIFIER7/GLORIFIER/pull/1452','https://github.com/GLORIFIER7/GLORIFIER/commit/'+merge]);
+  assert.deepEqual(receipt.omitted,['dispatcher.note','dispatcher.provenance[0].candidateVerification.log','dispatcher.provenance[2].error']);
+  assert.equal(receiptCanonical,canonical(receipt));
+  assert.equal(receiptSha256,createHash('sha256').update(receiptCanonical).digest('hex'));
+  assert.equal(buildReceipt(row()).receiptSha256,receiptSha256,'stable hash');
+});
+
+test('a malformed value is withheld, never printed',()=>{
+  const r=row();r.dispatcher.mergeSha='not a sha; DROP TABLE';r.dispatcher.provenance[1].head='<script>';
+  const {receipt}=buildReceipt(r);
+  assert.ok(!JSON.stringify(receipt).includes('DROP')&&!JSON.stringify(receipt).includes('<script>'));
+  assert.ok(receipt.omitted.includes('dispatcher.mergeSha')&&receipt.omitted.includes('dispatcher.provenance[1].head'));
+});
+
+test('another requester or a malformed id is refused',()=>{
+  assert.throws(()=>buildReceipt({...row(),requester:'github:1'}),/RECEIPT_READBACK_DENIED/);
+  assert.throws(()=>buildReceipt({...row(),id:'mission-coding-x'}),/RECEIPT_READBACK_DENIED/);
+});
+
+test('runs only on the owner dispatch of signed main, first attempt, and drops the secret from env',async()=>{
+  const seen=[];const read=async(options,missionId)=>{seen.push({options,missionId});return {id:missionId,payload:row()};};
+  const e=env();const result=await runReceiptReadback(e,{readMissionRow:read});
+  assert.equal(result.status,'RECEIPT_READBACK');assert.equal(result.readOnly,true);assert.equal(result.fullyVerified,false);
+  assert.equal(result.sourceSha,base);assert.equal(result.runId,'77');
+  assert.equal(seen[0].missionId,id);assert.equal(seen[0].options.user,readbackRole);assert.equal(seen[0].options.ssl.rejectUnauthorized,true);
+  assert.equal(e.DIGITAL_ME_DISPATCHER_DATABASE_URL,undefined);
+  assert.ok(!JSON.stringify(result).includes('p@ss')&&!JSON.stringify(result).includes('p%40ss'));
+  for(const bad of [{GITHUB_EVENT_NAME:'schedule'},{GITHUB_EVENT_NAME:'push'},{GITHUB_ACTOR_ID:'1'},{GITHUB_TRIGGERING_ACTOR:'zernaeus'},
+    {GITHUB_REF:'refs/heads/x'},{GITHUB_RUN_ATTEMPT:'2'},{GITHUB_REPOSITORY:'fork/GLORIFIER'},{NODE_TLS_REJECT_UNAUTHORIZED:'0'},
+    {DIGITAL_ME_RECEIPT_MISSION_ID:'mission-coding-1'}])
+    await assert.rejects(runReceiptReadback(env(bad),{readMissionRow:async()=>assert.fail('must not read')}),/RECEIPT_READBACK_DENIED/);
+});
+
+test('a missing row is reported, not invented',async()=>{
+  const result=await runReceiptReadback(env(),{readMissionRow:async()=>null});
+  assert.equal(result.status,'RECEIPT_NOT_FOUND');assert.equal(result.receipt,undefined);
+});
+
+test('the database id decides; a payload naming another or no id is refused',async()=>{
+  for(const found of [{id,payload:{...row(),id:'mission-coding-'+'b'.repeat(64)}},{id,payload:Object.fromEntries(Object.entries(row()).filter(([k])=>k!=='id'))},
+    {id:'mission-coding-'+'b'.repeat(64),payload:row()}]){
+    const result=await runReceiptReadback(env(),{readMissionRow:async()=>found});
+    assert.equal(result.status,'RECEIPT_ID_MISMATCH');assert.equal(result.receipt,undefined);
+  }
+});
+
+test('withheld provenance fields are named by their stored position',()=>{
+  const r=row();const extra={...r.dispatcher.provenance[1]};
+  r.dispatcher.provenance=[extra,extra,extra,...r.dispatcher.provenance];
+  const {receipt}=buildReceipt(r);
+  assert.equal(receipt.dispatcher.provenance.length,5);
+  assert.deepEqual(receipt.omitted,['dispatcher.note','dispatcher.provenance[3].candidateVerification.log','dispatcher.provenance[5].error']);
+});
+
+test('connection is pinned to the dispatcher login, host and TLS',()=>{
+  assert.equal(readbackConnectionOptions(url).host,readbackHost);
+  for(const bad of [url.replace(readbackRole,'other'),url.replace(readbackHost,'evil.example'),url.replace('/glorifier','/other'),
+    url+'&sslrootcert=x',url.replace('postgresql:','http:'),url.replace('p%40ss','p%ZZ'),'not a url',''])
+    assert.throws(()=>readbackConnectionOptions(bad),/RECEIPT_READBACK_DENIED/);
+});
+
+test('workflow is owner-dispatched, read-only and exposes only the dispatcher login',()=>{
+  const y=readFileSync(new URL('../../.github/workflows/digital-me-receipt-readback.yml',import.meta.url),'utf8');
+  assert.match(y,/^on:\n  workflow_dispatch:/m);
+  assert.ok(!/^\s*(schedule|push|pull_request|pull_request_target|issue_comment|workflow_run):/m.test(y));
+  assert.match(y,/^permissions: \{\}$/m);
+  assert.ok(!/:\s*write\b/.test(y),'no write permission');
+  assert.match(y,/github\.actor_id == '32674233' && github\.triggering_actor == 'GLORIFIER7'/);
+  assert.match(y,/github\.ref == 'refs\/heads\/main' && github\.run_attempt == 1/);
+  assert.deepEqual([...y.matchAll(/secrets\.([A-Z_]+)/g)].map(m=>m[1]),['DIGITAL_ME_DISPATCHER_DATABASE_URL']);
+  assert.match(y,/persist-credentials: false/);
+  assert.match(y,/node digital-me\/src\/receipt-readback-entry\.mjs/);
+});

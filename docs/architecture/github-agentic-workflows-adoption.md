@@ -25,8 +25,8 @@ GLORIFIER already has relevant infrastructure on the reviewed baseline:
 
 | Existing GLORIFIER control | Evidence in repository | gh-aw relationship |
 |---|---|---|
-| Governed AI maintenance | `.github/workflows/ai-coding-fleet.yml` | Retain the existing authorized coding-fleet path; do not create a competing scheduler. |
-| NVIDIA-assisted repair | `.github/workflows/nvidia-assisted-maintenance-pr.yml` | Preserve owner-only explicit paid-inference authorization and patch validation. |
+| Governed AI maintenance | `ai-coding-fleet.yml` (retired 2026-12-15) | Retired with the other paid-inference workflows; do not create a replacement scheduler without a funded owner decision. |
+| NVIDIA-assisted repair | `nvidia-assisted-maintenance-pr.yml` (retired 2026-12-15) | Retired with the other paid-inference workflows. |
 | Workflow syntax checks | `.github/workflows/workflow-syntax-validation.yml` | Extend validation to generated lock workflows only if gh-aw is later enabled. |
 | GEAS controls | `.github/workflows/geas-enterprise-controls.yml` and `src/lib/governance/` | GEAS remains the policy and authorization authority; an agent workflow cannot grant itself authority. |
 | Official repository writer | GLORIFIER GitHub App writer path and its existing authorization tests | Keep the single owner-controlled App as the approved repository-writing identity. |

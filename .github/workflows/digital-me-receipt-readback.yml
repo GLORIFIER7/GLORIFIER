@@ -1,0 +1,41 @@
+name: GLORIFIER Digital Me — read-only receipt readback
+# Prints one owner-lane mission's durable receipt to this public run log so an
+# independent reviewer can read it without database access. Read-only: no
+# grant, publication, merge, rerun or ledger write. Reuses the dispatcher login.
+on:
+  workflow_dispatch:
+    inputs:
+      mission_id:
+        description: 'Owner-lane mission (mission-coding-<64 hex>)'
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: glorifier-digital-me-receipt-readback
+  cancel-in-progress: false
+jobs:
+  readback:
+    if: >-
+      github.repository == 'GLORIFIER7/GLORIFIER' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test digital-me/test/receipt-readback-entry.test.mjs
+      - name: Read back one mission receipt (read-only)
+        env:
+          DIGITAL_ME_RECEIPT_MISSION_ID: ${{ inputs.mission_id }}
+          DIGITAL_ME_DISPATCHER_DATABASE_URL: ${{ secrets.DIGITAL_ME_DISPATCHER_DATABASE_URL }}
+        run: node digital-me/src/receipt-readback-entry.mjs

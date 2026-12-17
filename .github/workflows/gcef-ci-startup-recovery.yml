@@ -8,7 +8,6 @@ on:
       - GLORIFIER Dependency Review
       - GLORIFIER Cloudflare Worker
       - GCEF offline validation
-      - GLORIFIER Build and Test
     types: [completed]
     # GitHub evaluates this branch filter on the triggering run.
     # Only the existing Digital Me GCEF proposal branch family is in scope.
@@ -43,7 +42,7 @@ jobs:
           cat > recovery.mjs <<'RECOVERY_JS'
           import {pathToFileURL} from 'node:url';
           const REPO='GLORIFIER7/GLORIFIER',ROOT='/repos/'+REPO,BOT='glorifier-digital-me[bot]';
-          const PATHS=new Set(['ci.yml','codeql.yml','npm-security.yml','dependency-review.yml','cloudflare-worker.yml','gcef-validation.yml','build-test.yml'].map(p=>'.github/workflows/'+p));
+          const PATHS=new Set(['ci.yml','codeql.yml','npm-security.yml','dependency-review.yml','cloudflare-worker.yml','gcef-validation.yml'].map(p=>'.github/workflows/'+p));
           const TESTS=new Set(['active_view','browser_session','browser_view','execution','gcef','profile_vault','worker_transport'].map(p=>'agents/gcef/test_'+p+'.py'));
           const sha=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s);
           const id=n=>Number.isSafeInteger(n)&&n>0;

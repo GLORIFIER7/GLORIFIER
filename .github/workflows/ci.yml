@@ -35,8 +35,6 @@ jobs:
         run: node --test scripts/publish-issue-summary.test.cjs
       - name: NVIDIA patch-validator regression tests
         run: node --test scripts/nvidia-patch-validator.test.cjs
-      - name: NVIDIA triage response parser regression tests
-        run: node --test scripts/nvidia-triage-response.test.cjs
       - name: Supply-chain and maintenance hardening regression tests
         run: node --test scripts/supply-chain-and-maintenance-hardening.test.mjs
 
@@ -83,12 +81,6 @@ jobs:
           retention-days: 3
       - name: TokenEconomizer local installer contract tests
         run: npm run test:token-economizer-integration
-      - name: AI fleet publication-time gate regression tests
-        run: node --test scripts/ai-fleet-publication-window-recheck.test.mjs
-      - name: Continuous improvement paid-inference authorization regression tests
-        run: node --test scripts/continuous-improvement-workflow-contract.test.mjs
-      - name: Continuous improvement provider-outage regression tests
-        run: node --test scripts/continuous-improvement-agent.test.mjs
 
       - name: GitHub Actions governance regression tests
         run: node --test scripts/github-actions-governance.test.mjs
@@ -104,9 +96,6 @@ jobs:
 
       - name: Android release workflow signing-boundary regression tests
         run: node --test scripts/android-release-workflow-security.test.mjs
-
-      - name: Claude direct CLI runner regression tests
-        run: node --test scripts/run-claude-workflow.test.mjs
 
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund --ignore-scripts
@@ -363,6 +352,7 @@ jobs:
       - name: A2A official TCK workflow security contract tests
         run: |
           node --test scripts/a2a-tck-workflow-contract.test.mjs
+          node --import tsx/esm --test scripts/a2a-staging-signature-preflight.test.mjs
           python3 -m unittest discover -s scripts -p test_a2a_tck_agent_card.py
 
       - name: A2A durable runtime regression tests
