@@ -541,10 +541,9 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
       } catch {
         return finish('completed', 'post-hook-error', { resultWithheld: true });
       }
-      // The caller gets one detached copy, and the receipt digests that same copy, so a getter or a
-      // later mutation cannot make the returned value differ from what the receipt describes.
+      // The live result is read once, by the clone. The caller gets that detached copy and the receipt
+      // digests the same copy, so a getter or a later mutation cannot make them differ.
       const withheld = () => finish('completed', 'result-not-digestable', { resultWithheld: true });
-      if (digestOrNull(result) === null) return withheld();
       let settled: unknown;
       try { settled = structuredClone(result); } catch { return withheld(); }
       const resultSha256 = digestOrNull(settled);

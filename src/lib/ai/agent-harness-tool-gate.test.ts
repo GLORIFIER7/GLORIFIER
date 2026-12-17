@@ -514,6 +514,7 @@ test('the receipt digests exactly the result returned to the caller', async () =
   assert.ok(descriptor && Object.hasOwn(descriptor, 'value'), 'the returned result is plain data');
   const digest = createHash('sha256').update(JSON.stringify({ value: returned.value })).digest('hex');
   assert.equal(outcome.receipt.resultSha256, digest);
+  assert.equal(reads, 1, 'the live result is read once');
 });
 
 test('long property names count toward the string budget', async () => {
