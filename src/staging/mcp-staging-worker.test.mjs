@@ -90,6 +90,35 @@ test('fails closed on tool calls when its rate limiter binding is missing', asyn
   assert.equal(upstream.length, 0);
 });
 
+test('returns 429 with Retry-After and no upstream call when its rate limit is exhausted', async () => {
+  const exhausted = { async limit() { return { success: false }; } };
+  const upstream = await withMockGithubFetch(async () => {
+    const response = await handleMcpStagingRequest(
+      mcpRequest('tools/call', { name: 'github_get_repository', arguments: {} }, '/mcp', 'github_get_repository'),
+      { MCP_RATE_LIMITER: exhausted },
+    );
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get('retry-after'), '60');
+    assert.equal((await response.json()).error.code, -32029);
+  });
+  assert.equal(upstream.length, 0);
+});
+
+test('fails closed with 503 and no upstream call when its rate limiter throws', async () => {
+  const broken = { async limit() { throw new Error('rate-limit namespace unavailable'); } };
+  const upstream = await withMockGithubFetch(async () => {
+    const response = await handleMcpStagingRequest(
+      mcpRequest('tools/call', { name: 'github_get_repository', arguments: {} }, '/mcp', 'github_get_repository'),
+      { MCP_RATE_LIMITER: broken },
+    );
+    assert.equal(response.status, 503);
+    const body = await response.json();
+    assert.equal(body.error.code, -32003);
+    assert.doesNotMatch(JSON.stringify(body), /namespace unavailable/, 'limiter errors must not leak to callers');
+  });
+  assert.equal(upstream.length, 0);
+});
+
 test('exposes no application, A2A or API surface besides /mcp', async () => {
   for (const path of ['/', '/api/health', '/.well-known/agent-card.json', '/a2a', '/mcp/tools', '/auth/login']) {
     const response = await handleMcpStagingRequest(new Request(`${ORIGIN}${path}`), { MCP_RATE_LIMITER: allowAll });

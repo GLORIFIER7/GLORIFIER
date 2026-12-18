@@ -174,7 +174,12 @@ triggers, inference, observability or production secrets. Its one binding is its
 own `MCP_RATE_LIMITER` namespace (`2026121601`), separate from production and
 previews; tool calls fail closed with JSON-RPC `-32003` without it. It reads the
 public repository anonymously; `GITHUB_MCP_READ_TOKEN` is optional and not
-provisioned by this config.
+provisioned by this config. Anonymous GitHub API reads from this Worker's egress
+are **NOT VERIFIED**: the production route's notes treat anonymous Worker-egress
+requests as subject to rejection and refer to an unresolved 403 (see
+[Optional GitHub API egress credential](#optional-github-api-egress-credential)).
+The conformance smoke cannot pass until a live `github_get_repository` call
+against the deployed staging Worker succeeds.
 
 `src/staging/mcp-staging-worker.test.mjs` (run in CI) checks route parity with
 production, the 404 surface, the fail-closed rate limiter and that the config
