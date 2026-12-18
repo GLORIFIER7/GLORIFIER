@@ -60,6 +60,29 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(self.run_memory('get', 's', 'a', check=False).returncode, 3)
         self.assertEqual(json.loads(self.run_memory('list', 's').stdout), [])
 
+    def test_compiled_cli_backup_restores_canonical_snapshot_and_legacy_value(self):
+        exporter = EXE.parents[2] / "scripts/memory/export_native_memory.py"
+        import sys
+        self.run_memory("put", "archive", "mission", 'ສະບາຍດີ 😀', "README.md")
+        self.run_memory("put", "other", "mission", "not in scope", "README.md")
+        def export(db):
+            return subprocess.check_output([sys.executable, str(exporter), str(db),
+                "--scope", "archive", "--tenant", "test", "--subject", "archive", "--category", "fact"])
+        before = export(self.db)
+        backup = self.db.with_name("backup.sqlite")
+        self.run_memory("backup", str(backup))
+        self.run_memory("put", "archive", "mission", "modified after backup", "README.md")
+        self.assertNotEqual(before, export(self.db))
+        self.assertEqual(before, export(backup))
+        self.assertEqual('ສະບາຍດີ 😀', json.loads(before)["content"])
+        self.assertEqual("NOT VERIFIED", json.loads(before)["status"])
+        legacy = "界" * 3000
+        self.run_memory("put", "archive", "oversized", legacy, "README.md")
+        legacy_backup = self.db.with_name("legacy-backup.sqlite")
+        self.run_memory("backup", str(legacy_backup))
+        self.assertEqual(legacy, json.loads(self.run_memory(
+            "get", "archive", "oversized", db=legacy_backup).stdout)["value"])
+
     def test_seed_records_glorifier_identity_with_provenance(self):
         self.run_memory('seed')
         identity = json.loads(self.run_memory('get', 'glorifier', 'identity').stdout)
