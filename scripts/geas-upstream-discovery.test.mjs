@@ -125,6 +125,8 @@ test('pin delta separates unchanged exact observations from legacy and changed c
   assert.throws(() => diffUpstreamCandidatePins(snapshot(row('a/..')), current), /Invalid/);
   assert.throws(() => diffUpstreamCandidatePins(snapshot(row('a/b', pin('z'))), current), /Invalid candidate provenance/);
   assert.throws(() => diffUpstreamCandidatePins(snapshot({ ...row('a/b'), license_cleared: true }), current), /Invalid review-only/);
-  assert.equal(diffUpstreamCandidatePins(config, config).unchanged_pins, 4);
+  const pinnedInRegistry = config.candidates.filter((candidate) => candidate.upstream_observation).length;
+  assert.ok(pinnedInRegistry >= 4, 'the four 2026-12-17 observations must stay pinned');
+  assert.equal(diffUpstreamCandidatePins(config, config).unchanged_pins, pinnedInRegistry);
   assert.equal(config.observed_on, '2026-11-21', 'new pins must not refresh the legacy baseline');
 });

@@ -151,7 +151,8 @@ export function diffUpstreamCandidatePins(previous, current = registry) {
   const added = [], removed = [], changed = [];
   let unchanged = 0;
   let unpinnedInBoth = 0;
-  for (const key of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+  const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  for (const key of [...new Set([...before.keys(), ...after.keys()])].sort(byCodeUnit)) {
     const oldPin = before.get(key);
     const newPin = after.get(key);
     if (!before.has(key)) added.push({ repository: key, observation: newPin });
@@ -172,9 +173,11 @@ async function readPriorRegistry() {
   const chunks = [];
   let size = 0;
   for await (const chunk of process.stdin) {
-    size += chunk.length;
+    // Count bytes even if a caller set a string encoding on stdin.
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+    size += bytes.length;
     if (size > MAX_REGISTRY_BYTES) throw new Error('Prior registry exceeds 1 MiB');
-    chunks.push(chunk);
+    chunks.push(bytes);
   }
   try {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));

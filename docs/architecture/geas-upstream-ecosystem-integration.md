@@ -4,12 +4,11 @@
 
 ## Outcome and limitations
 
-The committed registry identifies **17 GitHub organizations** spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with **35 curated review-only candidates**.
+The committed registry currently identifies **21 GitHub organizations** with **39 curated review-only candidates**. The 2026-11-21 baseline had 17 organizations spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with 35 candidates.
 
-The first incremental expansion adds four review-only sources for portable
-telemetry, supply-chain provenance, schema contracts, and embedded persistence:
-OpenTelemetry, SPDX, JSON Schema, and SQLite. The registry now has 21
-configured organizations and 39 curated candidates. The four observations
+The first incremental expansion adds the other four review-only sources for
+portable telemetry, supply-chain provenance, schema contracts, and embedded
+persistence: OpenTelemetry, SPDX, JSON Schema, and SQLite. The four observations
 record exact revisions, root license paths and SHA-256 hashes, archive status,
 and commit timestamps. They do not certify maintenance, dependency safety,
 file-specific reuse rights or runtime compatibility. No source was imported or
