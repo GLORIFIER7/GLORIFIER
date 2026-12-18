@@ -1,0 +1,237 @@
+{
+  "@context": {
+    "@vocab": "https://schema.org/",
+    "g": "https://glorifier.pages.dev/knowledge/vocab#"
+  },
+  "@type": "CollectionPage",
+  "name": "GLORIFIER public knowledge catalog",
+  "version": "0.2.0",
+  "description": "Unpublished review candidate; a linked index of public first-party repository sources.",
+  "hasPart": [
+    {
+      "@id": "https://github.com/GLORIFIER7/GLORIFIER#work-repository-overview",
+      "@type": "CreativeWork",
+      "identifier": "repository-overview",
+      "name": "GLORIFIER project overview",
+      "creator": {
+        "@type": "Organization",
+        "name": "GLORIFIER project contributors",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/graphs/contributors"
+      },
+      "genre": "foundation",
+      "workExample": {
+        "@id": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/README.md",
+        "@type": "DigitalDocument",
+        "version": "1dc9335798a731ab4b2c3cd3289a9d419966045c",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/README.md",
+        "license": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/LICENSE",
+        "g:sourceGitBlob": "fc29bf4245b44a68724c015921c852f9e5ff0f80",
+        "g:sourceSha256": "fc642e15b61d21eb8bcbb48d6c8854c550b972167ec7d56aee7023d8d4630a81",
+        "g:sourceRevisionDate": "2026-12-16T04:55:59+07:00",
+        "g:verificationStatus": "PUBLIC_SOURCE_PINNED",
+        "g:originalPublicationStatus": "NOT_ESTABLISHED",
+        "g:evidenceScope": "Source integrity only; this record makes no runtime claim."
+      }
+    },
+    {
+      "@id": "https://github.com/GLORIFIER7/GLORIFIER#work-universal-enterprise-charter",
+      "@type": "CreativeWork",
+      "identifier": "universal-enterprise-charter",
+      "name": "Humanity-first universal enterprise charter",
+      "creator": {
+        "@type": "Organization",
+        "name": "GLORIFIER project contributors",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/graphs/contributors"
+      },
+      "genre": "foundation",
+      "workExample": {
+        "@id": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/architecture/humanity-first-universal-enterprise-charter.md",
+        "@type": "DigitalDocument",
+        "version": "1dc9335798a731ab4b2c3cd3289a9d419966045c",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/architecture/humanity-first-universal-enterprise-charter.md",
+        "license": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/LICENSE",
+        "g:sourceGitBlob": "3329c97022ab925e9ddfdde938aee28ad36b35a3",
+        "g:sourceSha256": "9678301fcd31d488d5d7c729558f0ebceb1f5507d4c4a638a320e29f6a28a4cc",
+        "g:sourceRevisionDate": "2026-12-16T04:55:59+07:00",
+        "g:verificationStatus": "PUBLIC_SOURCE_PINNED",
+        "g:originalPublicationStatus": "NOT_ESTABLISHED",
+        "g:evidenceScope": "Source integrity only; this record makes no runtime claim."
+      }
+    },
+    {
+      "@id": "https://github.com/GLORIFIER7/GLORIFIER#work-geas-architecture",
+      "@type": "CreativeWork",
+      "identifier": "geas-architecture",
+      "name": "GEAS enterprise architecture",
+      "creator": {
+        "@type": "Organization",
+        "name": "GLORIFIER project contributors",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/graphs/contributors"
+      },
+      "genre": "governance",
+      "workExample": {
+        "@id": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/GLORIFIER-ENTERPRISE-ARCHITECTURE-SCIENTIST-GEAS-1.0.md",
+        "@type": "DigitalDocument",
+        "version": "1dc9335798a731ab4b2c3cd3289a9d419966045c",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/GLORIFIER-ENTERPRISE-ARCHITECTURE-SCIENTIST-GEAS-1.0.md",
+        "license": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/LICENSE",
+        "g:sourceGitBlob": "314b6939c4dabcc1551e7a3b206153224d3e64fc",
+        "g:sourceSha256": "a159a7b5b0fd5caa22d548018bf8b9292128633d96165dfb845e18e3061410ce",
+        "g:sourceRevisionDate": "2026-12-16T04:55:59+07:00",
+        "g:verificationStatus": "PUBLIC_SOURCE_PINNED",
+        "g:originalPublicationStatus": "NOT_ESTABLISHED",
+        "g:evidenceScope": "Source integrity only; this record makes no runtime claim."
+      }
+    },
+    {
+      "@id": "https://github.com/GLORIFIER7/GLORIFIER#work-digital-me-roles",
+      "@type": "CreativeWork",
+      "identifier": "digital-me-roles",
+      "name": "Digital Me roles (proposed decision)",
+      "creator": {
+        "@type": "Organization",
+        "name": "GLORIFIER project contributors",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/graphs/contributors"
+      },
+      "genre": "architecture",
+      "workExample": {
+        "@id": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/decisions/ADR-0002-ai-ceo-and-digital-me-roles.md",
+        "@type": "DigitalDocument",
+        "version": "1dc9335798a731ab4b2c3cd3289a9d419966045c",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/decisions/ADR-0002-ai-ceo-and-digital-me-roles.md",
+        "license": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/LICENSE",
+        "g:sourceGitBlob": "d61c916140259fd6c3486ad127a2447242540a9d",
+        "g:sourceSha256": "b6932a6471dc52cacb51ce83b342aae188c8a57a60378eb49850643abffa766f",
+        "g:sourceRevisionDate": "2026-12-16T04:55:59+07:00",
+        "g:verificationStatus": "PUBLIC_SOURCE_PINNED",
+        "g:originalPublicationStatus": "NOT_ESTABLISHED",
+        "g:evidenceScope": "Source integrity only; this record makes no runtime claim."
+      }
+    },
+    {
+      "@id": "https://github.com/GLORIFIER7/GLORIFIER#work-neural-service",
+      "@type": "CreativeWork",
+      "identifier": "neural-service",
+      "name": "NEURAL service overview",
+      "creator": {
+        "@type": "Organization",
+        "name": "GLORIFIER project contributors",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/graphs/contributors"
+      },
+      "genre": "engineering",
+      "workExample": {
+        "@id": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/services/neural/README.md",
+        "@type": "DigitalDocument",
+        "version": "1dc9335798a731ab4b2c3cd3289a9d419966045c",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/services/neural/README.md",
+        "license": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/LICENSE",
+        "g:sourceGitBlob": "003812362408078e9f4ab9000c7b8dd9e074ad78",
+        "g:sourceSha256": "fcfad116b062f42ccbf39e67eb2d0a4d413e7168bf9854f44ff2b54c4ba382c9",
+        "g:sourceRevisionDate": "2026-12-16T04:55:59+07:00",
+        "g:verificationStatus": "PUBLIC_SOURCE_PINNED",
+        "g:originalPublicationStatus": "NOT_ESTABLISHED",
+        "g:evidenceScope": "Source integrity only; this record makes no runtime claim."
+      }
+    },
+    {
+      "@id": "https://github.com/GLORIFIER7/GLORIFIER#work-skillhub-registry",
+      "@type": "CreativeWork",
+      "identifier": "skillhub-registry",
+      "name": "SkillHub governed registry design",
+      "creator": {
+        "@type": "Organization",
+        "name": "GLORIFIER project contributors",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/graphs/contributors"
+      },
+      "genre": "engineering",
+      "workExample": {
+        "@id": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/architecture/skillhub-governed-registry.md",
+        "@type": "DigitalDocument",
+        "version": "1dc9335798a731ab4b2c3cd3289a9d419966045c",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/architecture/skillhub-governed-registry.md",
+        "license": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/LICENSE",
+        "g:sourceGitBlob": "96b588a6f05b1d4cff2e9a7c5908291bdcdeb966",
+        "g:sourceSha256": "2f6a9168bdf9eb7bac6544b85f8e368be6e249e3b5e0444cb5878218e78054fb",
+        "g:sourceRevisionDate": "2026-12-16T04:55:59+07:00",
+        "g:verificationStatus": "PUBLIC_SOURCE_PINNED",
+        "g:originalPublicationStatus": "NOT_ESTABLISHED",
+        "g:evidenceScope": "Source integrity only; this record makes no runtime claim."
+      }
+    },
+    {
+      "@id": "https://github.com/GLORIFIER7/GLORIFIER#work-neural-openapi",
+      "@type": "CreativeWork",
+      "identifier": "neural-openapi",
+      "name": "NEURAL adapter OpenAPI contract",
+      "creator": {
+        "@type": "Organization",
+        "name": "GLORIFIER project contributors",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/graphs/contributors"
+      },
+      "genre": "api",
+      "workExample": {
+        "@id": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/architecture/openapi/glorifier-neural-adapter.openapi.json",
+        "@type": "DigitalDocument",
+        "version": "1dc9335798a731ab4b2c3cd3289a9d419966045c",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/architecture/openapi/glorifier-neural-adapter.openapi.json",
+        "license": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/LICENSE",
+        "g:sourceGitBlob": "7eced154d1c2179295814af78acda6cabf10ed9c",
+        "g:sourceSha256": "1a23b93dc2f256f57c9b939dbbc3274b289d6f2ba2a4c32d0fe342c27c6581c4",
+        "g:sourceRevisionDate": "2026-12-16T04:55:59+07:00",
+        "g:verificationStatus": "PUBLIC_SOURCE_PINNED",
+        "g:originalPublicationStatus": "NOT_ESTABLISHED",
+        "g:evidenceScope": "Source integrity only; this record makes no runtime claim."
+      }
+    },
+    {
+      "@id": "https://github.com/GLORIFIER7/GLORIFIER#work-sdk-overview",
+      "@type": "CreativeWork",
+      "identifier": "sdk-overview",
+      "name": "GLORIFIER SDK overview",
+      "creator": {
+        "@type": "Organization",
+        "name": "GLORIFIER project contributors",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/graphs/contributors"
+      },
+      "genre": "interop",
+      "workExample": {
+        "@id": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/sdk/README.md",
+        "@type": "DigitalDocument",
+        "version": "1dc9335798a731ab4b2c3cd3289a9d419966045c",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/sdk/README.md",
+        "license": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/LICENSE",
+        "g:sourceGitBlob": "3d3c9b4a204a21aaffa9b0c3c25b74682abd1d7c",
+        "g:sourceSha256": "145e6aa5f750c1a0fadde1536adce000d51c62dc908778472f0713a5cafa88e3",
+        "g:sourceRevisionDate": "2026-12-16T04:55:59+07:00",
+        "g:verificationStatus": "PUBLIC_SOURCE_PINNED",
+        "g:originalPublicationStatus": "NOT_ESTABLISHED",
+        "g:evidenceScope": "Source integrity only; this record makes no runtime claim."
+      }
+    },
+    {
+      "@id": "https://github.com/GLORIFIER7/GLORIFIER#work-agent-orchestration-research",
+      "@type": "CreativeWork",
+      "identifier": "agent-orchestration-research",
+      "name": "Open-source agent orchestration assessment",
+      "creator": {
+        "@type": "Organization",
+        "name": "GLORIFIER project contributors",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/graphs/contributors"
+      },
+      "genre": "research",
+      "workExample": {
+        "@id": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/architecture/open-source-agent-orchestration-landscape-2026-11-18.md",
+        "@type": "DigitalDocument",
+        "version": "1dc9335798a731ab4b2c3cd3289a9d419966045c",
+        "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/docs/architecture/open-source-agent-orchestration-landscape-2026-11-18.md",
+        "license": "https://github.com/GLORIFIER7/GLORIFIER/blob/1dc9335798a731ab4b2c3cd3289a9d419966045c/LICENSE",
+        "g:sourceGitBlob": "91534f42b5acfad5593c768a29e7c8cb1455d608",
+        "g:sourceSha256": "f826165d8540dc009f3d83b1699a5eb0d2d94976d4f142bd4570b5c5d57c5ebd",
+        "g:sourceRevisionDate": "2026-12-16T04:55:59+07:00",
+        "g:verificationStatus": "PUBLIC_SOURCE_PINNED",
+        "g:originalPublicationStatus": "NOT_ESTABLISHED",
+        "g:evidenceScope": "Source integrity only; this record makes no runtime claim."
+      }
+    }
+  ]
+}
