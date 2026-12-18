@@ -1,6 +1,8 @@
 # GLORIFIER Python SDK publishing
 
-Status: **0.1.0 published** as [`glorifier-neural-client` on PyPI](https://pypi.org/project/glorifier-neural-client/0.1.0/). The wheel and source archive have publisher attestations from the [GitHub Actions publishing run](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/45149109534/attempts/1). Both distributions were independently verified against `GLORIFIER7/GLORIFIER`.
+Status: **0.1.0 published** as [`glorifier-neural-client` on PyPI](https://pypi.org/project/glorifier-neural-client/0.1.0/). The publishing run is [GitHub Actions run 45149109534](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/45149109534/attempts/1), dispatched from `main`.
+
+Checked on 2026-12-18: the downloaded wheel and sdist SHA-256 values match PyPI's digests (wheel `81569d7585cea44849efa51ac1a2a05769e4dd45fb04a6cf6f6f6b29e72f9e7f`, sdist `f77f323d5e22e23a8796d09647f02cebd53be42b95a08d3aaa0beabd60524500`). PyPI's provenance for each file names the GitHub Trusted Publisher `GLORIFIER7/GLORIFIER`, workflow `pypi-python-sdk.yml`, environment `pypi`, with an attestation subject matching that digest. The Sigstore signatures on those attestations were **NOT VERIFIED** in that check.
 
 The published package is the standalone standard-library HTTP client in
 `sdk/python/glorifier_neural_client.py`, not the Python/FastAPI
