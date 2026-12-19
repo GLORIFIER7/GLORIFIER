@@ -164,6 +164,43 @@ an unapproved host, or any production alias is not a fallback. The official runn
 is launched with a same-origin, no-redirect fetch policy. Production-specific
 capability, MRTR and header probes are intentionally not part of this lane.
 
+### Isolated MCP staging Worker
+
+`wrangler.mcp-staging.jsonc` defines the pinned `glorifier-mcp-staging` Worker. Its
+entry, `src/staging/mcp-staging-worker.mjs`, serves only the same stateless,
+read-only `/mcp` route as production (`src/lib/github-mcp.ts`) and returns 404 for
+every other path. It has no assets, database, Hyperdrive, service bindings, cron
+triggers, inference, observability or production secrets. Its one binding is its
+own `MCP_RATE_LIMITER` namespace (`2026121601`), separate from production and
+previews; tool calls fail closed with JSON-RPC `-32003` without it. It reads the
+public repository anonymously; `GITHUB_MCP_READ_TOKEN` is optional and not
+provisioned by this config. Anonymous GitHub API reads from this Worker's egress
+are **NOT VERIFIED**: the production route's notes treat anonymous Worker-egress
+requests as subject to rejection and refer to an unresolved 403 (see
+[Optional GitHub API egress credential](#optional-github-api-egress-credential)).
+The conformance smoke cannot pass until a live `github_get_repository` call
+against the deployed staging Worker succeeds.
+
+`src/staging/mcp-staging-worker.test.mjs` (run in CI) checks route parity with
+production, the 404 surface, the fail-closed rate limiter and that the config
+name matches the source pin. `.github/workflows/mcp-staging-preflight.yml` builds
+a dry-run bundle with SHA256 provenance and never deploys. PR artifacts are
+labeled `PR_MERGE_DRY_RUN` and identify the synthetic merge revision; do not
+use them as release evidence. For an exact main candidate, dispatch on canonical
+`main` and compare the artifact's `MAIN_DRY_RUN` classification and
+`source-commit.txt` with the independently reviewed, signed SHA. Neither
+classification proves a deployed version, billing headroom, or conformance.
+
+Deployment is an owner action and is not performed by any workflow. On the
+Cloudflare Workers Free plan a `workers.dev` Worker has no charge within the
+free request allowance. Before proceeding, verify the actual account plan and
+remaining no-cost capacity for deployment, health checks and the bounded
+conformance run. If either cannot be verified, stop without deploying. After a
+signed commit lands on main, the owner deploys that exact commit with
+`wrangler deploy --config wrangler.mcp-staging.jsonc`, records the deployed
+version and source SHA, and only then sets `GLORIFIER_MCP_STAGING_HOST` on the
+`mcp-conformance-staging` environment and dispatches the external workflow.
+
 The following production ingress sections record prior configuration and evidence.
 They are not instructions to run the staging workflow against production.
 
