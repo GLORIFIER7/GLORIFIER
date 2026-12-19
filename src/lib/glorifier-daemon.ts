@@ -11,6 +11,24 @@ import { getAutopilotOrchestrationStatus, processNextAutopilotMission } from './
 type DaemonState = 'STOPPED' | 'RUNNING' | 'DEGRADED';
 type ComponentStatus = { name: string; lastRunAt: string | null; lastSuccessAt: string | null; failures: number; lastError: string | null };
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
+// Registry and network re-indexing reads and rewrites slowly changing rows. On
+// the Neon free plan every byte a query returns counts toward the monthly 5 GB
+// public network transfer allowance, so automatic cycles re-index at most once
+// per discovery interval. Explicitly requested cycles always run every stage.
+const DEFAULT_DISCOVERY_INTERVAL_MS = 30 * 60 * 1000;
+const DISCOVERY_STAGES = new Set([
+  'agent-miner-observation',
+  'internet-discovery-world-graph',
+  'model-network-discovery',
+  'ai-web-network-index',
+]);
+// The agent miner can resolve while its writes fail in the background, so only
+// these stages show that the re-index actually reached the database.
+const DATABASE_BACKED_DISCOVERY_STAGES = new Set([
+  'internet-discovery-world-graph',
+  'model-network-discovery',
+  'ai-web-network-index',
+]);
 let timer: ReturnType<typeof setInterval> | null = null;
 let inFlight: Promise<void> | null = null;
 let inFlightCaptureMode: 'automatic' | 'full' | null = null;
@@ -20,6 +38,7 @@ let lastRunAt: string | null = null;
 let lastSuccessAt: string | null = null;
 let nextRunAt: string | null = null;
 let lastErrors: string[] = [];
+let lastDiscoveryRunAtMs: number | null = null;
 const components = new Map<string, ComponentStatus>();
 
 function component(name: string): ComponentStatus {
@@ -39,6 +58,19 @@ async function runComponent(name: string, operation: () => Promise<unknown>) {
 
 function getIntervalMs() { return Math.max(60_000, Number(process.env.GLORIFIER_DAEMON_INTERVAL_MS) || DEFAULT_INTERVAL_MS); }
 
+// 0 re-indexes on every cycle (the behavior before this cadence existed).
+function getDiscoveryIntervalMs() {
+  const raw = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+  if (raw === undefined || raw.trim() === '') return DEFAULT_DISCOVERY_INTERVAL_MS;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : DEFAULT_DISCOVERY_INTERVAL_MS;
+}
+
+function discoveryDue(captureMode: 'automatic' | 'full', nowMs: number) {
+  if (captureMode === 'full' || lastDiscoveryRunAtMs === null) return true;
+  return nowMs - lastDiscoveryRunAtMs >= getDiscoveryIntervalMs();
+}
+
 export async function runGlorifierDaemonCycle(reason = 'scheduled') {
   const captureMode = reason === 'startup' || reason === 'scheduled' ? 'automatic' : 'full';
   while (inFlight) {
@@ -51,6 +83,13 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
   inFlight = (async () => {
     cycleCount += 1; lastRunAt = new Date().toISOString();
     const errors: string[] = [];
+    const nowMs = Date.now();
+    const runDiscovery = discoveryDue(captureMode, nowMs);
+    // Count the pass only once a database-backed discovery stage succeeds, so a
+    // cycle whose re-index failed outright (for example, the database was
+    // unreachable) retries on the next cycle instead of waiting a full interval.
+    // One stage failing persistently does not bring back every-cycle re-indexing.
+    let discoverySucceeded = false;
     const stages: Array<[string, () => Promise<unknown>]> = [
       ['global-verification', async () => {
         // The fabric runs integration reconciliation, provider discovery and
@@ -74,8 +113,10 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
       })]
     ];
     for (const [name, operation] of stages) {
+      if (!runDiscovery && DISCOVERY_STAGES.has(name)) continue;
       try {
         await runComponent(name, operation);
+        if (DATABASE_BACKED_DISCOVERY_STAGES.has(name)) discoverySucceeded = true;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         errors.push(name + ': ' + message);
@@ -100,11 +141,20 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
         }
       }
     }
+    if (runDiscovery && discoverySucceeded) lastDiscoveryRunAtMs = nowMs;
+    if (!runDiscovery) {
+      // A skipped stage keeps the failure from its last run, so the daemon does
+      // not report recovery until that stage has actually succeeded again.
+      for (const name of DISCOVERY_STAGES) {
+        const lastError = components.get(name)?.lastError;
+        if (lastError) errors.push(`${name}: ${lastError} (awaiting next re-index)`);
+      }
+    }
     lastErrors = errors;
     if (!errors.length) lastSuccessAt = new Date().toISOString();
     state = errors.length ? 'DEGRADED' : 'RUNNING';
     nextRunAt = new Date(Date.now() + getIntervalMs()).toISOString();
-    console.log('[GLORIFIERDaemon] cycle complete', { reason, cycleCount, errors: errors.length, nextRunAt });
+    console.log('[GLORIFIERDaemon] cycle complete', { reason, cycleCount, discovery: runDiscovery, errors: errors.length, nextRunAt });
   })().finally(() => { inFlight = null; inFlightCaptureMode = null; });
   await inFlight;
   return getGlorifierDaemonSnapshot();
@@ -136,6 +186,8 @@ export function getGlorifierDaemonSnapshot() {
     state,
     mode: 'continuous-governed-enterprise-lifecycle',
     cadenceMs: getIntervalMs(),
+    discoveryCadenceMs: getDiscoveryIntervalMs(),
+    lastDiscoveryRunAt: lastDiscoveryRunAtMs === null ? null : new Date(lastDiscoveryRunAtMs).toISOString(),
     cycleCount,
     lastRunAt,
     lastSuccessAt,
