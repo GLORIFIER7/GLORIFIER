@@ -220,24 +220,25 @@ test('a re-index pass whose discovery stages all failed is retried on the next a
   const count = () => calls.filter(call => call === 'runModelNetworkDiscovery').length;
   const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
   try {
-    // Start from a recorded successful pass.
     process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
-    await runGlorifierDaemonCycle('scheduled');
     const recorded = (await runGlorifierDaemonCycle('scheduled')).lastDiscoveryRunAt;
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '200';
+    await new Promise(resolve => setTimeout(resolve, 250));
 
-    // A failed pass does not move the recorded time.
-    await new Promise(resolve => setTimeout(resolve, 5));
+    // The interval has passed, so this cycle attempts the re-index; every stage fails.
     discoveryStageFailure = true;
+    calls.length = 0;
     const failed = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(count(), 1, 'the due re-index was attempted');
     assert.equal(failed.state, 'DEGRADED');
-    assert.equal(failed.lastDiscoveryRunAt, recorded);
+    assert.equal(failed.lastDiscoveryRunAt, recorded, 'a failed pass is not recorded');
     discoveryStageFailure = false;
 
-    // With the default cadence, the earlier success still holds the interval.
-    delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+    // The very next automatic cycle retries instead of waiting another interval.
     calls.length = 0;
-    await runGlorifierDaemonCycle('scheduled');
-    assert.equal(count(), 0);
+    const retried = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(count(), 1, 'the next automatic cycle retries the re-index');
+    assert.notEqual(retried.lastDiscoveryRunAt, recorded, 'the successful retry is recorded');
   } finally {
     discoveryStageFailure = false;
     if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
