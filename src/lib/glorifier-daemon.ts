@@ -16,9 +16,6 @@ const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
 // public network transfer allowance, so automatic cycles re-index at most once
 // per discovery interval. Explicitly requested cycles always run every stage.
 const DEFAULT_DISCOVERY_INTERVAL_MS = 30 * 60 * 1000;
-// setInterval can fire a little early; this slack keeps a 30-minute cadence
-// from slipping to 35 minutes on a 5-minute daemon.
-const DISCOVERY_SCHEDULE_SLACK_MS = 60 * 1000;
 const DISCOVERY_STAGES = new Set([
   'agent-miner-observation',
   'internet-discovery-world-graph',
@@ -64,7 +61,7 @@ function getDiscoveryIntervalMs() {
 
 function discoveryDue(captureMode: 'automatic' | 'full', nowMs: number) {
   if (captureMode === 'full' || lastDiscoveryRunAtMs === null) return true;
-  return nowMs - lastDiscoveryRunAtMs + DISCOVERY_SCHEDULE_SLACK_MS >= getDiscoveryIntervalMs();
+  return nowMs - lastDiscoveryRunAtMs >= getDiscoveryIntervalMs();
 }
 
 export async function runGlorifierDaemonCycle(reason = 'scheduled') {

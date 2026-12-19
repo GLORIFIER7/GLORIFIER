@@ -244,3 +244,24 @@ test('a re-index pass whose discovery stages all failed is retried on the next a
     else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
   }
 });
+
+test('automatic re-indexing resumes once the discovery interval has elapsed', async () => {
+  const discoveryStages = ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'];
+  const count = () => discoveryStages.map(name => calls.filter(call => call === name).length);
+  const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+  try {
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
+    await runGlorifierDaemonCycle('scheduled');
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '200';
+    calls.length = 0;
+    await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(count(), [0, 0, 0, 0], 'skipped inside the interval');
+    await new Promise(resolve => setTimeout(resolve, 250));
+    calls.length = 0;
+    await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(count(), [1, 1, 1, 1], 'runs again once the interval has passed');
+  } finally {
+    if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+    else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
+  }
+});
