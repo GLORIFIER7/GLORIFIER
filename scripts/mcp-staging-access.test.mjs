@@ -7,10 +7,22 @@ const originalFetch = globalThis.fetch;
 process.env.MCP_CONFORMANCE_URL = target;
 
 test('fails closed before network when the credential pair is incomplete', async () => {
-  process.env.MCP_STAGING_ACCESS_CLIENT_ID = 'fake-id';
-  delete process.env.MCP_STAGING_ACCESS_CLIENT_SECRET;
-  await assert.rejects(import('./mcp-staging-fetch-guard.mjs?missing'), /credentials are required/);
-  assert.equal(globalThis.fetch, originalFetch);
+  const cases = [
+    ['missing-secret', 'fake-id', undefined],
+    ['missing-id', undefined, 'fake-secret'],
+    ['blank-id', '  ', 'fake-secret'],
+    ['blank-secret', 'fake-id', '\n'],
+  ];
+  for (const [name, id, secret] of cases) {
+    if (id === undefined) delete process.env.MCP_STAGING_ACCESS_CLIENT_ID;
+    else process.env.MCP_STAGING_ACCESS_CLIENT_ID = id;
+    if (secret === undefined) delete process.env.MCP_STAGING_ACCESS_CLIENT_SECRET;
+    else process.env.MCP_STAGING_ACCESS_CLIENT_SECRET = secret;
+    await assert.rejects(import(`./mcp-staging-fetch-guard.mjs?${name}`), /credentials are required/, name);
+    assert.equal(globalThis.fetch, originalFetch, name);
+    assert.equal(process.env.MCP_STAGING_ACCESS_CLIENT_ID, undefined, name);
+    assert.equal(process.env.MCP_STAGING_ACCESS_CLIENT_SECRET, undefined, name);
+  }
 });
 
 test('adds scoped headers, preserves request headers, and forbids redirects', async () => {
