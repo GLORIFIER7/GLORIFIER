@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "glorifier-mcp-staging",
+  "main": "src/staging/mcp-staging-worker.mjs",
+  "compatibility_date": "2026-10-12",
+  "workers_dev": true,
+  "preview_urls": false,
+  "ratelimits": [{"name":"MCP_RATE_LIMITER","namespace_id":"2026121601","simple":{"limit":10,"period":60}}],
+  "observability": {"enabled":false}
+}

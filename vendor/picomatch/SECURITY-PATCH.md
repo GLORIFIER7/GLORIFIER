@@ -17,7 +17,7 @@ This package is a locally maintained fork of upstream `picomatch@4.0.7` used onl
 
 The local file override is applied only when this repository is the npm root project. The fork is intentionally excluded from the public npm tarball; npm does not apply a dependency package's root-only `overrides` to downstream projects. The local mitigation therefore must not be represented as an upstream fixed release or a transitive guarantee for npm consumers.
 
-The upstream advisory `GHSA-fc5q-39xc-vjpf` remains active in [`security/dependency-exceptions.json`](../../security/dependency-exceptions.json) as a temporary exception created on 2026-11-18 and expiring on 2026-12-18. npm audit does not provide registry-advisory coverage for this repository-local file package. A green npm audit result therefore does not mean the advisory was withdrawn or that upstream published a fix. CI enforces the exception's expiry and requires a separate review before it can be removed or renewed.
+The upstream advisory `GHSA-fc5q-39xc-vjpf` remains active in [`security/dependency-exceptions.json`](../../security/dependency-exceptions.json) as a temporary exception renewed on 2026-12-18 and expiring on 2027-01-17, because the npm registry still lists 4.0.7 as the latest Picomatch release. npm audit does not provide registry-advisory coverage for this repository-local file package. A green npm audit result therefore does not mean the advisory was withdrawn or that upstream published a fix. CI enforces the exception's expiry and requires a separate review before it can be removed or renewed.
 
 ## Maintenance
 
