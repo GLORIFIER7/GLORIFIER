@@ -125,6 +125,26 @@ export async function getModelNetworkSnapshot(limit = 200) {
   }));
 }
 
+// The AI web network index needs only identity, capability, state and evidence
+// references. Leaving out metadata and hashes keeps each background re-index
+// small, because every returned byte counts toward Neon's transfer allowance.
+export async function listModelNetworkIdentities(limit = 1000) {
+  await initializeModelNetwork();
+  const safeLimit = Math.max(1, Math.min(1000, limit));
+  const result = await getPostgresPool().query(
+    `SELECT provider_id, provider_name, model, capabilities, state, evidence_refs
+       FROM ${TABLE} ORDER BY observed_at DESC LIMIT $1`, [safeLimit]
+  );
+  return result.rows.map((row: any) => ({
+    providerId: row.provider_id as string,
+    providerName: row.provider_name as string,
+    model: row.model as string,
+    capabilities: (row.capabilities || []) as string[],
+    state: row.state as ModelNetworkState,
+    evidenceRefs: (row.evidence_refs || []) as string[],
+  }));
+}
+
 export function getModelNetworkPolicy() {
   return {
     architecture: 'GLORIFIER_MODEL_NETWORK',
