@@ -81,7 +81,11 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
     const errors: string[] = [];
     const nowMs = Date.now();
     const runDiscovery = discoveryDue(captureMode, nowMs);
-    if (runDiscovery) lastDiscoveryRunAtMs = nowMs;
+    // Count the pass only once a discovery stage succeeds, so a cycle whose
+    // re-index failed outright (for example, the database was unreachable)
+    // retries on the next cycle instead of waiting a full interval. One stage
+    // failing persistently does not bring back every-cycle re-indexing.
+    let discoverySucceeded = false;
     const stages: Array<[string, () => Promise<unknown>]> = [
       ['global-verification', async () => {
         // The fabric runs integration reconciliation, provider discovery and
@@ -108,6 +112,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
       if (!runDiscovery && DISCOVERY_STAGES.has(name)) continue;
       try {
         await runComponent(name, operation);
+        if (DISCOVERY_STAGES.has(name)) discoverySucceeded = true;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         errors.push(name + ': ' + message);
@@ -132,6 +137,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
         }
       }
     }
+    if (runDiscovery && discoverySucceeded) lastDiscoveryRunAtMs = nowMs;
     lastErrors = errors;
     if (!errors.length) lastSuccessAt = new Date().toISOString();
     state = errors.length ? 'DEGRADED' : 'RUNNING';
