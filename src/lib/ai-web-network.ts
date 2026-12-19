@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
 import { listRegisteredAgents } from './agent-registry';
-import { getModelNetworkSnapshot, runModelNetworkDiscovery } from './model-network';
+import { listModelNetworkIdentities, runModelNetworkDiscovery } from './model-network';
 import { getInternetDiscoveryFabricSnapshot, runInternetDiscoveryFabricCycle } from './internet-discovery-fabric';
 import { discoverA2ACapabilities } from './a2a-runtime';
 import { get24x7OpportunityDiscoveryStatus, run24x7OpportunityDiscoveryCycle } from './24x7-opportunity-discovery';
@@ -113,7 +113,7 @@ export async function synchronizeAIWebNetwork(actor = 'glorifier-daemon') {
     }
   }
 
-  const models = await getModelNetworkSnapshot(1000);
+  const models = await listModelNetworkIdentities(1000);
   for (const model of models) {
     const node: AIWebNetworkNode = {
       id: `model:${model.providerId}:${model.model}`, type: 'model', name: model.model, provider: model.providerName,

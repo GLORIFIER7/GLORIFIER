@@ -2,13 +2,18 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 
+// Existing cases below exercise every stage on every cycle; the cadence case sets its own interval.
+process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
 const observed = [];
+const calls = [];
 const discoveryModes = [];
 const probeModes = [];
 let probeBarrier;
 let discoveryBarrier;
 let providerFailure = false;
 let integrationFailure = false;
+let discoveryStageFailure = false;
+const failingStages = new Set();
 const stageCalls = { reconcileIntegrationControlPlane: 0, runAutonomousAuthenticationVerification: 0 };
 const modules = {
   './ai/provider-discovery': 'discoverGlobalProviders getGlobalProviderDiscoverySnapshot',
@@ -24,6 +29,10 @@ const modules = {
   './autopilot-orchestrator': 'getAutopilotOrchestrationStatus processNextAutopilotMission',
 };
 globalThis.__discoveryRegression = (name, args) => {
+  calls.push(name);
+  if (failingStages.has(name) || (discoveryStageFailure && ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'].includes(name))) {
+    throw new Error('offline discovery fixture failure');
+  }
   if (Object.hasOwn(stageCalls, name)) stageCalls[name] += 1;
   if (name === 'reconcileIntegrationControlPlane' && integrationFailure) throw new Error('offline integration fixture failure');
   if (name === 'discoverGlobalProviders') {
@@ -174,5 +183,137 @@ test('while the fabric timer runs, daemon cycles reuse a fresh fabric pass but a
     assert.deepEqual(observed, ['autonomous-global-verification']);
   } finally {
     stopGlobalVerificationFabric();
+  }
+});
+
+test('automatic cycles re-index registries at most once per discovery interval; governed stages still run', async () => {
+  const discoveryStages = ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'];
+  const governedStages = ['recoverAutopilotMissionsIfAvailable', 'processNextAutopilotMission'];
+  const count = names => names.map(name => calls.filter(call => call === name).length);
+  const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+  try {
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
+    await runGlorifierDaemonCycle('scheduled'); // records a discovery pass now
+    delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS; // default: 30 minutes
+    calls.length = 0;
+    const skipped = await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(count(discoveryStages), [0, 0, 0, 0]);
+    assert.deepEqual(count(governedStages), [1, 1]);
+    assert.equal(skipped.discoveryCadenceMs, 30 * 60 * 1000);
+    assert.ok(skipped.lastDiscoveryRunAt);
+
+    calls.length = 0;
+    await runGlorifierDaemonCycle('authorized-request');
+    assert.deepEqual(count(discoveryStages), [1, 1, 1, 1], 'explicit requests always re-index');
+    assert.deepEqual(count(governedStages), [1, 1]);
+
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = 'not-a-number';
+    calls.length = 0;
+    await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(count(discoveryStages), [0, 0, 0, 0], 'invalid values fall back to the default cadence');
+  } finally {
+    if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+    else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
+  }
+});
+
+test('a re-index pass whose discovery stages all failed is retried on the next automatic cycle', async () => {
+  const count = () => calls.filter(call => call === 'runModelNetworkDiscovery').length;
+  const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+  try {
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
+    const recorded = (await runGlorifierDaemonCycle('scheduled')).lastDiscoveryRunAt;
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '200';
+    await new Promise(resolve => setTimeout(resolve, 250));
+
+    // The interval has passed, so this cycle attempts the re-index; every stage fails.
+    discoveryStageFailure = true;
+    calls.length = 0;
+    const failed = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(count(), 1, 'the due re-index was attempted');
+    assert.equal(failed.state, 'DEGRADED');
+    assert.equal(failed.lastDiscoveryRunAt, recorded, 'a failed pass is not recorded');
+    discoveryStageFailure = false;
+
+    // The very next automatic cycle retries instead of waiting another interval.
+    calls.length = 0;
+    const retried = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(count(), 1, 'the next automatic cycle retries the re-index');
+    assert.notEqual(retried.lastDiscoveryRunAt, recorded, 'the successful retry is recorded');
+  } finally {
+    discoveryStageFailure = false;
+    if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+    else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
+  }
+});
+
+test('automatic re-indexing resumes once the discovery interval has elapsed', async () => {
+  const discoveryStages = ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'];
+  const count = () => discoveryStages.map(name => calls.filter(call => call === name).length);
+  const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+  try {
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
+    await runGlorifierDaemonCycle('scheduled');
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '200';
+    calls.length = 0;
+    await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(count(), [0, 0, 0, 0], 'skipped inside the interval');
+    await new Promise(resolve => setTimeout(resolve, 250));
+    calls.length = 0;
+    await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(count(), [1, 1, 1, 1], 'runs again once the interval has passed');
+  } finally {
+    if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+    else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
+  }
+});
+
+test('an agent miner success alone does not count as a re-index pass', async () => {
+  const count = () => calls.filter(call => call === 'runModelNetworkDiscovery').length;
+  const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+  try {
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
+    const recorded = (await runGlorifierDaemonCycle('scheduled')).lastDiscoveryRunAt;
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '200';
+    await new Promise(resolve => setTimeout(resolve, 250));
+    // The miner resolves, but every database-backed re-index stage fails.
+    ['runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'].forEach(name => failingStages.add(name));
+    const failed = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(failed.lastDiscoveryRunAt, recorded, 'the pass is not recorded');
+    failingStages.clear();
+    calls.length = 0;
+    await runGlorifierDaemonCycle('scheduled');
+    assert.equal(count(), 1, 'the next automatic cycle retries');
+  } finally {
+    failingStages.clear();
+    if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+    else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
+  }
+});
+
+test('a skipped cycle keeps a failed re-index stage visible until it succeeds again', async () => {
+  const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+  try {
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
+    failingStages.add('synchronizeAIWebNetwork');
+    const failed = await runGlorifierDaemonCycle('scheduled'); // other stages succeed, pass recorded
+    assert.equal(failed.state, 'DEGRADED');
+    failingStages.clear();
+
+    delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS; // default: 30 minutes
+    calls.length = 0;
+    const skipped = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(calls.filter(call => call === 'synchronizeAIWebNetwork').length, 0, 'not retried inside the interval');
+    assert.equal(skipped.state, 'DEGRADED', 'still degraded while the failed stage waits');
+    assert.equal(skipped.ok, false);
+
+    const recovered = await runGlorifierDaemonCycle('authorized-request');
+    assert.equal(recovered.components.find(c => c.name === 'ai-web-network-index')?.lastError, null);
+    const after = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(after.state, 'RUNNING', 'healthy again once the stage has succeeded');
+  } finally {
+    failingStages.clear();
+    if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+    else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
   }
 });
