@@ -172,7 +172,7 @@
     "firebase": "13.5.0",
     "firebase-admin": "^14.5.1",
     "lucide-react": "^1.86.0",
-    "mongodb": "^7.9.1",
+    "mongodb": "^7.10.0",
     "motion": "14.14.0",
     "openai": "^7.72.0",
     "pg": "^8.16.3",
