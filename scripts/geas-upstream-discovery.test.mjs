@@ -126,7 +126,19 @@ test('pin delta separates unchanged exact observations from legacy and changed c
   assert.throws(() => diffUpstreamCandidatePins(snapshot(row('a/b', pin('z'))), current), /Invalid candidate provenance/);
   assert.throws(() => diffUpstreamCandidatePins(snapshot({ ...row('a/b'), license_cleared: true }), current), /Invalid review-only/);
   const pinnedInRegistry = config.candidates.filter((candidate) => candidate.upstream_observation).length;
-  assert.ok(pinnedInRegistry >= 4, 'the four 2026-12-17 observations must stay pinned');
+  assert.deepEqual(
+    config.candidates
+      .filter((candidate) => candidate.upstream_observation?.observed_on === '2026-12-17')
+      .map((candidate) => candidate.repository.toLowerCase())
+      .sort(),
+    [
+      'json-schema-org/json-schema-spec',
+      'open-telemetry/opentelemetry-specification',
+      'spdx/spdx-spec',
+      'sqlite/sqlite',
+    ],
+    'the four 2026-12-17 observations must stay pinned',
+  );
   assert.equal(diffUpstreamCandidatePins(config, config).unchanged_pins, pinnedInRegistry);
   assert.equal(config.observed_on, '2026-11-21', 'new pins must not refresh the legacy baseline');
 });
