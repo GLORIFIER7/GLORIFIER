@@ -13,6 +13,7 @@ let discoveryBarrier;
 let providerFailure = false;
 let integrationFailure = false;
 let discoveryStageFailure = false;
+const failingStages = new Set();
 const stageCalls = { reconcileIntegrationControlPlane: 0, runAutonomousAuthenticationVerification: 0 };
 const modules = {
   './ai/provider-discovery': 'discoverGlobalProviders getGlobalProviderDiscoverySnapshot',
@@ -29,7 +30,7 @@ const modules = {
 };
 globalThis.__discoveryRegression = (name, args) => {
   calls.push(name);
-  if (discoveryStageFailure && ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'].includes(name)) {
+  if (failingStages.has(name) || (discoveryStageFailure && ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'].includes(name))) {
     throw new Error('offline discovery fixture failure');
   }
   if (Object.hasOwn(stageCalls, name)) stageCalls[name] += 1;
@@ -262,6 +263,56 @@ test('automatic re-indexing resumes once the discovery interval has elapsed', as
     await runGlorifierDaemonCycle('scheduled');
     assert.deepEqual(count(), [1, 1, 1, 1], 'runs again once the interval has passed');
   } finally {
+    if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+    else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
+  }
+});
+
+test('an agent miner success alone does not count as a re-index pass', async () => {
+  const count = () => calls.filter(call => call === 'runModelNetworkDiscovery').length;
+  const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+  try {
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
+    const recorded = (await runGlorifierDaemonCycle('scheduled')).lastDiscoveryRunAt;
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '200';
+    await new Promise(resolve => setTimeout(resolve, 250));
+    // The miner resolves, but every database-backed re-index stage fails.
+    ['runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'].forEach(name => failingStages.add(name));
+    const failed = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(failed.lastDiscoveryRunAt, recorded, 'the pass is not recorded');
+    failingStages.clear();
+    calls.length = 0;
+    await runGlorifierDaemonCycle('scheduled');
+    assert.equal(count(), 1, 'the next automatic cycle retries');
+  } finally {
+    failingStages.clear();
+    if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+    else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
+  }
+});
+
+test('a skipped cycle keeps a failed re-index stage visible until it succeeds again', async () => {
+  const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+  try {
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
+    failingStages.add('synchronizeAIWebNetwork');
+    const failed = await runGlorifierDaemonCycle('scheduled'); // other stages succeed, pass recorded
+    assert.equal(failed.state, 'DEGRADED');
+    failingStages.clear();
+
+    delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS; // default: 30 minutes
+    calls.length = 0;
+    const skipped = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(calls.filter(call => call === 'synchronizeAIWebNetwork').length, 0, 'not retried inside the interval');
+    assert.equal(skipped.state, 'DEGRADED', 'still degraded while the failed stage waits');
+    assert.equal(skipped.ok, false);
+
+    const recovered = await runGlorifierDaemonCycle('authorized-request');
+    assert.equal(recovered.components.find(c => c.name === 'ai-web-network-index')?.lastError, null);
+    const after = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(after.state, 'RUNNING', 'healthy again once the stage has succeeded');
+  } finally {
+    failingStages.clear();
     if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
     else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
   }

@@ -22,6 +22,13 @@ const DISCOVERY_STAGES = new Set([
   'model-network-discovery',
   'ai-web-network-index',
 ]);
+// The agent miner can resolve while its writes fail in the background, so only
+// these stages show that the re-index actually reached the database.
+const DATABASE_BACKED_DISCOVERY_STAGES = new Set([
+  'internet-discovery-world-graph',
+  'model-network-discovery',
+  'ai-web-network-index',
+]);
 let timer: ReturnType<typeof setInterval> | null = null;
 let inFlight: Promise<void> | null = null;
 let inFlightCaptureMode: 'automatic' | 'full' | null = null;
@@ -78,10 +85,10 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
     const errors: string[] = [];
     const nowMs = Date.now();
     const runDiscovery = discoveryDue(captureMode, nowMs);
-    // Count the pass only once a discovery stage succeeds, so a cycle whose
-    // re-index failed outright (for example, the database was unreachable)
-    // retries on the next cycle instead of waiting a full interval. One stage
-    // failing persistently does not bring back every-cycle re-indexing.
+    // Count the pass only once a database-backed discovery stage succeeds, so a
+    // cycle whose re-index failed outright (for example, the database was
+    // unreachable) retries on the next cycle instead of waiting a full interval.
+    // One stage failing persistently does not bring back every-cycle re-indexing.
     let discoverySucceeded = false;
     const stages: Array<[string, () => Promise<unknown>]> = [
       ['global-verification', async () => {
@@ -109,7 +116,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
       if (!runDiscovery && DISCOVERY_STAGES.has(name)) continue;
       try {
         await runComponent(name, operation);
-        if (DISCOVERY_STAGES.has(name)) discoverySucceeded = true;
+        if (DATABASE_BACKED_DISCOVERY_STAGES.has(name)) discoverySucceeded = true;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         errors.push(name + ': ' + message);
@@ -135,6 +142,14 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
       }
     }
     if (runDiscovery && discoverySucceeded) lastDiscoveryRunAtMs = nowMs;
+    if (!runDiscovery) {
+      // A skipped stage keeps the failure from its last run, so the daemon does
+      // not report recovery until that stage has actually succeeded again.
+      for (const name of DISCOVERY_STAGES) {
+        const lastError = components.get(name)?.lastError;
+        if (lastError) errors.push(`${name}: ${lastError} (awaiting next re-index)`);
+      }
+    }
     lastErrors = errors;
     if (!errors.length) lastSuccessAt = new Date().toISOString();
     state = errors.length ? 'DEGRADED' : 'RUNNING';
