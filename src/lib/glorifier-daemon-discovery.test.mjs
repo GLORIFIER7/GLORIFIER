@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 
+// Existing cases below exercise every stage on every cycle; the cadence case sets its own interval.
+process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
 const observed = [];
+const calls = [];
 const discoveryModes = [];
 const probeModes = [];
 let probeBarrier;
@@ -24,6 +27,7 @@ const modules = {
   './autopilot-orchestrator': 'getAutopilotOrchestrationStatus processNextAutopilotMission',
 };
 globalThis.__discoveryRegression = (name, args) => {
+  calls.push(name);
   if (Object.hasOwn(stageCalls, name)) stageCalls[name] += 1;
   if (name === 'reconcileIntegrationControlPlane' && integrationFailure) throw new Error('offline integration fixture failure');
   if (name === 'discoverGlobalProviders') {
@@ -174,5 +178,36 @@ test('while the fabric timer runs, daemon cycles reuse a fresh fabric pass but a
     assert.deepEqual(observed, ['autonomous-global-verification']);
   } finally {
     stopGlobalVerificationFabric();
+  }
+});
+
+test('automatic cycles re-index registries at most once per discovery interval; governed stages still run', async () => {
+  const discoveryStages = ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'];
+  const governedStages = ['recoverAutopilotMissionsIfAvailable', 'processNextAutopilotMission'];
+  const count = names => names.map(name => calls.filter(call => call === name).length);
+  const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+  try {
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = '0';
+    await runGlorifierDaemonCycle('scheduled'); // records a discovery pass now
+    delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS; // default: 30 minutes
+    calls.length = 0;
+    const skipped = await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(count(discoveryStages), [0, 0, 0, 0]);
+    assert.deepEqual(count(governedStages), [1, 1]);
+    assert.equal(skipped.discoveryCadenceMs, 30 * 60 * 1000);
+    assert.ok(skipped.lastDiscoveryRunAt);
+
+    calls.length = 0;
+    await runGlorifierDaemonCycle('authorized-request');
+    assert.deepEqual(count(discoveryStages), [1, 1, 1, 1], 'explicit requests always re-index');
+    assert.deepEqual(count(governedStages), [1, 1]);
+
+    process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = 'not-a-number';
+    calls.length = 0;
+    await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(count(discoveryStages), [0, 0, 0, 0], 'invalid values fall back to the default cadence');
+  } finally {
+    if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
+    else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
   }
 });
