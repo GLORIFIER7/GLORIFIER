@@ -22,8 +22,8 @@ export function evaluateGeasPolicy(ctx: PolicyContext): PolicyResult {
     reasons.push('irreversible external actions require explicit authorization');
     return { decision: 'require_approval', reasons };
   }
-  if (ctx.actorType === 'agent' && (ctx.risk === 'high' || ctx.risk === 'critical')) {
-    reasons.push('high-risk agent actions require human authorization');
+  if (ctx.risk === 'high' || ctx.risk === 'critical') {
+    reasons.push('high-impact actions require explicit human authorization');
     return { decision: 'require_approval', reasons };
   }
   if (ctx.action.toLowerCase().includes('payment') && !ctx.evidenceVerified) {
@@ -33,9 +33,42 @@ export function evaluateGeasPolicy(ctx: PolicyContext): PolicyResult {
   return { decision: 'allow', reasons: reasons.length ? reasons : ['policy requirements satisfied'] };
 }
 export function getGeasPolicy() {
-  return { version: 'GEAS-3.0', principles: [
+  return { version: 'GEAS-3.1', principles: [
     'human authority remains final','provider-neutral execution','estimated value is never verified revenue',
-    'agent actions require scoped identity and authorization','irreversible external actions require approval',
+    'agent actions require scoped identity and authorization','high-impact actions require explicit human authorization','irreversible external actions require approval',
     'unavailable providers produce truthful unavailable states','evidence must precede verification'
   ]};
+}
+
+/**
+ * Untrusted preview input can describe an action but cannot attest evidence,
+ * establish identity or grant approval. The preview never authorizes execution.
+ */
+export function evaluateGeasPolicyPreview(input: unknown): PolicyResult & { executionAuthorized: false } {
+  const deny = (reason: string) => ({
+    decision: 'deny' as const, reasons: [reason], executionAuthorized: false as const,
+  });
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return deny('invalid policy preview input');
+  const data = input as Record<string, unknown>;
+  const { actorType, risk, action, externallyIrreversible, estimatedRevenue, verifiedRevenue } = data;
+  if (typeof actorType !== 'string' || !ACTOR_TYPES.has(actorType)) return deny('unrecognised actor type');
+  if (typeof risk !== 'string' || !RISK_LEVELS.has(risk)) return deny('unrecognised risk level');
+  if (typeof action !== 'string') return deny('action is required');
+  if ([data.hasEvidence, data.evidenceVerified, externallyIrreversible, estimatedRevenue, verifiedRevenue]
+    .some(flag => flag !== undefined && typeof flag !== 'boolean')) return deny('invalid policy evidence or action flag');
+
+  return {
+    ...evaluateGeasPolicy({
+      actorType: actorType as PolicyContext['actorType'],
+      risk: risk as PolicyContext['risk'],
+      action,
+      externallyIrreversible: externallyIrreversible === true,
+      estimatedRevenue: estimatedRevenue === true,
+      verifiedRevenue: verifiedRevenue === true,
+      // Only the separate trusted evaluation pipeline can verify evidence.
+      hasEvidence: false,
+      evidenceVerified: false,
+    }),
+    executionAuthorized: false,
+  };
 }
