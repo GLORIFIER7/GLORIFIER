@@ -70,10 +70,21 @@ test('the public policy preview is non-authorizing and cannot verify its own evi
 
 test('policy preview refuses malformed or ambiguous inputs rather than coercing them', () => {
   for (const malformed of [null, [], { ...base, risk: undefined },
-    { ...base, action: 123 }, { ...base, externallyIrreversible: 'false' },
+    { ...base, action: 123 }, { ...base, action: '   ' }, { ...base, externallyIrreversible: 'false' },
     { ...base, evidenceVerified: 1 }]) {
     const decision = evaluateGeasPolicyPreview(malformed);
     assert.equal(decision.decision, 'deny');
     assert.equal(decision.executionAuthorized, false);
   }
+});
+
+
+test('preview requires own explicit fields and ignores inherited optional flags', () => {
+  for (const key of ['actorType', 'risk', 'action'] as const) {
+    const { [key]: inherited, ...own } = base;
+    const input = Object.assign(Object.create({ [key]: inherited }), own);
+    assert.equal(evaluateGeasPolicyPreview(input).decision, 'deny', key);
+  }
+  const input = Object.assign(Object.create({ externallyIrreversible: true }), base);
+  assert.equal(evaluateGeasPolicyPreview(input).decision, 'allow');
 });

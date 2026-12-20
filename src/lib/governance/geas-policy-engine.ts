@@ -50,11 +50,14 @@ export function evaluateGeasPolicyPreview(input: unknown): PolicyResult & { exec
   });
   if (!input || typeof input !== 'object' || Array.isArray(input)) return deny('invalid policy preview input');
   const data = input as Record<string, unknown>;
-  const { actorType, risk, action, externallyIrreversible, estimatedRevenue, verifiedRevenue } = data;
+  const own = (key: string): unknown => Object.getOwnPropertyDescriptor(data, key)?.value;
+  const actorType = own('actorType'), risk = own('risk'), action = own('action');
+  const externallyIrreversible = own('externallyIrreversible');
+  const estimatedRevenue = own('estimatedRevenue'), verifiedRevenue = own('verifiedRevenue');
   if (typeof actorType !== 'string' || !ACTOR_TYPES.has(actorType)) return deny('unrecognised actor type');
   if (typeof risk !== 'string' || !RISK_LEVELS.has(risk)) return deny('unrecognised risk level');
-  if (typeof action !== 'string') return deny('action is required');
-  if ([data.hasEvidence, data.evidenceVerified, externallyIrreversible, estimatedRevenue, verifiedRevenue]
+  if (typeof action !== 'string' || !action.trim()) return deny('action is required');
+  if ([own('hasEvidence'), own('evidenceVerified'), externallyIrreversible, estimatedRevenue, verifiedRevenue]
     .some(flag => flag !== undefined && typeof flag !== 'boolean')) return deny('invalid policy evidence or action flag');
 
   return {
