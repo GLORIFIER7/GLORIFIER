@@ -69,7 +69,7 @@ import { LINUX_PHILOSOPHY_ARCHITECTURE } from './src/lib/governance/linux-philos
 import { enrollLinuxHostAgent, authenticateLinuxHostAgent, recordLinuxHostAgentHeartbeat, createLinuxHostAgentTask, claimLinuxHostAgentTask, completeLinuxHostAgentTask, revokeLinuxHostAgent, listLinuxHostAgents, listLinuxHostAgentTasks } from './src/lib/linux-host-agent';
 import { isSafeLinuxHostRuntimeId, isSafeLinuxHostTaskId } from './src/lib/linux-host-agent-contract';
 import { getArchitectureConsolidationSnapshot, listCapabilities, listArchitectureProviders, listSpecialistPlugins, listArchitectureAudit, listVerificationRecords } from './src/lib/governance/architecture-core';
-import { getGeasPolicy, evaluateGeasPolicy, registerAgent, getAgent, listControlledAgents, authorizeAgentAction, quarantineAgent, getEvidenceGraph, addEvidenceNode, linkEvidence, recordAgentTrace, getAgentObservabilitySnapshot, appendProvenanceEvent, listProvenanceEvents, verifyProvenanceChain, getProvenanceArchitecture } from './src/lib/governance';
+import { getGeasPolicy, evaluateGeasPolicyPreview, registerAgent, getAgent, listControlledAgents, authorizeAgentAction, quarantineAgent, getEvidenceGraph, addEvidenceNode, linkEvidence, recordAgentTrace, getAgentObservabilitySnapshot, appendProvenanceEvent, listProvenanceEvents, verifyProvenanceChain, getProvenanceArchitecture } from './src/lib/governance';
 import { initializeGeasArchitectureScientist, runGeasArchitectureScan, getLatestGeasArchitectureScan, getGeasArchitectureModel, getGeasArchitectureSources, getGeasArchitecturePatterns, getGeasArchitectureControls, getGeasArchitectureReliabilityContract, getGeasSovereigntyDefaults, createAIImpactAssessment, createFinOpsArchitectureDecision, startGeasArchitectureScientistDaemon } from './src/lib/governance/geas-architecture-scientist';
 import { getPermanentGlorifierStack, validatePermanentStack } from './src/lib/governance/permanent-stack';
 import { getGeasArchitectureManifest, validateGeasArchitectureManifest, evaluateAuthorityChain, attenuateAuthority, createTelemetryEnvelope, getGeasDegradedModeContracts, reconcileGeasArchitecture, persistGeasManifest, persistGeasAuthorityEnvelope, persistGeasTelemetryEnvelope, persistGeasReconciliation, persistGeasFinOpsRecord, initializeGeasReconciliation } from './src/lib/governance/geas-reconciliation';
@@ -3762,16 +3762,7 @@ app.post('/api/agents/control-plane/:agentId/quarantine', requireOwner, (req: Re
 });
 
 app.post('/api/governance/evaluate', requireAuthentication, (req: Request, res: Response) => {
-  return res.json({ ok:true, result:evaluateGeasPolicy({
-    actorType:req.body?.actorType || 'agent',
-    action:String(req.body?.action || ''),
-    risk:req.body?.risk || 'medium',
-    hasEvidence:Boolean(req.body?.hasEvidence),
-    evidenceVerified:Boolean(req.body?.evidenceVerified),
-    externallyIrreversible:Boolean(req.body?.externallyIrreversible),
-    estimatedRevenue:Boolean(req.body?.estimatedRevenue),
-    verifiedRevenue:Boolean(req.body?.verifiedRevenue)
-  })});
+  return res.json({ ok:true, result:evaluateGeasPolicyPreview(req.body) });
 });
 
 app.get('/api/governance/evidence-graph', (_req: Request, res: Response) => {
