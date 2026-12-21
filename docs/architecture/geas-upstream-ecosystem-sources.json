@@ -138,6 +138,38 @@
       "source": "github_org",
       "allow_read_only_discovery": true,
       "authorization_to_import": false
+    },
+    {
+      "owner": "open-telemetry",
+      "ecosystem": "OpenTelemetry",
+      "scope": "Vendor-neutral observability standards",
+      "source": "github_org",
+      "allow_read_only_discovery": true,
+      "authorization_to_import": false
+    },
+    {
+      "owner": "spdx",
+      "ecosystem": "SPDX",
+      "scope": "Supply-chain evidence and licensing standards",
+      "source": "github_org",
+      "allow_read_only_discovery": true,
+      "authorization_to_import": false
+    },
+    {
+      "owner": "json-schema-org",
+      "ecosystem": "JSON Schema",
+      "scope": "Portable machine-readable contracts",
+      "source": "github_org",
+      "allow_read_only_discovery": true,
+      "authorization_to_import": false
+    },
+    {
+      "owner": "sqlite",
+      "ecosystem": "SQLite",
+      "scope": "Portable embedded persistence and recovery",
+      "source": "github_org",
+      "allow_read_only_discovery": true,
+      "authorization_to_import": false
     }
   ],
   "candidates": [
@@ -490,6 +522,94 @@
       "source_code_imported": false,
       "license_cleared": false,
       "runtime_verified": false
+    },
+    {
+      "repository": "open-telemetry/opentelemetry-specification",
+      "capability": "portable-telemetry",
+      "priority": "P2",
+      "glorifier_target": "GEAS runtime verification; compare existing OTel evidence contract first",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "cce6e119648b7148e8482af24f3281002503b2f7",
+        "commit_at": "2026-12-16T18:08:54Z",
+        "observed_on": "2026-12-17",
+        "archived": false,
+        "reported_spdx": "Apache-2.0",
+        "license_path": "LICENSE",
+        "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "license_note": "Apache-2.0 on inspected root license; verify selected specification files separately.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED"
+      }
+    },
+    {
+      "repository": "spdx/spdx-spec",
+      "capability": "sbom-provenance",
+      "priority": "P2",
+      "glorifier_target": "GEAS release evidence; compare existing dependency review and attestations first",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "1d8c81d519f26132069b5dd55b6d8262e29512f8",
+        "commit_at": "2026-12-11T23:01:07Z",
+        "observed_on": "2026-12-17",
+        "archived": false,
+        "reported_spdx": "NOASSERTION",
+        "license_path": "LICENSE",
+        "license_sha256": "28b53965d76889709cbcfdfe4413171ca8450bcc1b6268cd9b9c662f59af1d44",
+        "license_note": "Mixed terms: Community-Spec-1.0, legacy CC-BY-3.0, MIT for a named script.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED"
+      }
+    },
+    {
+      "repository": "json-schema-org/json-schema-spec",
+      "capability": "schema-contracts",
+      "priority": "P2",
+      "glorifier_target": "GLORIFIER memory v1 and evidence schemas; compare current validators before adoption",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "aa9b2d32fc1a346fd20a2bb642408b9cc384dc81",
+        "commit_at": "2026-12-15T20:44:33Z",
+        "observed_on": "2026-12-17",
+        "archived": false,
+        "reported_spdx": "NOASSERTION",
+        "license_path": "LICENSE",
+        "license_sha256": "909b25a80d4945b21d3adb2fb17f90bf592e0274bdf117c069c088a8e44dc7b6",
+        "license_note": "Root license text matches BSD-3-Clause terms; GitHub reports NOASSERTION.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED"
+      }
+    },
+    {
+      "repository": "sqlite/sqlite",
+      "capability": "durable-storage",
+      "priority": "P2",
+      "glorifier_target": "Existing #1468 C/SQLite lane; reference only, no duplicate implementation",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "2f98790dd224128726c92a5771334d50fbab5f3a",
+        "commit_at": "2026-12-16T18:52:40Z",
+        "observed_on": "2026-12-17",
+        "archived": false,
+        "reported_spdx": "NOASSERTION",
+        "license_path": "LICENSE.md",
+        "license_sha256": "c9053892d578840a196d588ff68baa9bc0f5240eb215fb9cf91cd6b0b3209305",
+        "license_note": "Root notice describes scope of public-domain material; do not assume that all files or extensions share those terms.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED"
+      }
     }
   ],
   "adoption_rules": {
