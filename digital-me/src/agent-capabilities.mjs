@@ -78,6 +78,100 @@ export function selectCollaborators(intent, observations = {}) {
   };
 }
 
+// Provider-instance routing, inspired by T3 Code's environment/adapter ownership model.
+// This is an offline proposal boundary, not a receipt verifier or execution grant.
+const SCOPE_FIELDS = Object.freeze(['requesterId', 'missionId', 'environmentId', 'workspaceId', 'revision']);
+const INSTANCE_FIELDS = Object.freeze([...SCOPE_FIELDS, 'collaboratorId', 'instanceId', 'intent',
+  'capabilityObserved', 'credentialConfigured', 'paidInferenceRequired', 'evidence', 'receiptSha256']);
+const NO_AUTHORITY = Object.freeze({
+  executionAuthorized: false, paidInferenceAuthorized: false, approvalAuthorized: false, mergeAuthorized: false,
+  repositoryWriteAuthorized: false, deploymentAuthorized: false, credentialAccessAuthorized: false,
+});
+const validId = (v) => typeof v === 'string' && v === v.trim() && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
+const validDigest = (v, length) => typeof v === 'string' && v.length === length && /^[a-f0-9]+$/.test(v);
+
+// Accept only explicit plain data. Descriptors prevent reading inherited fields,
+// getters and proxy hooks; reject extras (including credentials or raw prompts).
+function exactData(value, fields) {
+  if (types.isProxy(value) || !isRecord(value)) return null;
+  const prototype = Object.getPrototypeOf(value);
+  if ((prototype !== Object.prototype && prototype !== null) ||
+      Reflect.ownKeys(value).length !== fields.length) return null;
+  const entries = [];
+  for (const field of fields) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, field);
+    if (!descriptor || !Object.hasOwn(descriptor, 'value')) return null;
+    entries.push([field, descriptor.value]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function validScope(scope) {
+  return scope && SCOPE_FIELDS.every((field) => field === 'revision'
+    ? validDigest(scope[field], 40) : validId(scope[field]));
+}
+
+/**
+ * Plan against observations produced by a trusted verifier for the specified
+ * scope and intent. A digest identifies an observation; it does not authenticate
+ * one. The caller must verify origin, freshness and scope before invoking this
+ * function. No provider, workspace, network, credentials or signer is accessed.
+ */
+export function selectScopedCollaborators(intent, expectedScope, observations = []) {
+  const empty = Object.freeze([]);
+  const reject = (reason) => Object.freeze({
+    status: 'REJECTED', reason, selected: empty, denied: empty, ...NO_AUTHORITY,
+  });
+  if (!INTENTS.includes(intent)) return reject('invalid-intent');
+  const scope = exactData(expectedScope, SCOPE_FIELDS);
+  if (!validScope(scope)) return reject('invalid-scope');
+  if (types.isProxy(observations) || !Array.isArray(observations) || observations.length > 128) {
+    return reject('invalid-input');
+  }
+
+  const instances = new Set();
+  const receipts = new Set();
+  const selected = [];
+  const denied = [];
+  for (let i = 0; i < observations.length; i += 1) {
+    const observation = exactData(Object.getOwnPropertyDescriptor(observations, String(i))?.value, INSTANCE_FIELDS);
+    if (!observation || !validScope(observation) ||
+        !validId(observation.collaboratorId) || !validId(observation.instanceId) ||
+        !INTENTS.includes(observation.intent) || !validDigest(observation.receiptSha256, 64) ||
+        !EVIDENCE_STATES.includes(observation.evidence) ||
+        !['capabilityObserved', 'credentialConfigured', 'paidInferenceRequired'].every((key) =>
+          typeof observation[key] === 'boolean')) {
+      return reject('invalid-observation');
+    }
+    // Never return a partially valid batch or another mission's instance IDs.
+    if (observation.intent !== intent || SCOPE_FIELDS.some((field) => scope[field] !== observation[field])) {
+      return reject('scope-mismatch');
+    }
+    const { collaboratorId, instanceId, receiptSha256 } = observation;
+    if (instances.has(instanceId)) return reject('duplicate-instance');
+    if (receipts.has(receiptSha256)) return reject('duplicate-receipt');
+    instances.add(instanceId);
+    receipts.add(receiptSha256);
+
+    const collaborator = getCollaborator(collaboratorId);
+    const reason = !collaborator ? 'unregistered-collaborator'
+      : collaborator.kind === 'data-store' ? 'not-an-agent'
+        : denialReason(collaborator, intent, observation) ||
+          (observation.capabilityObserved ? null : 'capability-not-observed');
+    if (reason) denied.push(Object.freeze({ collaboratorId, instanceId, reason }));
+    else selected.push(Object.freeze({ collaboratorId, instanceId, receiptSha256 }));
+  }
+  const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  const byInstance = (a, b) => compare(a.collaboratorId, b.collaboratorId) || compare(a.instanceId, b.instanceId);
+  // Deterministic order without locale-dependent collation.
+  return Object.freeze({
+    status: selected.length ? 'ROUTING_PROPOSAL' : 'NO_ELIGIBLE_COLLABORATOR',
+    intent, scope: Object.freeze(scope),
+    selected: Object.freeze(selected.sort(byInstance)), denied: Object.freeze(denied.sort(byInstance)),
+    writeIdentity: 'glorifier-digital-me', ...NO_AUTHORITY,
+  });
+}
+
 // Advisory Devin Review link for a public GLORIFIER PR (#1070). The URL is PR-scoped, not
 // SHA-pinned: headSha records the head the caller observed. No fetch, no credentials;
 // findings are untrusted input and never a GitHub approval.
