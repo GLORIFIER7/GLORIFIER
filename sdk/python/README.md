@@ -8,7 +8,7 @@ This is an initial standard-library client for the explicitly mapped GLORIFIER N
 - An HTTPS GLORIFIER Worker origin with the Neural adapter configured
 - A caller-issued bearer token for task submission
 
-After the initial public PyPI release, install the standalone client with `python -m pip install glorifier-neural-client`. Until that release is verified, use the client source from this repository. The published distribution installs the top-level `glorifier_neural_client` module; it does not install an `sdk.python` package.
+Install the attested [0.1.0 release from PyPI](https://pypi.org/project/glorifier-neural-client/0.1.0/) with `python -m pip install glorifier-neural-client==0.1.0`. PyPI lists the wheel and source distribution attestations from [GitHub Actions run 45149109534](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/45149109534/attempts/1). The published distribution installs the top-level `glorifier_neural_client` module; it does not install an `sdk.python` package.
 
 ## Example
 
@@ -31,7 +31,7 @@ except GlorifierAPIError as exc:
     print("GLORIFIER request failed:", exc.status, exc.code, str(exc))
 ```
 
-For a checkout of this repository, run the example from `sdk/python` or set that directory on `PYTHONPATH` before running it. No package release or live API readiness is implied.
+For a checkout of this repository, run the example from `sdk/python` or set that directory on `PYTHONPATH` before running it. Neither installation nor the example establishes live API readiness.
 
 Never place a real token in source control, frontend code, issue comments, logs, or screenshots. Readiness failures are reported as errors, not silently converted to success.
 

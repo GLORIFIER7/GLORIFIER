@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Parse evidence schema
-        run: python -m json.tool docs/architecture/github-zite-evidence.schema.json >/dev/null
+        run: python3 -m json.tool docs/architecture/github-zite-evidence.schema.json >/dev/null
       - name: Validate schema and status vocabulary invariants
         run: |
           node --input-type=module <<'NODE'

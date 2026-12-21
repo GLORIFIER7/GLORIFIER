@@ -151,7 +151,7 @@ jobs:
           set -euo pipefail
           GEMINI_OUTPUT="$RUNNER_TEMP/gemini-output.json"
           gemini --model "$GEMINI_MODEL" --approval-mode plan --prompt "$GEMINI_PROMPT" --output-format json > "$GEMINI_OUTPUT"
-          python - "$GEMINI_OUTPUT" "$GITHUB_OUTPUT" <<'PY'
+          python3 - "$GEMINI_OUTPUT" "$GITHUB_OUTPUT" <<'PY'
           import json
           import secrets
           import sys

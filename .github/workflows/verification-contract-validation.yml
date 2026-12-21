@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python - <<'PY'
+          python3 - <<'PY'
           import json
           from pathlib import Path
           for p in Path("agent-network").glob("*.json"):
@@ -76,7 +76,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python - <<'PY'
+          python3 - <<'PY'
           import json
           from pathlib import Path
           card=json.loads(Path("agent-network/agent-card.glorifier.json").read_text())
