@@ -10,9 +10,10 @@
 | PostgreSQL | Durable tenant/subject-keyed records using shared `DATABASE_URL` pool policy | SQL provided; live database migrations, backups and failover NOT VERIFIED |
 | Python | Stdlib-only contract validation, read-only v1 snapshot export and offline verification (`scripts/memory/`) | Local contract and snapshot tests passed; no runtime Neural integration |
 | C / SQLite | Offline native memory store and backup CLI (`native/memory/`) | Local native CLI tests passed; no PostgreSQL sync or Worker runtime |
+| Rust | Bounded offline v1 validation and scoped exact-key index (native/memory/rust/) | Opt-in implementation; build and exact-commit CI required; no database or agent runtime integration |
 | Other first-party SDKs | Existing Neural HTTP/JSON clients | No new memory endpoint or memory capability claimed |
 
-The stable cross-language interchange format is `glorifier-memory-v1.schema.json`. The shared contract fixture file is `glorifier-memory-v1-fixtures.json`. Both TypeScript and Python enforce a canonical UTC timestamp representation, strict record fields, bounded UTF-8 values, safe identifiers, four memory categories, explicit provenance, and `NOT VERIFIED` evidence status. The JSON schema describes structure but cannot independently enforce UTF-8 byte size, provenance authenticity, or authorization.
+The stable cross-language interchange format is `glorifier-memory-v1.schema.json`. The shared contract fixture file is `glorifier-memory-v1-fixtures.json`. TypeScript, Python and the opt-in Rust reader enforce a canonical UTC timestamp representation, strict record fields, bounded UTF-8 values, safe identifiers, four memory categories, explicit provenance, and `NOT VERIFIED` evidence status. The JSON schema describes structure but cannot independently enforce UTF-8 byte size, provenance authenticity, or authorization.
 
 The C/SQLite prototype stores records with its own column format. For a private
 snapshot, an authorized local operator can map **one** native scope to explicit
@@ -89,6 +90,52 @@ going forward, retain independently verified native backups at approved
 checkpoints; full record-level history, automatic synchronization and
 PostgreSQL-governed import remain separate work.
 
+## Rust offline reader
+
+The Rust crate reads the **same** portable v1 record format; it is not another
+durable database or a replacement for the C/SQLite writer. An authorized
+operator can export a native scope with the existing Python tool and validate
+the file with the Rust reader (use a private temporary directory and synthetic
+data for testing):
+
+```sh
+umask 077
+private_dir=$(mktemp -d)
+python3 scripts/memory/export_native_memory.py memory.sqlite \
+  --scope example --tenant example --subject archive --category fact > "$private_dir/records.jsonl" && \
+  cargo run --manifest-path native/memory/rust/Cargo.toml --bin glorifier-memory-reader -- \
+    "$private_dir/records.jsonl" example archive
+```
+
+Keep the temporary directory private and remove it using your approved retention procedure.
+The CLI reports only the validated count on success. The Rust library
+`ScopedMemoryIndex::from_reader` validates the whole input before making its
+in-memory, case-sensitive exact-key index available. The caller must supply
+the independently authorized tenant and subject; a foreign-scope or duplicate
+record (even if identical) rejects the whole input. Each line is limited to
+16 KiB, each batch to 1,000 records and 16 MiB, including whitespace. This
+reader rejects malformed/duplicate JSON fields, unknown or missing fields,
+noncanonical timestamps, invalid UTF-8, byte-limit violations and self-promoted
+verification status. It conservatively requires content to be nonblank under
+both the Python and JavaScript whitespace conventions. Large 64 MiB snapshots
+are not supported as a single batch; do not claim complete indexing of them.
+
+Rust processes JSON as data only, with `unsafe` forbidden in the crate's own
+code. It does not issue network requests, write databases, perform ZIP
+extraction, authorize access, authenticate provenance, verify ZIP signatures,
+or integrate memory into Digital Me's live runtime. Use the existing Python
+snapshot verifier (including independently trusted configuration and signature
+when required) before reading an authorized snapshot's JSONL. Never supply
+private exports to untrusted callers. The index disappears on process exit;
+the authorized source file remains the durable medium. The CLI assumes the
+operator controls the local path and directory; it is not a filesystem sandbox.
+
+The crate reuses Serde and serde_json from the existing Rust SDK ecosystem
+without including the SDK's HTTP stack. Build tooling may need the approved
+Cargo registry or a pre-populated dependency cache; there is no inference
+or provider use at runtime. Capture the resolved dependency graph and review
+it before any release. Performance is not yet benchmarked.
+
 ## Safety and governance
 
 - This is **not** an HTTP route. Only server-side code with an independently authenticated and authorized tenant/subject may construct the store. Never accept `tenantId` or `subjectId` from an untrusted request without ownership checks.
@@ -137,6 +184,11 @@ python3 -m unittest discover -s scripts/memory -p 'test_*.py'
 
 # A JSONL file of exported v1 records may be validated offline (no import)
 python3 scripts/memory/memory_contract.py records.jsonl
+
+# Rust shared-fixture/limit/scope tests and actual Python native export handoff
+cargo test --manifest-path native/memory/rust/Cargo.toml --all-targets
+cargo build --manifest-path native/memory/rust/Cargo.toml --bin glorifier-memory-reader
+python3 scripts/memory/check_rust_memory_reader.py native/memory/rust/target/debug/glorifier-memory-reader
 ```
 
 Path-scoped CI performs these contract tests. Only successful GitHub checks at the exact commit are verifiable CI evidence. A real PostgreSQL integration test, live authorization review, migrations/rollback plan, backup restoration exercise, SDK authorization design, and a production deployment approval are separate future gates.
