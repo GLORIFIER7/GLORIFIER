@@ -21,10 +21,11 @@ or more than 4,096 values make them `MALFORMED`, and none of them are invoked. C
 
 Answered from source at `26227e7`:
 
-- **(a) Collaborator and intent in the receipt body:** no. The canonical receipt contains
+- **(a) Collaborator and intent in the receipt body:** at `26227e7`, no; the canonical receipt contained
   `schemaVersion`, `repository`, `missionId`, `requester`, `status`, `version`, `verificationState`, `updatedAt`,
   `dispatcher` (`phase`, `recipeId`, `grantId`, `base`, `head`, `pr`, `digest`, `attempts`, `mergeSha`,
-  `provenance`), `evidenceRefs` and `omitted`. Nothing in it names a collaborator or an intent.
+  `provenance`), `evidenceRefs` and `omitted`, and nothing named a collaborator or an intent. Since #1496 the
+  receipt also carries `attribution` for admitted Codex proposals; see "Where attribution comes from" below.
 - **(b) Verifier success signal:** `status: 'RECEIPT_READBACK'` with `readOnly: true`. The readback
   always reports `fullyVerified: false`; this function never treats that flag as approval.
 - **(c) `issuedAt`:** absent. `receipt.updatedAt` is the mission record's update time, not a readback
@@ -51,16 +52,33 @@ Otherwise the result is `{ status: 'PROJECTED', projection }`, a frozen null-pro
 `repository`, `missionId`, `revision`, `receiptSha256`, `readbackSourceSha`, `readbackRunId`,
 `collaboratorId` and `intent`. The caller's `evidence` state is never copied.
 
-## Current behavior and the remaining blocker
+## Where attribution comes from
 
 Attribution is read only from `receipt.attribution` (exactly `{ collaboratorId, intent }`, registry-checked),
-so the receipt digest covers it. `buildReceipt` does not emit that field, so **every real readback today ends
-at `ATTRIBUTION_UNKNOWN`**. That code still separates "receipt binding holds, attribution unverified" from a
-mismatch or stale evidence.
+so the receipt digest covers it.
 
-To reach `PROJECTED` in production, a reviewed change must add attribution to the canonical receipt from a
-source the dispatcher controls (for example the mission's recipe or grant record). That change touches the
-receipt schema and the readback output, so it needs owner and GEAS review. This module does not make it.
+`buildReceipt` adds `{ collaboratorId: 'codex', intent: 'fix' }` only when both of these hold for the stored mission:
+
+1. `readCodexMissionBinding` accepts its objective: owner requester, submitter `github:199175422`, intent `fix`,
+   `executionAuthorized: false`, a pull-request target, and mission id and idempotency key bound to the proposal
+   comment. Agent intake writes this shape only after it verifies the Codex bot account through GitHub, and it sets
+   the intent to `fix` itself; Codex does not state an intent.
+2. `dispatcher.codexScope` matches that binding under `validCodexGrantBinding`. The dispatcher saves `codexScope`
+   only after its own binding check and the live `verifyCodexAdmission` pass, so a Codex-shaped mission the
+   dispatcher never claimed gets no attribution.
+
+The values are fixed constants; nothing is copied from the objective text, and `codexScope` itself stays out of the
+receipt (it is listed in `omitted`). `runReceiptReadback` loads the Codex admission module only after it removes the
+database URL from the environment; `buildReceipt` without that module never attributes.
+
+What a projection attributes is narrow: Codex proposed a fix on the bound pull request, and the dispatcher admitted it.
+The projected `revision` is `dispatcher.head`, the Digital Me bot's own draft commit built by the reviewed recipe, not
+Codex's proposal head.
+
+Owner-lane missions (issue #471 objectives) have no AI collaborator, so they carry no attribution and still end at
+`ATTRIBUTION_UNKNOWN`. Adding another collaborator needs its own reviewed admission check.
+
+Adding the field changes the canonical receipt, and therefore `receiptSha256`, for Codex proposal missions only.
 
 Tests: `digital-me/test/receipt-binding.test.mjs` (T1–T14, plus check order, every readback field check,
 attribution outside the hashed text, own `__proto__` keys, size limits, and getter, proxy and prototype refusal),

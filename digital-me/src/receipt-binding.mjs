@@ -7,8 +7,9 @@
 // Trust boundary: this pure function checks internal consistency and binding only.
 // It cannot prove where the readback object came from; callers must take it from
 // the owner-dispatched readback on signed main. Attribution is read only from the
-// canonical receipt body, so it is covered by receiptSha256. Today's receipt builder
-// emits no attribution, so real readbacks stop at ATTRIBUTION_UNKNOWN by design.
+// canonical receipt body, so it is covered by receiptSha256. The receipt builder adds
+// it only for missions that passed the dispatcher's Codex path; owner-lane readbacks
+// stop at ATTRIBUTION_UNKNOWN by design.
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { compactCollaboratorEvidence, getCollaborator } from './agent-capabilities.mjs';

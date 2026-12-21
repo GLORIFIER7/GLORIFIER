@@ -1,4 +1,4 @@
-// Read-only receipt readback for one owner-lane Digital Me mission.
+// Read-only receipt readback for one Digital Me mission requested by the owner.
 // It lets an independent reviewer read the durable mission record from a public
 // GitHub-hosted log produced by reviewed code on signed main, without a database
 // login of their own. It reuses the scheduler's existing dispatcher login inside a
@@ -57,7 +57,23 @@ export function canonical(value){
   return JSON.stringify(value);
 }
 
-export function buildReceipt(row){
+// Attribution only for a mission that passed the dispatcher's Codex path: the stored
+// objective has the Codex proposal shape that intake writes after verifying the Codex
+// bot through GitHub, AND the dispatcher saved a codexScope matching it, which it does
+// only after its own binding check and live verifyCodexAdmission pass. Owner-lane
+// missions have no AI collaborator and get none. Fixed values only; nothing is copied
+// from objective text. `admission` is dispatcher-codex-standing-scope.mjs, loaded by
+// runReceiptReadback after the database URL is removed; without it there is no attribution.
+function codexAttribution(row,admission){
+  if(typeof admission?.readCodexMissionBinding!=='function'||typeof admission.validCodexGrantBinding!=='function')return {};
+  const codex=admission.readCodexMissionBinding(row);
+  const p=row.dispatcher;
+  const scope=p&&typeof p==='object'&&!Array.isArray(p)&&Object.hasOwn(p,'codexScope')?p.codexScope:undefined;
+  return codex&&codex.missionId===row.id&&admission.validCodexGrantBinding(scope,codex)===true
+    ?{attribution:{collaboratorId:'codex',intent:'fix'}}:{};
+}
+
+export function buildReceipt(row,admission){
   if(!row||typeof row!=='object'||!is.missionId(row.id)||row.requester!==owner)throw Error('RECEIPT_READBACK_DENIED');
   const omitted=new Set(),p=row.dispatcher??{};
   const {provenance:events,...flat}=p&&typeof p==='object'&&!Array.isArray(p)?p:{};
@@ -72,7 +88,8 @@ export function buildReceipt(row){
   });
   const evidenceRefs=(Array.isArray(row.evidenceRefs)?row.evidenceRefs:[]).filter(v=>typeof v==='string'&&
     /^https:\/\/github\.com\/GLORIFIER7\/GLORIFIER\/(pull\/[1-9]\d{0,9}|commit\/[a-f0-9]{40})$/.test(v));
-  const receipt={schemaVersion:1,repository:repo,missionId:row.id,requester:row.requester,
+  const attribution=codexAttribution(row,admission);
+  const receipt={schemaVersion:1,repository:repo,missionId:row.id,requester:row.requester,...attribution,
     status:typeof row.status==='string'&&is.label(row.status)?row.status:null,
     version:is.count(row.version)?row.version:null,
     verificationState:is.label(row.verificationState)?row.verificationState:null,
@@ -141,7 +158,9 @@ export async function runReceiptReadback(env,overrides={}){
   if(!found)return {status:'RECEIPT_NOT_FOUND',...base};
   // The database column decides which row was read; a payload naming another id is refused.
   if(found.id!==missionId||found.payload?.id!==found.id)return {status:'RECEIPT_ID_MISMATCH',...base};
-  return {status:'RECEIPT_READBACK',...base,...buildReceipt(found.payload)};
+  // Loaded only now, after the database URL has left the environment.
+  const admission=await import('./dispatcher-codex-standing-scope.mjs');
+  return {status:'RECEIPT_READBACK',...base,...buildReceipt(found.payload,admission)};
 }
 
 if(process.argv[1]===fileURLToPath(import.meta.url)){

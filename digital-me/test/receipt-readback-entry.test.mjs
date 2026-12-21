@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {buildReceipt,canonical,readbackConnectionOptions,readbackHost,readbackRole,runReceiptReadback} from '../src/receipt-readback-entry.mjs';
+import * as codexAdmission from '../src/dispatcher-codex-standing-scope.mjs';
+import {recipeId as codexRecipeId,recipePaths as codexRecipePaths} from '../src/dispatcher-scheduler-evidence-recipe.mjs';
 
 const base='c'.repeat(40),head='e'.repeat(40),merge='f'.repeat(40),digest='a'.repeat(64);
 const id='mission-coding-'+'d'.repeat(64);
@@ -108,4 +110,73 @@ test('workflow is owner-dispatched, read-only and exposes only the dispatcher lo
   assert.deepEqual([...y.matchAll(/secrets\.([A-Z_]+)/g)].map(m=>m[1]),['DIGITAL_ME_DISPATCHER_DATABASE_URL']);
   assert.match(y,/persist-credentials: false/);
   assert.match(y,/node digital-me\/src\/receipt-readback-entry\.mjs/);
+});
+
+// Codex proposal missions that passed the dispatcher's Codex path.
+const codexCommentId=987654321,codexHead='1'.repeat(40),codexSource='2'.repeat(40);
+const codexKey=`github:GLORIFIER7/GLORIFIER:comment:${codexCommentId}`;
+const codexId='mission-coding-'+createHash('sha256').update(codexKey).digest('hex');
+const codexScope=(extra={})=>({missionId:codexId,sourceSha:codexSource,proposalNumber:1500,proposalHead:codexHead,
+  commentId:codexCommentId,submitter:'github:199175422',recipeId:codexRecipeId,paths:[...codexRecipePaths],
+  maximumCostMicrousd:0,candidateDigest:'a'.repeat(64),...extra});
+const codexRow=(objective={},scope=codexScope())=>{
+  const r={...row(),id:codexId,idempotencyKey:codexKey,title:'GitHub proposal #1500',
+    objective:JSON.stringify({schemaVersion:2,repository:'GLORIFIER7/GLORIFIER',submitter:'github:199175422',intent:'fix',
+      executionAuthorized:false,target:{kind:'pull_request',number:1500,headSha:codexHead},commentId:codexCommentId,
+      sourceSnapshotSha:codexSource,...objective})};
+  r.dispatcher={...r.dispatcher,...(scope===null?{}:{codexScope:scope})};
+  return r;
+};
+
+test('a mission that passed the dispatcher Codex path is attributed to codex/fix inside the hashed receipt',()=>{
+  const {receipt,receiptCanonical,receiptSha256}=buildReceipt(codexRow(),codexAdmission);
+  assert.deepEqual(receipt.attribution,{collaboratorId:'codex',intent:'fix'});
+  assert.ok(receiptCanonical.includes('"attribution":{"collaboratorId":"codex","intent":"fix"}'));
+  assert.equal(receiptSha256,createHash('sha256').update(receiptCanonical).digest('hex'));
+  assert.ok(!receiptCanonical.includes('987654321'),'no objective text is copied');
+  assert.ok(receipt.omitted.includes('dispatcher.codexScope'),'the scope itself is not published');
+});
+
+test('owner-lane, unclaimed and non-admissible missions get no attribution',()=>{
+  assert.equal(Object.hasOwn(buildReceipt(row(),codexAdmission).receipt,'attribution'),false);
+  for(const bad of [
+    codexRow({},null),                                       // Codex-shaped but never claimed by the dispatcher
+    {...codexRow(),dispatcher:undefined},
+    codexRow({},codexScope({proposalHead:'3'.repeat(40)})), // scope for another proposal head
+    codexRow({},codexScope({recipeId:'another-recipe'})),
+    codexRow({},codexScope({maximumCostMicrousd:1})),
+    codexRow({submitter:'github:1'}),
+    codexRow({intent:'review'}),
+    codexRow({executionAuthorized:true}),
+    codexRow({sourceSnapshotSha:codexHead}),
+    {...codexRow(),title:'GitHub proposal #1501'},
+    {...codexRow(),idempotencyKey:'github:GLORIFIER7/GLORIFIER:comment:1'},
+    {...codexRow(),objective:'not json'},
+  ])assert.equal(Object.hasOwn(buildReceipt(bad,codexAdmission).receipt,'attribution'),false);
+  // Without the admission module there is never attribution.
+  assert.equal(Object.hasOwn(buildReceipt(codexRow()).receipt,'attribution'),false);
+  assert.equal(Object.hasOwn(buildReceipt(codexRow(),{readCodexMissionBinding:()=>({missionId:codexId})}).receipt,'attribution'),false);
+});
+
+test('the readback loads the Codex admission module only after removing the database URL',async()=>{
+  const payload=codexRow();
+  const e={...env(),DIGITAL_ME_RECEIPT_MISSION_ID:codexId};
+  const result=await runReceiptReadback(e,{readMissionRow:async(_o,missionId)=>{
+    assert.equal(Object.hasOwn(e,'DIGITAL_ME_DISPATCHER_DATABASE_URL'),false);
+    return {id:missionId,payload};}});
+  assert.equal(result.status,'RECEIPT_READBACK');
+  assert.deepEqual(result.receipt.attribution,{collaboratorId:'codex',intent:'fix'});
+});
+
+// Checked on source text, because a test process may already have the module loaded.
+test('the credentialed readback and receipt binding statically import nothing beyond Node built-ins',()=>{
+  const specifiers=file=>[...readFileSync(new URL(file,import.meta.url),'utf8').matchAll(/^import\s(?:[^'";]*?\sfrom\s)?['"]([^'"]+)['"]/gm)].map(m=>m[1]);
+  assert.deepEqual(specifiers('../src/receipt-readback-entry.mjs').filter(s=>!s.startsWith('node:')),[]);
+  assert.deepEqual(specifiers('../src/receipt-binding.mjs').filter(s=>!s.startsWith('node:')).sort(),
+    ['./agent-capabilities.mjs','./receipt-readback-entry.mjs']);
+  const source=readFileSync(new URL('../src/receipt-readback-entry.mjs',import.meta.url),'utf8');
+  const removed=source.indexOf('delete env.DIGITAL_ME_DISPATCHER_DATABASE_URL');
+  const loaded=source.indexOf("await import('./dispatcher-codex-standing-scope.mjs')");
+  assert.ok(removed>0&&loaded>removed,'the Codex admission module is loaded only after the database URL is removed');
+  assert.equal(source.split('dispatcher-codex-standing-scope.mjs').length-1,2,'one comment mention and one dynamic import only');
 });
