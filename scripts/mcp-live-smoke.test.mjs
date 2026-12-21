@@ -179,7 +179,11 @@ test('external conformance workflow is isolated staging only, with no production
   assert.ok(workflow.includes('mcp-conformance-target.mjs --staging'));
   assert.equal(workflow.includes('pages.dev'), false);
   assert.equal(workflow.includes('vars.GLORIFIER_MCP_CONFORMANCE_URL'), false);
-  assert.equal(workflow.match(/--import \.\/scripts\/mcp-staging-fetch-guard\.mjs/g)?.length, 2);
+  // The modern smoke and both pinned TCK processes load the staging-only Access guard.
+  assert.equal(workflow.match(/--import \.\/scripts\/mcp-staging-fetch-guard\.mjs/g)?.length, 3);
+  assert.ok(workflow.includes('node --import ./scripts/mcp-staging-fetch-guard.mjs scripts/mcp-live-smoke.mjs'));
+  assert.equal(workflow.match(/MCP_STAGING_ACCESS_CLIENT_ID: \$\{\{ secrets\.MCP_STAGING_ACCESS_CLIENT_ID \}\}/g)?.length, 3);
+  assert.equal(workflow.match(/MCP_STAGING_ACCESS_CLIENT_SECRET: \$\{\{ secrets\.MCP_STAGING_ACCESS_CLIENT_SECRET \}\}/g)?.length, 3);
 });
 
 test('legacy official MCP scenario requires both target validation and runner build success', async () => {
