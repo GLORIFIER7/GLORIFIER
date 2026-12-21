@@ -266,3 +266,18 @@ The HTTP 429 occurred only in the second run's modern smoke, which was scheduled
 At 01:29 UTC, the official TypeScript client `@modelcontextprotocol/sdk@1.32.2` connected over Streamable HTTP to the PR #941 route on Linux loopback. It negotiated `2025-11-25`, received the GLORIFIER server identity, listed four tools, and called `github_get_repository` with omitted arguments. A local GitHub response fixture supplied the repository metadata. A second call with an undeclared argument returned a tool error. The route regression in [scripts/mcp-read-tool-offline.test.mjs](../../scripts/mcp-read-tool-offline.test.mjs) covers argument rejection before quota or upstream I/O.
 
 This observation covers local client/server compatibility for the negotiated revision. Deployed client interoperability and full MCP conformance remain open under [issue #471](https://github.com/GLORIFIER7/GLORIFIER/issues/471).
+
+## Protected staging MCP evidence — 2026-12-21
+
+This checkpoint supersedes the historical target guidance above for new runs. The external workflow now requires the explicit protected staging endpoint; it does not fall back to production. Workflow commit SHAs below identify the runner, not the deployed Worker source.
+
+| Evidence | Workflow commit | Result |
+|---|---|---|
+| [Frozen suite #50726891430](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/50726891430/job/156531674694), [artifact #17407190623](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/50726891430/artifacts/17407190623) | `2d1cbd1c2f15e0d08e26033f762c5fe03a9748ed` | Legacy tools/list passed 3/3; modern frozen suite failed, 91 passed, 72 failed. The independent smoke step returned GitHub API HTTP 403 on `github_get_repository`. |
+| [Diagnostic smoke #50744739874](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/50744739874/job/156587861352), [artifact #17413198300](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/50744739874/artifacts/17413198300) | `5fa4f4814708591471b9bdfe37df1e47b7210481` | Authenticated staging `github_get_repository` succeeded with the temporary credential. Both official suites skipped. |
+
+The official runner (pinned at `96a6f9478b7f2e125cf0360a213383cf57533893`) separately reported 13 scenarios (12 failing) as not scored. Those are scenario counts, not individual check counts; do not subtract them from the reported failures or reclassify them as passes.
+
+In the [prior staging artifact #17405232930](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/50723053950/artifacts/17405232930), the named sample-tool lookup failed because `json_schema_2020_12_tool` was not advertised by the four-tool GitHub catalog. That check does not by itself show an invalid schema on any advertised tool. Other sample-dependent failures, for example simple-text tools and reference prompts, likewise did not exercise the corresponding product capability. Keep them in the recorded results. Use the existing loopback profiles for product-catalog and reference-fixture diagnosis and do not add sample tools to the deployed catalog to change the tally. Remaining scored requirements need separate disposition; the smoke only closes the observed repository-read blocker under the temporary staging configuration.
+
+**Status:** official MCP 2026-07-28 server conformance failed; full legacy and independent client acceptance are not established. Preserve the historical verification ledger and its observation time.

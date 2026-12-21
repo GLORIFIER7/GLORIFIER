@@ -2239,7 +2239,7 @@ const run = async (): Promise<void> => {
             verify: (body) => {
               assert.equal(body.ok, true);
               const policy = body.policy as { version?: string; principles?: string[] } | undefined;
-              assert.equal(policy?.version, 'GEAS-3.0');
+              assert.equal(policy?.version, 'GEAS-3.1');
               assert.ok(policy?.principles?.includes('human authority remains final'));
             },
           },

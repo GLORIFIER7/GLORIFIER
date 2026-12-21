@@ -133,6 +133,8 @@ jobs:
 
       - name: Generated artifact ignore regression tests
         run: node --test scripts/gitignore-generated-artifacts.test.mjs
+      - name: Workflow python-after-setup-python ordering tests
+        run: npm run test:workflow-python-setup
 
       - name: Audit locked npm dependencies
         run: npm audit --audit-level=low

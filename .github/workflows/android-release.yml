@@ -106,7 +106,7 @@ jobs:
           GRADLE_DISTRIBUTION_SHA256: 21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607
         run: |
           set -euo pipefail
-          python - <<'PY'
+          python3 - <<'PY'
           import os
           from pathlib import Path
 

@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { after, test } from 'node:test';
+import { createHash } from 'node:crypto';
 import {
   createGovernedToolGate,
   type GovernedToolDefinition,
@@ -486,6 +487,34 @@ test('accessor, proxy and non-plain arguments are denied without being invoked',
   assert.equal((await gate.execute(call({ args: { items: [1, [2, 3]] } }))).status, 'completed');
   assert.equal(getterRuns, 0);
   assert.equal(runs, 1);
+});
+
+test('a call object whose proxy traps throw is denied, not rejected', async () => {
+  let runs = 0;
+  const { gate } = harness({ tools: [fakeTool({ handler: async () => { runs += 1; return null; } })] });
+  for (const traps of [{ ownKeys() { throw new Error('trap'); } }, { getPrototypeOf() { throw new Error('trap'); } }]) {
+    const outcome = await gate.execute(new Proxy(call(), traps) as never);
+    assert.equal(outcome.status, 'denied');
+    assert.equal(outcome.reason, 'invalid-call');
+  }
+  let reads = 0;
+  const lying = new Proxy(call(), { get(target, key, receiver) { reads += 1; return Reflect.get(target, key, receiver); } });
+  assert.equal((await gate.execute(lying as never)).status, 'completed');
+  assert.equal(reads, 0);
+  assert.equal(runs, 1);
+});
+
+test('the receipt digests exactly the result returned to the caller', async () => {
+  let reads = 0;
+  const { gate } = harness({ tools: [fakeTool({ handler: async () => ({ get value() { reads += 1; return reads; } }) })] });
+  const outcome = await gate.execute(call());
+  assert.equal(outcome.status, 'completed');
+  const returned = (outcome as { result: { value: number } }).result;
+  const descriptor = Object.getOwnPropertyDescriptor(returned, 'value');
+  assert.ok(descriptor && Object.hasOwn(descriptor, 'value'), 'the returned result is plain data');
+  const digest = createHash('sha256').update(JSON.stringify({ value: returned.value })).digest('hex');
+  assert.equal(outcome.receipt.resultSha256, digest);
+  assert.equal(reads, 1, 'the live result is read once');
 });
 
 test('long property names count toward the string budget', async () => {

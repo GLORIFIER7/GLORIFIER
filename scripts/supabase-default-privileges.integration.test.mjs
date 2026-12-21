@@ -5,10 +5,11 @@ import { test } from 'node:test';
 
 test('applies the hardened client-role default privileges without granting client access', async () => {
   const connectionString = process.env.SUPABASE_DEFAULT_PRIVILEGES_TEST_DATABASE_URL;
-  assert.ok(
-    connectionString,
-    'SUPABASE_DEFAULT_PRIVILEGES_TEST_DATABASE_URL is required; this integration test must not be skipped.',
-  );
+  if (!connectionString) {
+    throw new Error(
+      'SUPABASE_DEFAULT_PRIVILEGES_TEST_DATABASE_URL is not set. Set it to a PostgreSQL test database URL; this integration test must not be skipped.',
+    );
+  }
   
   const fixture = readFileSync('scripts/supabase-default-privileges.integration.sql', 'utf8')
     .split('-- APPLY_MIGRATION_HERE');

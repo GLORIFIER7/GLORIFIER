@@ -1,13 +1,14 @@
 # GLORIFIER Python SDK publishing
 
-Status: **PREPARED, NOT PUBLISHED**. The PyPI user profile
-https://pypi.org/user/GLORIFIER/ showed no published projects on 2026-11-23.
+Status: **0.1.0 published** as [`glorifier-neural-client` on PyPI](https://pypi.org/project/glorifier-neural-client/0.1.0/). The publishing run is [GitHub Actions run 45149109534](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/45149109534/attempts/1), dispatched from `main`.
 
-The release candidate is the standalone standard-library HTTP client in
+Checked on 2026-12-18: the downloaded wheel and sdist SHA-256 values match PyPI's digests (wheel `81569d7585cea44849efa51ac1a2a05769e4dd45fb04a6cf6f6f6b29e72f9e7f`, sdist `f77f323d5e22e23a8796d09647f02cebd53be42b95a08d3aaa0beabd60524500`). PyPI's provenance for each file names the GitHub Trusted Publisher `GLORIFIER7/GLORIFIER`, workflow `pypi-python-sdk.yml`, environment `pypi`, with an attestation subject matching that digest. The Sigstore signatures on those attestations were **NOT VERIFIED** in that check.
+
+The published package is the standalone standard-library HTTP client in
 `sdk/python/glorifier_neural_client.py`, not the Python/FastAPI
 `services/neural` server, deployment config, model weights, or credentials.
 
-## Verify before any first release
+## Verify before each release
 
 1. Review the SDK public API and tests in `sdk/python`, including the fixed
    HTTPS routes and credential-handling safeguards. Contract tests use mocks
@@ -17,9 +18,8 @@ The release candidate is the standalone standard-library HTTP client in
 3. On GitHub, configure the `pypi` environment with trusted required
    reviewers and restrict deployment branches to the protected `main`
    branch. Keep the repository's existing branch rules in force.
-4. In the PyPI account that will own the package, configure a **pending
-   Trusted Publisher** for the new project, subject to verifying that the
-   distribution name is available:
+4. In the existing PyPI project settings, verify that the **Trusted
+   Publisher** matches the following configuration:
    - PyPI project: `glorifier-neural-client`
    - GitHub owner: `GLORIFIER7`
    - GitHub repository: `GLORIFIER`
@@ -67,8 +67,8 @@ python -c "from glorifier_neural_client import GlorifierNeuralClient, GlorifierA
 - Do not publish the FastAPI server just to populate the PyPI profile.
 - Keep the public SDK dependency-free until a reviewed change justifies it.
 - PyPI version uploads are immutable; bump the package version for updates.
-- Confirm package ownership on PyPI before first release; the profile username
-  does not automatically reserve any distribution name.
-- Treat missing PyPI login, pending Trusted Publisher, protected GitHub
-  environment, signed-commit review, or passing CI as **NOT VERIFIED**.
+- Confirm ownership of the existing PyPI project before each new release.
+- Treat a future release as **NOT VERIFIED** if PyPI ownership, the active
+  Trusted Publisher, the protected GitHub environment, signed commits,
+  required review, or passing CI cannot be confirmed.
 - Do not claim a release completed based on a build or successful dry run.

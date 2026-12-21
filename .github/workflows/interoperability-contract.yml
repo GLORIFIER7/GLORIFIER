@@ -22,9 +22,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: Validate JSON contracts
         run: |
-          python -m json.tool agent-network/agent-card.glorifier.json >/dev/null
-          python -m json.tool agent-network/task-envelope.schema.json >/dev/null
-          python - <<'PY'
+          python3 -m json.tool agent-network/agent-card.glorifier.json >/dev/null
+          python3 -m json.tool agent-network/task-envelope.schema.json >/dev/null
+          python3 - <<'PY'
           import json
           card=json.load(open("agent-network/agent-card.glorifier.json"))
           schema=json.load(open("agent-network/task-envelope.schema.json"))
