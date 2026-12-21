@@ -57,11 +57,23 @@ Otherwise the result is `{ status: 'PROJECTED', projection }`, a frozen null-pro
 Attribution is read only from `receipt.attribution` (exactly `{ collaboratorId, intent }`, registry-checked),
 so the receipt digest covers it.
 
-`buildReceipt` adds `{ collaboratorId: 'codex', intent: 'fix' }` only for a mission that the dispatcher's own
-admission check, `readCodexMissionBinding`, accepts as a Codex proposal: requester is the owner, submitter is the
-verified Codex bot account `github:199175422`, intent is `fix`, execution is not authorized, the target is a pull
-request, and the mission id and idempotency key are bound to the proposal comment. The values are fixed constants;
-nothing is copied from the objective text.
+`buildReceipt` adds `{ collaboratorId: 'codex', intent: 'fix' }` only when both of these hold for the stored mission:
+
+1. `readCodexMissionBinding` accepts its objective: owner requester, submitter `github:199175422`, intent `fix`,
+   `executionAuthorized: false`, a pull-request target, and mission id and idempotency key bound to the proposal
+   comment. Agent intake writes this shape only after it verifies the Codex bot account through GitHub, and it sets
+   the intent to `fix` itself; Codex does not state an intent.
+2. `dispatcher.codexScope` matches that binding under `validCodexGrantBinding`. The dispatcher saves `codexScope`
+   only after its own binding check and the live `verifyCodexAdmission` pass, so a Codex-shaped mission the
+   dispatcher never claimed gets no attribution.
+
+The values are fixed constants; nothing is copied from the objective text, and `codexScope` itself stays out of the
+receipt (it is listed in `omitted`). `runReceiptReadback` loads the Codex admission module only after it removes the
+database URL from the environment; `buildReceipt` without that module never attributes.
+
+What a projection attributes is narrow: Codex proposed a fix on the bound pull request, and the dispatcher admitted it.
+The projected `revision` is `dispatcher.head`, the Digital Me bot's own draft commit built by the reviewed recipe, not
+Codex's proposal head.
 
 Owner-lane missions (issue #471 objectives) have no AI collaborator, so they carry no attribution and still end at
 `ATTRIBUTION_UNKNOWN`. Adding another collaborator needs its own reviewed admission check.

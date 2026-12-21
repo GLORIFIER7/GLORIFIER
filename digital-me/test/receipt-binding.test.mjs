@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { projectVerifiedEvidence, RECEIPT_BINDING_REASONS } from '../src/receipt-binding.mjs';
 import { canonical, readbackHost, readbackRole, runReceiptReadback } from '../src/receipt-readback-entry.mjs';
+import { recipeId as codexRecipeId, recipePaths as codexRecipePaths } from '../src/dispatcher-scheduler-evidence-recipe.mjs';
 
 const base = 'c'.repeat(40), head = 'e'.repeat(40), merge = 'f'.repeat(40), digest = 'a'.repeat(64);
 const later = '9'.repeat(40);
@@ -253,6 +254,9 @@ async function codexReadback() {
     objective: JSON.stringify({ schemaVersion: 2, repository: 'GLORIFIER7/GLORIFIER', submitter: 'github:199175422',
       intent: 'fix', executionAuthorized: false, target: { kind: 'pull_request', number: 1500, headSha: codexHead },
       commentId: codexCommentId, sourceSnapshotSha: codexSource }) };
+  payload.dispatcher = { ...payload.dispatcher, codexScope: { missionId: codexId, sourceSha: codexSource, proposalNumber: 1500,
+    proposalHead: codexHead, commentId: codexCommentId, submitter: 'github:199175422', recipeId: codexRecipeId,
+    paths: [...codexRecipePaths], maximumCostMicrousd: 0, candidateDigest: 'a'.repeat(64) } };
   return runReceiptReadback({ ...env(), DIGITAL_ME_RECEIPT_MISSION_ID: codexId },
     { readMissionRow: async (_o, missionId) => ({ id: missionId, payload }) });
 }
