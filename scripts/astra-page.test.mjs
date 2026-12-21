@@ -68,6 +68,13 @@ test('the embedded context is the repository ledger, schema and Astra role', () 
   for (const path of role.references) assert.ok(existsSync(new URL(path, root)), `role reference ${path} does not exist`);
 });
 
+test('astra never acknowledges in the repository ledger, because it has no attributable identity', () => {
+  for (const entry of ledger.records.flatMap((r) => r.to).filter((e) => e.agent === 'astra')) {
+    assert.equal(entry.acknowledgement, 'PENDING');
+  }
+  assert.ok(ledger.records.every((r) => r.from !== 'astra' && r.independent_verifier !== 'astra'), 'astra cannot send or verify');
+});
+
 function record(id, to, extra = {}) {
   return {
     ...structuredClone(ledger.records[0]),
