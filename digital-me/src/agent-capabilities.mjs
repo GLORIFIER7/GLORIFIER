@@ -122,7 +122,7 @@ export function compactCollaboratorEvidence(input) {
     if (!prior) unique.set(key, record);
     canonical.push(record);
   }
-  const records = Object.freeze([...unique.keys()].sort().map((key) => unique.get(key)));
+  const records = Object.freeze([...unique.keys()].sort((left, right) => left < right ? -1 : left > right ? 1 : 0).map((key) => unique.get(key)));
   return Object.freeze({
     status: 'COMPACTED', version, records, inputCount: canonical.length,
     duplicateCount: canonical.length - records.length,
