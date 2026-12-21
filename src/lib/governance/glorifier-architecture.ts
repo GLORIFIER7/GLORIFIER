@@ -16,10 +16,12 @@ export const GLORIFIER_ARCHITECTURE_MODEL = {
     principles: ['open interfaces and stable protocols','distributed participation','discoverability without implicit trust','capability-based routing','redundancy and graceful degradation','provider and service substitution','end-to-end provenance','explicit trust boundaries'],
     assimilation: {
       approach: 'Bounded public or explicitly permissioned research, not a copy of the Internet.',
-      discovery: 'Existing Internet Discovery Fabric and GEAS source registry.',
+      discovery: 'Existing Internet Discovery Fabric and GEAS source registry; federated public knowledge source references spanning organizations and disciplines.',
       admission: 'Quarantined source fingerprints and untrusted original research notes; review rights, sensitivity and semantic claims before governed memory admission.',
       memory: 'Existing scoped polyglot long-term memory; no automatic writes or publication.',
       nativeCandidate: 'digital-me/src/knowledge-compute.mjs',
+      sourceCatalog: 'docs/architecture/world-knowledge-sources.json',
+      registeredCandidate: 'digital-me/src/world-knowledge.mjs',
       universalCoverageClaimAllowed: false,
       automaticCrawlingAuthorized: false
     },
