@@ -14,6 +14,15 @@ export const GLORIFIER_ARCHITECTURE_MODEL = {
     role: 'ecosystem-and-connectivity-model',
     purpose: 'Connect, discover, communicate, substitute, and evolve across heterogeneous resources.',
     principles: ['open interfaces and stable protocols','distributed participation','discoverability without implicit trust','capability-based routing','redundancy and graceful degradation','provider and service substitution','end-to-end provenance','explicit trust boundaries'],
+    assimilation: {
+      approach: 'Bounded public or explicitly permissioned research, not a copy of the Internet.',
+      discovery: 'Existing Internet Discovery Fabric and GEAS source registry.',
+      admission: 'Quarantined source fingerprints and untrusted original research notes; review rights, sensitivity and semantic claims before governed memory admission.',
+      memory: 'Existing scoped polyglot long-term memory; no automatic writes or publication.',
+      nativeCandidate: 'digital-me/src/knowledge-compute.mjs',
+      universalCoverageClaimAllowed: false,
+      automaticCrawlingAuthorized: false
+    },
     mappings: {
       nodes: 'providers, agents, specialists, services, connectors, data sources, compute',
       protocols: 'governed APIs, events, schemas, and connector contracts',
@@ -43,6 +52,20 @@ export const GLORIFIER_ARCHITECTURE_MODEL = {
       hardwareAbstraction: 'replaceable compute resources',
       userAuthority: 'human owner final authority'
     }
+  },
+  computation: {
+    role: 'Existing provider-neutral execution plane and hardware abstraction',
+    classical: 'CPU, process-isolated workers and optional eligible accelerators',
+    quantum: {
+      localSimulation: 'Bounded ideal state-vector simulator executed on classical CPU',
+      nativeCandidate: 'digital-me/src/knowledge-compute.mjs',
+      hardware: 'NOT VERIFIED; no remote QPU execution adapter activated',
+      interoperabilityTarget: 'OpenQASM 3 and replaceable simulator/QPU backends, pending review',
+      quantumAdvantageClaimAllowed: false,
+      hardwareExecutionAuthorized: false,
+      paidExecutionAuthorized: false
+    },
+    postQuantum: 'Inventory cryptographic dependencies and assess NIST FIPS 203, 204 and 205; no keys or signing-policy changes without separate review.'
   },
   glorifier: {
     role: 'governed-intelligence-orchestration-layer',
