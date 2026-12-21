@@ -167,3 +167,16 @@ test('the readback loads the Codex admission module only after removing the data
   assert.equal(result.status,'RECEIPT_READBACK');
   assert.deepEqual(result.receipt.attribution,{collaboratorId:'codex',intent:'fix'});
 });
+
+// Checked on source text, because a test process may already have the module loaded.
+test('the credentialed readback and receipt binding statically import nothing beyond Node built-ins',()=>{
+  const specifiers=file=>[...readFileSync(new URL(file,import.meta.url),'utf8').matchAll(/^import\s(?:[^'";]*?\sfrom\s)?['"]([^'"]+)['"]/gm)].map(m=>m[1]);
+  assert.deepEqual(specifiers('../src/receipt-readback-entry.mjs').filter(s=>!s.startsWith('node:')),[]);
+  assert.deepEqual(specifiers('../src/receipt-binding.mjs').filter(s=>!s.startsWith('node:')).sort(),
+    ['./agent-capabilities.mjs','./receipt-readback-entry.mjs']);
+  const source=readFileSync(new URL('../src/receipt-readback-entry.mjs',import.meta.url),'utf8');
+  const removed=source.indexOf('delete env.DIGITAL_ME_DISPATCHER_DATABASE_URL');
+  const loaded=source.indexOf("await import('./dispatcher-codex-standing-scope.mjs')");
+  assert.ok(removed>0&&loaded>removed,'the Codex admission module is loaded only after the database URL is removed');
+  assert.equal(source.split('dispatcher-codex-standing-scope.mjs').length-1,2,'one comment mention and one dynamic import only');
+});

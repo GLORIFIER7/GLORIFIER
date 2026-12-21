@@ -21,11 +21,11 @@ or more than 4,096 values make them `MALFORMED`, and none of them are invoked. C
 
 Answered from source at `26227e7`:
 
-- **(a) Collaborator and intent in the receipt body:** not before #1034's follow-up. At `26227e7` the canonical receipt contained
+- **(a) Collaborator and intent in the receipt body:** at `26227e7`, no; the canonical receipt contained
   `schemaVersion`, `repository`, `missionId`, `requester`, `status`, `version`, `verificationState`, `updatedAt`,
   `dispatcher` (`phase`, `recipeId`, `grantId`, `base`, `head`, `pr`, `digest`, `attempts`, `mergeSha`,
-  `provenance`), `evidenceRefs` and `omitted`, and nothing named a collaborator or an intent. See below for the
-  `attribution` field added since.
+  `provenance`), `evidenceRefs` and `omitted`, and nothing named a collaborator or an intent. Since #1496 the
+  receipt also carries `attribution` for admitted Codex proposals; see "Where attribution comes from" below.
 - **(b) Verifier success signal:** `status: 'RECEIPT_READBACK'` with `readOnly: true`. The readback
   always reports `fullyVerified: false`; this function never treats that flag as approval.
 - **(c) `issuedAt`:** absent. `receipt.updatedAt` is the mission record's update time, not a readback
