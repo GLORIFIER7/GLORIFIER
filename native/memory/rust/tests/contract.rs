@@ -1,0 +1,258 @@
+use glorifier_memory::{
+    parse_record, MemoryError, ScopedMemoryIndex, MAX_INPUT_BYTES, MAX_LINE_BYTES, MAX_RECORDS,
+};
+use serde_json::{json, Value};
+use std::io::{self, BufReader, Cursor, Read};
+
+const FIXTURES: &[u8] =
+    include_bytes!("../../../../docs/architecture/glorifier-memory-v1-fixtures.json");
+
+fn record(key: &str) -> Value {
+    json!({
+        "tenantId": "glorifier",
+        "subjectId": "agent-1",
+        "memoryKey": key,
+        "category": "fact",
+        "content": "Memory — ສະບາຍດີ",
+        "sourceRef": "docs/SECURITY.md",
+        "status": "NOT VERIFIED",
+        "version": 1,
+        "createdAt": "2026-11-23T10:00:00.000Z",
+        "updatedAt": "2026-11-23T10:00:00.000Z"
+    })
+}
+
+fn parse(value: &Value) -> Result<glorifier_memory::MemoryRecord, MemoryError> {
+    parse_record(&serde_json::to_vec(value).unwrap())
+}
+
+fn jsonl(values: impl IntoIterator<Item = Value>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for value in values {
+        serde_json::to_writer(&mut bytes, &value).unwrap();
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+fn load(bytes: &[u8]) -> Result<ScopedMemoryIndex, MemoryError> {
+    ScopedMemoryIndex::from_reader(Cursor::new(bytes), "glorifier", "agent-1")
+}
+
+#[test]
+fn shared_fixture_parity() {
+    let fixtures: Value = serde_json::from_slice(FIXTURES).unwrap();
+    assert_eq!(fixtures["version"], 1);
+    for case in fixtures["cases"].as_array().unwrap() {
+        let parsed = parse(&case["record"]);
+        assert_eq!(
+            parsed.is_ok(),
+            case["valid"].as_bool().unwrap(),
+            "fixture {}",
+            case["name"]
+        );
+        if let Ok(record) = parsed {
+            let mut normalized = case["record"].clone();
+            normalized["version"] = json!(record.version());
+            assert_eq!(serde_json::to_value(record).unwrap(), normalized);
+        }
+    }
+}
+
+#[test]
+fn preserves_utf8_and_enforces_byte_limits() {
+    let mut value = record("unicode");
+    value["content"] = json!(format!("{}aa", "界".repeat(2730)));
+    value["sourceRef"] = json!("é".repeat(512));
+    let parsed = parse(&value).unwrap();
+    assert_eq!(parsed.content().as_bytes().len(), 8192);
+    assert_eq!(parsed.source_ref().as_bytes().len(), 1024);
+    assert_eq!(parsed.content(), value["content"].as_str().unwrap());
+    assert_eq!(parsed.source_ref(), value["sourceRef"].as_str().unwrap());
+    value["content"] = json!("界".repeat(2731));
+    assert_eq!(parse(&value).err(), Some(MemoryError::InvalidField("content")));
+    value["content"] = json!("ok");
+    value["sourceRef"] = json!("é".repeat(513));
+    assert_eq!(parse(&value).err(), Some(MemoryError::InvalidField("sourceRef")));
+}
+
+#[test]
+fn refuses_blank_nul_or_wrong_type_text() {
+    for field in ["content", "sourceRef"] {
+        for bad in [json!(""), json!(" \t\n"), json!("\u{feff}"), json!("\u{0085}"), json!("x\0y"), json!(7), json!(null)] {
+            let mut value = record("text");
+            value[field] = bad;
+            assert!(parse(&value).is_err(), "{field}");
+        }
+    }
+}
+
+#[test]
+fn identifiers_are_bounded_and_ascii() {
+    for field in ["tenantId", "subjectId", "memoryKey"] {
+        for bad in ["", "../x", "x/y", "é", "x\n", "-x", "x y", "x\0"] {
+            let mut value = record("identifiers");
+            value[field] = json!(bad);
+            assert_eq!(parse(&value).err(), Some(MemoryError::InvalidField(field)));
+        }
+        let mut value = record("identifiers");
+        value[field] = json!("a".repeat(128));
+        assert!(parse(&value).is_ok());
+        value[field] = json!("a".repeat(129));
+        assert!(parse(&value).is_err());
+    }
+}
+
+#[test]
+fn numeric_versions_are_safe_integers() {
+    for valid in ["1", "1.0", "1e0", "9007199254740991", "9007199254740991.0"] {
+        let mut value = record("version");
+        value["version"] = serde_json::from_str(valid).unwrap();
+        assert!(parse(&value).is_ok(), "{valid}");
+    }
+    for bad in ["0", "-1", "1.5", "9007199254740992", "true", "\"1\""] {
+        let mut value = record("version");
+        value["version"] = serde_json::from_str(bad).unwrap();
+        assert!(parse(&value).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn calendar_and_utc_milliseconds_are_checked() {
+    let mut value = record("time");
+    for valid in ["0001-01-01T00:00:00.000Z", "2000-02-29T23:59:59.999Z", "9999-12-31T23:59:59.999Z"] {
+        value["createdAt"] = json!(valid);
+        assert!(parse(&value).is_ok(), "{valid}");
+    }
+    for invalid in [
+        "0000-01-01T00:00:00.000Z", "1900-02-29T00:00:00.000Z", "2026-04-31T00:00:00.000Z",
+        "2026-00-01T00:00:00.000Z", "2026-01-00T00:00:00.000Z", "2026-01-01T24:00:00.000Z",
+        "2026-01-01T00:60:00.000Z", "2026-01-01T00:00:60.000Z", "2026-01-01T00:00:00Z",
+        "2026-01-01T00:00:00.000+00:00", "2026-01-01T00:00:00.000z", "2026-01-01T00:00:00.000Z\n",
+    ] {
+        value["createdAt"] = json!(invalid);
+        assert_eq!(parse(&value).err(), Some(MemoryError::InvalidField("createdAt")), "{invalid}");
+    }
+}
+
+#[test]
+fn raw_duplicate_unknown_missing_and_invalid_json_are_refused() {
+    let original = serde_json::to_string(&record("raw")).unwrap();
+    let prefix = original.strip_suffix('}').unwrap();
+    for duplicate in [r#","tenantId":"glorifier"}"#, r#","\u0074enantId":"glorifier"}"#] {
+        let value = format!("{prefix}{duplicate}");
+        assert_eq!(parse_record(value.as_bytes()).err(), Some(MemoryError::InvalidJson));
+    }
+    let mut unknown = record("unknown");
+    unknown["executeAction"] = json!("yes");
+    assert_eq!(parse(&unknown).err(), Some(MemoryError::InvalidJson));
+    unknown.as_object_mut().unwrap().remove("executeAction");
+    unknown.as_object_mut().unwrap().remove("sourceRef");
+    assert_eq!(parse(&unknown).err(), Some(MemoryError::InvalidJson));
+    for raw in [&b"null"[..], &b"[]"[..], &b"{"[..], &b"\xff"[..]] {
+        assert_eq!(parse_record(raw).err(), Some(MemoryError::InvalidJson));
+    }
+    // A serde struct can otherwise accept an array in field order.
+    let sequence = json!([
+        "glorifier", "agent-1", "raw", "fact", "Memory", "docs/SECURITY.md",
+        "NOT VERIFIED", 1, "2026-11-23T10:00:00.000Z", "2026-11-23T10:00:00.000Z"
+    ]);
+    assert_eq!(parse(&sequence).err(), Some(MemoryError::InvalidJson));
+    let mut invalid = record("raw");
+    invalid["status"] = json!("VERIFIED");
+    assert_eq!(parse(&invalid).err(), Some(MemoryError::InvalidField("status")));
+}
+
+#[test]
+fn exact_lookup_is_case_sensitive_and_returns_unchanged_record() {
+    let bytes = jsonl([record("Key"), record("key")]);
+    let index = load(&bytes).unwrap();
+    assert_eq!(index.len(), 2);
+    assert!(!index.is_empty());
+    assert_eq!(index.tenant_id(), "glorifier");
+    assert_eq!(index.subject_id(), "agent-1");
+    let found = index.get("Key").unwrap();
+    assert_eq!(found.memory_key(), "Key");
+    assert_eq!(found.status(), "NOT VERIFIED");
+    assert_eq!(found.content(), "Memory — ສະບາຍດີ");
+    assert_eq!(found.tenant_id(), "glorifier");
+    assert_eq!(found.subject_id(), "agent-1");
+    assert_eq!(found.category(), "fact");
+    assert_eq!(found.created_at(), "2026-11-23T10:00:00.000Z");
+    assert_eq!(found.updated_at(), "2026-11-23T10:00:00.000Z");
+    assert!(index.get("KEY").is_none());
+}
+
+#[test]
+fn scope_mismatch_and_duplicate_are_all_or_nothing() {
+    for field in ["tenantId", "subjectId"] {
+        let mut foreign = record("foreign");
+        foreign[field] = json!("different");
+        let bytes = jsonl([record("first"), foreign]);
+        assert_eq!(load(&bytes).err(), Some(MemoryError::ScopeMismatch));
+    }
+    let bytes = jsonl([record("same"), record("same")]);
+    assert_eq!(load(&bytes).err(), Some(MemoryError::DuplicateKey));
+    let mut different = record("same");
+    different["version"] = json!(2);
+    let bytes = jsonl([record("same"), different]);
+    assert_eq!(load(&bytes).err(), Some(MemoryError::DuplicateKey));
+    let mut bytes = jsonl([record("first")]);
+    bytes.extend_from_slice(b"invalid\n");
+    assert_eq!(load(&bytes).err(), Some(MemoryError::InvalidJson));
+    assert_eq!(
+        ScopedMemoryIndex::from_reader(Cursor::new(b""), "../bad", "agent-1").err(),
+        Some(MemoryError::InvalidField("tenantId"))
+    );
+}
+
+#[test]
+fn raw_line_limit_counts_newline_and_blank_lines() {
+    let mut line = serde_json::to_vec(&record("bounded")).unwrap();
+    line.resize(MAX_LINE_BYTES - 1, b' ');
+    line.push(b'\n');
+    assert_eq!(load(&line).unwrap().len(), 1);
+    line.insert(line.len() - 1, b' ');
+    assert_eq!(load(&line).err(), Some(MemoryError::LineTooLong));
+    assert_eq!(load(&vec![b' '; MAX_LINE_BYTES + 1]).err(), Some(MemoryError::LineTooLong));
+    assert!(load(b" \t\r\n").unwrap().is_empty());
+
+    let eof = serde_json::to_vec(&record("no-newline")).unwrap();
+    assert_eq!(load(&eof).unwrap().len(), 1);
+    let mut crlf = eof;
+    crlf.extend_from_slice(b"\r\n");
+    assert_eq!(load(&crlf).unwrap().len(), 1);
+}
+
+#[test]
+fn total_bytes_and_record_count_are_bounded() {
+    let mut blanks = vec![b' '; MAX_INPUT_BYTES];
+    for line in blanks.chunks_exact_mut(MAX_LINE_BYTES) {
+        line[MAX_LINE_BYTES - 1] = b'\n';
+    }
+    assert!(load(&blanks).unwrap().is_empty());
+    blanks.push(b'\n');
+    assert_eq!(load(&blanks).err(), Some(MemoryError::InputTooLarge));
+
+    let records = (0..MAX_RECORDS).map(|i| record(&format!("key-{i}")));
+    let mut bytes = jsonl(records);
+    assert_eq!(load(&bytes).unwrap().len(), MAX_RECORDS);
+    bytes.extend(jsonl([record("overflow")]));
+    assert_eq!(load(&bytes).err(), Some(MemoryError::TooManyRecords));
+}
+
+#[test]
+fn read_errors_do_not_return_partial_results() {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::Other, "private detail"))
+        }
+    }
+    let prefix = Cursor::new(jsonl([record("first")]));
+    let input = BufReader::new(prefix.chain(Broken));
+    let result = ScopedMemoryIndex::from_reader(input, "glorifier", "agent-1");
+    let error = result.err().unwrap();
+    assert_eq!(error, MemoryError::Io(io::ErrorKind::Other));
+    assert!(!error.to_string().contains("private detail"));
+}
