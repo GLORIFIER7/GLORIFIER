@@ -143,3 +143,27 @@ test('native evidence compaction rejects conflicting and noncanonical claims wit
   }
   assert.equal(compactCollaboratorEvidence([]).status, 'COMPACTED');
 });
+
+test('native evidence compaction accepts plain data, not proxy wrappers', async () => {
+  const { compactCollaboratorEvidence } = await import('../src/agent-capabilities.mjs');
+  const record = { collaboratorId: 'gpt', intent: 'review', revision: sha, receiptSha256: '1'.repeat(64), evidence: 'VERIFIED' };
+  assert.equal(compactCollaboratorEvidence([record]).status, 'COMPACTED');
+  assert.deepEqual(compactCollaboratorEvidence(new Proxy([record], {})), {
+    status: 'REJECTED', version: '1.0.0', reason: 'invalid-input', executionAuthorized: false,
+  });
+  assert.deepEqual(compactCollaboratorEvidence([record, new Proxy(record, {})]), {
+    status: 'REJECTED', version: '1.0.0', reason: 'invalid-record', executionAuthorized: false,
+  });
+});
+
+test('native evidence compaction does not read accessor-backed input values', async () => {
+  const { compactCollaboratorEvidence } = await import('../src/agent-capabilities.mjs');
+  let reads = 0;
+  const batch = [];
+  Object.defineProperty(batch, '0', { get() { reads += 1; return null; } });
+  assert.equal(compactCollaboratorEvidence(batch).reason, 'invalid-record');
+  const row = { collaboratorId: 'gpt', intent: 'review', revision: sha,
+    receiptSha256: '1'.repeat(64), get evidence() { reads += 1; return 'VERIFIED'; } };
+  assert.equal(compactCollaboratorEvidence([row]).reason, 'invalid-record');
+  assert.equal(reads, 0);
+});

@@ -1,3 +1,5 @@
+import { types } from 'node:util';
+
 // Digital Me collaborator registry. Entries describe where each AI is wired into this
 // repository; they never grant write access, approval, spending or live execution.
 export const INTENTS = Object.freeze(['plan', 'explain', 'fix', 'review']);
@@ -96,13 +98,15 @@ export function devinReviewLink(input) {
 export function compactCollaboratorEvidence(input) {
   const version = '1.0.0';
   const reject = (reason) => Object.freeze({ status: 'REJECTED', version, reason, executionAuthorized: false });
-  if (!Array.isArray(input) || input.length > 256) return reject('invalid-input');
+  // This boundary accepts plain data only, not executable reflection hooks.
+  if (types.isProxy(input) || !Array.isArray(input) || input.length > 256) return reject('invalid-input');
+  const inputLength = input.length;
   const fields = ['collaboratorId', 'intent', 'revision', 'receiptSha256', 'evidence'];
   const unique = new Map();
   const canonical = [];
-  for (let index = 0; index < input.length; index += 1) {
+  for (let index = 0; index < inputLength; index += 1) {
     const item = Object.getOwnPropertyDescriptor(input, String(index))?.value;
-    if (!isRecord(item)) return reject('invalid-record');
+    if (types.isProxy(item) || !isRecord(item)) return reject('invalid-record');
     const descriptors = Object.getOwnPropertyDescriptors(item);
     if (Reflect.ownKeys(descriptors).length !== fields.length ||
         !fields.every((field) => Object.hasOwn(descriptors, field) && typeof descriptors[field].value === 'string')) {
