@@ -50,6 +50,13 @@ function fixtureFetch(calls, options = {}) {
         _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo },
         tools: responseTools,
       };
+    } else if (body.method === 'tools/call' && options.toolError !== undefined) {
+      result = {
+        resultType: 'complete',
+        _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo },
+        isError: true,
+        content: [{ type: 'text', text: options.toolError }],
+      };
     } else if (body.method === 'tools/call') {
       result = {
         resultType: 'complete',
@@ -179,7 +186,11 @@ test('external conformance workflow is isolated staging only, with no production
   assert.ok(workflow.includes('mcp-conformance-target.mjs --staging'));
   assert.equal(workflow.includes('pages.dev'), false);
   assert.equal(workflow.includes('vars.GLORIFIER_MCP_CONFORMANCE_URL'), false);
-  assert.equal(workflow.match(/--import \.\/scripts\/mcp-staging-fetch-guard\.mjs/g)?.length, 2);
+  // The modern smoke and both pinned TCK processes load the staging-only Access guard.
+  assert.equal(workflow.match(/--import \.\/scripts\/mcp-staging-fetch-guard\.mjs/g)?.length, 3);
+  assert.ok(workflow.includes('node --import ./scripts/mcp-staging-fetch-guard.mjs scripts/mcp-live-smoke.mjs'));
+  assert.equal(workflow.match(/MCP_STAGING_ACCESS_CLIENT_ID: \$\{\{ secrets\.MCP_STAGING_ACCESS_CLIENT_ID \}\}/g)?.length, 3);
+  assert.equal(workflow.match(/MCP_STAGING_ACCESS_CLIENT_SECRET: \$\{\{ secrets\.MCP_STAGING_ACCESS_CLIENT_SECRET \}\}/g)?.length, 3);
 });
 
 test('legacy official MCP scenario requires both target validation and runner build success', async () => {
@@ -193,7 +204,7 @@ test('legacy official MCP scenario requires both target validation and runner bu
   assert.equal(lines[stepIndex + 1]?.trim(), 'id: official_mcp_legacy');
   assert.equal(
     lines[stepIndex + 2]?.trim(),
-    "if: ${{ always() && steps.validate_target.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}",
+    "if: ${{ always() && !inputs.diagnostic_smoke_only && steps.validate_target.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}",
   );
 });
 
@@ -217,4 +228,43 @@ test('modern read-only smoke runs before the exhaustive MCP TCK to avoid rate-li
 test('stable MCP object keys use an explicit locale-aware comparison', async () => {
   const source = await readFile(new URL('./mcp-live-smoke.mjs', import.meta.url), 'utf8');
   assert.ok(source.includes("Object.keys(value).sort((left, right) => left.localeCompare(right, 'en'))"));
+});
+
+
+test('reports the allowlisted upstream HTTP status and still fails the smoke', async () => {
+  for (const status of [403, 429, 502]) {
+    await assert.rejects(runMcpLiveSmoke({
+      targetUrl,
+      allowedHosts: 'glorifier.pages.dev',
+      fetchImpl: fixtureFetch([], { toolError: `GitHub API request failed with HTTP ${status}.` }),
+    }), new RegExp(`GitHub API HTTP ${status}\\b`));
+  }
+});
+
+test('fails closed without echoing an arbitrary tool error body', async () => {
+  for (const toolError of ['example-private-value', 'GitHub API request failed with HTTP 403. example-private-value']) {
+    await assert.rejects(runMcpLiveSmoke({
+      targetUrl,
+      allowedHosts: 'glorifier.pages.dev',
+      fetchImpl: fixtureFetch([], { toolError }),
+    }), (error) => error.message === 'MCP github_get_repository tool call returned isError=true.');
+  }
+});
+
+
+test('staging smoke-only mode does not prepare or execute the official suites', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/external-mcp-conformance.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /diagnostic_smoke_only:\s*description: [^\n]+\s*required: true\s*type: boolean\s*default: false/);
+  const steps = new Map(workflow.split(/^      - name: /m).slice(1).map(block => {
+    const line = block.indexOf('\n');
+    return [block.slice(0, line), block.slice(line + 1)];
+  }));
+  for (const name of ['Checkout pinned official MCP conformance runner', 'Install and build official conformance runner']) {
+    assert.match(steps.get(name), /if: \$\{\{ !inputs\.diagnostic_smoke_only \}\}/);
+  }
+  for (const name of ['Run official MCP legacy tools-list scenario (2025-11-25)', 'Run official MCP 2026-07-28 frozen server requirements']) {
+    assert.match(steps.get(name), /if: \$\{\{ always\(\) && !inputs\.diagnostic_smoke_only && steps\.validate_target\.outcome == 'success' && steps\.build_official_runner\.outcome == 'success' \}\}/);
+  }
+  assert.match(steps.get('Run modern stateless read-only smoke (2026-07-28)'), /if: \$\{\{ always\(\) && steps\.validate_target\.outcome == 'success' \}\}/);
+  assert.match(steps.get('Upload conformance evidence'), /inputs\.diagnostic_smoke_only && 'mcp-diagnostic-smoke' \|\| 'mcp-conformance'/);
 });

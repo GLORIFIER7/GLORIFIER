@@ -21,11 +21,6 @@ jobs:
       GLORIFIER_HEALTH_URL: ${{ secrets.GLORIFIER_HEALTH_URL }}
 
     steps:
-      - name: Checkout repository for GitHub CLI context
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
       - name: Check Cloudflare Worker liveness
         run: |
           set -euo pipefail
@@ -119,7 +114,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh label create ai-recovery --color B60205 --description "GLORIFIER infrastructure recovery" 2>/dev/null || true
-          existing="$(gh issue list --state open --label ai-recovery --search "Infrastructure health failure" --json number --jq 'length')"
+          gh label create --repo "$GITHUB_REPOSITORY" ai-recovery --color B60205 --description "GLORIFIER infrastructure recovery" 2>/dev/null || true
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label ai-recovery --search "Infrastructure health failure" --json number --jq 'length')"
           if [ "$existing" -gt 0 ]; then echo "An open ai-recovery issue already exists; avoiding duplicates."; exit 0; fi
-          gh issue create --title "Infrastructure health failure" --label ai-recovery --body "The scheduled GLORIFIER health probes failed. Worker liveness and configured application health are checked independently when GLORIFIER_HEALTH_URL is configured. Investigate deployment routing, database readiness, logs, and relevant configuration. Response bodies are not printed. Do not expose secrets. Prepare a small reviewable PR if justified. Do not deploy directly. Triggered by: ${{ github.workflow }} run ${{ github.run_id }}"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "Infrastructure health failure" --label ai-recovery --body "The scheduled GLORIFIER health probes failed. Worker liveness and configured application health are checked independently when GLORIFIER_HEALTH_URL is configured. Investigate deployment routing, database readiness, logs, and relevant configuration. Response bodies are not printed. Do not expose secrets. Prepare a small reviewable PR if justified. Do not deploy directly. Triggered by: ${{ github.workflow }} run ${{ github.run_id }}"
