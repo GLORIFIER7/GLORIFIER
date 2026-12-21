@@ -365,3 +365,19 @@ test('MCP 2026-07-28 TCK runs are recorded as failed evidence without upgrading 
   assert.match(gap, /MCP 2026-07-28 external TCK execution checkpoint — 2026-11-16/);
   assert.match(gap, /Issue #471 remains OPEN/);
 });
+
+test('MCP staging evidence keeps the failed frozen suite separate from the passing diagnostic', async () => {
+  const matrix = await readFile(new URL('../docs/INTEROPERABILITY-VERIFICATION-MATRIX.md', import.meta.url), 'utf8');
+  const mcp = await readFile(new URL('../docs/architecture/mcp-reference-conformance.md', import.meta.url), 'utf8');
+  const modern = matrix.split('\n').find(line => line.startsWith('| MCP 2026-07-28 |'));
+  assert.ok(modern);
+  assert.match(modern, /FAILED:.*50726891430.*91 passed and 72 failed/);
+  assert.match(modern, /50744739874.*diagnostic only/i);
+
+  const checkpoint = mcp.split('## Protected staging MCP evidence — 2026-12-21')[1];
+  assert.ok(checkpoint, 'the dated staging evidence must not overwrite historical evidence');
+  assert.match(checkpoint, /50726891430[^\n]*91 passed, 72 failed/);
+  assert.match(checkpoint, /50744739874[^\n]*Both official suites skipped/);
+  assert.match(checkpoint, /13 scenarios \(12 failing\).*not scored/);
+  assert.match(checkpoint, /do not subtract/i);
+});
