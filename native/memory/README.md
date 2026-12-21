@@ -30,6 +30,27 @@ mkdir -p "$(dirname "$DB")"
 
 `seed` writes three **public** GLORIFIER descriptions from `README.md` only if missing; it never overwrites user updates. `put` uses (scope, key) to insert or update records, and requires a `source`. `get` emits one JSON record (exit code 3 if missing), and `list` emits up to 1,000 JSON metadata records. `integrity` runs SQLite `quick_check`. `backup` creates a consistent SQLite snapshot and refuses to overwrite an existing destination. Invalid arguments return exit code 2, database errors exit 1.
 
+## Explicit bounded import of canonical memory v1
+
+An authorized local operator can import one canonical `glorifier-memory-v1`
+JSONL file (for example a private `records.jsonl` from the snapshot exporter)
+into one explicitly mapped native scope:
+
+```sh
+./glorifier-memory DB import SCOPE TENANT SUBJECT CATEGORY records.jsonl --dry-run
+./glorifier-memory DB import SCOPE TENANT SUBJECT CATEGORY records.jsonl
+```
+
+All records must match the given scope/tenant/subject/category, be `NOT VERIFIED`
+and have version `1`. The input is limited to 1,000 records and 16 KiB per line.
+Malformed JSON, duplicate keys, unknown/missing fields, invalid timestamps, bad
+UTF-8, oversize values and context mismatches return exit code 2 before any
+write. An existing identical row (same value, source, timestamps) is skipped;
+any difference is a conflict that rolls back the whole batch. Import never
+overwrites or synchronizes. `--dry-run` validates read-only and creates no
+database file. Success prints a JSON count summary. This is not authentication
+and does not promote evidence status.
+
 Data is persisted in SQLite, using prepared statements, atomic updates, write-ahead logging, and `synchronous=FULL`. It survives process restarts as long as **the database file and WAL are on stable retained storage**. It does not provide infinite retention, replication, automatic cloud sync, encryption, semantic search, hallucination prevention, or cross-provider shared memory. Test restoration of backups and use independent encrypted off-device backups for disaster recovery.
 
 ## Security and governance
