@@ -98,6 +98,7 @@ Useful scripts declared in `package.json` include:
 | `npm run dev` | Start the development server |
 | `npm run build` | Build the frontend and compiled server bundle |
 | `npm run lint` | Run the TypeScript no-emit check |
+| `npm run test:local` | Run all test scripts that need only Node.js and installed dependencies (no browser, database, or credentials) |
 | `npm run test:architecture` | Run the architecture-core test |
 | `npm run test:geas-all` | Run the configured GEAS reconciliation, enterprise-controls, and scientist tests |
 | `npm run validate:geas-architecture` | Validate GEAS architecture requirements |
