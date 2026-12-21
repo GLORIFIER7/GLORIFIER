@@ -53,16 +53,41 @@ Do not trust keys or expected configuration supplied by the archive. This
 interface does not create keys, grant signing authority, or establish a live signing lane. If publication reports unconfirmed
 directory durability, a complete file can already be present. Do not overwrite it;
 verify the artifact and confirm persistence after recovery before use. Check
-the command's exit status before using its output. The export is not an import,
-an authentication boundary, a database backup, or permission to publish. Keep
+the command's exit status before using its output. The export is not an
+authentication boundary, a database backup, or permission to publish. Keep
 it out of public catalogs and never use it for automatic synchronization.
+
+A private snapshot's `records.jsonl` can be imported explicitly into one native
+scope with the C CLI. This is a manual, bounded operation for an authorized
+local operator; it never synchronizes, merges, or overwrites:
+
+```sh
+./native/memory/glorifier-memory memory.sqlite import archive example archive fact records.jsonl --dry-run
+./native/memory/glorifier-memory memory.sqlite import archive example archive fact records.jsonl
+```
+
+The command requires the review-approved `(scope, tenant, subject, category)`
+context as positional arguments; every record must match that context exactly
+and must be `NOT VERIFIED` with version `1` (the native baseline has no revision
+history). Input is canonical `glorifier-memory-v1` JSONL, limited to 1,000
+records per invocation and 16 KiB per line. Malformed JSON, duplicate keys,
+unknown or missing fields, invalid timestamps, bad UTF-8, NUL bytes, oversized
+values and mapping mismatches are rejected with exit code 2 before any write.
+A row that already exists with identical value, source and timestamps is an
+idempotent no-op; any difference is a conflict that rolls back the whole batch.
+Exit code 1 reports I/O or database errors. `--dry-run` validates and reports
+counts against an existing database read-only (it does not create a missing
+database). Success prints a JSON summary with `validated`, `inserted` (or
+`would_insert`) and `already_present`. This does not prove authenticity or
+promote evidence status, and does not replace governed PostgreSQL storage.
 
 For records that cannot fit v1, preserve the complete native database with the
 existing C `backup` command and verify restoration before attempting a mapping.
 Do not truncate, normalize or overwrite those records. No mapper can reconstruct
 versions already overwritten by a native update. To preserve historical state
 going forward, retain independently verified native backups at approved
-checkpoints; full record-level history and governed import remain separate work.
+checkpoints; full record-level history, automatic synchronization and
+PostgreSQL-governed import remain separate work.
 
 ## Safety and governance
 
