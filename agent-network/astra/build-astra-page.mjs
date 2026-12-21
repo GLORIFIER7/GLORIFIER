@@ -18,9 +18,13 @@ export const LEDGER_PATH = 'docs/operations/agent-handoff-ledger.json';
 export const SCHEMA_PATH = 'agent-network/agent-handoff-record.schema.json';
 export const PAGE_PATH = 'agent-network/astra/GLORIFIER-Astra.html';
 
-const CONTEXT = /(<script id="context" type="application\/json">)([\s\S]*?)(<\/script>)/g;
-const MODULE = /<script type="module">([\s\S]*?)<\/script>/g;
-const STYLE = /<style>([\s\S]*?)<\/style>/g;
+// Case-insensitive, and closing tags may carry whitespace or junk, as HTML parsers
+// allow, so a script or style element can never escape these checks.
+const CONTEXT = /(<script id="context" type="application\/json">)([\s\S]*?)(<\/script[^>]*>)/gi;
+const MODULE = /<script type="module">([\s\S]*?)<\/script[^>]*>/gi;
+const STYLE = /<style>([\s\S]*?)<\/style[^>]*>/gi;
+const ANY_SCRIPT = /<script\b/gi;
+const ANY_STYLE = /<style\b/gi;
 const CORE = /\n\/\/ BEGIN ASTRA CORE\n([\s\S]*?\n)\/\/ END ASTRA CORE\n/g;
 
 const read = (path, root) => readFileSync(new URL(path, root));
@@ -50,6 +54,9 @@ const embedJson = (value) => JSON.stringify(value)
 
 export async function renderAstraPage(root = ROOT) {
   const current = read(PAGE_PATH, root).toString('utf8');
+  if (current.match(ANY_SCRIPT)?.length !== 2 || current.match(ANY_STYLE)?.length !== 1) {
+    throw new Error('The page may hold only the JSON context, one module script and one style element');
+  }
   const { projectHandoffs, SCHEMA_PATH: coreSchemaPath } = await loadAstraCore(root);
   if (coreSchemaPath !== SCHEMA_PATH) throw new Error('Shared validator names another schema');
   const schema = JSON.parse(read(SCHEMA_PATH, root).toString('utf8'));

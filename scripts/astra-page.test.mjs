@@ -39,7 +39,7 @@ test('the Content-Security-Policy hashes match the only script and style element
   for (const directive of ["default-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'"]) {
     assert.ok(csp[1].includes(directive), `CSP needs ${directive}`);
   }
-  const tags = [...page.matchAll(/<script\b[^>]*>/g)].map((match) => match[0]);
+  const tags = [...page.matchAll(/<script\b[^>]*>/gi)].map((match) => match[0]);
   assert.deepEqual(tags, ['<script id="context" type="application/json">', '<script type="module">'],
     'only the JSON context and the hashed module script may appear');
   assert.doesNotMatch(page, /\son[a-z]+\s*=/i, 'inline event handlers would be blocked by the CSP');
@@ -122,7 +122,7 @@ test('the projection rejects invalid, ambiguous or self-acknowledged ledgers', (
   assert.throws(() => projectHandoffs(encode({ ...ledger, extra: true }), schema, 'astra'), /Invalid ledger/);
 });
 
-test('the generator refuses to build a page from an invalid ledger', async () => {
+test('the generator refuses an invalid ledger or an extra script', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'astra-page-'));
   try {
     for (const path of [PAGE_PATH, SCHEMA_PATH]) {
@@ -134,6 +134,9 @@ test('the generator refuses to build a page from an invalid ledger', async () =>
     assert.equal(await renderAstraPage(tempRoot), page);
     writeFileSync(join(dir, LEDGER_PATH), JSON.stringify({ ...ledger, records: [{ ...ledger.records[0], to: [] }] }));
     await assert.rejects(renderAstraPage(tempRoot), /Invalid handoff/);
+    writeFileSync(join(dir, LEDGER_PATH), ledgerBytes);
+    writeFileSync(join(dir, PAGE_PATH), page.replace('</body>', '<SCRIPT >alert(1)</SCRIPT >\n</body>'));
+    await assert.rejects(renderAstraPage(tempRoot), /may hold only/, 'an extra script in any letter case is refused');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
