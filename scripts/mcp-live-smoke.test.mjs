@@ -50,6 +50,13 @@ function fixtureFetch(calls, options = {}) {
         _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo },
         tools: responseTools,
       };
+    } else if (body.method === 'tools/call' && options.toolError !== undefined) {
+      result = {
+        resultType: 'complete',
+        _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo },
+        isError: true,
+        content: [{ type: 'text', text: options.toolError }],
+      };
     } else if (body.method === 'tools/call') {
       result = {
         resultType: 'complete',
@@ -221,4 +228,25 @@ test('modern read-only smoke runs before the exhaustive MCP TCK to avoid rate-li
 test('stable MCP object keys use an explicit locale-aware comparison', async () => {
   const source = await readFile(new URL('./mcp-live-smoke.mjs', import.meta.url), 'utf8');
   assert.ok(source.includes("Object.keys(value).sort((left, right) => left.localeCompare(right, 'en'))"));
+});
+
+
+test('reports the allowlisted upstream HTTP status and still fails the smoke', async () => {
+  for (const status of [403, 429, 502]) {
+    await assert.rejects(runMcpLiveSmoke({
+      targetUrl,
+      allowedHosts: 'glorifier.pages.dev',
+      fetchImpl: fixtureFetch([], { toolError: `GitHub API request failed with HTTP ${status}.` }),
+    }), new RegExp(`GitHub API HTTP ${status}\\b`));
+  }
+});
+
+test('fails closed without echoing an arbitrary tool error body', async () => {
+  for (const toolError of ['example-private-value', 'GitHub API request failed with HTTP 403. example-private-value']) {
+    await assert.rejects(runMcpLiveSmoke({
+      targetUrl,
+      allowedHosts: 'glorifier.pages.dev',
+      fetchImpl: fixtureFetch([], { toolError }),
+    }), (error) => error.message === 'MCP github_get_repository tool call returned isError=true.');
+  }
 });
