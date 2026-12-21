@@ -1,6 +1,7 @@
 /* GLORIFIER local durable memory: SQLite records, not agent authorization. */
 #define _POSIX_C_SOURCE 200809L
 #include <sqlite3.h>
+#include <errno.h>
 #include <stdio.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -323,6 +324,556 @@ static int backup(sqlite3 *db, const char *destination) {
     return 0;
 }
 
+/* ---- Explicit bounded import of canonical glorifier-memory-v1 JSONL ----
+ * Import maps one reviewed (scope, tenant, subject, category) context into the
+ * native baseline table. It never overwrites a row: byte-identical rows are
+ * an idempotent no-op and any difference is a conflict that rolls back the
+ * whole batch. Nothing is synchronized automatically. */
+#define IMPORT_MAX_RECORDS 1000
+#define IMPORT_MAX_LINE 16384
+
+enum {
+    F_TENANT = 0, F_SUBJECT, F_KEY, F_CATEGORY, F_CONTENT,
+    F_SOURCE, F_STATUS, F_VERSION, F_CREATED, F_UPDATED, F_COUNT
+};
+
+typedef struct {
+    char tenant[129];
+    char subject[129];
+    char memory_key[129];
+    char category[16];
+    char content[8193];
+    char source_ref[1025];
+    char status[16];
+    char created_at[25];
+    char updated_at[25];
+    long long version;
+    int line_no;
+} ImportRecord;
+
+static int is_digit(unsigned char c) { return c >= '0' && c <= '9'; }
+
+static int all_digits(const char *s, size_t n) {
+    size_t i;
+    for (i = 0; i < n; ++i) if (!is_digit((unsigned char)s[i])) return 0;
+    return 1;
+}
+
+static int two_digits(const char *s) {
+    return ((s[0] - '0') * 10) + (s[1] - '0');
+}
+
+static int valid_identifier(const char *s) {
+    size_t i, n;
+    if (!s) return 0;
+    n = strlen(s);
+    if (n < 1 || n > 128) return 0;
+    if (!((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z') ||
+          (s[0] >= '0' && s[0] <= '9'))) return 0;
+    for (i = 1; i < n; ++i) {
+        char c = s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ':' || c == '-')) return 0;
+    }
+    return 1;
+}
+
+static int has_nonspace(const char *s) {
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        if (*p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && *p != '\f' && *p != '\v') return 1;
+        ++p;
+    }
+    return 0;
+}
+
+/* Canonical UTC timestamp YYYY-MM-DDTHH:MM:SS.mmmZ, year 0001-9999. */
+static int valid_timestamp(const char *s) {
+    static const int days_in_month[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    int year, month, day, days;
+    if (!s || strlen(s) != 24) return 0;
+    if (s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' ||
+        s[16] != ':' || s[19] != '.' || s[23] != 'Z') return 0;
+    if (!all_digits(s, 4) || !all_digits(s + 5, 2) || !all_digits(s + 8, 2) ||
+        !all_digits(s + 11, 2) || !all_digits(s + 14, 2) || !all_digits(s + 17, 2) ||
+        !all_digits(s + 20, 3)) return 0;
+    year = ((s[0] - '0') * 1000) + ((s[1] - '0') * 100) + ((s[2] - '0') * 10) + (s[3] - '0');
+    month = two_digits(s + 5);
+    day = two_digits(s + 8);
+    if (year < 1 || month < 1 || month > 12) return 0;
+    days = days_in_month[month - 1];
+    if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0)) days = 29;
+    if (day < 1 || day > days) return 0;
+    if (two_digits(s + 11) > 23 || two_digits(s + 14) > 59 || two_digits(s + 17) > 59) return 0;
+    return 1;
+}
+
+typedef struct {
+    const unsigned char *p;
+    const unsigned char *end;
+} JsonCursor;
+
+static void skip_ws(JsonCursor *c) {
+    while (c->p < c->end && (*c->p == ' ' || *c->p == '\t' || *c->p == '\n' || *c->p == '\r')) ++c->p;
+}
+
+static int hex_value(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int encode_codepoint(unsigned long cp, char *out, size_t outsz, size_t *len) {
+    unsigned char buf[4];
+    size_t n;
+    if (cp == 0 || cp > 0x10FFFFUL || (cp >= 0xD800UL && cp <= 0xDFFFUL)) return 0;
+    if (cp < 0x80UL) { buf[0] = (unsigned char)cp; n = 1; }
+    else if (cp < 0x800UL) {
+        buf[0] = (unsigned char)(0xC0UL | (cp >> 6));
+        buf[1] = (unsigned char)(0x80UL | (cp & 0x3FUL)); n = 2;
+    } else if (cp < 0x10000UL) {
+        buf[0] = (unsigned char)(0xE0UL | (cp >> 12));
+        buf[1] = (unsigned char)(0x80UL | ((cp >> 6) & 0x3FUL));
+        buf[2] = (unsigned char)(0x80UL | (cp & 0x3FUL)); n = 3;
+    } else {
+        buf[0] = (unsigned char)(0xF0UL | (cp >> 18));
+        buf[1] = (unsigned char)(0x80UL | ((cp >> 12) & 0x3FUL));
+        buf[2] = (unsigned char)(0x80UL | ((cp >> 6) & 0x3FUL));
+        buf[3] = (unsigned char)(0x80UL | (cp & 0x3FUL)); n = 4;
+    }
+    if (*len + n >= outsz) return 0;
+    memcpy(out + *len, buf, n);
+    *len += n;
+    return 1;
+}
+
+static int parse_json_string(JsonCursor *c, char *out, size_t outsz) {
+    size_t len = 0;
+    if (c->p >= c->end || *c->p != '"') return 0;
+    ++c->p;
+    while (c->p < c->end) {
+        unsigned char ch = *c->p;
+        if (ch == '"') { ++c->p; out[len] = '\0'; return 1; }
+        if (ch < 0x20) return 0;
+        if (ch == '\\') {
+            unsigned char esc;
+            ++c->p;
+            if (c->p >= c->end) return 0;
+            esc = *c->p++;
+            switch (esc) {
+                case '"': ch = '"'; break;
+                case '\\': ch = '\\'; break;
+                case '/': ch = '/'; break;
+                case 'b': ch = '\b'; break;
+                case 'f': ch = '\f'; break;
+                case 'n': ch = '\n'; break;
+                case 'r': ch = '\r'; break;
+                case 't': ch = '\t'; break;
+                case 'u': {
+                    unsigned long cp = 0, low = 0;
+                    int i, h;
+                    if (c->end - c->p < 4) return 0;
+                    for (i = 0; i < 4; ++i) {
+                        h = hex_value(c->p[i]);
+                        if (h < 0) return 0;
+                        cp = (cp << 4) | (unsigned long)h;
+                    }
+                    c->p += 4;
+                    if (cp >= 0xD800UL && cp <= 0xDBFFUL) {
+                        if (c->end - c->p < 6 || c->p[0] != '\\' || c->p[1] != 'u') return 0;
+                        for (i = 0; i < 4; ++i) {
+                            h = hex_value(c->p[2 + i]);
+                            if (h < 0) return 0;
+                            low = (low << 4) | (unsigned long)h;
+                        }
+                        c->p += 6;
+                        if (low < 0xDC00UL || low > 0xDFFFUL) return 0;
+                        cp = 0x10000UL + ((cp - 0xD800UL) << 10) + (low - 0xDC00UL);
+                    } else if (cp >= 0xDC00UL && cp <= 0xDFFFUL) {
+                        return 0;
+                    }
+                    if (!encode_codepoint(cp, out, outsz, &len)) return 0;
+                    continue;
+                }
+                default: return 0;
+            }
+            if (len + 1 >= outsz) return 0;
+            out[len++] = (char)ch;
+            continue;
+        }
+        if (ch < 0x80) {
+            if (len + 1 >= outsz) return 0;
+            out[len++] = (char)ch;
+            ++c->p;
+        } else {
+            size_t width = utf8_width(c->p);
+            if (!width || (size_t)(c->end - c->p) < width) return 0;
+            if (len + width >= outsz) return 0;
+            memcpy(out + len, c->p, width);
+            len += width;
+            c->p += width;
+        }
+    }
+    return 0;
+}
+
+/* Accept JSON numbers whose exact value is an integer in the safe range. */
+static int parse_json_integer(JsonCursor *c, long long *out) {
+    const unsigned char *start = c->p;
+    size_t n;
+    char buf[65], *endp;
+    double value;
+    long long integer;
+    if (c->p < c->end && *c->p == '-') ++c->p;
+    if (c->p >= c->end || !is_digit(*c->p)) return 0;
+    if (*c->p == '0') ++c->p;
+    else while (c->p < c->end && is_digit(*c->p)) ++c->p;
+    if (c->p < c->end && *c->p == '.') {
+        ++c->p;
+        if (c->p >= c->end || !is_digit(*c->p)) return 0;
+        while (c->p < c->end && is_digit(*c->p)) ++c->p;
+    }
+    if (c->p < c->end && (*c->p == 'e' || *c->p == 'E')) {
+        ++c->p;
+        if (c->p < c->end && (*c->p == '+' || *c->p == '-')) ++c->p;
+        if (c->p >= c->end || !is_digit(*c->p)) return 0;
+        while (c->p < c->end && is_digit(*c->p)) ++c->p;
+    }
+    n = (size_t)(c->p - start);
+    if (n == 0 || n >= sizeof buf) return 0;
+    memcpy(buf, start, n);
+    buf[n] = '\0';
+    value = strtod(buf, &endp);
+    if (endp != buf + n) return 0;
+    if (!(value >= 1.0 && value <= 9007199254740991.0)) return 0;
+    integer = (long long)value;
+    if ((double)integer != value) return 0;
+    *out = integer;
+    return 1;
+}
+
+static int field_index(const char *name) {
+    static const char *names[F_COUNT] = {
+        "tenantId", "subjectId", "memoryKey", "category", "content",
+        "sourceRef", "status", "version", "createdAt", "updatedAt"
+    };
+    int i;
+    for (i = 0; i < F_COUNT; ++i) if (strcmp(name, names[i]) == 0) return i;
+    return -1;
+}
+
+static int parse_record_line(const char *line, size_t length, ImportRecord *rec) {
+    JsonCursor c;
+    unsigned mask = 0;
+    char name[32];
+    c.p = (const unsigned char *)line;
+    c.end = c.p + length;
+    skip_ws(&c);
+    if (c.p >= c.end || *c.p != '{') return 0;
+    ++c.p;
+    skip_ws(&c);
+    if (c.p < c.end && *c.p == '}') return 0; /* empty object lacks fields */
+    for (;;) {
+        int index;
+        char *target = NULL;
+        size_t limit = 0;
+        skip_ws(&c);
+        if (!parse_json_string(&c, name, sizeof name)) return 0;
+        index = field_index(name);
+        if (index < 0 || (mask & (1u << index))) return 0;
+        mask |= 1u << index;
+        skip_ws(&c);
+        if (c.p >= c.end || *c.p != ':') return 0;
+        ++c.p;
+        skip_ws(&c);
+        switch (index) {
+            case F_TENANT: target = rec->tenant; limit = sizeof rec->tenant; break;
+            case F_SUBJECT: target = rec->subject; limit = sizeof rec->subject; break;
+            case F_KEY: target = rec->memory_key; limit = sizeof rec->memory_key; break;
+            case F_CATEGORY: target = rec->category; limit = sizeof rec->category; break;
+            case F_CONTENT: target = rec->content; limit = sizeof rec->content; break;
+            case F_SOURCE: target = rec->source_ref; limit = sizeof rec->source_ref; break;
+            case F_STATUS: target = rec->status; limit = sizeof rec->status; break;
+            case F_VERSION:
+                if (!parse_json_integer(&c, &rec->version)) return 0;
+                break;
+            case F_CREATED: target = rec->created_at; limit = sizeof rec->created_at; break;
+            case F_UPDATED: target = rec->updated_at; limit = sizeof rec->updated_at; break;
+            default: return 0;
+        }
+        if (target && !parse_json_string(&c, target, limit)) return 0;
+        skip_ws(&c);
+        if (c.p >= c.end) return 0;
+        if (*c.p == ',') { ++c.p; continue; }
+        if (*c.p == '}') { ++c.p; break; }
+        return 0;
+    }
+    skip_ws(&c);
+    if (c.p != c.end) return 0;
+    return mask == ((1u << F_COUNT) - 1u);
+}
+
+static int validate_import_record(const ImportRecord *rec, const char *tenant,
+                                  const char *subject, const char *category) {
+    if (!valid_identifier(rec->tenant) || !valid_identifier(rec->subject) ||
+        !valid_identifier(rec->memory_key)) return 0;
+    if (strcmp(rec->tenant, tenant) != 0 || strcmp(rec->subject, subject) != 0 ||
+        strcmp(rec->category, category) != 0) return 0;
+    if (!has_nonspace(rec->content) || !valid(rec->content, 8192)) return 0;
+    if (!has_nonspace(rec->source_ref) || !valid(rec->source_ref, 1024)) return 0;
+    if (strcmp(rec->status, "NOT VERIFIED") != 0) return 0;
+    if (rec->version != 1) return 0; /* native baseline has no revision history */
+    if (!valid_timestamp(rec->created_at) || !valid_timestamp(rec->updated_at)) return 0;
+    return 1;
+}
+
+static int import_record_key_cmp(const void *left, const void *right) {
+    const ImportRecord *a = *(const ImportRecord * const *)left;
+    const ImportRecord *b = *(const ImportRecord * const *)right;
+    return strcmp(a->memory_key, b->memory_key);
+}
+
+static int load_import_file(const char *file, const char *tenant, const char *subject,
+                            const char *category, ImportRecord **out_records,
+                            ImportRecord ***out_sorted, size_t *out_count) {
+    FILE *stream;
+    char *line;
+    ImportRecord *records;
+    ImportRecord **sorted;
+    size_t count = 0, capacity = IMPORT_MAX_RECORDS;
+    int line_no = 0;
+    stream = fopen(file, "rb");
+    if (!stream) { fputs("Cannot open import file\n", stderr); return 1; }
+    line = malloc(IMPORT_MAX_LINE + 2);
+    if (!line) { fclose(stream); fputs("Import allocation failed\n", stderr); return 1; }
+    records = calloc(IMPORT_MAX_RECORDS, sizeof *records);
+    if (!records) {
+        fputs("Import allocation failed\n", stderr);
+        free(line); fclose(stream); return 1;
+    }
+    for (;;) {
+        size_t n = 0;
+        int c, eof = 0, blank = 1;
+        size_t i;
+        for (;;) {
+            c = fgetc(stream);
+            if (c == EOF) { eof = 1; break; }
+            if (c == '\n') break;
+            if (c == 0) {
+                fputs("Import rejected: NUL byte in input\n", stderr);
+                free(records); free(line); fclose(stream); return 2;
+            }
+            if (n >= IMPORT_MAX_LINE) {
+                fputs("Import rejected: line exceeds 16 KiB\n", stderr);
+                free(records); free(line); fclose(stream); return 2;
+            }
+            line[n++] = (char)c;
+        }
+        if (eof && n == 0) break;
+        ++line_no;
+        line[n] = '\0';
+        for (i = 0; i < n; ++i) {
+            unsigned char ch = (unsigned char)line[i];
+            if (ch != ' ' && ch != '\t' && ch != '\r') { blank = 0; break; }
+        }
+        if (!blank) {
+            if (count >= capacity) {
+                fputs("Import rejected: exceeds 1000 records\n", stderr);
+                free(records); free(line); fclose(stream); return 2;
+            }
+            if (!parse_record_line(line, n, &records[count]) ||
+                !validate_import_record(&records[count], tenant, subject, category)) {
+                fprintf(stderr, "Import rejected: invalid memory-v1 record at line %d\n", line_no);
+                free(records); free(line); fclose(stream); return 2;
+            }
+            records[count].line_no = line_no;
+            ++count;
+        }
+        if (eof) break;
+    }
+    if (ferror(stream)) {
+        fputs("Import read failed\n", stderr);
+        free(records); free(line); fclose(stream); return 1;
+    }
+    free(line);
+    fclose(stream);
+    sorted = calloc(count ? count : 1, sizeof *sorted);
+    if (!sorted) {
+        fputs("Import allocation failed\n", stderr);
+        free(records); return 1;
+    }
+    for (size_t i = 0; i < count; ++i) sorted[i] = &records[i];
+    if (count > 1) qsort(sorted, count, sizeof *sorted, import_record_key_cmp);
+    for (size_t i = 1; i < count; ++i) {
+        if (strcmp(sorted[i]->memory_key, sorted[i - 1]->memory_key) == 0) {
+            fprintf(stderr, "Import rejected: duplicate memoryKey at lines %d and %d\n",
+                    sorted[i - 1]->line_no, sorted[i]->line_no);
+            free(sorted); free(records); return 2;
+        }
+    }
+    *out_records = records;
+    *out_sorted = sorted;
+    *out_count = count;
+    return 0;
+}
+
+static int dry_run_schema_check(sqlite3 *db, int *empty) {
+    sqlite3_stmt *stmt = NULL;
+    int version = 0, rc;
+    *empty = 0;
+    if (prepare(db, &stmt, "PRAGMA user_version")) return 1;
+    rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) version = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE) { fputs("Cannot read memory schema version\n", stderr); return 1; }
+    if (version > 1) { fputs("Refusing unsupported newer memory schema\n", stderr); return 1; }
+    if (prepare(db, &stmt, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_v1'")) return 1;
+    rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) { sqlite3_finalize(stmt); return 0; }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) { fputs("Cannot inspect memory schema\n", stderr); return 1; }
+    if (version != 0) { fputs("Memory schema missing expected table\n", stderr); return 1; }
+    *empty = 1;
+    return 0;
+}
+
+static int import_command(const char *database, const char *scope, const char *tenant,
+                          const char *subject, const char *category, const char *file,
+                          int dry_run) {
+    static const char *categories[] = {"identity", "fact", "decision", "episode"};
+    static const char *existing_sql = "SELECT value,source,created_at,updated_at "
+        "FROM memory_v1 WHERE scope=?1 AND memory_key=?2";
+    static const char *insert_sql = "INSERT INTO memory_v1"
+        "(scope,memory_key,value,source,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6)";
+    ImportRecord *records = NULL;
+    ImportRecord **sorted = NULL;
+    size_t count = 0, inserted = 0, unchanged = 0;
+    sqlite3 *db = NULL;
+    sqlite3_stmt *existing = NULL, *insert = NULL;
+    int category_ok = 0, started = 0, rc = 1;
+    int empty = 0;
+    int i;
+    if (!valid_identifier(tenant) || !valid_identifier(subject) || !valid(scope, MAX_SCOPE)) {
+        fputs("Invalid import scope, tenant or subject\n", stderr);
+        return 2;
+    }
+    for (i = 0; i < 4; ++i) if (strcmp(category, categories[i]) == 0) category_ok = 1;
+    if (!category_ok) { fputs("Invalid import category\n", stderr); return 2; }
+    if (!valid(database, 4096)) { fputs("Invalid database path\n", stderr); return 2; }
+
+    rc = load_import_file(file, tenant, subject, category, &records, &sorted, &count);
+    if (rc != 0) return rc;
+    if (count == 0) {
+        printf("{\"dry_run\":%s,\"validated\":0,\"would_insert\":0,\"inserted\":0,\"already_present\":0}\n",
+               dry_run ? "true" : "false");
+        free(sorted); free(records);
+        return 0;
+    }
+    if (dry_run) {
+        struct stat info;
+        if (stat(database, &info) == 0) {
+            if (sqlite3_open_v2(database, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+                fputs("Cannot open memory database read-only\n", stderr);
+                goto done;
+            }
+            sqlite3_busy_timeout(db, 5000);
+            if (dry_run_schema_check(db, &empty)) goto done;
+            if (empty) {
+                sqlite3_close(db);
+                db = NULL;
+            }
+        } else if (errno != ENOENT) {
+            fputs("Cannot access memory database\n", stderr);
+            goto done;
+        }
+    } else {
+        if (database_open(database, &db)) goto done;
+        if (sql(db, "BEGIN IMMEDIATE")) goto done;
+        started = 1;
+    }
+    if (db) {
+        if (prepare(db, &existing, existing_sql)) goto done;
+        if (!dry_run && prepare(db, &insert, insert_sql)) goto done;
+        for (size_t idx = 0; idx < count; ++idx) {
+            const ImportRecord *rec = sorted[idx];
+            int step_rc, exists = 0, identical = 0;
+            sqlite3_reset(existing);
+            sqlite3_clear_bindings(existing);
+            bind_text(existing, 1, scope);
+            bind_text(existing, 2, rec->memory_key);
+            step_rc = sqlite3_step(existing);
+            if (step_rc == SQLITE_ROW) {
+                const unsigned char *v = sqlite3_column_text(existing, 0);
+                const unsigned char *s = sqlite3_column_text(existing, 1);
+                const unsigned char *c = sqlite3_column_text(existing, 2);
+                const unsigned char *u = sqlite3_column_text(existing, 3);
+                exists = 1;
+                identical = v && s && c && u &&
+                    strcmp((const char *)v, rec->content) == 0 &&
+                    strcmp((const char *)s, rec->source_ref) == 0 &&
+                    strcmp((const char *)c, rec->created_at) == 0 &&
+                    strcmp((const char *)u, rec->updated_at) == 0;
+            } else if (step_rc != SQLITE_DONE) {
+                fputs("Import lookup failed\n", stderr);
+                goto done;
+            }
+            sqlite3_reset(existing);
+            if (exists) {
+                if (!identical) {
+                    fprintf(stderr, "Import rejected: conflict with existing record at line %d\n",
+                            rec->line_no);
+                    rc = 2;
+                    goto done;
+                }
+                ++unchanged;
+            } else if (dry_run) {
+                ++inserted;
+            } else {
+                sqlite3_reset(insert);
+                sqlite3_clear_bindings(insert);
+                bind_text(insert, 1, scope);
+                bind_text(insert, 2, rec->memory_key);
+                bind_text(insert, 3, rec->content);
+                bind_text(insert, 4, rec->source_ref);
+                bind_text(insert, 5, rec->created_at);
+                bind_text(insert, 6, rec->updated_at);
+                step_rc = sqlite3_step(insert);
+                sqlite3_reset(insert);
+                if (step_rc != SQLITE_DONE) {
+                    fputs("Import write failed\n", stderr);
+                    goto done;
+                }
+                ++inserted;
+            }
+        }
+        if (!dry_run) {
+            if (sql(db, "COMMIT")) goto done;
+            started = 0;
+        }
+    } else {
+        inserted = count; /* dry-run against a missing or empty database */
+        unchanged = 0;
+    }
+    if (dry_run) {
+        printf("{\"dry_run\":true,\"validated\":%zu,\"would_insert\":%zu,\"inserted\":0,\"already_present\":%zu}\n",
+               count, inserted, unchanged);
+    } else {
+        printf("{\"dry_run\":false,\"validated\":%zu,\"would_insert\":0,\"inserted\":%zu,\"already_present\":%zu}\n",
+               count, inserted, unchanged);
+    }
+    rc = 0;
+
+done:
+    if (started && db) sql(db, "ROLLBACK");
+    if (insert) sqlite3_finalize(insert);
+    if (existing) sqlite3_finalize(existing);
+    if (db && sqlite3_close(db) != SQLITE_OK) { fputs("Database close failed\n", stderr); rc = 1; }
+    free(sorted);
+    free(records);
+    return rc;
+}
+
 static void usage(void) {
     fputs("Usage: glorifier-memory DB put SCOPE KEY VALUE SOURCE\n"
           "       glorifier-memory DB seed\n"
@@ -330,13 +881,20 @@ static void usage(void) {
           "       glorifier-memory DB list SCOPE\n"
           "       glorifier-memory DB delete SCOPE KEY\n"
           "       glorifier-memory DB integrity\n"
-          "       glorifier-memory DB backup DESTINATION\n", stderr);
+          "       glorifier-memory DB backup DESTINATION\n"
+          "       glorifier-memory DB import SCOPE TENANT SUBJECT CATEGORY JSONL [--dry-run]\n", stderr);
 }
 
 int main(int argc, char **argv) {
     sqlite3 *db = NULL;
     int rc = 2;
     if (argc < 3 || !valid(argv[1], 4096)) { usage(); return 2; }
+    if (strcmp(argv[2], "import") == 0) {
+        int dry_run = 0;
+        if (argc == 9 && strcmp(argv[8], "--dry-run") == 0) dry_run = 1;
+        else if (argc != 8) { usage(); return 2; }
+        return import_command(argv[1], argv[3], argv[4], argv[5], argv[6], argv[7], dry_run);
+    }
     if (database_open(argv[1], &db)) { if (db) sqlite3_close(db); return 1; }
     if (strcmp(argv[2], "seed") == 0 && argc == 3) rc = seed(db);
     else if (strcmp(argv[2], "put") == 0 && argc == 7) rc = put(db, argv[3], argv[4], argv[5], argv[6]);

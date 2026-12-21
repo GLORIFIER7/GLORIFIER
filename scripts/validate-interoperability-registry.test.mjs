@@ -171,3 +171,27 @@ test('CLI rejects structurally invalid registry data with a non-zero exit code',
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('VERIFIED uses each declared target, not only a fresh sibling probe', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-14T12:00:00Z') });
+  const registry = validRegistry();
+  const capability = registry.capabilities[0];
+  capability.status = 'VERIFIED';
+  capability.scope = 'live staging integration';
+  capability.targetEnvironments = ['staging alpha', 'staging beta'];
+  capability.evidence = [{
+    kind: 'live-probe',
+    reference: 'fixture-alpha',
+    targetEnvironment: 'staging alpha',
+    notes: 'First staging target observed.',
+    observedAt: '2026-12-14T11:00:00Z',
+  }];
+  assert.deepEqual(validateInteroperabilityRegistry(registry).map(({ path }) => path),
+    ['capabilities[0].evidence']);
+  capability.evidence.push({
+    ...capability.evidence[0],
+    reference: 'fixture-beta',
+    targetEnvironment: 'staging beta',
+  });
+  assert.deepEqual(validateInteroperabilityRegistry(registry), []);
+});
