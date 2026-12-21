@@ -133,6 +133,8 @@ jobs:
 
       - name: Generated artifact ignore regression tests
         run: node --test scripts/gitignore-generated-artifacts.test.mjs
+      - name: Agent handoff ledger and Astra page tests
+        run: node --test scripts/agent-handoff-ledger.test.mjs scripts/astra-page.test.mjs
       - name: Workflow python-after-setup-python ordering tests
         run: npm run test:workflow-python-setup
 
