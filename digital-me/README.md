@@ -15,3 +15,5 @@ dispatch a mission.
 See [#471](https://github.com/GLORIFIER7/GLORIFIER/issues/471) and
 [#1034](https://github.com/GLORIFIER7/GLORIFIER/issues/1034) for acceptance and
 governance evidence.
+
+The [Internet knowledge and hybrid computing architecture](../docs/architecture/internet-quantum-assimilation.md) describes the bounded offline knowledge-candidate and quantum-circuit simulator primitives. They do not authorize crawling, memory writes, external hardware, or provider usage.
