@@ -41,3 +41,10 @@ Current A2A v1.0 conformance is NOT VERIFIED until an external interoperability/
 10. Failed component -> DEGRADED / FAILED, never fabricated success.
 11. Mainnet deployment requires explicit human authorization.
 12. Secrets never belong in Agent Cards or task envelopes.
+
+## Astra: offline, read-only role
+Astra (`agent-network/astra/`) is a role, not a running agent. It has no model, no provider, no API key, no permissions and a $0 cost limit. `GLORIFIER-Astra.html` is a single offline page: it shows the handoff ledger records addressed to the recipient `astra`, keeps a work note on the operator's device, and prepares a text brief that a person may paste into an assistant they already use. It sends nothing, acknowledges nothing and cannot approve or execute work.
+
+- The page is the single source of the Astra role, its view and the shared ledger validator (the `ASTRA CORE` block). `node agent-network/astra/build-astra-page.mjs --write` refreshes its derived data from `docs/operations/agent-handoff-ledger.json` and `agent-network/agent-handoff-record.schema.json`, and recomputes the Content-Security-Policy hashes of its one script and one style element. Any ledger change, and any edit to the page's script or style, therefore needs a refresh.
+- `node --test scripts/astra-page.test.mjs` checks that the committed page is fresh, that the CSP allows only those two hashes, and that the projection shows only current handoffs to `astra`. `scripts/agent-handoff-ledger.test.mjs` loads its validator from the same `ASTRA CORE` block, so Node and the browser run one copy.
+- A handoff to Astra is an ordinary ledger record with `astra` as a recipient, added through a reviewed change with an owner `authorization_reference`. Astra has no attributable identity, so its entry must stay `PENDING`; `scripts/astra-page.test.mjs` enforces this on the repository ledger. The page itself only displays the status a ledger records (see [AGENT-STARTUP-AND-HANDOFF.md](../docs/operations/AGENT-STARTUP-AND-HANDOFF.md#3-acknowledgment-delivery-is-not-receipt)).
