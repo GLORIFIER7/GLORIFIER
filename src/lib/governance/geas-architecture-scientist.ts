@@ -2092,8 +2092,11 @@ const acquireArchitectureScanLease = async (ownerId: string, ttlMinutes = 30): P
       ['global', ownerId, String(ttlMinutes)],
     );
     return result.rowCount === 1;
-  } catch {
-    return false;
+  } catch (error) {
+    throw new Error(
+      `GEAS architecture scan lease acquisition failed: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
   }
 };
 

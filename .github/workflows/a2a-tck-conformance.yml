@@ -45,6 +45,11 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Set up Python 3.15
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+        with:
+          python-version: "3.15"
+
       - name: Validate staging origin, Access service credential, bearer credential, and A2A Agent Card
         id: target
         env:
@@ -199,11 +204,6 @@ jobs:
               raise SystemExit("Pinned TCK HTTPX contract changed; adapter review required.")
           print("Pinned upstream HTTPX transport contract verified; upstream issue #163 / PR #200 remain external dependencies.")
           PY
-
-      - name: Set up Python 3.15
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
-        with:
-          python-version: "3.15"
 
       - name: Install pinned uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

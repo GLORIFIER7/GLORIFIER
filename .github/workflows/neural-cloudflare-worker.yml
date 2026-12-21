@@ -290,7 +290,7 @@ jobs:
           set -euo pipefail
           status="$(curl --silent --show-error --max-time 30 --output /tmp/neural-ready.json --write-out '%{http_code}' "${NEURAL_URL}/ready")"
           cat /tmp/neural-ready.json
-          python cloudflare/deployment_smoke.py \
+          python3 cloudflare/deployment_smoke.py \
             --health-file /tmp/neural-health.json \
             --readiness-file /tmp/neural-ready.json \
             --readiness-status "${status}"
