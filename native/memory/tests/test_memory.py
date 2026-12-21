@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -135,6 +136,186 @@ class MemoryTests(unittest.TestCase):
     def test_private_database_permissions(self):
         self.run_memory('put', 's', 'a', 'v', 'source')
         self.assertEqual(self.db.stat().st_mode & 0o077, 0)
+
+    EXPORTER = Path(__file__).resolve().parents[3] / 'scripts/memory/export_native_memory.py'
+    FIXTURES = Path(__file__).resolve().parents[3] / 'docs/architecture/glorifier-memory-v1-fixtures.json'
+
+    def export_scope(self, db, scope='archive', tenant='test', subject='archive', category='fact'):
+        return subprocess.check_output([
+            sys.executable, str(self.EXPORTER), str(db),
+            '--scope', scope, '--tenant', tenant, '--subject', subject, '--category', category,
+        ])
+
+    def base_record(self, **overrides):
+        record = {
+            'tenantId': 'test', 'subjectId': 'archive', 'memoryKey': 'mission',
+            'category': 'fact', 'content': 'Governed memory', 'sourceRef': 'README.md',
+            'status': 'NOT VERIFIED', 'version': 1,
+            'createdAt': '2026-12-16T14:00:00.000Z', 'updatedAt': '2026-12-16T14:00:00.000Z',
+        }
+        record.update(overrides)
+        return record
+
+    def import_records(self, records=(), *, raw=None, db=None, scope='archive',
+                       tenant='test', subject='archive', category='fact',
+                       dry_run=False, check=True, name='import.jsonl'):
+        path = Path(self.tmp.name) / name
+        if raw is not None:
+            path.write_bytes(raw if isinstance(raw, bytes) else raw.encode('utf-8'))
+        else:
+            path.write_text(''.join(json.dumps(record, ensure_ascii=False) + '\n'
+                                    for record in records), encoding='utf-8')
+        args = ['import', scope, tenant, subject, category, str(path)]
+        if dry_run:
+            args.append('--dry-run')
+        return self.run_memory(*args, db=db, check=check)
+
+    def test_import_round_trip_idempotent_and_backup_compatible(self):
+        self.run_memory('put', 'archive', 'a', 'first', 'README.md')
+        self.run_memory('put', 'archive', 'z', 'ສະບາຍດີ\n"😀"\\ tab\t', 'docs/source.md')
+        self.run_memory('put', 'other', 'not-exported', 'private-other-scope', 'README.md')
+        exported = self.export_scope(self.db)
+        source = Path(self.tmp.name) / 'export.jsonl'
+        source.write_bytes(exported)
+        target = self.db.with_name('target.sqlite')
+        args = ['import', 'archive', 'test', 'archive', 'fact', str(source)]
+        result = json.loads(subprocess.run(
+            [str(EXE), str(target), *args], text=True, capture_output=True, check=True).stdout)
+        self.assertEqual(2, result['validated'])
+        self.assertEqual(2, result['inserted'])
+        self.assertFalse(result['dry_run'])
+        self.assertEqual(exported, self.export_scope(target))
+        self.assertEqual('ສະບາຍດີ\n"😀"\\ tab\t',
+                         json.loads(self.run_memory('get', 'archive', 'z', db=target).stdout)['value'])
+        source_record = json.loads(exported.splitlines()[0])
+        imported_record = json.loads(self.run_memory('get', 'archive', 'a', db=target).stdout)
+        self.assertEqual((source_record['createdAt'], source_record['updatedAt']),
+                         (imported_record['created_at'], imported_record['updated_at']))
+        again = json.loads(subprocess.run(
+            [str(EXE), str(target), *args], text=True, capture_output=True, check=True).stdout)
+        self.assertEqual(0, again['inserted'])
+        self.assertEqual(2, again['already_present'])
+        self.assertEqual(exported, self.export_scope(target))
+        self.assertEqual(self.run_memory('integrity', db=target).stdout.strip(), 'ok')
+        self.assertEqual(self.run_memory('get', 'other', 'not-exported', db=target, check=False).returncode, 3)
+        backup = target.with_name('imported-backup.sqlite')
+        self.run_memory('backup', str(backup), db=target)
+        self.assertEqual(exported, self.export_scope(backup))
+        self.run_memory('delete', 'archive', 'a', db=target)
+        self.assertEqual(1, len(json.loads(self.run_memory('list', 'archive', db=target).stdout)))
+
+    def test_import_dry_run_is_read_only_and_creates_nothing(self):
+        record = self.base_record()
+        missing = self.db.with_name('absent.sqlite')
+        dry = json.loads(self.import_records([record], db=missing, dry_run=True).stdout)
+        self.assertTrue(dry['dry_run'])
+        self.assertEqual((1, 1, 0), (dry['validated'], dry['would_insert'], dry['already_present']))
+        self.assertFalse(missing.exists())
+        self.run_memory('put', 'archive', 'a', 'existing', 'README.md')
+        before = self.db.read_bytes()
+        dry = json.loads(self.import_records([record], dry_run=True).stdout)
+        self.assertEqual(1, dry['would_insert'])
+        self.assertEqual(before, self.db.read_bytes())
+        self.assertEqual(self.run_memory('get', 'archive', 'mission', check=False).returncode, 3)
+
+    def test_import_rejects_conflict_and_rolls_back_whole_batch(self):
+        self.run_memory('put', 'archive', 'zzz', 'original', 'README.md')
+        existing = json.loads(self.run_memory('get', 'archive', 'zzz').stdout)
+        conflict = self.base_record(memoryKey='zzz', content='changed', sourceRef=existing['source'],
+                                    createdAt=existing['created_at'], updatedAt=existing['updated_at'])
+        new = self.base_record(memoryKey='aaa', content='must not appear')
+        failed = self.import_records([new, conflict], check=False)
+        self.assertEqual(2, failed.returncode)
+        self.assertEqual('original', json.loads(self.run_memory('get', 'archive', 'zzz').stdout)['value'])
+        self.assertEqual(self.run_memory('get', 'archive', 'aaa', check=False).returncode, 3)
+        self.assertEqual(1, len(json.loads(self.run_memory('list', 'archive').stdout)))
+        # Only one differing field (source or timestamp) is still a conflict.
+        for field, value in [('sourceRef', 'other-source'), ('createdAt', '2026-12-17T14:00:00.000Z'),
+                             ('updatedAt', '2026-12-17T14:00:00.000Z')]:
+            with self.subTest(field=field):
+                variant = self.base_record(memoryKey='zzz', content='original', sourceRef='README.md',
+                                           createdAt=existing['created_at'], updatedAt=existing['updated_at'])
+                variant[field] = value
+                self.assertEqual(2, self.import_records([variant], check=False).returncode)
+        self.assertEqual('original', json.loads(self.run_memory('get', 'archive', 'zzz').stdout)['value'])
+        # Dry-run also reports the conflict without writing.
+        self.assertEqual(2, self.import_records([conflict], dry_run=True, check=False).returncode)
+
+    def test_import_rejects_duplicate_keys_and_corrupt_records(self):
+        cases = []
+        for name, record in [
+            ('missing provenance', self.base_record(sourceRef='')),
+            ('whitespace content', self.base_record(content=' \t')),
+            ('verified status', self.base_record(status='VERIFIED')),
+            ('version two', self.base_record(version=2)),
+            ('fractional version', self.base_record(version=1.5)),
+            ('year zero', self.base_record(createdAt='0000-01-01T00:00:00.000Z')),
+            ('invalid calendar date', self.base_record(updatedAt='2026-02-30T10:00:00.000Z')),
+            ('traversal identifier', self.base_record(memoryKey='../escape')),
+            ('unknown category', self.base_record(category='other')),
+            ('extra field', {**self.base_record(), 'executeAction': 'yes'}),
+            ('missing field', {k: v for k, v in self.base_record().items() if k != 'sourceRef'}),
+            ('oversized content', self.base_record(content='x' * 8193)),
+            ('oversized source', self.base_record(sourceRef='s' * 1025)),
+        ]:
+            cases.append((name, json.dumps(record, ensure_ascii=False) + '\n'))
+        cases.append(('malformed json', '{"tenantId":"test"\n'))
+        cases.append(('duplicate keys in line', json.dumps(self.base_record())[:-1] +
+                      ',"memoryKey":"other"}\n'))
+        cases.append(('duplicate records', '\n'.join(json.dumps(self.base_record()) for _ in range(2)) + '\n'))
+        cases.append(('nul escape', json.dumps(self.base_record(content='a\u0000b')) + '\n'))
+        cases.append(('lone surrogate', json.dumps(self.base_record(content='\ud800'), ensure_ascii=True) + '\n'))
+        cases.append(('oversized line', '{"content":"' + 'x' * 17000 + '"}\n'))
+        raw_record = json.dumps(self.base_record(content='placeholder'), ensure_ascii=False)
+        cases.append(('invalid utf8 bytes', raw_record.replace('placeholder', 'bad\udcff').encode(
+            'utf-8', 'surrogateescape') + b'\n'))
+        for index, (name, raw) in enumerate(cases):
+            with self.subTest(name=name):
+                target = self.db.with_name(f'corrupt-{index}.sqlite')
+                result = self.import_records(raw=raw, db=target, check=False)
+                self.assertEqual(2, result.returncode, name)
+                self.assertFalse(target.exists(), name)
+        empty = self.import_records(raw=b'\n  \r\n', dry_run=True)
+        self.assertEqual(0, json.loads(empty.stdout)['validated'])
+        self.assertEqual(b'', empty.stderr.encode())
+        # Mapping mismatches fail even with an otherwise valid record.
+        record = self.base_record()
+        for label, options in [
+            ('tenant', {'tenant': 'other'}), ('subject', {'subject': 'other'}),
+            ('category', {'category': 'decision'}), ('scope', {'scope': 's' * 129}),
+        ]:
+            with self.subTest(mapping=label):
+                target = self.db.with_name(f'mapping-{label}.sqlite')
+                result = self.import_records([record], db=target, check=False, **options)
+                self.assertEqual(2, result.returncode, label)
+                self.assertFalse(target.exists(), label)
+        # Record count is bounded to 1000 per import.
+        records = [self.base_record(memoryKey=f'k{i:04d}') for i in range(1001)]
+        target = self.db.with_name('over-limit.sqlite')
+        self.assertEqual(2, self.import_records(records, db=target, dry_run=True, check=False).returncode)
+        self.assertFalse(target.exists())
+        accepted = json.loads(self.import_records(records[:1000], dry_run=True).stdout)
+        self.assertEqual(1000, accepted['would_insert'])
+
+    def test_import_cross_language_fixture_parity(self):
+        contract = json.loads(self.FIXTURES.read_text(encoding='utf-8'))['cases']
+        for index, entry in enumerate(contract):
+            record = entry['record']
+            tenant = record['tenantId'] if isinstance(record.get('tenantId'), str) else 'test'
+            subject = record['subjectId'] if isinstance(record.get('subjectId'), str) else 'archive'
+            category = record['category'] if isinstance(record.get('category'), str) else 'fact'
+            raw = json.dumps(record, ensure_ascii=False) + '\n'
+            with self.subTest(name=entry['name']):
+                target = self.db.with_name(f'fixture-{index}.sqlite')
+                result = self.import_records(raw=raw, db=target, scope='fixtures', tenant=tenant,
+                                             subject=subject, category=category,
+                                             dry_run=True, check=False)
+                if entry['valid']:
+                    self.assertEqual(0, result.returncode, entry['name'] + ': ' + result.stderr)
+                    self.assertEqual(1, json.loads(result.stdout)['would_insert'])
+                else:
+                    self.assertEqual(2, result.returncode, entry['name'])
+                self.assertFalse(target.exists())
 
 
 if __name__ == '__main__':
