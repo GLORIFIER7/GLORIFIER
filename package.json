@@ -165,6 +165,7 @@
     "@capacitor/android": "9.2.0",
     "@capacitor/core": "9.2.0",
     "@google/genai": "^3.10.0",
+    "@mastra/core": "1.91.0",
     "@tailwindcss/vite": "^4.3.5",
     "@upstash/redis": "1.41.1",
     "@vitejs/plugin-react": "^6.3.1",
