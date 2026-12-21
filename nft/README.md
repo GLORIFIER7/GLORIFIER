@@ -33,7 +33,7 @@ See `metadata/observed-ethereum-mainnet-official-logo-001.json` and `metadata/et
 
 At main commit `cac4d64ac8c367eabf50a1c3717a1b823af45a45`, the repository contains 99 image paths and 84 unique Git blob contents. In the JPG/JPEG scope there are 96 paths and 82 unique byte-identical blobs. The 2 unique non-JPEG assets are listed separately. The 82 JPEG candidates remain inventory-only; they have not all been visually classified, assigned final metadata, or minted. The PNG logo asset is recorded separately and must not be minted again as Logo #001.
 
-Inventory: `image-inventory-2026-11-03.json`.
+Inventory: `image-inventory-2026-11-03.json`. Canonical images moved since that observation are listed, with their unchanged Git blobs, in `image-relocations.json`.
 
 ## Contract implementation distinction
 
