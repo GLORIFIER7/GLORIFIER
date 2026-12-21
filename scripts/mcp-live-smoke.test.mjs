@@ -204,7 +204,7 @@ test('legacy official MCP scenario requires both target validation and runner bu
   assert.equal(lines[stepIndex + 1]?.trim(), 'id: official_mcp_legacy');
   assert.equal(
     lines[stepIndex + 2]?.trim(),
-    "if: ${{ always() && steps.validate_target.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}",
+    "if: ${{ always() && !inputs.diagnostic_smoke_only && steps.validate_target.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}",
   );
 });
 
@@ -249,4 +249,22 @@ test('fails closed without echoing an arbitrary tool error body', async () => {
       fetchImpl: fixtureFetch([], { toolError }),
     }), (error) => error.message === 'MCP github_get_repository tool call returned isError=true.');
   }
+});
+
+
+test('staging smoke-only mode does not prepare or execute the official suites', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/external-mcp-conformance.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /diagnostic_smoke_only:\s*description: [^\n]+\s*required: true\s*type: boolean\s*default: false/);
+  const steps = new Map(workflow.split(/^      - name: /m).slice(1).map(block => {
+    const line = block.indexOf('\n');
+    return [block.slice(0, line), block.slice(line + 1)];
+  }));
+  for (const name of ['Checkout pinned official MCP conformance runner', 'Install and build official conformance runner']) {
+    assert.match(steps.get(name), /if: \$\{\{ !inputs\.diagnostic_smoke_only \}\}/);
+  }
+  for (const name of ['Run official MCP legacy tools-list scenario (2025-11-25)', 'Run official MCP 2026-07-28 frozen server requirements']) {
+    assert.match(steps.get(name), /if: \$\{\{ always\(\) && !inputs\.diagnostic_smoke_only && steps\.validate_target\.outcome == 'success' && steps\.build_official_runner\.outcome == 'success' \}\}/);
+  }
+  assert.match(steps.get('Run modern stateless read-only smoke (2026-07-28)'), /if: \$\{\{ always\(\) && steps\.validate_target\.outcome == 'success' \}\}/);
+  assert.match(steps.get('Upload conformance evidence'), /inputs\.diagnostic_smoke_only && 'mcp-diagnostic-smoke' \|\| 'mcp-conformance'/);
 });

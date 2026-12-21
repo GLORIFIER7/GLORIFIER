@@ -8,6 +8,11 @@ on:
         required: true
         type: boolean
         default: false
+      diagnostic_smoke_only:
+        description: Run only the read-only diagnostic smoke, not official conformance
+        required: true
+        type: boolean
+        default: false
       staging_target:
         description: Exact authorized HTTPS staging endpoint ending in /mcp
         required: true
@@ -54,6 +59,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Checkout pinned official MCP conformance runner
+        if: ${{ !inputs.diagnostic_smoke_only }}
         uses: actions/checkout@v4
         with:
           repository: modelcontextprotocol/conformance
@@ -62,6 +68,7 @@ jobs:
           persist-credentials: false
 
       - name: Install and build official conformance runner
+        if: ${{ !inputs.diagnostic_smoke_only }}
         id: build_official_runner
         working-directory: .mcp-conformance
         run: |
@@ -85,7 +92,7 @@ jobs:
 
       - name: Run official MCP legacy tools-list scenario (2025-11-25)
         id: official_mcp_legacy
-        if: ${{ always() && steps.validate_target.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}
+        if: ${{ always() && !inputs.diagnostic_smoke_only && steps.validate_target.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}
         env:
           MCP_CONFORMANCE_URL: ${{ steps.validate_target.outputs.url }}
           MCP_STAGING_ACCESS_CLIENT_ID: ${{ secrets.MCP_STAGING_ACCESS_CLIENT_ID }}
@@ -102,7 +109,7 @@ jobs:
             --verbose
 
       - name: Run official MCP 2026-07-28 frozen server requirements
-        if: ${{ always() && steps.validate_target.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}
+        if: ${{ always() && !inputs.diagnostic_smoke_only && steps.validate_target.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}
         id: official_mcp_2026
         env:
           MCP_CONFORMANCE_URL: ${{ steps.validate_target.outputs.url }}
@@ -122,7 +129,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: mcp-conformance-${{ github.run_id }}
+          name: ${{ inputs.diagnostic_smoke_only && 'mcp-diagnostic-smoke' || 'mcp-conformance' }}-${{ github.run_id }}
           path: mcp-conformance-results/
           if-no-files-found: warn
           retention-days: 14
