@@ -24,3 +24,25 @@ Install only via an App-signed, reviewed PR; verify the issue_comment workflow i
 `devinReviewLink()` builds the fixed `https://devinreview.com/GLORIFIER7/GLORIFIER/pull/<number>` URL and returns null for any invalid input. The URL is PR-scoped, not SHA-pinned; the returned `headSha` only records the head the caller observed. It performs no fetch, holds no credentials, and its findings are untrusted advisory input, never a GitHub approval.
 
 Next gates: feed observations from provider discovery and live inference verification, attach routing proposals to the mission ledger, and route through the specialist council. Each needs its own reviewed PR and evidence.
+
+## Scoped provider-instance routing (offline proposal)
+
+`selectScopedCollaborators(intent, expectedScope, observations)` extends the existing
+registry without changing `selectCollaborators` or enabling a provider. Use opaque
+requester, mission, execution-environment and workspace IDs plus the exact 40-character
+source revision as the expected scope. Every observation must repeat this scope,
+identify one collaborator and provider instance, name the exact intent, and carry
+native capability evidence, credential-readiness and zero-additional-cost flags,
+a verification state and a 64-character receipt digest. The receipt identifier is not
+itself proof: a future caller must authenticate and freshness-check each observation
+against its independently verified receipt and mission authorization. Never pass
+provider credentials, prompts, native session tokens or arbitrary command strings.
+
+The function rejects mixed scopes, duplicate instance IDs or receipt digests, malformed or over-limit
+batches, and accessor/proxy input. Unknown, unsupported, unverified, non-zero-budget
+or non-integrated instances cannot be selected. Output is a deterministic, immutable
+routing proposal with no execution, repository-write, credential-access, payment,
+deployment, approval or merge authority. Its scope must be checked again before any
+future action. No dispatcher invokes it yet; existing callers remain unchanged.
+See [T3 Code capability adoption](../../docs/architecture/t3code-capability-adoption.md)
+for provenance and the next integration gates.
