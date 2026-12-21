@@ -142,3 +142,18 @@ test('pin delta separates unchanged exact observations from legacy and changed c
   assert.equal(diffUpstreamCandidatePins(config, config).unchanged_pins, pinnedInRegistry);
   assert.equal(config.observed_on, '2026-11-21', 'new pins must not refresh the legacy baseline');
 });
+
+test('T3 Code is revision pinned, source-review-only and cannot authorize import or execution', () => {
+  const owner = findRegisteredOwner('pingdotgg', config.source_organizations);
+  assert.equal(owner.allow_read_only_discovery, true);
+  assert.equal(owner.authorization_to_import, false);
+  const row = config.candidates.find((candidate) => candidate.repository === 'pingdotgg/t3code');
+  assert.equal(row.adoption_status, 'REVIEW_ONLY');
+  assert.equal(row.upstream_observation.revision, '60863d9108824a9a56626b591b4bbc59942e35cd');
+  assert.equal(row.upstream_observation.license_sha256, '935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43');
+  assert.equal(row.upstream_observation.reported_spdx, 'MIT');
+  assert.equal(row.source_code_imported, false);
+  assert.equal(row.license_cleared, false);
+  assert.equal(row.runtime_verified, false);
+  assert.equal(evaluateAdoptionGate(row).approved, false);
+});
