@@ -136,20 +136,27 @@ test('staging rejects alternate paths, credentials, normalization and query or f
 
 test('official runner preload sends only staging requests and never follows redirects', async () => {
   process.env.MCP_CONFORMANCE_URL = stagingTarget;
+  // Offline placeholders: the preload now fails closed without both staging Access credentials.
+  process.env.MCP_STAGING_ACCESS_CLIENT_ID = 'test-client-id';
+  process.env.MCP_STAGING_ACCESS_CLIENT_SECRET = 'test-client-secret';
   const originalFetch = globalThis.fetch;
   const attempted = [];
   globalThis.fetch = async (request, options) => {
-    attempted.push([request, options.redirect]);
+    attempted.push([request, options.redirect, options.headers.get('cf-access-client-id')]);
     return new Response(null, { status: 307, headers: { location: 'https://glorifier.pages.dev/mcp' } });
   };
   try {
     await import('./mcp-staging-fetch-guard.mjs');
+    assert.equal(process.env.MCP_STAGING_ACCESS_CLIENT_ID, undefined);
+    assert.equal(process.env.MCP_STAGING_ACCESS_CLIENT_SECRET, undefined);
     await assert.rejects(fetch('https://glorifier.pages.dev/mcp'), /outside/i);
     const request = new Request(stagingTarget, { redirect: 'follow' });
     await fetch(request, { redirect: 'follow' });
-    assert.deepEqual(attempted, [[request, 'error']]);
+    assert.deepEqual(attempted, [[request, 'error', 'test-client-id']]);
   } finally {
     globalThis.fetch = originalFetch;
     delete process.env.MCP_CONFORMANCE_URL;
+    delete process.env.MCP_STAGING_ACCESS_CLIENT_ID;
+    delete process.env.MCP_STAGING_ACCESS_CLIENT_SECRET;
   }
 });

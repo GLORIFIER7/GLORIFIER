@@ -136,7 +136,19 @@ function parseRepositoryToolResult(result) {
     result.isError === undefined || typeof result.isError === 'boolean',
     'MCP github_get_repository returned a malformed isError flag.',
   );
-  assert(result.isError !== true, 'MCP github_get_repository tool call returned isError=true.');
+  if (result.isError === true) {
+    // Retain only the numeric status from the gateway's fixed error shape.
+    // Never echo upstream/tool-controlled text, even on a failed smoke run.
+    const item = Array.isArray(result.content) && result.content.length === 1
+      ? result.content[0]
+      : undefined;
+    const status = item?.type === 'text' && typeof item.text === 'string'
+      ? /^GitHub API request failed with HTTP ([45][0-9]{2})\.$/.exec(item.text)?.[1]
+      : undefined;
+    throw new Error(status
+      ? `MCP github_get_repository tool call failed (GitHub API HTTP ${status}).`
+      : 'MCP github_get_repository tool call returned isError=true.');
+  }
   assert(Array.isArray(result.content), 'MCP github_get_repository result is missing content.');
   const textContent = result.content.find((item) => item?.type === 'text' && typeof item.text === 'string');
   assert(textContent, 'MCP github_get_repository result has no text content.');
