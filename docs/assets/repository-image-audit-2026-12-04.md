@@ -3,6 +3,8 @@
 Baseline: GitHub-verified main [9c813140](https://github.com/GLORIFIER7/GLORIFIER/commit/9c8131407e7dcac5bd7266f29604d6346c5cff1a).
 The tree had 100 PNG/JPG/JPEG paths (84 unique Git blobs), totaling 88,403,439 checkout bytes. Seventeen paths exceeded 1 MiB; size alone did not justify removal.
 
+> **Update, 2026-12-21:** the ten retained root JPEGs in the table below (`1793…jpg` and `GLORIFIER.jpg`) now live in `assets/artwork/` with identical Git blobs. The move is recorded in [`nft/image-relocations.json`](../../nft/image-relocations.json).
+
 ## Cleanup
 
 Only the 14 JPEG aliases below are removed. Each is byte-identical to its retained canonical file. The only path-specific reference to each removed alias was in the [dated NFT inventory](../../nft/image-inventory-2026-11-03.json), whose original paths and counts describe [the recorded source revision](https://github.com/GLORIFIER7/GLORIFIER/tree/cac4d64ac8c367eabf50a1c3717a1b823af45a45). The audit searched tracked frontend code, documentation, workflows, tests, manifests and deployment configs for path and basename variants, and inspected asset routing and bulk packaging. Bulk source mirroring is not a path-specific runtime dependency. The audit cannot establish that no external URL has ever pointed to one of these aliases.

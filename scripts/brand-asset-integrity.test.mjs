@@ -134,15 +134,51 @@ test("malformed NFT inventory cannot silently skip canonical image checks", () =
   assert.deepEqual(canonicalInventoryItems(baseline), [...valid, ...valid]);
 });
 
+const gitBlobSha = (bytes) =>
+  createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+
+// The 2026-11-03 inventory stays unchanged as an observation. nft/image-relocations.json
+// records canonical images moved since, each with the exact Git blob it must still hold.
+async function readRelocations(inventory) {
+  const record = JSON.parse(await read("../nft/image-relocations.json", "utf8"));
+  assert.equal(record.schema_version, 1);
+  assert.ok(Array.isArray(record.relocations), "relocations must be an array");
+  const byBlob = new Map(canonicalInventoryItems(inventory).map((item) => [item.git_blob_sha, item]));
+  const moves = new Map();
+  for (const move of record.relocations) {
+    const item = byBlob.get(move.git_blob_sha);
+    assert.ok(item && item.canonical_path === move.from, `Relocation must match an inventory canonical path: ${move.from}`);
+    assert.equal(move.size_bytes, item.size_bytes, `Relocation size must match the inventory: ${move.from}`);
+    assert.ok(typeof move.to === "string" && move.to !== move.from && !move.to.split("/").includes(".."),
+      `Relocation target must be a different in-repository path: ${move.from}`);
+    assert.ok(!moves.has(move.from), `Duplicate relocation: ${move.from}`);
+    moves.set(move.from, move);
+  }
+  return moves;
+}
+
+const repositoryFile = (root, path) => new URL(path.split("/").map(encodeURIComponent).join("/"), root);
+
 test("historical NFT inventory canonical images still resolve in the checkout", async () => {
   const inventory = JSON.parse(await read("../nft/image-inventory-2026-11-03.json", "utf8"));
+  const moves = await readRelocations(inventory);
   const root = new URL("../", import.meta.url);
   // Aliases describe the frozen observation, not paths required on current main.
   for (const item of canonicalInventoryItems(inventory)) {
-    const path = item.canonical_path;
-    const target = new URL(path.split("/").map(encodeURIComponent).join("/"), root);
+    const move = moves.get(item.canonical_path);
+    const path = move ? move.to : item.canonical_path;
+    const target = repositoryFile(root, path);
     const info = await stat(target);
     assert.ok(info.isFile(), `Not a canonical image file: ${path}`);
     assert.equal(info.size, item.size_bytes, `Canonical image size changed: ${path}`);
+    if (move) assert.equal(gitBlobSha(await readFile(target)), item.git_blob_sha, `Relocated image bytes changed: ${path}`);
+  }
+});
+
+test("relocated canonical images leave no copy at their old path", async () => {
+  const inventory = JSON.parse(await read("../nft/image-inventory-2026-11-03.json", "utf8"));
+  const root = new URL("../", import.meta.url);
+  for (const move of (await readRelocations(inventory)).values()) {
+    await assert.rejects(stat(repositoryFile(root, move.from)), { code: "ENOENT" }, `Old path still present: ${move.from}`);
   }
 });

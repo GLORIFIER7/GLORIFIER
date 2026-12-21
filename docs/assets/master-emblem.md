@@ -4,7 +4,7 @@
 - Established: 2022
 - Intended artwork: Fortified Infinity Master Emblem
 - Repository: `GLORIFIER7/GLORIFIER`
-- Existing image at repository root: [`GLORIFIER.jpg`](../../GLORIFIER.jpg)
+- Existing image under assets/artwork (moved from the repository root on 2026-12-21, same bytes): [`GLORIFIER.jpg`](../../assets/artwork/GLORIFIER.jpg)
 - Existing image under assets: [`1793120164829.jpg`](../../assets/1793120164829.jpg)
 
 ## Repository status

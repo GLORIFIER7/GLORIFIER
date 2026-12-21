@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "purpose": "Records where canonical images listed in image-inventory-2026-11-03.json now live. The inventory stays unchanged as the 2026-11-03 observation; each move keeps the exact Git blob.",
+  "moved_at": "2026-12-21",
+  "relocations": [
+    {
+      "from": "1793200485140.jpg",
+      "to": "assets/artwork/1793200485140.jpg",
+      "git_blob_sha": "37e086243ca5b785bbbcb11dd68189cec40f743e",
+      "size_bytes": 912086
+    },
+    {
+      "from": "1793204727690.jpg",
+      "to": "assets/artwork/1793204727690.jpg",
+      "git_blob_sha": "9cd49add6afaf301fdc49c210dcab4f1cc632213",
+      "size_bytes": 904973
+    },
+    {
+      "from": "1793205007923.jpg",
+      "to": "assets/artwork/1793205007923.jpg",
+      "git_blob_sha": "a28785af33e2c7ef47eae9a43c92931ab70c62ef",
+      "size_bytes": 909948
+    },
+    {
+      "from": "1793205226513.jpg",
+      "to": "assets/artwork/1793205226513.jpg",
+      "git_blob_sha": "ae33967a0da67051870dfe58cf94d6f9094bd88c",
+      "size_bytes": 976539
+    },
+    {
+      "from": "1793205841850.jpg",
+      "to": "assets/artwork/1793205841850.jpg",
+      "git_blob_sha": "dce1c3c6aa2c472df5dc7b1576900748bd5f12eb",
+      "size_bytes": 1040634
+    },
+    {
+      "from": "1793208362452.jpg",
+      "to": "assets/artwork/1793208362452.jpg",
+      "git_blob_sha": "247e7ae4a15b0a5f1826a6f1a4ad1d610062e143",
+      "size_bytes": 1086318
+    },
+    {
+      "from": "1793253187321.jpg",
+      "to": "assets/artwork/1793253187321.jpg",
+      "git_blob_sha": "12edd1343ed9ba84dca92a72be998c0beebd6e47",
+      "size_bytes": 1207815
+    },
+    {
+      "from": "1793255066096.jpg",
+      "to": "assets/artwork/1793255066096.jpg",
+      "git_blob_sha": "2332b5c5124cb7ba6f1975770db22b6ae9778d27",
+      "size_bytes": 466784
+    },
+    {
+      "from": "1793255512848.jpg",
+      "to": "assets/artwork/1793255512848.jpg",
+      "git_blob_sha": "275aa1a82dd6344947e5e9ccae24b160d5d789d3",
+      "size_bytes": 296510
+    },
+    {
+      "from": "GLORIFIER.jpg",
+      "to": "assets/artwork/GLORIFIER.jpg",
+      "git_blob_sha": "0276e6038292d4d3876ed4a99dee7380986a1b9b",
+      "size_bytes": 786197
+    }
+  ]
+}
