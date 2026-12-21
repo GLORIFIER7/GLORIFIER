@@ -170,6 +170,14 @@
       "source": "github_org",
       "allow_read_only_discovery": true,
       "authorization_to_import": false
+    },
+    {
+      "owner": "pingdotgg",
+      "ecosystem": "T3 Code",
+      "scope": "Coding-agent orchestration and provider-instance isolation patterns",
+      "source": "github_org",
+      "allow_read_only_discovery": true,
+      "authorization_to_import": false
     }
   ],
   "candidates": [
@@ -607,6 +615,28 @@
         "license_path": "LICENSE.md",
         "license_sha256": "c9053892d578840a196d588ff68baa9bc0f5240eb215fb9cf91cd6b0b3209305",
         "license_note": "Root notice describes scope of public-domain material; do not assume that all files or extensions share those terms.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED"
+      }
+    },
+    {
+      "repository": "pingdotgg/t3code",
+      "capability": "coding-agent-control-plane",
+      "priority": "P1",
+      "glorifier_target": "Digital Me provider-instance routing, scoped workspace control and evidence settlement; no replacement control plane",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "60863d9108824a9a56626b591b4bbc59942e35cd",
+        "commit_at": "2026-12-21T15:45:07Z",
+        "observed_on": "2026-12-21",
+        "archived": false,
+        "reported_spdx": "MIT",
+        "license_path": "LICENSE",
+        "license_sha256": "935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43",
+        "license_note": "Root MIT license observed; trademark and individual-file/dependency reviews still required before any source reuse.",
         "dependency_review": "NOT_VERIFIED",
         "security_review": "NOT_VERIFIED"
       }
