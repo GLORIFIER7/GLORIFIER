@@ -17,3 +17,5 @@ See [#471](https://github.com/GLORIFIER7/GLORIFIER/issues/471) and
 governance evidence.
 
 The [Internet knowledge and hybrid computing architecture](../docs/architecture/internet-quantum-assimilation.md) describes the bounded offline knowledge-candidate and quantum-circuit simulator primitives. They do not authorize crawling, memory writes, external hardware, or provider usage.
+
+The [world-knowledge source catalog](../docs/architecture/world-knowledge-sources.json) expands this foundation to cross-organization public knowledge references. `src/world-knowledge.mjs` binds already acquired, permitted observations to a registered source and prepares bounded, deduplicated batches of unverified memory candidates. It is not a live discovery or ingestion service.
