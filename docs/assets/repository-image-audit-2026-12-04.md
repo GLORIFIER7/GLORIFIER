@@ -3,7 +3,7 @@
 Baseline: GitHub-verified main [9c813140](https://github.com/GLORIFIER7/GLORIFIER/commit/9c8131407e7dcac5bd7266f29604d6346c5cff1a).
 The tree had 100 PNG/JPG/JPEG paths (84 unique Git blobs), totaling 88,403,439 checkout bytes. Seventeen paths exceeded 1 MiB; size alone did not justify removal.
 
-> **Update, 2026-12-21:** the ten retained root JPEGs in the table below (`1793…jpg` and `GLORIFIER.jpg`) now live in `assets/artwork/` with identical Git blobs. The move is recorded in [`nft/image-relocations.json`](../../nft/image-relocations.json).
+> **Update, 2026-12-21:** all ten JPEGs that were at the repository root now live in `assets/artwork/` with identical Git blobs, as recorded in [`nft/image-relocations.json`](../../nft/image-relocations.json). Five of them are retained root paths in the table below; the other five were never aliased. For `1793200485140.jpg`, `1793204727690.jpg`, `1793205007923.jpg` and `GLORIFIER.jpg`, the new path is the same `assets/artwork/` path this audit retired as a duplicate alias: the single remaining copy now lives there, so there is still exactly one copy of each. `1793208362452.jpg` moved to `assets/artwork/1793208362452.jpg`. The table below is unchanged as the 2026-12-04 record.
 
 ## Cleanup
 

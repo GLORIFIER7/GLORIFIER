@@ -143,11 +143,16 @@ async function readRelocations(inventory) {
   const record = JSON.parse(await read("../nft/image-relocations.json", "utf8"));
   assert.equal(record.schema_version, 1);
   assert.ok(Array.isArray(record.relocations), "relocations must be an array");
-  const byBlob = new Map(canonicalInventoryItems(inventory).map((item) => [item.git_blob_sha, item]));
+  const byPath = new Map();
+  for (const item of canonicalInventoryItems(inventory)) {
+    assert.ok(!byPath.has(item.canonical_path), `Duplicate inventory canonical path: ${item.canonical_path}`);
+    byPath.set(item.canonical_path, item);
+  }
   const moves = new Map();
   for (const move of record.relocations) {
-    const item = byBlob.get(move.git_blob_sha);
-    assert.ok(item && item.canonical_path === move.from, `Relocation must match an inventory canonical path: ${move.from}`);
+    const item = byPath.get(move.from);
+    assert.ok(item, `Relocation must name an inventory canonical path: ${move.from}`);
+    assert.equal(move.git_blob_sha, item.git_blob_sha, `Relocation Git blob must match the inventory: ${move.from}`);
     assert.equal(move.size_bytes, item.size_bytes, `Relocation size must match the inventory: ${move.from}`);
     assert.ok(typeof move.to === "string" && move.to !== move.from && !move.to.split("/").includes(".."),
       `Relocation target must be a different in-repository path: ${move.from}`);
