@@ -21,10 +21,11 @@ or more than 4,096 values make them `MALFORMED`, and none of them are invoked. C
 
 Answered from source at `26227e7`:
 
-- **(a) Collaborator and intent in the receipt body:** no. The canonical receipt contains
+- **(a) Collaborator and intent in the receipt body:** not before #1034's follow-up. At `26227e7` the canonical receipt contained
   `schemaVersion`, `repository`, `missionId`, `requester`, `status`, `version`, `verificationState`, `updatedAt`,
   `dispatcher` (`phase`, `recipeId`, `grantId`, `base`, `head`, `pr`, `digest`, `attempts`, `mergeSha`,
-  `provenance`), `evidenceRefs` and `omitted`. Nothing in it names a collaborator or an intent.
+  `provenance`), `evidenceRefs` and `omitted`, and nothing named a collaborator or an intent. See below for the
+  `attribution` field added since.
 - **(b) Verifier success signal:** `status: 'RECEIPT_READBACK'` with `readOnly: true`. The readback
   always reports `fullyVerified: false`; this function never treats that flag as approval.
 - **(c) `issuedAt`:** absent. `receipt.updatedAt` is the mission record's update time, not a readback
@@ -51,16 +52,21 @@ Otherwise the result is `{ status: 'PROJECTED', projection }`, a frozen null-pro
 `repository`, `missionId`, `revision`, `receiptSha256`, `readbackSourceSha`, `readbackRunId`,
 `collaboratorId` and `intent`. The caller's `evidence` state is never copied.
 
-## Current behavior and the remaining blocker
+## Where attribution comes from
 
 Attribution is read only from `receipt.attribution` (exactly `{ collaboratorId, intent }`, registry-checked),
-so the receipt digest covers it. `buildReceipt` does not emit that field, so **every real readback today ends
-at `ATTRIBUTION_UNKNOWN`**. That code still separates "receipt binding holds, attribution unverified" from a
-mismatch or stale evidence.
+so the receipt digest covers it.
 
-To reach `PROJECTED` in production, a reviewed change must add attribution to the canonical receipt from a
-source the dispatcher controls (for example the mission's recipe or grant record). That change touches the
-receipt schema and the readback output, so it needs owner and GEAS review. This module does not make it.
+`buildReceipt` adds `{ collaboratorId: 'codex', intent: 'fix' }` only for a mission that the dispatcher's own
+admission check, `readCodexMissionBinding`, accepts as a Codex proposal: requester is the owner, submitter is the
+verified Codex bot account `github:199175422`, intent is `fix`, execution is not authorized, the target is a pull
+request, and the mission id and idempotency key are bound to the proposal comment. The values are fixed constants;
+nothing is copied from the objective text.
+
+Owner-lane missions (issue #471 objectives) have no AI collaborator, so they carry no attribution and still end at
+`ATTRIBUTION_UNKNOWN`. Adding another collaborator needs its own reviewed admission check.
+
+Adding the field changes the canonical receipt, and therefore `receiptSha256`, for Codex proposal missions only.
 
 Tests: `digital-me/test/receipt-binding.test.mjs` (T1–T14, plus check order, every readback field check,
 attribution outside the hashed text, own `__proto__` keys, size limits, and getter, proxy and prototype refusal),

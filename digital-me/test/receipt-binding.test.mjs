@@ -243,3 +243,30 @@ test('deep or oversized readbacks are refused before they are read in full', asy
   const manyKeys = { ...rb, ...Object.fromEntries(Array.from({ length: 5000 }, (_v, i) => [`k${i}`, i])) };
   assert.equal(reasonOf(projectVerifiedEvidence(claimFor(rb), manyKeys, opts())), 'MALFORMED');
 });
+
+// End to end: a real readback of an admitted Codex proposal mission.
+const codexCommentId = 987654321, codexHead = '1'.repeat(40), codexSource = '2'.repeat(40);
+const codexKey = `github:GLORIFIER7/GLORIFIER:comment:${codexCommentId}`;
+const codexId = 'mission-coding-' + createHash('sha256').update(codexKey).digest('hex');
+async function codexReadback() {
+  const payload = { ...row(), id: codexId, idempotencyKey: codexKey, title: 'GitHub proposal #1500',
+    objective: JSON.stringify({ schemaVersion: 2, repository: 'GLORIFIER7/GLORIFIER', submitter: 'github:199175422',
+      intent: 'fix', executionAuthorized: false, target: { kind: 'pull_request', number: 1500, headSha: codexHead },
+      commentId: codexCommentId, sourceSnapshotSha: codexSource }) };
+  return runReceiptReadback({ ...env(), DIGITAL_ME_RECEIPT_MISSION_ID: codexId },
+    { readMissionRow: async (_o, missionId) => ({ id: missionId, payload }) });
+}
+
+test('a real Codex proposal readback projects codex/fix, and only that', async () => {
+  const rb = await codexReadback();
+  assert.equal(rb.status, 'RECEIPT_READBACK');
+  const result = projectVerifiedEvidence(claimFor(rb), rb, opts());
+  assert.equal(result.status, 'PROJECTED');
+  assert.equal(result.projection.collaboratorId, 'codex');
+  assert.equal(result.projection.intent, 'fix');
+  assert.equal(result.projection.missionId, codexId);
+  assert.equal(result.executionAuthorized, false);
+  assert.equal(reasonOf(projectVerifiedEvidence(claimFor(rb, { collaboratorId: 'claude' }), rb, opts())), 'COLLABORATOR_MISMATCH');
+  assert.equal(reasonOf(projectVerifiedEvidence(claimFor(rb, { intent: 'review' }), rb, opts())), 'INTENT_MISMATCH');
+  assert.equal(reasonOf(projectVerifiedEvidence(claimFor(rb), rb, opts(later))), 'STALE_EVIDENCE');
+});

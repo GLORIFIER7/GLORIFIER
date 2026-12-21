@@ -109,3 +109,33 @@ test('workflow is owner-dispatched, read-only and exposes only the dispatcher lo
   assert.match(y,/persist-credentials: false/);
   assert.match(y,/node digital-me\/src\/receipt-readback-entry\.mjs/);
 });
+
+// Codex proposal missions, admitted by the dispatcher's own readCodexMissionBinding check.
+const codexCommentId=987654321,codexHead='1'.repeat(40),codexSource='2'.repeat(40);
+const codexKey=`github:GLORIFIER7/GLORIFIER:comment:${codexCommentId}`;
+const codexId='mission-coding-'+createHash('sha256').update(codexKey).digest('hex');
+const codexRow=(objective={})=>({...row(),id:codexId,idempotencyKey:codexKey,title:'GitHub proposal #1500',
+  objective:JSON.stringify({schemaVersion:2,repository:'GLORIFIER7/GLORIFIER',submitter:'github:199175422',intent:'fix',
+    executionAuthorized:false,target:{kind:'pull_request',number:1500,headSha:codexHead},commentId:codexCommentId,
+    sourceSnapshotSha:codexSource,...objective})});
+
+test('an admitted Codex proposal mission is attributed to codex/fix inside the hashed receipt',()=>{
+  const {receipt,receiptCanonical,receiptSha256}=buildReceipt(codexRow());
+  assert.deepEqual(receipt.attribution,{collaboratorId:'codex',intent:'fix'});
+  assert.ok(receiptCanonical.includes('"attribution":{"collaboratorId":"codex","intent":"fix"}'));
+  assert.equal(receiptSha256,createHash('sha256').update(receiptCanonical).digest('hex'));
+  assert.ok(!receiptCanonical.includes('987654321'),'no objective text is copied');
+});
+
+test('owner-lane and non-admissible missions get no attribution',()=>{
+  assert.equal(Object.hasOwn(buildReceipt(row()).receipt,'attribution'),false);
+  for(const bad of [
+    codexRow({submitter:'github:1'}),
+    codexRow({intent:'review'}),
+    codexRow({executionAuthorized:true}),
+    codexRow({sourceSnapshotSha:codexHead}),
+    {...codexRow(),title:'GitHub proposal #1501'},
+    {...codexRow(),idempotencyKey:'github:GLORIFIER7/GLORIFIER:comment:1'},
+    {...codexRow(),objective:'not json'},
+  ])assert.equal(Object.hasOwn(buildReceipt(bad).receipt,'attribution'),false);
+});

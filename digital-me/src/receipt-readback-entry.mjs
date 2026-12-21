@@ -8,6 +8,7 @@
 import {createHash} from 'node:crypto';
 import {appendFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import {readCodexMissionBinding} from './dispatcher-codex-standing-scope.mjs';
 
 const repo='GLORIFIER7/GLORIFIER',ownerId='32674233',owner='github:32674233';
 export const readbackRole='digital_me_dispatcher_login';
@@ -72,7 +73,13 @@ export function buildReceipt(row){
   });
   const evidenceRefs=(Array.isArray(row.evidenceRefs)?row.evidenceRefs:[]).filter(v=>typeof v==='string'&&
     /^https:\/\/github\.com\/GLORIFIER7\/GLORIFIER\/(pull\/[1-9]\d{0,9}|commit\/[a-f0-9]{40})$/.test(v));
-  const receipt={schemaVersion:1,repository:repo,missionId:row.id,requester:row.requester,
+  // Attribution only for a mission the dispatcher itself admits as a Codex proposal, by
+  // the same check it applies at admission (verified Codex bot submitter, intent fix,
+  // mission id bound to the proposal comment). Owner-lane missions have no AI
+  // collaborator and get no attribution. Fixed values only; nothing is copied from text.
+  const codex=readCodexMissionBinding(row);
+  const attribution=codex&&codex.missionId===row.id?{attribution:{collaboratorId:'codex',intent:'fix'}}:{};
+  const receipt={schemaVersion:1,repository:repo,missionId:row.id,requester:row.requester,...attribution,
     status:typeof row.status==='string'&&is.label(row.status)?row.status:null,
     version:is.count(row.version)?row.version:null,
     verificationState:is.label(row.verificationState)?row.verificationState:null,
