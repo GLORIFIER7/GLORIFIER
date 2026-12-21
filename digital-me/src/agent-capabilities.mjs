@@ -89,3 +89,45 @@ export function devinReviewLink(input) {
     pullNumber, headSha, advisory: true, approval: false, evidence: 'NOT VERIFIED',
   };
 }
+
+// Native, dependency-free transport compaction for collaborator evidence sets.
+// A receipt digest is an identifier, not proof that its contents were verified.
+// Never use these records as selectCollaborators observations or GEAS grants.
+export function compactCollaboratorEvidence(input) {
+  const version = '1.0.0';
+  const reject = (reason) => Object.freeze({ status: 'REJECTED', version, reason, executionAuthorized: false });
+  if (!Array.isArray(input) || input.length > 256) return reject('invalid-input');
+  const fields = ['collaboratorId', 'intent', 'revision', 'receiptSha256', 'evidence'];
+  const unique = new Map();
+  const canonical = [];
+  for (let index = 0; index < input.length; index += 1) {
+    const item = Object.getOwnPropertyDescriptor(input, String(index))?.value;
+    if (!isRecord(item)) return reject('invalid-record');
+    const descriptors = Object.getOwnPropertyDescriptors(item);
+    if (Reflect.ownKeys(descriptors).length !== fields.length ||
+        !fields.every((field) => Object.hasOwn(descriptors, field) && typeof descriptors[field].value === 'string')) {
+      return reject('invalid-record');
+    }
+    const [collaboratorId, intent, revision, receiptSha256, evidence] = fields.map((field) => descriptors[field].value);
+    const collaborator = getCollaborator(collaboratorId);
+    if (!collaborator || !collaborator.intents.includes(intent) || !EVIDENCE_STATES.includes(evidence) ||
+        revision.length !== 40 || !/^[a-f0-9]{40}$/.test(revision) ||
+        receiptSha256.length !== 64 || !/^[a-f0-9]{64}$/.test(receiptSha256)) {
+      return reject('invalid-record');
+    }
+    const key = JSON.stringify([collaboratorId, intent, revision, receiptSha256]);
+    const prior = unique.get(key);
+    if (prior && prior.evidence !== evidence) return reject('conflicting-evidence');
+    const record = prior ?? Object.freeze({ collaboratorId, intent, revision, receiptSha256, evidence });
+    if (!prior) unique.set(key, record);
+    canonical.push(record);
+  }
+  const records = Object.freeze([...unique.keys()].sort((left, right) => left < right ? -1 : left > right ? 1 : 0).map((key) => unique.get(key)));
+  return Object.freeze({
+    status: 'COMPACTED', version, records, inputCount: canonical.length,
+    duplicateCount: canonical.length - records.length,
+    inputEvidenceBytes: Buffer.byteLength(JSON.stringify(canonical)),
+    outputEvidenceBytes: Buffer.byteLength(JSON.stringify(records)),
+    executionAuthorized: false,
+  });
+}

@@ -102,3 +102,44 @@ test('Devin Review link is advisory, canonical and strictly validated', () => {
   assert.equal(getCollaborator('devin').integration, 'advisory-link-only');
   assert.equal(getCollaborator('unknown'), null);
 });
+
+test('native evidence compaction is deterministic, canonical and preserves distinct receipt claims', async () => {
+  const { compactCollaboratorEvidence } = await import('../src/agent-capabilities.mjs');
+  const first = { collaboratorId: 'gpt', intent: 'review', revision: sha, receiptSha256: '1'.repeat(64), evidence: 'VERIFIED' };
+  const second = { ...first, receiptSha256: '2'.repeat(64), evidence: 'DEGRADED' };
+  const input = Array.from({ length: 32 }, () => ({ ...first })).concat(second);
+  const result = compactCollaboratorEvidence(input);
+  assert.equal(result.status, 'COMPACTED');
+  assert.equal(result.version, '1.0.0');
+  assert.equal(result.inputCount, 33);
+  assert.equal(result.duplicateCount, 31);
+  assert.deepEqual(result.records, [first, second]);
+  assert.deepEqual(compactCollaboratorEvidence([...input].reverse()), result);
+  assert.ok(result.outputEvidenceBytes < result.inputEvidenceBytes);
+  assert.equal(result.executionAuthorized, false);
+  assert.ok(Object.isFrozen(result) && Object.isFrozen(result.records) && Object.isFrozen(result.records[0]));
+});
+
+test('native evidence compaction rejects conflicting and noncanonical claims without partial output', async () => {
+  const { compactCollaboratorEvidence } = await import('../src/agent-capabilities.mjs');
+  const good = { collaboratorId: 'gpt', intent: 'review', revision: sha, receiptSha256: '1'.repeat(64), evidence: 'VERIFIED' };
+  const clash = { ...good, evidence: 'NOT VERIFIED' };
+  const inherited = Object.create(good);
+  const cases = [
+    [[good, clash], 'conflicting-evidence'],
+    [[clash, good], 'conflicting-evidence'],
+    [[good, { ...good, note: 'not part of the evidence contract' }], 'invalid-record'],
+    [[good, inherited], 'invalid-record'],
+    [[good, { ...good, revision: 'current-main' }], 'invalid-record'],
+    [[good, { ...good, collaboratorId: 'neon' }], 'invalid-record'],
+    [[good, { ...good, collaboratorId: 'codex', intent: 'explain' }], 'invalid-record'],
+    [Array(257).fill(good), 'invalid-input'],
+    [Array(1), 'invalid-record'],
+  ];
+  for (const [input, reason] of cases) {
+    assert.deepEqual(compactCollaboratorEvidence(input), {
+      status: 'REJECTED', version: '1.0.0', reason, executionAuthorized: false,
+    });
+  }
+  assert.equal(compactCollaboratorEvidence([]).status, 'COMPACTED');
+});
