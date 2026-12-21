@@ -74,17 +74,22 @@ jobs:
         env:
           GLORIFIER_MCP_CONFORMANCE_URL: ${{ steps.validate_target.outputs.url }}
           GLORIFIER_MCP_CONFORMANCE_ALLOWED_HOSTS: ${{ steps.validate_target.outputs.allowed_host }}
+          MCP_CONFORMANCE_URL: ${{ steps.validate_target.outputs.url }}
+          MCP_STAGING_ACCESS_CLIENT_ID: ${{ secrets.MCP_STAGING_ACCESS_CLIENT_ID }}
+          MCP_STAGING_ACCESS_CLIENT_SECRET: ${{ secrets.MCP_STAGING_ACCESS_CLIENT_SECRET }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/mcp-conformance-results"
-          node scripts/mcp-live-smoke.mjs | tee "$GITHUB_WORKSPACE/mcp-conformance-results/modern-stateless-smoke.json"
+          node --import ./scripts/mcp-staging-fetch-guard.mjs scripts/mcp-live-smoke.mjs | tee "$GITHUB_WORKSPACE/mcp-conformance-results/modern-stateless-smoke.json"
 
       - name: Run official MCP legacy tools-list scenario (2025-11-25)
         id: official_mcp_legacy
         if: ${{ always() && steps.validate_target.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}
         env:
           MCP_CONFORMANCE_URL: ${{ steps.validate_target.outputs.url }}
+          MCP_STAGING_ACCESS_CLIENT_ID: ${{ secrets.MCP_STAGING_ACCESS_CLIENT_ID }}
+          MCP_STAGING_ACCESS_CLIENT_SECRET: ${{ secrets.MCP_STAGING_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/mcp-conformance-results"
@@ -101,6 +106,8 @@ jobs:
         id: official_mcp_2026
         env:
           MCP_CONFORMANCE_URL: ${{ steps.validate_target.outputs.url }}
+          MCP_STAGING_ACCESS_CLIENT_ID: ${{ secrets.MCP_STAGING_ACCESS_CLIENT_ID }}
+          MCP_STAGING_ACCESS_CLIENT_SECRET: ${{ secrets.MCP_STAGING_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/mcp-conformance-results"
