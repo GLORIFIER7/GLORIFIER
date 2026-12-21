@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
+import { LIMITS, prepareInternetKnowledgeCandidate } from '../../../digital-me/src/knowledge-compute.mjs';
 import { PostgresLongTermMemoryStore, type MemoryQuery, type MemoryRecord } from './long-term-memory.ts';
 
 const good = {
@@ -135,4 +136,26 @@ test('portable memory v1 fixtures pass and fail with the shared contract', async
     if (entry.valid) assert.deepEqual(parsePortableMemoryRecord(entry.record), entry.record, entry.name);
     else assert.throws(() => parsePortableMemoryRecord(entry.record), /invalid|must|exceeds/, entry.name);
   }
+});
+
+test('offline knowledge candidate matches the existing scoped create-only memory contract', async () => {
+  const { store, calls } = fixture();
+  const proposal = prepareInternetKnowledgeCandidate({
+    sourceId: 'public-standard',
+    sourceUrl: 'https://www.rfc-editor.org/rfc/rfc9309.html',
+    observedAt: '2026-12-21T00:00:00.000Z',
+    sourceBytes: Buffer.alloc(LIMITS.maxSourceBytes, 1),
+    note: 'é'.repeat(LIMITS.maxNoteBytes / 2),
+  });
+  const candidate = proposal.memoryCandidate;
+  assert.equal(proposal.persistenceAuthorized, false);
+  // The caller in this fixture supplies test scope; the candidate cannot grant it.
+  const scoped = { ...candidate, category: 'fact' as const, tenantId: 'test-tenant', subjectId: 'test-subject' };
+  const created = await store.create(scoped);
+  assert.equal(created?.status, 'NOT VERIFIED');
+  assert.equal(created?.sourceRef, candidate.sourceRef);
+  assert.deepEqual(await store.get('test-tenant', 'test-subject', candidate.memoryKey), created);
+  assert.equal(await store.get('other-tenant', 'test-subject', candidate.memoryKey), null);
+  assert.equal(await store.create(scoped), null);
+  assert.match(calls.find(call => call.sql.includes('INSERT INTO'))!.sql, /ON CONFLICT .* DO NOTHING/);
 });
