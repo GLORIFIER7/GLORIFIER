@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFile, realpath } from 'node:fs/promises';
-import { isEvidenceTimestampFresh } from './interoperability-evidence-policy.mjs';
+import { hasEvidenceForEveryDeclaredTargetEnvironment } from './interoperability-evidence-policy.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
@@ -139,17 +139,13 @@ export function validateInteroperabilityRegistry(registry) {
     }
     if (capability.status === 'VERIFIED') {
       const needsLiveProbe = /live|production|staging/i.test(capability.scope);
-      const hasFreshEvidence = capability.evidence.some((evidence) => {
-        if (!evidence || typeof evidence !== 'object') return false;
-        const acceptableKind = needsLiveProbe ? evidence.kind === 'live-probe' :
-          ['automated-test', 'ci-run', 'live-probe'].includes(evidence.kind);
-        return acceptableKind &&
-          isEvidenceTimestampFresh(evidence.observedAt, { live: needsLiveProbe }) &&
-          typeof evidence.reference === 'string' && evidence.reference.trim() &&
-          typeof evidence.targetEnvironment === 'string' && evidence.targetEnvironment.trim();
-      });
-      if (!hasFreshEvidence) {
-        add(`${path}.evidence`, 'VERIFIED requires fresh timestamped test/CI evidence; live scopes require a live-probe no older than 24 hours');
+      const completeEvidence = hasEvidenceForEveryDeclaredTargetEnvironment(
+        capability.evidence,
+        capability.targetEnvironments,
+        { live: needsLiveProbe },
+      );
+      if (!completeEvidence) {
+        add(`${path}.evidence`, 'VERIFIED requires fresh timestamped test/CI evidence for every declared target; live scopes require a live-probe no older than 24 hours');
       }
     }
   }
