@@ -1,0 +1,133 @@
+// Offline checks for the Astra role page. Astra is an offline, read-only role
+// with no model, no permissions and $0 cost; its page is generated from the
+// handoff ledger, the handoff record schema and the shared validator by
+// agent-network/astra/build-astra-page.mjs. No network, no installed packages.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import test from 'node:test';
+import { parseDocument, projectHandoffs, SCHEMA_PATH } from '../agent-network/astra/astra-core.mjs';
+import { LEDGER_PATH, moduleScripts, PAGE_PATH, renderAstraPage, scriptHash } from '../agent-network/astra/build-astra-page.mjs';
+
+const root = new URL('../', import.meta.url);
+const read = (path) => readFileSync(new URL(path, root));
+const schema = JSON.parse(read(SCHEMA_PATH).toString('utf8'));
+const ledgerBytes = read(LEDGER_PATH);
+const ledger = JSON.parse(ledgerBytes.toString('utf8'));
+const page = read(PAGE_PATH).toString('utf8');
+const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
+const contextOf = (html) => JSON.parse(html.match(/<script id="context" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+
+test('the committed page matches what the generator builds from the repository', () => {
+  assert.equal(page, renderAstraPage(root),
+    `${PAGE_PATH} is stale. Run: node agent-network/astra/build-astra-page.mjs --write`);
+});
+
+test('the Content-Security-Policy hash matches the only executable script', () => {
+  const csp = page.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/);
+  assert.ok(csp, 'page needs a Content-Security-Policy meta element');
+  const scriptSrc = csp[1].match(/script-src ([^;]+)/)[1].trim().split(/\s+/);
+  const scripts = moduleScripts(page);
+  assert.equal(scripts.length, 1);
+  assert.deepEqual(scriptSrc, [`'${scriptHash(scripts[0])}'`]);
+  for (const directive of ["default-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'"]) {
+    assert.ok(csp[1].includes(directive), `CSP needs ${directive}`);
+  }
+  const tags = [...page.matchAll(/<script\b[^>]*>/g)].map((match) => match[0]);
+  assert.deepEqual(tags, ['<script id="context" type="application/json">', '<script type="module">'],
+    'only the JSON context and the hashed module script may appear');
+  assert.doesNotMatch(page, /\son[a-z]+\s*=/i, 'inline event handlers would be blocked by the CSP');
+  assert.doesNotMatch(page, /\b(?:src|href)\s*=\s*"(?:https?:)?\/\//i, 'the page loads nothing from the network');
+});
+
+test('the embedded context is the repository ledger, schema and Astra role', () => {
+  const context = contextOf(page);
+  assert.deepEqual(context.schema, schema);
+  assert.equal(context.brief.ledger_sha256, createHash('sha256').update(ledgerBytes).digest('hex'));
+  assert.equal(context.brief.records_checked, ledger.records.length);
+  assert.deepEqual(context.brief.handoffs, projectHandoffs(new Uint8Array(ledgerBytes), schema, 'astra').handoffs);
+  const { role } = context.brief;
+  assert.equal(role.id, 'astra');
+  assert.equal(role.operating_mode, 'OFFLINE_READ_ONLY');
+  assert.equal(role.cost_limit_usd, 0);
+  assert.equal(role.provider, null);
+  assert.equal(role.model, null);
+  assert.deepEqual(role.permissions, []);
+  assert.equal(role.execution_authorized, false);
+  assert.equal(role.verification_status, 'NOT VERIFIED');
+  for (const path of role.references) assert.ok(existsSync(new URL(path, root)), `role reference ${path} does not exist`);
+});
+
+function record(id, to, extra = {}) {
+  return {
+    ...structuredClone(ledger.records[0]),
+    handoff_id: id,
+    from: 'founder',
+    subject: `Subject ${id}`,
+    to: to.map(([agent, acknowledgement = 'PENDING']) => (acknowledgement === 'PENDING'
+      ? { agent, acknowledgement, acknowledged_at: null, acknowledgement_reference: null, acknowledged_by_identity: null }
+      : { agent, acknowledgement, acknowledged_at: '2026-12-21T00:00:00Z', acknowledgement_reference: `ref ${id} ${agent}`, acknowledged_by_identity: `${agent} identity` })),
+    supersedes: null,
+    ...extra,
+  };
+}
+
+const fixture = (records) => encode({ ...ledger, records });
+
+test('the projection shows only current handoffs addressed to astra', () => {
+  const records = [
+    record('HO-20261221-001', [['astra'], ['claude']]),
+    record('HO-20261221-002', [['claude']]),
+    record('HO-20261221-003', [['astra']]),
+    record('HO-20261221-004', [['astra']], { supersedes: 'HO-20261221-003' }),
+    record('HO-20261221-005', [['astra', 'DECLINED']]),
+    record('HO-20261221-006', [['astra']], { kind: 'EXECUTION_RECEIPT' }),
+    record('HO-20261221-007', [['astra']], { conditions: ['NOT_APPLICABLE'] }),
+    record('HO-20261221-008', [['codex'], ['astra', 'ACKNOWLEDGED']]),
+  ];
+  const result = projectHandoffs(fixture(records), schema, 'astra');
+  assert.equal(result.records_checked, records.length);
+  assert.deepEqual(result.handoffs.map((h) => h.id), ['HO-20261221-001', 'HO-20261221-004', 'HO-20261221-008']);
+  assert.deepEqual(result.handoffs.map((h) => h.acknowledgement), ['PENDING', 'PENDING', 'ACKNOWLEDGED']);
+  const text = JSON.stringify(result);
+  for (const hidden of ['claude', 'codex', 'identity', 'delivery_attempts', 'ref HO-']) {
+    assert.ok(!text.includes(hidden), `projection must not expose ${hidden}`);
+  }
+});
+
+test('the projection rejects invalid, ambiguous or self-acknowledged ledgers', () => {
+  const ok = record('HO-20261221-001', [['astra']]);
+  const cases = {
+    'invalid record': [{ ...ok, handoff_id: 'HO-1' }],
+    'duplicate id': [ok, ok],
+    'unknown supersedes': [record('HO-20261221-002', [['astra']], { supersedes: 'HO-20261221-009' })],
+    'recipient is sender': [record('HO-20261221-003', [['founder']])],
+    'pending with a reference': [{ ...ok, to: [{ ...ok.to[0], acknowledgement_reference: 'x' }] }],
+  };
+  for (const [name, records] of Object.entries(cases)) {
+    assert.throws(() => projectHandoffs(fixture(records), schema, 'astra'), Error, name);
+  }
+  const duplicateKey = new TextEncoder().encode('{"schema_version":"1.0","schema_version":"1.0"}');
+  assert.throws(() => parseDocument(duplicateKey), /Ambiguous JSON/);
+  assert.throws(() => projectHandoffs(encode({ ...ledger, extra: true }), schema, 'astra'), /Invalid ledger/);
+});
+
+test('the generator refuses to build a page from an invalid ledger', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'astra-page-'));
+  try {
+    for (const path of ['agent-network/astra', SCHEMA_PATH]) {
+      cpSync(new URL(path, root), join(dir, path), { recursive: true });
+    }
+    mkdirSync(join(dir, 'docs/operations'), { recursive: true });
+    const tempRoot = pathToFileURL(dir + '/');
+    writeFileSync(join(dir, LEDGER_PATH), ledgerBytes);
+    assert.equal(renderAstraPage(tempRoot), page);
+    writeFileSync(join(dir, LEDGER_PATH), JSON.stringify({ ...ledger, records: [{ ...ledger.records[0], to: [] }] }));
+    assert.throws(() => renderAstraPage(tempRoot), /Invalid handoff/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

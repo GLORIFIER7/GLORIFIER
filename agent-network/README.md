@@ -41,3 +41,11 @@ Current A2A v1.0 conformance is NOT VERIFIED until an external interoperability/
 10. Failed component -> DEGRADED / FAILED, never fabricated success.
 11. Mainnet deployment requires explicit human authorization.
 12. Secrets never belong in Agent Cards or task envelopes.
+
+## Astra: offline, read-only role
+Astra (`agent-network/astra/`) is a role, not a running agent. It has no model, no provider, no API key, no permissions and a $0 cost limit. `GLORIFIER-Astra.html` is a single offline page: it shows the handoff ledger records addressed to the recipient `astra`, keeps a work note on the operator's device, and prepares a text brief that a person may paste into an assistant they already use. It sends nothing, acknowledges nothing and cannot approve or execute work.
+
+- The page is generated, never edited by hand. `node agent-network/astra/build-astra-page.mjs --write` rebuilds it from `docs/operations/agent-handoff-ledger.json`, `agent-handoff-record.schema.json`, `astra/astra-role.json`, `astra/astra-core.mjs` and `astra/astra-page.template.html`, and recomputes the Content-Security-Policy script hash. Any ledger change therefore needs a regenerated page.
+- `node --test scripts/astra-page.test.mjs` checks that the committed page matches the generator, that the CSP hash matches the only executable script, and that the projection shows only current handoffs to `astra`.
+- `astra/astra-core.mjs` is the one copy of the ledger validator, shared by `scripts/agent-handoff-ledger.test.mjs`, the generator and the page.
+- A handoff to Astra is an ordinary ledger record with `astra` as a recipient, added through a reviewed change with an owner `authorization_reference`. Astra has no attributable identity, so its acknowledgement stays `PENDING` ([AGENT-STARTUP-AND-HANDOFF.md](../docs/operations/AGENT-STARTUP-AND-HANDOFF.md#3-acknowledgment-delivery-is-not-receipt)).

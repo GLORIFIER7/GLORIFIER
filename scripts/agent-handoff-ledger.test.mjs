@@ -1,82 +1,20 @@
 // Validates the durable agent handoff ledger against its JSON Schema, checks
 // that the Founder Directive and Founder Decision texts still match their
 // recorded SHA-256 values, and checks the ADR folder's structure. Offline,
-// no installed dependencies: a small validator covers the schema keywords used
-// by agent-network/agent-handoff-record.schema.json.
+// no installed dependencies: the small validator in agent-network/astra/astra-core.mjs
+// (shared with the offline Astra page) covers the schema keywords used by
+// agent-network/agent-handoff-record.schema.json and throws on any other keyword.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
+import { validate } from '../agent-network/astra/astra-core.mjs';
 
 const root = new URL('../', import.meta.url);
 const readJson = (path) => JSON.parse(readFileSync(new URL(path, root), 'utf8'));
 
 const schema = readJson('agent-network/agent-handoff-record.schema.json');
 const ledger = readJson('docs/operations/agent-handoff-ledger.json');
-
-const SUPPORTED = new Set([
-  '$schema', 'title', 'description', 'type', 'required', 'properties', 'additionalProperties',
-  'enum', 'const', 'pattern', 'minLength', 'maxLength', 'minItems', 'items', '$ref', 'allOf',
-  'if', 'then', 'format', '$defs', 'contains', 'uniqueItems',
-]);
-const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
-
-function typeOf(value) {
-  if (value === null) return 'null';
-  if (Array.isArray(value)) return 'array';
-  return typeof value;
-}
-
-function resolve(node) {
-  if (!node.$ref) return node;
-  const prefix = '#/$defs/';
-  assert.ok(node.$ref.startsWith(prefix), `unsupported $ref ${node.$ref}`);
-  return schema.$defs[node.$ref.slice(prefix.length)];
-}
-
-function validate(value, node, path = '$', errors = []) {
-  node = resolve(node);
-  for (const key of Object.keys(node)) {
-    assert.ok(SUPPORTED.has(key), `schema keyword ${key} at ${path} is not covered by this test`);
-  }
-  if (node.type) {
-    const allowed = [node.type].flat();
-    if (!allowed.includes(typeOf(value))) {
-      errors.push(`${path}: expected ${allowed.join('|')}, got ${typeOf(value)}`);
-      return errors;
-    }
-  }
-  if ('const' in node && value !== node.const) errors.push(`${path}: must equal ${node.const}`);
-  if (node.enum && !node.enum.includes(value)) errors.push(`${path}: ${JSON.stringify(value)} not in enum`);
-  if (typeof value === 'string') {
-    if (node.minLength !== undefined && value.length < node.minLength) errors.push(`${path}: too short`);
-    if (node.maxLength !== undefined && value.length > node.maxLength) errors.push(`${path}: too long`);
-    if (node.pattern && !new RegExp(node.pattern).test(value)) errors.push(`${path}: does not match ${node.pattern}`);
-    if (node.format === 'date-time' && (!DATE_TIME.test(value) || Number.isNaN(Date.parse(value)))) {
-      errors.push(`${path}: not an RFC 3339 date-time`);
-    }
-  }
-  if (Array.isArray(value)) {
-    if (node.minItems !== undefined && value.length < node.minItems) errors.push(`${path}: needs at least ${node.minItems} item(s)`);
-    if (node.items) value.forEach((item, i) => validate(item, node.items, `${path}[${i}]`, errors));
-    if (node.uniqueItems && new Set(value.map((v) => JSON.stringify(v))).size !== value.length) errors.push(`${path}: items must be unique`);
-    if (node.contains && !value.some((item) => validate(item, node.contains, path, []).length === 0)) errors.push(`${path}: no item matches contains`);
-  }
-  if (typeOf(value) === 'object') {
-    for (const key of node.required ?? []) {
-      if (!(key in value)) errors.push(`${path}: missing ${key}`);
-    }
-    for (const [key, child] of Object.entries(value)) {
-      const sub = node.properties?.[key];
-      if (sub) validate(child, sub, `${path}.${key}`, errors);
-      else if (node.additionalProperties === false && node.properties) errors.push(`${path}: unexpected property ${key}`);
-    }
-  }
-  for (const part of node.allOf ?? []) {
-    if (part.if && validate(value, part.if, path, []).length === 0 && part.then) validate(value, part.then, path, errors);
-  }
-  return errors;
-}
 
 test('ledger records satisfy the handoff record schema', () => {
   assert.equal(ledger.record_schema, 'agent-network/agent-handoff-record.schema.json');
