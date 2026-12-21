@@ -39,6 +39,84 @@ measurable coverage of selected useful sources, not universal copying or control
 | Public datasets and crawl indexes | selected records with documented provenance | record-level rights, privacy, bounded samples; not a license to scrape everything |
 | Permissioned user resources | authorized, scoped knowledge | independent tenant access and retention policy |
 
+### Federated world-knowledge catalog
+
+`world-knowledge-sources.json` is the initial extensible **reference-only** catalog.
+It contains 34 curated entry points across twelve knowledge domains, including
+Google developer, cloud and research resources; Microsoft Learn and Research;
+AWS and Amazon Science; IBM Documentation, Redbooks and Research; and Alibaba
+Cloud and DAMO Academy, plus public investor relations for all five ecosystems
+(Alphabet for Google). Other seeds cover research literature, biomedical
+citations, public standards, general knowledge, education, development,
+agriculture, corporate filings, patents, earth science and public statistics.
+The catalog is not a mirror, a universal
+index, or a license clearance. The source references were checked on 2026-12-22;
+individual pages, datasets, API access, rights, claims and regional availability
+must be assessed independently during acquisition. In particular preprints,
+research indexes, and links to third-party full text are not equivalent to
+validated findings or rights to reproduce the linked material.
+
+`digital-me/src/world-knowledge.mjs` extends the existing candidate primitive:
+
+- `listWorldKnowledgeSources()` lists immutable references; a supported domain
+  argument filters them locally. This supports review and source selection, not
+  a live network search. New ecosystems are added through reviewed catalog
+  changes, maintaining unique source IDs, canonical HTTPS entry points and
+  exact-origin/path scope boundaries. The initial catalog is capped at 256
+  references and 128 KiB; larger inventories need reviewed partitioning.
+- `prepareRegisteredKnowledgeCandidate(input)` accepts the same five fields as
+  the native candidate function. It rejects unknown identities, noncanonical
+  URLs and references outside the registered origin/path. For an accepted
+  observation it retains the native unverified memory candidate and attaches
+  reference metadata, including the catalog version and digest of its exact
+  bytes. Scope matching does not authenticate the source or authorize access.
+  The initial metadata matcher intentionally rejects percent-encoded URLs,
+  queries and fragments; sources needing those forms or other hosts require a
+  separately reviewed canonical-reference contract. Redirect handling belongs
+  to the future acquisition adapter, not this offline matcher.
+- `prepareRegisteredKnowledgeBatch(observations)` accepts up to 32 observations
+  and up to 2 MiB total source bytes (the existing per-document 256 KiB ceiling
+  still applies). It refuses an invalid batch without a partial result,
+  groups repeated candidate keys and preserves every supplied observation
+  timestamp. The representative candidate is the first in input order; the
+  timestamps are unverified claims, not authenticated receipts. The output
+  retains no raw source bytes and authorizes neither persistence nor execution.
+
+Federate on demand: select relevant catalog references, acquire bounded content
+using a separately authorized adapter, record provenance and rights, distill
+original notes, quarantine candidate batches, and admit only independently
+reviewed records through the existing scoped memory contract. Re-read source
+versions when needed; keep links and digests instead of storing whole corpora.
+Use existing Architecture Watch, the Internet Discovery Fabric and GEAS rather
+than adding a competing crawler or scheduler. Preserve language, jurisdiction,
+version, publication date and uncertainty in independently reviewed notes.
+New source families, including permissioned private data, require explicit
+rights and tenant scope. Do not bypass paywalls, logins, quotas or crawler
+preferences. Catalog listing is not evidence of live connectivity or access.
+
+Example offline fixture (not content acquired from Microsoft):
+
+```js
+import { listWorldKnowledgeSources, prepareRegisteredKnowledgeCandidate }
+  from './digital-me/src/world-knowledge.mjs';
+const sources = listWorldKnowledgeSources('technology');
+const candidate = prepareRegisteredKnowledgeCandidate({
+  sourceId: 'microsoft-learn',
+  sourceUrl: 'https://learn.microsoft.com/en-us/docs/',
+  observedAt: '2026-12-22T00:00:00.000Z',
+  sourceBytes: Buffer.from('synthetic fixture, not a fetched page'),
+  note: 'Original synthetic example note.',
+});
+// candidate.evidence === 'NOT VERIFIED'; no fetch or memory write.
+```
+
+Focused contract test: `node --test digital-me/test/world-knowledge.test.mjs`.
+The existing Digital Me test suite discovers it automatically. A production
+research service still needs authorized, isolated and rate-limited acquisition,
+trusted source receipts and rights classification, scoped memory admission,
+independent verification, and restart/recovery tests. No provider APIs or
+third-party services are enabled by the catalog.
+
 The proposed offline pipeline is:
 1. Existing GEAS/discovery workers propose source observations from reviewed lists.
 2. A separately authorized acquisition adapter applies access restrictions, source
