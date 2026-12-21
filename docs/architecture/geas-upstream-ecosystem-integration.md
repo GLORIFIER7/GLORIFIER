@@ -1,10 +1,10 @@
 # GEAS upstream ecosystem discovery and selective integration
 
-**Baseline observed:** 2026-11-21. **Pin expansion observed:** 2026-12-17. **Scope:** An extensible source registry and a **read-only** repository discovery tool. **Status:** Proposed implementation in a review branch; NOT VERIFIED in GLORIFIER production.
+**Baseline observed:** 2026-11-21. **Pin expansion observed:** 2026-12-21. **Scope:** An extensible source registry and a **read-only** repository discovery tool. **Status:** Proposed implementation in a review branch; NOT VERIFIED in GLORIFIER production.
 
 ## Outcome and limitations
 
-The committed registry currently identifies **21 GitHub organizations** with **39 curated review-only candidates**. The 2026-11-21 baseline had 17 organizations spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with 35 candidates.
+The committed registry currently identifies **22 GitHub organizations** with **40 curated review-only candidates**. The 2026-11-21 baseline had 17 organizations spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with 35 candidates.
 
 The first incremental expansion adds the other four review-only sources for
 portable telemetry, supply-chain provenance, schema contracts, and embedded
@@ -13,6 +13,10 @@ record exact revisions, root license paths and SHA-256 hashes, archive status,
 and commit timestamps. They do not certify maintenance, dependency safety,
 file-specific reuse rights or runtime compatibility. No source was imported or
 executed. SQLite remains a reference within the existing #1468 lane.
+
+The subsequent T3 Code review pins its source and observed MIT root license.
+See [T3 Code assimilation](t3code-capability-adoption.md) for the native
+Digital Me instance-routing proposal and the explicitly deferred runtime gates.
 
 This is **not** an inventory of every public repository on the internet. Public repositories can be created, deleted, moved, archived, made private, or restricted at any time. GitHub is not the entire internet, and official organizations are not automatically exhaustive of a vendor's projects. No attempt was made to scrape private or restricted content, download model weights, mirror source, or bypass rate limits.
 
@@ -62,6 +66,7 @@ handoff to avoid reprocessing identical evidence; no new scheduler is needed.
 | Meta Llama models and recipes: P1/P2 | Model provenance, policy registry and provider-neutral evaluation | Llama model licenses and use policies are separate from many code licenses; **no weights imported** |
 | MCP TypeScript SDK/servers, A2A spec/SDKs: P1/P2 | Existing MCP and A2A conformance and least-privilege tools | Conformance requires external tests and identity/security evidence, not just copied sample code |
 | Hugging Face, vLLM, Ollama and LangGraph: P1/P2 | Optional local inference, workflow patterns, model/runtime performance | Local inference still needs hardware/resources; never assert zero financial or compute cost from repository availability |
+| T3 Code: P1 | Environment- and workspace-scoped coding-agent routing, receipt settlement, adapter capability boundaries | No T3 runtime, remote service, copied interface, credential sharing, or automatic provider installation |
 | Anthropic Claude Code/SDK/action: P1/P2 | Existing pinned Claude workflow and specialist review | Continue the separate Anthropic assessment in draft [PR #955](https://github.com/GLORIFIER7/GLORIFIER/pull/955); don't overwrite or duplicate that PR |
 
 Priorities are **engineering triage judgments**, not benchmark scores or endorsements. All records remain REVIEW_ONLY. Existing GLORIFIER components, such as `src/lib/ai/registry.ts`, `src/lib/autopilot-orchestrator.ts`, `services/neural/`, and GEAS policy tests should be assessed before introducing any overlapping framework.
