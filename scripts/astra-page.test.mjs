@@ -1,7 +1,8 @@
 // Offline checks for the Astra role page. Astra is an offline, read-only role
-// with no model, no permissions and $0 cost; its page is generated from the
-// handoff ledger, the handoff record schema and the shared validator by
-// agent-network/astra/build-astra-page.mjs. No network, no installed packages.
+// with no model, no permissions and $0 cost. Its page holds the shared handoff
+// validator; agent-network/astra/build-astra-page.mjs keeps the page's ledger
+// projection, schema and CSP hashes in step with the repository. No network,
+// no installed packages.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,8 +10,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { parseDocument, projectHandoffs, SCHEMA_PATH } from '../agent-network/astra/astra-core.mjs';
-import { LEDGER_PATH, moduleScripts, PAGE_PATH, renderAstraPage, scriptHash } from '../agent-network/astra/build-astra-page.mjs';
+import {
+  contextOf, LEDGER_PATH, loadAstraCore, moduleScript, PAGE_PATH, renderAstraPage, SCHEMA_PATH, sha256Source, styleSheet,
+} from '../agent-network/astra/build-astra-page.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root));
@@ -19,20 +21,21 @@ const ledgerBytes = read(LEDGER_PATH);
 const ledger = JSON.parse(ledgerBytes.toString('utf8'));
 const page = read(PAGE_PATH).toString('utf8');
 const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
-const contextOf = (html) => JSON.parse(html.match(/<script id="context" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+const { parseDocument, projectHandoffs } = await loadAstraCore(root);
 
-test('the committed page matches what the generator builds from the repository', () => {
-  assert.equal(page, renderAstraPage(root),
+test('the committed page matches what the generator builds from the repository', async () => {
+  assert.equal(page, await renderAstraPage(root),
     `${PAGE_PATH} is stale. Run: node agent-network/astra/build-astra-page.mjs --write`);
 });
 
-test('the Content-Security-Policy hash matches the only executable script', () => {
+test('the Content-Security-Policy hashes match the only script and style element', () => {
   const csp = page.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/);
   assert.ok(csp, 'page needs a Content-Security-Policy meta element');
-  const scriptSrc = csp[1].match(/script-src ([^;]+)/)[1].trim().split(/\s+/);
-  const scripts = moduleScripts(page);
-  assert.equal(scripts.length, 1);
-  assert.deepEqual(scriptSrc, [`'${scriptHash(scripts[0])}'`]);
+  const sources = (directive) => csp[1].match(new RegExp(`${directive} ([^;]+)`))[1].trim().split(/\s+/);
+  assert.deepEqual(sources('script-src'), [`'${sha256Source(moduleScript(page))}'`]);
+  assert.deepEqual(sources('style-src'), [`'${sha256Source(styleSheet(page))}'`]);
+  assert.ok(!csp[1].includes('unsafe-'), 'no unsafe-inline or unsafe-eval source');
+  assert.doesNotMatch(page, /\sstyle\s*=/i, 'inline style attributes would be blocked by the CSP');
   for (const directive of ["default-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'"]) {
     assert.ok(csp[1].includes(directive), `CSP needs ${directive}`);
   }
@@ -41,6 +44,10 @@ test('the Content-Security-Policy hash matches the only executable script', () =
     'only the JSON context and the hashed module script may appear');
   assert.doesNotMatch(page, /\son[a-z]+\s*=/i, 'inline event handlers would be blocked by the CSP');
   assert.doesNotMatch(page, /\b(?:src|href)\s*=\s*"(?:https?:)?\/\//i, 'the page loads nothing from the network');
+});
+
+test('every file input has an accessible label', () => {
+  for (const input of page.match(/<input\b[^>]*>/g) ?? []) assert.match(input, /\saria-label="[^"]+"/, input);
 });
 
 test('the embedded context is the repository ledger, schema and Astra role', () => {
@@ -115,18 +122,18 @@ test('the projection rejects invalid, ambiguous or self-acknowledged ledgers', (
   assert.throws(() => projectHandoffs(encode({ ...ledger, extra: true }), schema, 'astra'), /Invalid ledger/);
 });
 
-test('the generator refuses to build a page from an invalid ledger', () => {
+test('the generator refuses to build a page from an invalid ledger', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'astra-page-'));
   try {
-    for (const path of ['agent-network/astra', SCHEMA_PATH]) {
+    for (const path of [PAGE_PATH, SCHEMA_PATH]) {
       cpSync(new URL(path, root), join(dir, path), { recursive: true });
     }
     mkdirSync(join(dir, 'docs/operations'), { recursive: true });
     const tempRoot = pathToFileURL(dir + '/');
     writeFileSync(join(dir, LEDGER_PATH), ledgerBytes);
-    assert.equal(renderAstraPage(tempRoot), page);
+    assert.equal(await renderAstraPage(tempRoot), page);
     writeFileSync(join(dir, LEDGER_PATH), JSON.stringify({ ...ledger, records: [{ ...ledger.records[0], to: [] }] }));
-    assert.throws(() => renderAstraPage(tempRoot), /Invalid handoff/);
+    await assert.rejects(renderAstraPage(tempRoot), /Invalid handoff/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,16 +1,18 @@
 // Validates the durable agent handoff ledger against its JSON Schema, checks
 // that the Founder Directive and Founder Decision texts still match their
 // recorded SHA-256 values, and checks the ADR folder's structure. Offline,
-// no installed dependencies: the small validator in agent-network/astra/astra-core.mjs
-// (shared with the offline Astra page) covers the schema keywords used by
-// agent-network/agent-handoff-record.schema.json and throws on any other keyword.
+// no installed dependencies: the small validator in the offline Astra page's
+// ASTRA CORE block (agent-network/astra/GLORIFIER-Astra.html) covers the schema
+// keywords used by agent-network/agent-handoff-record.schema.json and throws on
+// any other keyword.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
-import { validate } from '../agent-network/astra/astra-core.mjs';
+import { loadAstraCore } from '../agent-network/astra/build-astra-page.mjs';
 
 const root = new URL('../', import.meta.url);
+const { validate } = await loadAstraCore(root);
 const readJson = (path) => JSON.parse(readFileSync(new URL(path, root), 'utf8'));
 
 const schema = readJson('agent-network/agent-handoff-record.schema.json');
