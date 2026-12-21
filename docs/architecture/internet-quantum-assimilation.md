@@ -47,7 +47,7 @@ Google developer, cloud and research resources; Microsoft Learn and Research;
 AWS and Amazon Science; IBM Documentation, Redbooks and Research; and Alibaba
 Cloud and DAMO Academy, plus public investor relations for all five ecosystems
 (Alphabet for Google). Other seeds cover research literature, biomedical
-citations, public standards, general knowledge, education, development,
+citations, public standards, general knowledge, education, economics,
 agriculture, corporate filings, patents, earth science and public statistics.
 The catalog is not a mirror, a universal
 index, or a license clearance. The source references were checked on 2026-12-22;
@@ -70,9 +70,11 @@ validated findings or rights to reproduce the linked material.
   observation it retains the native unverified memory candidate and attaches
   reference metadata, including the catalog version and digest of its exact
   bytes. Scope matching does not authenticate the source or authorize access.
-  The initial metadata matcher intentionally rejects percent-encoded URLs,
-  queries and fragments; sources needing those forms or other hosts require a
-  separately reviewed canonical-reference contract. Redirect handling belongs
+  This offline matcher intentionally accepts literal canonical paths only.
+  It rejects all percent-encoded URLs, even otherwise valid in-scope paths (for
+  example, a page title with an encoded space). It does not decode or normalize
+  such paths to infer scope. Queries and fragments are also rejected. Sources
+  needing those forms or other hosts require a separately reviewed contract. Redirect handling belongs
   to the future acquisition adapter, not this offline matcher.
 - `prepareRegisteredKnowledgeBatch(observations)` accepts up to 32 observations
   and up to 2 MiB total source bytes (the existing per-document 256 KiB ceiling
