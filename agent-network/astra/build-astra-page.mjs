@@ -10,7 +10,7 @@
 //   node agent-network/astra/build-astra-page.mjs           # check (default)
 //   node agent-network/astra/build-astra-page.mjs --write   # refresh in place
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = new URL('../../', import.meta.url);
@@ -96,6 +96,7 @@ async function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// Compare real paths so the check still runs from a symlinked checkout.
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   process.exitCode = await main(process.argv.slice(2));
 }
