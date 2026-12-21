@@ -21,7 +21,7 @@ const ledgerBytes = read(LEDGER_PATH);
 const ledger = JSON.parse(ledgerBytes.toString('utf8'));
 const page = read(PAGE_PATH).toString('utf8');
 const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
-const { parseDocument, projectHandoffs } = await loadAstraCore(root);
+const { parseDocument, projectHandoffs, validate } = await loadAstraCore(root);
 
 test('the committed page matches what the generator builds from the repository', async () => {
   assert.equal(page, await renderAstraPage(root),
@@ -73,6 +73,17 @@ test('astra never acknowledges in the repository ledger, because it has no attri
     assert.equal(entry.acknowledgement, 'PENDING');
   }
   assert.ok(ledger.records.every((r) => r.from !== 'astra' && r.independent_verifier !== 'astra'), 'astra cannot send or verify');
+});
+
+test('the shared validator counts code points and rejects impossible dates', () => {
+  const at = (value) => validate(value, { type: 'string', format: 'date-time' });
+  for (const ok of ['2024-02-29T00:00:00Z', '2026-12-21T23:59:59.5+07:00', '2026-04-30T10:00:00-05:30']) assert.deepEqual(at(ok), [], ok);
+  for (const bad of ['2026-02-29T00:00:00Z', '2026-02-30T00:00:00Z', '2026-04-31T10:00:00+07:00', '2026-12-21T24:00:00Z',
+    '2026-13-01T00:00:00Z', '2026-00-10T00:00:00Z', '2026-12-21T10:00:00+24:00', '2026-12-21 10:00:00Z']) assert.notDeepEqual(at(bad), [], bad);
+  const emoji = '\u{1F680}'.repeat(200);
+  assert.deepEqual(validate(emoji, { type: 'string', maxLength: 200 }), [], '200 code points fit a 200 limit');
+  assert.notDeepEqual(validate(emoji + 'x', { type: 'string', maxLength: 200 }), []);
+  assert.notDeepEqual(validate('', { type: 'string', minLength: 1 }), []);
 });
 
 function record(id, to, extra = {}) {

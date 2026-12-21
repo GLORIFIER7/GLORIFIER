@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-kixwFcANCz8MWVfmsnfV63v2XmXLSjIJBRuyj/WuXek='; style-src 'sha256-0lbwCjvv05jcCy0+68b4gVc4kmQYjboJFCz1MSsx1l8='; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-PVcQXK6+CNTO41npWz47uk1IXCbwHAvdjMVRM0iibHo='; style-src 'sha256-0lbwCjvv05jcCy0+68b4gVc4kmQYjboJFCz1MSsx1l8='; base-uri 'none'; form-action 'none'; connect-src 'none'">
 <title>Astra v2 · GLORIFIER</title>
 <style>
 :root{--ink:#182d30;--muted:#526968;--teal:#006659;--line:#d9e3df;--paper:#fff;--soft:#eef6f2}
@@ -141,7 +141,18 @@ const SUPPORTED = new Set([
   'enum', 'const', 'pattern', 'minLength', 'maxLength', 'minItems', 'items', '$ref', 'allOf',
   'if', 'then', 'format', '$defs', 'contains', 'uniqueItems',
 ]);
-const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/;
+
+// RFC 3339 date-time with a real calendar date; Date.parse alone accepts
+// impossible dates such as 2026-02-30. Leap seconds are not accepted.
+function isDateTime(value) {
+  const m = DATE_TIME.exec(value);
+  if (!m) return false;
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return month >= 1 && month <= 12 && day >= 1 && day <= lastDay && hour <= 23 && minute <= 59 &&
+    second <= 59 && (m[8] === 'Z' || (Number(m[9]) <= 23 && Number(m[10]) <= 59));
+}
 
 function typeOf(value) {
   if (value === null) return 'null';
@@ -171,10 +182,11 @@ export function validate(value, node, path = '$', errors = [], schema = node) {
   if ('const' in node && value !== node.const) errors.push(`${path}: must equal ${node.const}`);
   if (node.enum && !node.enum.includes(value)) errors.push(`${path}: value not in enum`);
   if (typeof value === 'string') {
-    if (node.minLength !== undefined && value.length < node.minLength) errors.push(`${path}: too short`);
-    if (node.maxLength !== undefined && value.length > node.maxLength) errors.push(`${path}: too long`);
+    const length = [...value].length; // JSON Schema counts code points, not UTF-16 units
+    if (node.minLength !== undefined && length < node.minLength) errors.push(`${path}: too short`);
+    if (node.maxLength !== undefined && length > node.maxLength) errors.push(`${path}: too long`);
     if (node.pattern && !new RegExp(node.pattern).test(value)) errors.push(`${path}: does not match ${node.pattern}`);
-    if (node.format === 'date-time' && (!DATE_TIME.test(value) || Number.isNaN(Date.parse(value)))) {
+    if (node.format === 'date-time' && !isDateTime(value)) {
       errors.push(`${path}: not an RFC 3339 date-time`);
     }
   }
@@ -300,8 +312,8 @@ function showLedger(data, label) {
   el('count').textContent = data ? String(data.handoffs.length) : '—';
   el('ledgerName').textContent = data ? label + ' · ' + data.records_checked +
     (data.records_checked === 1 ? ' record checked' : ' records checked') : label;
-  el('origin').textContent = data?.ledger_sha256 ? 'Bundled ledger SHA-256 · ' + data.ledger_sha256 :
-    'The original snapshot is available when you reopen the page.';
+  el('origin').textContent = !data ? 'The original snapshot is available when you reopen the page.'
+    : data.ledger_sha256 ? label + ' SHA-256 · ' + data.ledger_sha256 : label + ' · SHA-256 not computed';
   const list = el('records');
   list.replaceChildren();
   if (!data) return;
@@ -344,7 +356,12 @@ el('ledgerFile').onchange = async event => {
   showLedger(null, 'Checking file…');
   try {
     if (file.size > LEDGER_MAX_BYTES) throw new Error();
-    showLedger(projectHandoffs(new Uint8Array(await file.arrayBuffer()), schema, role.id), 'Local ledger');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const data = projectHandoffs(bytes, schema, role.id);
+    // Record which file was read. Some browsers withhold crypto.subtle from local files.
+    data.ledger_sha256 = await crypto.subtle?.digest('SHA-256', bytes).then(digest =>
+      Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''), () => null) ?? null;
+    showLedger(data, 'Local ledger');
     feedback('ledgerStatus', 'File checked locally. Source unverified.');
   } catch {
     showLedger(null, 'No ledger loaded');
