@@ -136,9 +136,10 @@ def check_proposal(value: dict[str, Any]) -> dict[str, Any]:
         raise SyncError("version 1 requires a null base; later versions require one")
     if record["updatedAt"] < record["createdAt"]:
         raise SyncError("updatedAt precedes createdAt")
-    if any(p.search(record[f]) for p in SECRETS for f in ("content", "sourceRef")):
-        # Never echo the matched text.
-        raise SyncError(f"possible credential in {record['memoryKey']}")
+    for field in ("content", "sourceRef", "memoryKey"):
+        if any(pattern.search(record[field]) for pattern in SECRETS):
+            # Never echo a matched value or another untrusted identifier.
+            raise SyncError(f"possible credential in {field}")
     return {**value, "record": record}
 
 
@@ -178,6 +179,8 @@ class Journal:
             return "conflict: version is not the next version"
         if record["createdAt"] != now["record"]["createdAt"] or record["updatedAt"] < now["record"]["updatedAt"]:
             return "conflict: timestamps rewrite history"
+        if self.text.get(self._text_key(record), key) != key:
+            return "duplicate_content"
         return "apply"
 
     def append(self, proposal: dict[str, Any]) -> None:

@@ -246,6 +246,52 @@ class SharedMemorySyncTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
 
+    def test_credential_like_memory_key_is_rejected_without_echo(self):
+        key = "sk-" + "x" * 32
+        path = self.file(self.make("safe", "benign"))
+        outbox = json.loads(path.read_text())
+        outbox["record"]["memoryKey"] = key
+        path.write_bytes(sync.canonical(outbox) + b"\n")
+        result = self.cli("merge", self.journal, path, "--create")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("possible credential in memoryKey", result.stderr)
+        self.assertNotIn(key, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertFalse(self.journal.exists())
+
+    def test_credential_errors_report_only_field_name(self):
+        for field in ("content", "sourceRef"):
+            proposal = self.make("private-label", "benign")
+            marker = "sk-" + "y" * 32
+            proposal["record"][field] = marker
+            with self.assertRaises(sync.SyncError) as caught:
+                sync.check_proposal(proposal)
+            self.assertEqual(str(caught.exception), f"possible credential in {field}")
+            self.assertNotIn(marker, str(caught.exception))
+
+    def test_duplicate_update_preserves_index_and_original_history(self):
+        self.merge(self.make("a", "one"), self.make("b", "two"))
+        before = self.journal.read_bytes()
+        duplicate = self.make("b", "one", now=T2)
+        result = self.merge(duplicate)
+        self.assertEqual((result["applied"], result["duplicate_content"]), (0, 1))
+        self.assertEqual(self.journal.read_bytes(), before)
+        # Subsequent updates of the original key release the correct text index;
+        # the rejected duplicate has not become a hidden current record.
+        self.assertEqual(self.merge(self.make("a", "three", now=T2))["applied"], 1)
+        self.assertEqual(self.merge(duplicate)["applied"], 1)
+        self.assertEqual(self.merge(self.make("c", "one", now=T3))["duplicate_content"], 1)
+        current = sync.Journal.load(self.journal)
+        self.assertEqual(current.current[("glorifier", "shared", "b")]["record"]["version"], 2)
+        self.assertEqual(len(current.entries), 4)
+
+    def test_duplicate_update_does_not_hide_stale_revision(self):
+        self.merge(self.make("a", "one"), self.make("b", "two"))
+        stale = self.make("b", "one", now=T2)
+        self.merge(self.make("b", "replacement", now=T2))
+        with self.assertRaises(sync.ConflictError):
+            self.merge(stale)
+
     def test_command_line_round_trip(self):
         self.merge(self.make("seed", "seed"))
         scope = ("--tenant", "glorifier", "--subject", "shared")
