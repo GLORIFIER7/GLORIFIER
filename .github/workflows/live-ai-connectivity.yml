@@ -9,6 +9,11 @@ on:
       - '.github/workflows/live-ai-connectivity.yml'
   workflow_dispatch:
     inputs:
+      nvidia_catalog_only:
+        description: 'Only NVIDIA model catalogue GETs; no model generation or GLORIFIER live probes.'
+        required: true
+        default: false
+        type: boolean
       allow_metered_probes:
         description: 'May incur charges: one inference call per configured provider (up to four), plus two AI Council participant calls and a possible third synthesis call (up to seven generation calls total).'
         required: true
@@ -45,18 +50,23 @@ jobs:
   preflight:
     # An environment reference alone does not prove that protection rules exist.
     # Verify the existing owner-configured gate before any secret-bearing job can start.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.LIVE_AI_PROBE_ENABLED == 'true'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      ((!inputs.nvidia_catalog_only && vars.LIVE_AI_PROBE_ENABLED == 'true') ||
+       (inputs.nvidia_catalog_only && !inputs.allow_metered_probes &&
+        github.actor_id == '32674233' && github.run_attempt == 1 &&
+        vars.NVIDIA_CATALOG_PROBE_ENABLED == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
       - name: Verify live AI environment protection before secrets are available
@@ -69,7 +79,7 @@ jobs:
   live-probe:
     # LIVE_AI_PROBE_ENABLED is a repository-level release switch, not an environment variable.
     # The preflight proves the configured reviewer and main-only rules; GitHub then enforces environment approval.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.LIVE_AI_PROBE_ENABLED == 'true' && needs.preflight.result == 'success'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.nvidia_catalog_only && vars.LIVE_AI_PROBE_ENABLED == 'true' && needs.preflight.result == 'success'
     needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -107,3 +117,31 @@ jobs:
           path: live-ai-connectivity-matrix.json
           if-no-files-found: warn
           retention-days: 14
+
+  nvidia-catalog:
+    # Separate opt-in cannot enable any generation-capable job.
+    if: >-
+      needs.preflight.result == 'success' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && inputs.nvidia_catalog_only &&
+      !inputs.allow_metered_probes && github.actor_id == '32674233' &&
+      github.run_attempt == 1 && vars.NVIDIA_CATALOG_PROBE_ENABLED == 'true'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: live-ai-probe
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Verify NVIDIA catalogue without generation
+        env:
+          NVIDIA_CATALOG_ONLY: 'true'
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL }}
+        run: node scripts/live-ai-connectivity-matrix.mjs >> "$GITHUB_STEP_SUMMARY"
