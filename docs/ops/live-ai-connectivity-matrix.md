@@ -4,7 +4,7 @@ The `Live AI Connectivity Matrix` GitHub Actions workflow separates repository-l
 
 ## Coverage
 
-- OpenAI, Gemini, Anthropic, and NVIDIA Nemotron authenticated model-catalog requests.
+- OpenAI, Gemini, Anthropic, and NVIDIA Nemotron model-catalog requests with configured credentials; NVIDIA includes an anonymous control in no-inference mode.
 - Optional bounded inference calls for the configured providers.
 - GLORIFIER provider registry observation and an optional two-provider AI Council request.
 - Authenticated, read-only A2A `ListTasks` plus the public Agent Card.
@@ -33,6 +33,23 @@ Optional Actions variables:
 
 The workflow can be run without provider secrets. Missing credentials are reported as `NOT_CONFIGURED`; this is not a provider failure.
 
+## NVIDIA catalogue-only verification
+
+Use the existing protected workflow with `nvidia_catalog_only=true` and
+`allow_metered_probes=false` on main, once the separate repository variable
+`NVIDIA_CATALOG_PROBE_ENABLED=true` is authorized. The Founder account must
+dispatch the first attempt and the existing independent environment reviewer
+must approve. The global `LIVE_AI_PROBE_ENABLED` switch can remain unset.
+Only the NVIDIA key is used, at the fixed NVIDIA HTTPS catalogue URL. No
+generation or other live GLORIFIER checks are performed.
+
+A publicly readable catalogue does not prove the key was accepted. The probe
+compares anonymous and bearer GETs; if both succeed it reports
+`CATALOG_REACHABLE_AUTH_UNVERIFIED`, not verified authentication or inference.
+It also confirms whether the configured model is offered. It fails closed on
+inconclusive authentication or a missing configured model. No inference, free
+entitlement, production acceptance, or direct GitHub writing is established.
+
 ## Running
 
 1. Open Actions → Live AI Connectivity Matrix → Run workflow.
@@ -44,6 +61,7 @@ The workflow can be run without provider secrets. Missing credentials are report
 
 - `VERIFIED`: a live authenticated inference or live protocol operation returned a valid response.
 - `AUTHENTICATED_API_ACCESS`: the authenticated model catalogue succeeded; inference was not run.
+- `CATALOG_REACHABLE_AUTH_UNVERIFIED`: NVIDIA catalogue reachable, but the anonymous control did not establish that the credential was required.
 - `NOT_CONFIGURED`: a required secret or bearer was absent.
 - `BLOCKED_BY_POLICY`: provider-specific authorization was not enabled.
 - `PARTIALLY_VERIFIED`: only part of a protocol sequence or Council diversity condition succeeded.
