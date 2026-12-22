@@ -456,7 +456,7 @@ function overlappingPostgresPool(mode: 'schema' | 'admit') {
           }
           return { rows: [], rowCount: 0 };
         },
-        release() { unlock(id); },
+        release(discard?: boolean) { if (discard) events.push(`discard:${id}`); unlock(id); },
       };
     },
     async query() { return { rows: [], rowCount: 0 }; },
