@@ -280,4 +280,15 @@ The official runner (pinned at `96a6f9478b7f2e125cf0360a213383cf57533893`) separ
 
 In the [prior staging artifact #17405232930](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/50723053950/artifacts/17405232930), the named sample-tool lookup failed because `json_schema_2020_12_tool` was not advertised by the four-tool GitHub catalog. That check does not by itself show an invalid schema on any advertised tool. Other sample-dependent failures, for example simple-text tools and reference prompts, likewise did not exercise the corresponding product capability. Keep them in the recorded results. Use the existing loopback profiles for product-catalog and reference-fixture diagnosis and do not add sample tools to the deployed catalog to change the tally. Remaining scored requirements need separate disposition; the smoke only closes the observed repository-read blocker under the temporary staging configuration.
 
+### Artifact `#17407190623` (`run #50726891430`) inspection
+
+- **`server-server-stateless` (21 passed, 4 failed, 5 skipped):** all 4 failures carry `details.untestable: true` because staging serves only the four production GitHub tools and omits the loopback-only diagnostic fixtures:
+  - `sep-2575-server-rejects-undeclared-capability` (requires `test_missing_capability`)
+  - `sep-2575-missing-capability-http-400` (requires `test_missing_capability`)
+  - `sep-2575-http-server-no-independent-requests-on-stream` (requires `test_streaming_elicitation`)
+  - `sep-2575-server-no-log-without-loglevel` (requires `test_logging_tool`)
+- **`server-http-header-validation` (not scored for `2026-07-28`):** all 13 recorded responses returned HTTP `301 Moved Permanently` from Cloudflare (including the 3 checks recorded as `SUCCESS`). In the pinned runner (`modelcontextprotocol/conformance@96a6f9478b7f2e125cf0360a213383cf57533893`), `src/scenarios/server/http-standard-headers.ts` uses Node's raw `http.request` ignoring `url.protocol` and bypassing `globalThis.fetch` (and therefore bypassing `scripts/mcp-staging-fetch-guard.mjs`). Treat those 13 results as an upstream runner transport defect, not as either a GLORIFIER pass or a server header-validation defect.
+- **`server-http-custom-header-server-validation` (not scored for `2026-07-28`):** all 5 failures carry `details.untestable: true` because no advertised tool declares `x-mcp-header` annotations.
+- **`server-dns-rebinding-protection`:** both failures state that the runner requires a `localhost`, `127.0.0.1`, or `[::1]` target URL.
+
 **Status:** official MCP 2026-07-28 server conformance failed; full legacy and independent client acceptance are not established. Preserve the historical verification ledger and its observation time.
