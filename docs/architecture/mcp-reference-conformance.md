@@ -282,6 +282,8 @@ In the [prior staging artifact #17405232930](https://github.com/GLORIFIER7/GLORI
 
 ### Artifact `#17407190623` (`run #50726891430`) inspection
 
+**Deployment provenance:** the workflow SHA above identifies the runner. No independently verified staging Worker source SHA is available for this archived run; this artifact cannot be attributed to a specific deployed source revision.
+
 - **`server-server-stateless` (21 passed, 4 failed, 5 skipped):** all four failures carry `details.untestable: true`. Three records contain `-32602 Unknown public tool name`; the HTTP case records status 400 but does not establish the intended capability-error path. These limitations do not establish a pass, skip, or confirmed server defect. Preserve the raw tallies:
   - `sep-2575-server-rejects-undeclared-capability` (requires `test_missing_capability`)
   - `sep-2575-missing-capability-http-400` (requires `test_missing_capability`)
