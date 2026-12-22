@@ -157,7 +157,38 @@ function failure(result) {
   return result.errorCode || "INVALID_OR_UNRECOGNIZED_RESPONSE";
 }
 
+// The hosted catalogue can be publicly readable. A bearer header plus HTTP
+// 200 does not by itself establish that NVIDIA validated that credential.
+export async function probeNvidiaCatalogOnly(env = process.env) {
+  const provider = PROVIDERS.find((entry) => entry.id === "nvidia-nemotron");
+  const result = { id: provider.id, stage: "model-catalog", inference: "NOT_RUN" };
+  const key = (env.NVIDIA_API_KEY || "").trim();
+  if (!key) return { ...result, status: "NOT_CONFIGURED", reason: "NVIDIA_API_KEY is absent." };
+  // Fixed first-party URL; never send this credential to an override.
+  const url = provider.url + "/models";
+  const anonymous = await requestJson(url, { method: "GET" });
+  const authenticated = await requestJson(url, { method: "GET", headers: headersFor(provider, key) });
+  const ids = parseModelIds(provider, authenticated.payload);
+  const selected = (env.NVIDIA_MODEL || provider.defaultModel).trim();
+  const evidence = {
+    ...result,
+    anonymousHttpStatus: anonymous.status,
+    httpStatus: authenticated.status,
+    modelCount: ids.length,
+    modelPresent: ids.includes(selected),
+  };
+  if (!authenticated.ok || !ids.length) {
+    return { ...evidence, status: "FAILED", reason: authenticated.ok ? "EMPTY_MODEL_CATALOG" : failure(authenticated) };
+  }
+  if (anonymous.status === 401 || anonymous.status === 403) {
+    return { ...evidence, status: "AUTHENTICATED_API_ACCESS" };
+  }
+  return { ...evidence, status: "CATALOG_REACHABLE_AUTH_UNVERIFIED",
+    reason: "The anonymous control did not establish that authentication was required." };
+}
+
 export async function probeProvider(provider, env, allowMetered) {
+  if (provider.id === "nvidia-nemotron" && !allowMetered) return probeNvidiaCatalogOnly(env);
   const key = (env[provider.key] || "").trim();
   if (!key) return { id: provider.id, status: "NOT_CONFIGURED", reason: provider.key + " is absent." };
   let base;
@@ -372,10 +403,20 @@ export async function buildConnectivityMatrix(env = process.env) {
 }
 
 async function main() {
-  const report = await buildConnectivityMatrix(process.env);
+  const catalogOnly = process.env.NVIDIA_CATALOG_ONLY === "true";
+  // No other provider, GLORIFIER endpoint, or inference function is called.
+  const report = catalogOnly
+    ? { schemaVersion: "1.0.0", observedAt: new Date().toISOString(),
+        run: { id: process.env.GITHUB_RUN_ID || null, commit: process.env.GITHUB_SHA || null },
+        meteredInferenceEnabled: false, checks: [await probeNvidiaCatalogOnly(process.env)] }
+    : await buildConnectivityMatrix(process.env);
   const output = process.env.CONNECTIVITY_MATRIX_OUTPUT || "live-ai-connectivity-matrix.json";
   await writeFile(output, JSON.stringify(report, null, 2) + "\n", { mode: 0o600 });
   process.stdout.write(JSON.stringify({ outputPath: output, ...report }, null, 2) + "\n");
+  if (catalogOnly) {
+    if (report.checks[0].status !== "AUTHENTICATED_API_ACCESS" || !report.checks[0].modelPresent) process.exitCode = 1;
+    return;
+  }
   if (report.overallStatus === "BLOCKED") process.exitCode = 2;
   else if (report.summary.failed > 0) process.exitCode = 1;
 }
