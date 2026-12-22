@@ -154,14 +154,15 @@ $sync merge journal.jsonl codex.jsonl claude.jsonl --dry-run      # then without
 $sync recall journal.jsonl $scope "budget"
 $sync brief journal.jsonl $scope > brief.md     # for agents without a shell
 $sync export journal.jsonl $scope > records.jsonl                 # memory v1
-$sync verify journal.jsonl --expect-head <recorded head>
+# Set RECORDED_HEAD to the independently retained SHA-256 head before verifying.
+$sync verify journal.jsonl --expect-head "${RECORDED_HEAD:?set the recorded journal head}"
 ```
 
 - **Conflicts:** `baseSha256` names the exact revision a proposal was written
   against. An edit of a superseded revision is a conflict (exit 3) and the whole
   batch is left unapplied. To resolve it, read the current record and propose again.
 - **Deduplication:** replayed proposals and identical content with the same source
-  under a new key in the same scope and category are no-ops. Distinct sources
+  under another key in the same scope and category are no-ops, including updates. Distinct sources
   retain separate records.
 - **History and recovery:** every revision, its source and its submitting agent
   stay in the journal. Each entry hashes the previous one. Removing entries from
