@@ -237,6 +237,7 @@
     "picomatch": "file:vendor/picomatch",
     "@capacitor/cli": {
       "tar": "8.0.5"
-    }
+    },
+    "plist": "5.0.1"
   }
 }

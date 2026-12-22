@@ -77,16 +77,32 @@ export function createMemoryA2AMachineClientStore(): A2AMachineClientStore {
 }
 
 const TABLE = 'glorifier_a2a_machine_clients';
+const SCHEMA_LOCK_KEY = 'glorifier_a2a_machine_clients_schema_v1';
 
 export function createPostgresA2AMachineClientStore(getPool: () => Pool): A2AMachineClientStore {
-  let ready: Promise<unknown> | null = null;
-  const pool = async () => {
-    const p = getPool();
-    ready ??= p.query(`CREATE TABLE IF NOT EXISTS ${TABLE} (client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL, secret_sha256 TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ, auth_method TEXT, expires_at TIMESTAMPTZ)`)
-      .then(() => p.query(`ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS auth_method TEXT, ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ`))
-      .catch((error) => { ready = null; throw error; });
-    await ready;
-    return p;
+  // The readiness promise owns the pool it initialized. Never return a later
+  // factory result whose schema was not initialized by this store.
+  let ready: Promise<Pool> | null = null;
+  const pool = () => {
+    ready ??= Promise.resolve().then(async () => {
+      const p = getPool();
+      const connection = await p.connect();
+      let discard = false;
+      try {
+        await connection.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+        await connection.query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [SCHEMA_LOCK_KEY]);
+        await connection.query(`CREATE TABLE IF NOT EXISTS ${TABLE} (client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL, secret_sha256 TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ, auth_method TEXT, expires_at TIMESTAMPTZ)`);
+        await connection.query(`ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS auth_method TEXT, ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ`);
+        await connection.query('COMMIT');
+      } catch (error) {
+        try { await connection.query('ROLLBACK'); } catch { discard = true; }
+        throw error;
+      } finally {
+        connection.release(discard);
+      }
+      return p;
+    }).catch((error) => { ready = null; throw error; });
+    return ready;
   };
   const toRecord = (row: Record<string, unknown>): A2AMachineClientRecord => ({
     clientId: String(row.client_id),
@@ -284,7 +300,7 @@ export function createA2AMachineAuthRouter(deps: A2AMachineAuthDependencies) {
     if (!req.is('application/json')) return oauthError(res, 400, 'invalid_client_metadata', 'Content-Type must be application/json.');
     const body: unknown = req.body ?? {};
     if (!isRecord(body)) return oauthError(res, 400, 'invalid_client_metadata', 'Client metadata must be a JSON object.');
-    const name = body.client_name ?? 'A2A agent';
+    const name = body.client_name === undefined ? 'A2A agent' : body.client_name;
     if (typeof name !== 'string' || !/^[\x20-\x7E]{1,100}$/.test(name)) return oauthError(res, 400, 'invalid_client_metadata', 'client_name must be 1-100 printable ASCII characters.');
     if (body.grant_types !== undefined && !(Array.isArray(body.grant_types) && body.grant_types.length === 1 && body.grant_types[0] === 'client_credentials')) {
       return oauthError(res, 400, 'invalid_client_metadata', 'Only the client_credentials grant is supported.');
@@ -292,7 +308,7 @@ export function createA2AMachineAuthRouter(deps: A2AMachineAuthDependencies) {
     if (body.response_types !== undefined && !(Array.isArray(body.response_types) && body.response_types.length === 0)) {
       return oauthError(res, 400, 'invalid_client_metadata', 'No response types are supported.');
     }
-    const method = body.token_endpoint_auth_method ?? 'client_secret_basic';
+    const method = body.token_endpoint_auth_method === undefined ? 'client_secret_basic' : body.token_endpoint_auth_method;
     if (method !== 'client_secret_basic' && method !== 'client_secret_post') return oauthError(res, 400, 'invalid_client_metadata', 'Unsupported token_endpoint_auth_method.');
     if (body.scope !== undefined && body.scope !== A2A_MACHINE_SCOPE) return oauthError(res, 400, 'invalid_client_metadata', `Only the ${A2A_MACHINE_SCOPE} scope is available.`);
     try {
