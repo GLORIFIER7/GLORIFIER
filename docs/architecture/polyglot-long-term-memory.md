@@ -163,7 +163,9 @@ $sync verify journal.jsonl --expect-head "${RECORDED_HEAD:?set the recorded jour
   batch is left unapplied. To resolve it, read the current record and propose again.
 - **Deduplication:** replayed proposals and identical content with the same source
   under another key in the same scope and category are no-ops, including updates. Distinct sources
-  retain separate records.
+  retain separate records. Existing journal entries with legacy duplicate
+  content remain loadable without rewriting their history; all matching current
+  keys remain indexed. The no-op rule applies to new proposals, not stored entries.
 - **History and recovery:** every revision, its source and its submitting agent
   stay in the journal. Each entry hashes the previous one. Removing entries from
   the end is only detectable with a separately recorded head (`--expect-head`).
