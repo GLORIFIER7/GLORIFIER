@@ -1,4 +1,4 @@
-  :root { --bg:#fbf7f0; --card:#ffffff; --ink:#2b2420; --muted:#7a6e64; --accent:#925016; --line:#eadfd2; }
+  :root { --bg:#fbf7f0; --card:#ffffff; --ink:#2b2420; --muted:#7a6e64; --accent:#925016; --line:#eadfd2; --control-line:#8c7766; }
   * { box-sizing: border-box; }
   body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans", "Noto Sans Lao", "Noto Sans Thai", "Noto Sans SC", sans-serif; background:var(--bg); color:var(--ink); }
   .demo { background:#fff4d6; color:#6b4b00; font-size:13px; padding:8px 14px; text-align:center; border-bottom:1px solid #f0dca0; }
@@ -6,7 +6,7 @@
   h1 { margin:0; font-size:26px; letter-spacing:.3px; }
   .sub { color:var(--muted); font-size:14px; margin-top:4px; }
   .langs { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; padding:10px 12px 4px; position:sticky; top:0; background:var(--bg); z-index:2; }
-  .langs button { border:1px solid var(--line); background:var(--card); color:var(--ink); padding:8px 14px; border-radius:999px; font-size:15px; cursor:pointer; }
+  .langs button { border:1px solid var(--control-line); background:var(--card); color:var(--ink); padding:8px 14px; border-radius:999px; font-size:15px; cursor:pointer; }
   .langs button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:var(--card); }
   main { max-width:560px; margin:0 auto; padding:6px 14px 40px; }
   h2 { font-size:18px; margin:22px 4px 8px; color:var(--accent); }
