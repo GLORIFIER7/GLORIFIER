@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { evaluateLiveAiEnvironment, verifyLiveAiEnvironment } from "./verify-live-ai-probe-environment.mjs";
-import { isValidMcpToolResult, normalizeHttpsOrigin, parseModelIds, probeA2A, probeProvider } from "./live-ai-connectivity-matrix.mjs";
+import { isValidMcpToolResult, normalizeHttpsOrigin, parseModelIds, probeA2A, probeProvider, probeNvidiaCatalogOnly } from "./live-ai-connectivity-matrix.mjs";
 
 test("normalizes the single approved GLORIFIER Pages origin", () => {
   assert.equal(normalizeHttpsOrigin("https://glorifier.pages.dev/"), "https://glorifier.pages.dev");
@@ -207,30 +207,65 @@ test("live AI environment preflight encodes owner and repository path segments",
   }
 });
 
-test("NVIDIA authenticated catalogue access does not require metered inference authorization", async () => {
-  const original = globalThis.fetch;
+test("NVIDIA catalogue-only probes cannot confuse a public catalogue with authentication", async (t) => {
+  const model = "nvidia/nemotron-3.5-super-vl-120b-a12b";
   const calls = [];
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), method: init?.method || "GET" });
-    return new Response(JSON.stringify({ data: [{ id: "nvidia/nemotron-3.5-super-vl-120b-a12b" }] }), { status: 200 });
-  };
-  try {
-    const provider = {
-      id: "nvidia-nemotron", key: "NVIDIA_API_KEY", model: "NVIDIA_MODEL",
-      base: "NVIDIA_BASE_URL", url: "https://integrate.api.nvidia.com/v1",
-      defaultModel: "nvidia/nemotron-3.5-super-vl-120b-a12b",
-      kind: "openai", authorize: "NVIDIA_AUTHORIZED",
-    };
-    const result = await probeProvider(provider, {
-      NVIDIA_API_KEY: "test-secret",
-      NVIDIA_MODEL: "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    }, false);
-    assert.equal(result.status, "AUTHENTICATED_API_ACCESS");
-    assert.equal(result.inference, "NOT_RUN");
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].method, "GET");
-    assert.equal(JSON.stringify(result).includes("test-secret"), false);
-  } finally { globalThis.fetch = original; }
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url: String(url), method: init.method, auth: new Headers(init.headers).get("authorization"), redirect: init.redirect });
+    return new Response(JSON.stringify({ data: [{ id: model }] }), { status: 200 });
+  });
+  const result = await probeNvidiaCatalogOnly({ NVIDIA_API_KEY: "fake-secret", NVIDIA_BASE_URL: "https://untrusted.invalid" });
+  assert.equal(result.status, "CATALOG_REACHABLE_AUTH_UNVERIFIED");
+  assert.equal(result.inference, "NOT_RUN");
+  assert.equal(result.modelPresent, true);
+  assert.deepEqual(calls, [
+    { url: "https://integrate.api.nvidia.com/v1/models", method: "GET", auth: null, redirect: "error" },
+    { url: "https://integrate.api.nvidia.com/v1/models", method: "GET", auth: "Bearer fake-secret", redirect: "error" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(result), /fake-secret/);
+});
+
+test("the broader no-inference NVIDIA probe retains the anonymous control", async (t) => {
+  const mocked = t.mock.method(globalThis, "fetch", async () =>
+    new Response(JSON.stringify({ data: [{ id: "nvidia/nemotron-3.5-super-vl-120b-a12b" }] }), { status: 200 }));
+  const result = await probeProvider({ id: "nvidia-nemotron" }, { NVIDIA_API_KEY: "fake-secret" }, false);
+  assert.equal(result.status, "CATALOG_REACHABLE_AUTH_UNVERIFIED");
+  assert.equal(mocked.mock.callCount(), 2);
+});
+
+test("NVIDIA catalog-only requires a meaningful unauthenticated control", async (t) => {
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    if (!new Headers(init.headers).has("authorization")) return new Response(null, { status: 401 });
+    return new Response(JSON.stringify({ data: [{ id: "another-model" }] }), { status: 200 });
+  });
+  const result = await probeNvidiaCatalogOnly({ NVIDIA_API_KEY: "fake-secret" });
+  assert.equal(result.status, "AUTHENTICATED_API_ACCESS");
+  assert.equal(result.modelPresent, false);
+  assert.equal(result.inference, "NOT_RUN");
+});
+
+test("NVIDIA catalog-only rejects a failed credential without exposing errors", async (t) => {
+  const mocked = t.mock.method(globalThis, "fetch", async () => new Response("sensitive body", { status: 401 }));
+  assert.equal((await probeNvidiaCatalogOnly({})).status, "NOT_CONFIGURED");
+  assert.equal(mocked.mock.callCount(), 0);
+  const result = await probeNvidiaCatalogOnly({ NVIDIA_API_KEY: "fake-secret" });
+  assert.equal(result.status, "FAILED");
+  assert.equal(result.reason, "AUTHENTICATION_REJECTED");
+  assert.doesNotMatch(JSON.stringify(result), /fake-secret|sensitive body/);
+  assert.equal(mocked.mock.callCount(), 2);
+});
+
+test("NVIDIA catalogue-only dispatch is mutually exclusive with the generation-capable workflow", () => {
+  const workflow = readFileSync(".github/workflows/live-ai-connectivity.yml", "utf8");
+  const catalog = workflow.slice(workflow.indexOf("  nvidia-catalog:"));
+  const broad = workflow.slice(workflow.indexOf("  live-probe:"), workflow.indexOf("  nvidia-catalog:"));
+  assert.match(broad, /!inputs\.nvidia_catalog_only/);
+  for (const gate of ["needs.preflight.result == 'success'", "!inputs.allow_metered_probes", "github.actor_id == '32674233'",
+    "github.run_attempt == 1", "vars.NVIDIA_CATALOG_PROBE_ENABLED == 'true'", "environment: live-ai-probe"]) {
+    assert.ok(catalog.includes(gate), gate);
+  }
+  assert.match(catalog, /NVIDIA_CATALOG_ONLY: 'true'/);
+  assert.doesNotMatch(catalog, /vars\.LIVE_AI_PROBE_ENABLED|secrets\.(?!NVIDIA_API_KEY)/);
 });
 
 test("NVIDIA inference remains blocked until explicit provider authorization", async () => {
