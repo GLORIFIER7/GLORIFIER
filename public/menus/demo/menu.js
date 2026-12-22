@@ -1,14 +1,14 @@
 const T = {
-  en: { demo:"Demo menu: made-up café and prices. Translations not yet checked by native speakers.",
+  en: { languageLabel:"Language", demo:"Demo menu: made-up café and prices. Translations not yet checked by native speakers.",
         title:"Sample Café", sub:"Menu · Prices in kip (LAK)", foot:"Scan, read, order at the counter.",
         sections:["Drinks","Food","Dessert"] },
-  lo: { demo:"ເມນູຕົວຢ່າງ: ຮ້ານ ແລະ ລາຄາ ສົມມຸດ. ການແປຍັງບໍ່ໄດ້ກວດ.",
+  lo: { languageLabel:"ພາສາ", demo:"ເມນູຕົວຢ່າງ: ຮ້ານ ແລະ ລາຄາ ສົມມຸດ. ການແປຍັງບໍ່ໄດ້ກວດ.",
         title:"ຮ້ານກາເຟຕົວຢ່າງ", sub:"ເມນູ · ລາຄາເປັນກີບ", foot:"ສະແກນ, ອ່ານ, ສັ່ງທີ່ເຄົາເຕີ.",
         sections:["ເຄື່ອງດື່ມ","ອາຫານ","ຂອງຫວານ"] },
-  zh: { demo:"示例菜单：店名和价格均为虚构，翻译尚未经母语者核对。",
+  zh: { languageLabel:"语言", demo:"示例菜单：店名和价格均为虚构，翻译尚未经母语者核对。",
         title:"示例咖啡馆", sub:"菜单 · 价格单位：基普 (LAK)", foot:"扫码看菜单，到柜台点餐。",
         sections:["饮品","餐点","甜点"] },
-  th: { demo:"เมนูตัวอย่าง: ร้านและราคาสมมติ คำแปลยังไม่ได้ตรวจโดยเจ้าของภาษา",
+  th: { languageLabel:"ภาษา", demo:"เมนูตัวอย่าง: ร้านและราคาสมมติ คำแปลยังไม่ได้ตรวจโดยเจ้าของภาษา",
         title:"ร้านกาแฟตัวอย่าง", sub:"เมนู · ราคาเป็นกีบ (LAK)", foot:"สแกน อ่าน แล้วสั่งที่เคาน์เตอร์",
         sections:["เครื่องดื่ม","อาหาร","ของหวาน"] }
 };
@@ -32,10 +32,14 @@ const ITEMS = [
   { s:2, p:35000, n:{en:"Mango sticky rice",lo:"ເຂົ້າໜຽວໝາກມ່ວງ",zh:"芒果糯米饭",th:"ข้าวเหนียวมะม่วง"},
     d:{en:"Ripe mango, coconut cream",lo:"ໝາກມ່ວງສຸກ, ກະທິ",zh:"熟芒果、椰浆",th:"มะม่วงสุก กะทิ"} }
 ];
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const fmt = n => n.toLocaleString("en-US") + " ₭";
 function render(lang){
-  const t = Object.hasOwn(T, lang) ? T[lang] : T.en;
+  if (!hasOwn(T, lang)) lang = "en";
+  const t = T[lang];
   document.documentElement.lang = lang;
+  document.title = t.title + " · GLORIFIER";
+  document.querySelector(".langs").setAttribute("aria-label", t.languageLabel);
   document.getElementById("demo").textContent = t.demo;
   document.getElementById("title").textContent = t.title;
   document.getElementById("sub").textContent = t.sub;
@@ -46,8 +50,10 @@ function render(lang){
     ITEMS.filter(x => x.s === i).forEach(x => {
       const row = document.createElement("div"); row.className = "item";
       const left = document.createElement("div");
-      const n = document.createElement("div"); n.className = "name"; n.textContent = x.n[lang];
-      const d = document.createElement("div"); d.className = "desc"; d.textContent = x.d[lang];
+      const n = document.createElement("div"); n.className = "name"; n.textContent = x.n[lang] || x.n.en;
+      n.lang = x.n[lang] ? lang : "en";
+      const d = document.createElement("div"); d.className = "desc"; d.textContent = x.d[lang] || x.d.en;
+      d.lang = x.d[lang] ? lang : "en";
       left.append(n, d);
       const p = document.createElement("div"); p.className = "price"; p.textContent = fmt(x.p);
       row.append(left, p); m.appendChild(row);
@@ -58,4 +64,4 @@ function render(lang){
 document.querySelectorAll(".langs button").forEach(b => b.addEventListener("click", () => render(b.dataset.lang)));
 let start = "en";
 try { start = (navigator.language || "en").slice(0,2); } catch(e) {}
-render(Object.hasOwn(T, start) ? start : "en");
+render(start);
