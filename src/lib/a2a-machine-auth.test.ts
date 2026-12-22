@@ -308,6 +308,41 @@ test('postgres schema initialization uses a transaction-scoped advisory lock, ro
   assert.equal(events.filter((e) => e.startsWith('pool:SELECT')).length, 2);
 });
 
+test('postgres store retries a failed pool and subsequently uses only the initialized pool', async () => {
+  let factoryCalls = 0;
+  const calls: string[] = [];
+  const makePool = (number: number) => {
+    let initialized = false;
+    return {
+      async connect() {
+        calls.push(`connect:${number}`);
+        return {
+          async query(sql: string) {
+            if (number === 1 && sql.startsWith('ALTER TABLE')) throw new Error('first pool initialization failed');
+            if (sql === 'COMMIT') initialized = true;
+            return { rows: [], rowCount: 0 };
+          },
+          release() {},
+        };
+      },
+      async query(sql: string) {
+        assert.equal(initialized, true, `pool ${number} lacks an initialized schema`);
+        calls.push(`query:${number}:${sql.split(' ')[0]}`);
+        return { rows: [], rowCount: 0 };
+      },
+    } as unknown as Pool;
+  };
+  const store = createPostgresA2AMachineClientStore(() => makePool(++factoryCalls));
+
+  await assert.rejects(() => store.get(CLIENT), { message: 'first pool initialization failed' });
+  const [first, second] = await Promise.all([store.get(CLIENT), store.get(CLIENT)]);
+  assert.equal(first, null);
+  assert.equal(second, null);
+  assert.equal(await store.revoke(CLIENT, '2026-11-27T00:00:00.000Z'), false);
+  assert.equal(factoryCalls, 2, 'only the failed initialization and its successful replacement request pools');
+  assert.deepEqual(calls, ['connect:1', 'connect:2', 'query:2:SELECT', 'query:2:SELECT', 'query:2:UPDATE']);
+});
+
 test('postgres admit serializes with SHARE ROW EXCLUSIVE lock, rejects over-capacity without insert, and rolls back on failure', async () => {
   const queries: string[] = [];
   const releases: boolean[] = [];
@@ -383,12 +418,13 @@ async function beforeDeadline(promise: Promise<void>) {
   }
 }
 
-function overlappingPostgresPool(mode: 'schema' | 'admit') {
+function overlappingPostgresPool(mode: 'schema' | 'admit', failFirstRollback = false) {
   const entered = deferred();
   const attempted = deferred();
   const resume = deferred();
   const events: string[] = [];
   const committed = new Set<string>();
+  const releases: Array<{ id: number; discard: boolean }> = [];
   let owner: number | undefined;
   let unlocked = deferred();
   let nextId = 0;
@@ -411,6 +447,10 @@ function overlappingPostgresPool(mode: 'schema' | 'admit') {
           if (sql.startsWith('BEGIN')) {
             transaction = true;
           } else if (sql === 'COMMIT' || sql === 'ROLLBACK') {
+            if (failFirstRollback && sql === 'ROLLBACK' && id === firstId) {
+              events.push(`rollback-failed:${id}`);
+              throw new Error('rollback failed');
+            }
             if (sql === 'COMMIT' && pending !== undefined) committed.add(pending);
             pending = undefined;
             transaction = false;
@@ -439,6 +479,7 @@ function overlappingPostgresPool(mode: 'schema' | 'admit') {
               if (id === firstId) {
                 entered.resolve();
                 await resume.promise;
+                if (failFirstRollback) throw new Error('schema initialization failed');
               }
             }
           } else if (mode === 'admit' && sql.startsWith('SELECT COUNT(*)')) {
@@ -456,12 +497,19 @@ function overlappingPostgresPool(mode: 'schema' | 'admit') {
           }
           return { rows: [], rowCount: 0 };
         },
-        release(discard?: boolean) { if (discard) events.push(`discard:${id}`); unlock(id); },
+        release(discard?: boolean) {
+          releases.push({ id, discard: Boolean(discard) });
+          if (discard) events.push(`discard:${id}`);
+          // A broken transaction releases its server-side lock only when
+          // its connection is destroyed; a normal release cannot do that.
+          if (transaction && !discard) return;
+          unlock(id);
+        },
       };
     },
     async query() { return { rows: [], rowCount: 0 }; },
   } as unknown as Pool;
-  return { pool, entered, attempted, resume, events, committed };
+  return { pool, entered, attempted, resume, events, committed, releases };
 }
 
 test('independent postgres stores overlap schema initialization under the same advisory lock', { timeout: 5000 }, async () => {
@@ -481,6 +529,7 @@ test('independent postgres stores overlap schema initialization under the same a
   }
   assert.deepEqual(fake.events.slice(4), ['end:1:COMMIT', 'acquired:2', 'ddl:2', 'end:2:COMMIT']);
   assert.deepEqual(await both, [null, null]);
+  assert.deepEqual(fake.releases, [{ id: 1, discard: false }, { id: 2, discard: false }]);
 });
 
 test('overlapping postgres admissions cannot both consume the last active client slot', { timeout: 5000 }, async () => {
@@ -511,6 +560,30 @@ test('overlapping postgres admissions cannot both consume the last active client
   assert.deepEqual(await both, [true, false]);
   assert.deepEqual([...fake.committed], [CLIENT]);
   assert.deepEqual(fake.events.slice(4), ['end:3:COMMIT', 'acquired:4', 'count:4', 'end:4:COMMIT']);
+  assert.deepEqual(fake.releases, [1, 2, 3, 4].map((id) => ({ id, discard: false })));
+});
+
+test('overlapping postgres schema initialization discards a broken rollback before the next initializer runs', { timeout: 5000 }, async () => {
+  const fake = overlappingPostgresPool('schema', true);
+  const first = createPostgresA2AMachineClientStore(() => fake.pool);
+  const second = createPostgresA2AMachineClientStore(() => fake.pool);
+  const both = Promise.allSettled([first.get(CLIENT), second.get(CLIENT)]);
+  try {
+    await beforeDeadline(fake.entered.promise);
+    await beforeDeadline(fake.attempted.promise);
+    assert.deepEqual([...fake.events].sort(), ['acquired:1', 'attempt:1', 'attempt:2', 'ddl:1']);
+  } finally {
+    fake.resume.resolve();
+  }
+  await beforeDeadline(both.then(() => {}));
+  const [failed, succeeded] = await both;
+  assert.equal(failed.status, 'rejected');
+  if (failed.status === 'rejected') assert.equal(failed.reason.message, 'schema initialization failed');
+  assert.deepEqual(succeeded, { status: 'fulfilled', value: null });
+  assert.deepEqual(fake.events.slice(4), [
+    'rollback-failed:1', 'discard:1', 'acquired:2', 'ddl:2', 'end:2:COMMIT',
+  ]);
+  assert.deepEqual(fake.releases, [{ id: 1, discard: true }, { id: 2, discard: false }]);
 });
 
 test('legacy records lacking authMethod or expiresAt fail closed for issuance and already-issued tokens', async () => {

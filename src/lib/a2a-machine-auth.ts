@@ -80,10 +80,12 @@ const TABLE = 'glorifier_a2a_machine_clients';
 const SCHEMA_LOCK_KEY = 'glorifier_a2a_machine_clients_schema_v1';
 
 export function createPostgresA2AMachineClientStore(getPool: () => Pool): A2AMachineClientStore {
-  let ready: Promise<void> | null = null;
-  const pool = async () => {
-    const p = getPool();
-    ready ??= (async () => {
+  // The readiness promise owns the pool it initialized. Never return a later
+  // factory result whose schema was not initialized by this store.
+  let ready: Promise<Pool> | null = null;
+  const pool = () => {
+    ready ??= Promise.resolve().then(async () => {
+      const p = getPool();
       const connection = await p.connect();
       let discard = false;
       try {
@@ -98,9 +100,9 @@ export function createPostgresA2AMachineClientStore(getPool: () => Pool): A2AMac
       } finally {
         connection.release(discard);
       }
-    })().catch((error) => { ready = null; throw error; });
-    await ready;
-    return p;
+      return p;
+    }).catch((error) => { ready = null; throw error; });
+    return ready;
   };
   const toRecord = (row: Record<string, unknown>): A2AMachineClientRecord => ({
     clientId: String(row.client_id),
