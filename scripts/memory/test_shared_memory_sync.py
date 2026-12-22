@@ -1,0 +1,274 @@
+"""Cross-agent synchronization tests; synthetic data in temporary directories only."""
+
+from __future__ import annotations
+
+import json
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import shared_memory_sync as sync
+from memory_contract import validate_jsonl
+
+SCRIPT = Path(sync.__file__).resolve()
+T1, T2, T3 = (f"2026-12-22T0{n}:00:00.000Z" for n in (1, 2, 3))
+SCOPE = {"tenant": "glorifier", "subject": "shared"}
+
+
+class SharedMemorySyncTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.dir = Path(temporary.name)
+        self.journal = self.dir / "journal.jsonl"
+        self.count = 0
+
+    def file(self, *proposals):
+        self.count += 1
+        path = self.dir / f"outbox-{self.count}.jsonl"
+        path.write_bytes(b"".join(sync.canonical(p) + b"\n" for p in proposals))
+        return path
+
+    def make(self, key, content, agent="claude", now=T1, category="fact", journal=None):
+        if journal is None:
+            journal = sync.Journal.load(self.journal) if self.journal.exists() else sync.Journal()
+        return sync.propose(journal, agent=agent, key=key, category=category, content=content,
+                            source="synthetic", now=now, **SCOPE)
+
+    def merge(self, *proposals, **options):
+        return sync.merge(self.journal, [self.file(*proposals)], create=not self.journal.exists(), **options)
+
+    def cli(self, *args, text=""):
+        return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], input=text,
+                              capture_output=True, text=True, timeout=60, check=False)
+
+    def test_agents_share_updates_with_history(self):
+        self.merge(self.make("a", "one", "chatgpt"))
+        result = self.merge(self.make("a", "two ສະບາຍດີ 😀", "codex", T2))
+        self.assertEqual(result["applied"], 1)
+        journal = sync.Journal.load(self.journal)
+        self.assertEqual([(e["agent"], e["record"]["content"]) for e in journal.entries],
+                         [("chatgpt", "one"), ("codex", "two ສະບາຍດີ 😀")])
+        self.assertEqual(journal.records("glorifier", "shared")[0]["version"], 2)
+        self.assertEqual(journal.records("glorifier", "other"), [])
+
+    def test_replay_and_duplicate_content_are_no_ops(self):
+        first = self.make("a", "one")
+        self.merge(first)
+        self.merge(self.make("a", "two", now=T2))
+        before = self.journal.read_bytes()
+        self.assertEqual(self.merge(first)["already_known"], 1)
+        self.assertEqual(self.merge(self.make("b", "two"))["duplicate_content"], 1)
+        self.assertEqual(self.journal.read_bytes(), before)
+
+    def test_concurrent_edits_conflict_and_roll_back_whole_batch(self):
+        self.merge(self.make("a", "one"))
+        left = self.make("a", "left", "claude", T2)
+        right = self.make("a", "right", "chatgpt", T2)
+        self.merge(left)
+        before = self.journal.read_bytes()
+        with self.assertRaises(sync.ConflictError) as caught:
+            self.merge(self.make("unrelated", "valid"), right)
+        self.assertEqual(caught.exception.conflicts[0]["currentAgent"], "claude")
+        self.assertEqual(self.journal.read_bytes(), before)
+
+    def test_diverged_replica_cannot_overwrite_with_plausible_version(self):
+        # right advances privately to v3 while the shared journal is at v2.
+        self.merge(self.make("a", "one"))
+        fork = sync.Journal.load(self.journal)
+        self.merge(self.make("a", "left", now=T2))
+        fork.append(self.make("a", "right", "codex", T2, journal=fork))
+        third = self.make("a", "right again", "codex", T3, journal=fork)
+        self.assertEqual(third["record"]["version"], 3)
+        with self.assertRaises(sync.ConflictError):
+            self.merge(third)
+
+    def test_same_key_created_by_two_agents(self):
+        self.merge(self.make("a", "one"))
+        empty = sync.Journal()
+        self.assertEqual(self.merge(self.make("a", "one", "codex", T2, journal=empty))["already_known"], 1)
+        with self.assertRaises(sync.ConflictError):
+            self.merge(self.make("a", "other", "codex", T2, journal=empty))
+
+    def test_tampering_and_truncation_are_detected(self):
+        self.merge(self.make("a", "one"), self.make("b", "two"))
+        head = sync.Journal.load(self.journal).head
+        original = self.journal.read_bytes()
+        lines = original.splitlines(keepends=True)
+        for damaged in (original.replace(b'"one"', b'"0ne"'), lines[1], original[:-5],
+                        b"".join(reversed(lines)), original + lines[1]):
+            self.journal.write_bytes(damaged)
+            with self.assertRaises(sync.SyncError):
+                sync.Journal.load(self.journal)
+        self.journal.write_bytes(lines[0])  # a valid prefix needs a recorded head
+        sync.Journal.load(self.journal)
+        with self.assertRaisesRegex(sync.SyncError, "truncated"):
+            sync.Journal.load(self.journal, head)
+        self.journal.write_bytes(original)
+        self.merge(self.make("c", "three"))
+        sync.Journal.load(self.journal, head)  # an older head stays valid as it grows
+
+    def test_unsafe_proposals_are_rejected_without_echo(self):
+        good = self.make("a", "one")
+        # Assembled at run time so repository secret scanners see no literal.
+        fakes = ["ghp_" + "a" * 36, "-----BEGIN " + "OPENSSH PRIVATE KEY-----",
+                 "postgres://user:" + "hunter22@db.example/x", "api_key" + "=" + "z" * 20]
+        for fake in fakes:
+            with self.assertRaises(sync.SyncError) as caught:
+                self.make("a", f"note {fake}")
+            self.assertNotIn(fake, str(caught.exception))
+        self.make("ok", "Never store a password or API key in memory.")
+        record = good["record"]
+        for bad in ({**good, "agent": "stranger"}, {**good, "execute": "yes"},
+                    {**good, "baseSha256": "0" * 64},
+                    {**good, "record": {**record, "status": "VERIFIED"}},
+                    {**good, "record": {**record, "version": 2}}):
+            with self.assertRaises(sync.SyncError):
+                self.merge(bad)
+        path = self.dir / "duplicate.jsonl"
+        path.write_bytes(sync.canonical(good)[:-1] + b',"agent":"founder"}\n')
+        with self.assertRaisesRegex(sync.SyncError, "invalid JSON|duplicate"):
+            sync.merge(self.journal, [path], create=True)
+        self.assertFalse(self.journal.exists())
+
+    def test_missing_journal_is_not_empty_memory(self):
+        source = self.file(self.make("a", "one"))
+        with self.assertRaisesRegex(sync.SyncError, "not found"):
+            sync.merge(self.journal, [source])
+        self.assertEqual(self.cli("brief", self.journal, "--tenant", "x", "--subject", "y").returncode, 2)
+
+    def test_dry_run_writes_nothing(self):
+        result = self.merge(self.make("a", "one"), dry_run=True)
+        self.assertEqual((result["applied"], result["dryRun"]), (1, True))
+        self.assertEqual([p.name for p in self.dir.iterdir()], ["outbox-1.jsonl"])
+
+    def test_failed_write_keeps_previous_journal(self):
+        self.merge(self.make("a", "one"))
+        before = self.journal.read_bytes()
+        with mock.patch.object(sync.os, "replace", side_effect=OSError("disk")):
+            with self.assertRaises(OSError):
+                self.merge(self.make("b", "two"))
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertFalse(list(self.dir.glob(".journal*")))
+
+    def test_killed_writer_leaves_usable_journal_and_lock(self):
+        self.merge(self.make("a", "one"))
+        before = self.journal.read_bytes()
+        code = ("import os,signal,sys;from pathlib import Path;import shared_memory_sync as s;"
+                "s.os.replace=lambda *a:os.kill(os.getpid(),signal.SIGKILL);"
+                "s.merge(Path(sys.argv[1]),[Path(sys.argv[2])])")
+        source = self.file(self.make("b", "two"))
+        killed = subprocess.run([sys.executable, "-c", code, str(self.journal), str(source)],
+                                cwd=SCRIPT.parent, timeout=60, check=False)
+        self.assertEqual(killed.returncode, -signal.SIGKILL)
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(sync.merge(self.journal, [source])["applied"], 1)
+
+    def test_parallel_processes_lose_no_updates(self):
+        self.merge(self.make("seed", "seed"))
+        sources = [self.file(self.make(f"k{n}", f"value {n}")) for n in range(12)]
+        running = [subprocess.Popen([sys.executable, str(SCRIPT), "merge", str(self.journal), str(s)],
+                                    stdout=subprocess.DEVNULL) for s in sources]
+        self.assertEqual([p.wait(timeout=60) for p in running], [0] * 12)
+        self.assertEqual(len(sync.Journal.load(self.journal).current), 13)
+
+    def test_equal_text_with_distinct_sources_preserves_both_records(self):
+        first = self.make("a", "same")
+        second = self.make("b", "same")
+        second["record"]["sourceRef"] = "independent-source"
+        result = self.merge(first, second)
+        self.assertEqual(result["applied"], 2)
+        self.assertEqual(len(sync.Journal.load(self.journal).current), 2)
+
+    def test_batch_cap_is_enforced_while_reading(self):
+        first = self.file(self.make("a", "one"), self.make("b", "two"), self.make("c", "three"))
+        # Files individually meet the cap, but their combined entries do not.
+        second = self.file(self.make("d", "four"), self.make("e", "five"))
+        with mock.patch.object(sync, "MAX_BATCH", 3):
+            with self.assertRaisesRegex(sync.SyncError, "more than 3 proposals"):
+                sync.merge(self.journal, [first, second, self.dir / "missing"], create=True)
+        self.assertFalse(self.journal.exists())
+
+    def test_directory_sync_failure_is_explicitly_uncertain(self):
+        self.merge(self.make("a", "one"))
+        real_fsync = sync.os.fsync
+        calls = 0
+        def fail_directory(fd):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("directory sync failed")
+            return real_fsync(fd)
+        with mock.patch.object(sync.os, "fsync", side_effect=fail_directory):
+            with self.assertRaisesRegex(sync.SyncError, "outcome uncertain"):
+                self.merge(self.make("b", "two"))
+        # Rename may already have committed; it cannot be reported as rejected.
+        self.assertEqual(len(sync.Journal.load(self.journal).current), 2)
+
+    def test_journal_byte_budget_rejects_append_atomically(self):
+        self.merge(self.make("a", "one"))
+        before = self.journal.read_bytes()
+        with mock.patch.object(sync, "MAX_JOURNAL_BYTES", len(before)):
+            with self.assertRaisesRegex(sync.SyncError, "journal byte limit"):
+                self.merge(self.make("b", "two"))
+        self.assertEqual(self.journal.read_bytes(), before)
+
+    def test_journal_byte_budget_counts_actual_input_bytes(self):
+        self.merge(self.make("a", "one"))
+        before = self.journal.read_bytes()
+        # The canonical payload would fit; padding on disk must still be counted.
+        self.journal.write_bytes(b" " + before)
+        with mock.patch.object(sync, "MAX_JOURNAL_BYTES", len(before)):
+            with self.assertRaisesRegex(sync.SyncError, "journal byte limit"):
+                sync.Journal.load(self.journal)
+
+    def test_propose_rejects_overlong_stdin_even_when_whitespace(self):
+        self.merge(self.make("seed", "seed"))
+        result = self.cli("propose", self.journal, "--tenant", "glorifier",
+                          "--subject", "shared", "--agent", "codex", "--key", "new",
+                          "--category", "fact", "--source", "synthetic",
+                          text=" " * 8193 + "small")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("stdin exceeds", result.stderr)
+
+    def test_recall_and_brief_obey_bounded_scope(self):
+        self.merge(self.make("a", "one"), self.make("b", "two"))
+        with mock.patch.object(sync, "MAX_BATCH", 1):
+            with self.assertRaisesRegex(sync.SyncError, "scope exceeds"):
+                sync.render_brief(sync.Journal.load(self.journal), "glorifier", "shared")
+        scope = ("--tenant", "glorifier", "--subject", "shared")
+        result = self.cli("recall", self.journal, *scope, "")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+
+    def test_command_line_round_trip(self):
+        self.merge(self.make("seed", "seed"))
+        scope = ("--tenant", "glorifier", "--subject", "shared")
+        made = self.cli("propose", self.journal, *scope, "--agent", "codex", "--key", "budget",
+                        "--category", "decision", "--source", "synthetic", text="Budget stays at\n# zero\n")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        outbox = self.dir / "codex.jsonl"
+        outbox.write_text(made.stdout, encoding="utf-8")
+        self.assertEqual(self.cli("merge", self.journal, outbox).returncode, 0)
+        found = self.cli("recall", self.journal, *scope, "ZERO").stdout.splitlines()
+        self.assertEqual([json.loads(line)["memoryKey"] for line in found], ["budget"])
+        exported = self.dir / "records.jsonl"
+        exported.write_text(self.cli("export", self.journal, *scope).stdout, encoding="utf-8")
+        self.assertEqual(validate_jsonl(exported), 2)
+        # Stored text stays quoted and cannot forge a heading in the brief.
+        self.assertIn("> # zero", self.cli("brief", self.journal, *scope).stdout)
+        clash = json.loads(made.stdout)
+        clash["record"]["content"] = "Spend freely"
+        outbox.write_text(json.dumps(clash) + "\n", encoding="utf-8")
+        rejected = self.cli("merge", self.journal, outbox)
+        self.assertEqual((rejected.returncode, json.loads(rejected.stderr)["conflicts"][0]["memoryKey"]),
+                         (3, "budget"))
+
+
+if __name__ == "__main__":
+    unittest.main()
