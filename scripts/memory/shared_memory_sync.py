@@ -150,7 +150,7 @@ class Journal:
         self.serialized_bytes = 0
         self.current: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.known: dict[tuple[str, str, str], set[str]] = {}
-        self.text: dict[tuple[str, str, str, str, str], tuple[str, str, str]] = {}
+        self.text: dict[tuple[str, str, str, str, str], set[tuple[str, str, str]]] = {}
 
     @staticmethod
     def _text_key(record: dict[str, Any]) -> tuple[str, str, str, str, str]:
@@ -159,16 +159,25 @@ class Journal:
 
     def classify(self, proposal: dict[str, Any]) -> str:
         """Return 'apply', 'already_known', 'duplicate_content' or a conflict reason."""
+        verdict = self._classify_revision(proposal)
+        if verdict != "apply":
+            return verdict
+        record = proposal["record"]
+        matches = self.text.get(self._text_key(record))
+        if matches and (len(matches) > 1 or key_of(record) not in matches):
+            return "duplicate_content"
+        return "apply"
+
+    def _classify_revision(self, proposal: dict[str, Any]) -> str:
+        """Check revision lineage independently of incoming content deduplication."""
         record, base = proposal["record"], proposal["baseSha256"]
-        key, sha = key_of(record), digest(proposal["record"])
+        key, sha = key_of(record), digest(record)
         if sha in self.known.get(key, ()):
             return "already_known"  # replaying an old outbox is harmless
         now = self.current.get(key)
         if now is None:
             if base is not None:
                 return "conflict: base revision is not in this journal"
-            if self.text.get(self._text_key(record), key) != key:
-                return "duplicate_content"
             return "apply"
         if base is None:
             same = all(now["record"][f] == record[f] for f in ("category", "content", "sourceRef"))
@@ -179,8 +188,6 @@ class Journal:
             return "conflict: version is not the next version"
         if record["createdAt"] != now["record"]["createdAt"] or record["updatedAt"] < now["record"]["updatedAt"]:
             return "conflict: timestamps rewrite history"
-        if self.text.get(self._text_key(record), key) != key:
-            return "duplicate_content"
         return "apply"
 
     def append(self, proposal: dict[str, Any]) -> None:
@@ -194,9 +201,11 @@ class Journal:
         record, key = entry["record"], key_of(entry["record"])
         if key in self.current:
             old = self._text_key(self.current[key]["record"])
-            if self.text.get(old) == key:
+            owners = self.text[old]
+            owners.remove(key)
+            if not owners:
                 del self.text[old]
-        self.text.setdefault(self._text_key(record), key)
+        self.text.setdefault(self._text_key(record), set()).add(key)
         self.entries.append(entry)
         self.serialized_bytes += size
         self.head = hashlib.sha256(encoded).hexdigest()
@@ -214,7 +223,10 @@ class Journal:
                     or value["prevSha256"] != journal.head:
                 raise SyncError(f"{where}: hash chain is broken")
             proposal = check_proposal({f: value[f] for f in PROPOSAL_FIELDS})
-            verdict = journal.classify(proposal)
+            # Previously committed entries may contain legacy duplicate content.
+            # Validate their lineage and chain without rewriting history or
+            # imposing today's admission-time deduplication retroactively.
+            verdict = journal._classify_revision(proposal)
             if verdict != "apply":
                 raise SyncError(f"{where}: {verdict}")
             journal.append(proposal)

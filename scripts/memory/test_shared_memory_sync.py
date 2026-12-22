@@ -292,6 +292,58 @@ class SharedMemorySyncTests(unittest.TestCase):
         with self.assertRaises(sync.ConflictError):
             self.merge(stale)
 
+    def test_legacy_duplicate_revisions_survive_reload_and_keep_all_index_keys(self):
+        # The original journal format allowed updates to converge on another
+        # key's text. Preserve these already-committed entries byte-for-byte.
+        legacy = sync.Journal()
+        legacy.append(self.make("a", "one", journal=legacy))
+        legacy.append(self.make("b", "two", journal=legacy))
+        legacy.append(self.make("b", "one", now=T2, journal=legacy))
+        original, head = legacy.dump(), legacy.head
+        self.journal.write_bytes(original)
+        loaded = sync.Journal.load(self.journal, expect_head=head)
+        self.assertEqual(loaded.dump(), original)
+        self.assertEqual(loaded.head, head)
+        self.assertEqual([r["content"] for r in loaded.records("glorifier", "shared")], ["one", "one"])
+        scope = ("--tenant", "glorifier", "--subject", "shared")
+        for command in ("verify", "recall", "export"):
+            extra = (*scope, "one") if command == "recall" else scope if command == "export" else ()
+            result = self.cli(command, self.journal, "--expect-head", head, *extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.merge(self.make("c", "one"))["duplicate_content"], 1)
+        self.assertEqual(self.journal.read_bytes(), original)
+        self.merge(self.make("a", "three", now=T3))
+        # Changing the first representative must leave the other indexed.
+        self.assertEqual(self.merge(self.make("c", "one"))["duplicate_content"], 1)
+        self.merge(self.make("b", "four", now=T3))
+        self.assertEqual(self.merge(self.make("c", "one"))["applied"], 1)
+        self.assertEqual(self.journal.read_bytes()[:len(original)], original)
+
+    def test_legacy_duplicate_creation_due_to_old_index_drift_is_preserved(self):
+        # Old single-representative index could lose "one" after a moved away,
+        # allowing a second creation matching b. Loading must not rewrite it.
+        legacy = sync.Journal()
+        for key, content, now in (("a", "one", T1), ("b", "two", T1),
+                                  ("b", "one", T2), ("a", "three", T3),
+                                  ("c", "one", T3)):
+            legacy.append(self.make(key, content, now=now, journal=legacy))
+        original = legacy.dump()
+        self.journal.write_bytes(original)
+        loaded = sync.Journal.load(self.journal, expect_head=legacy.head)
+        self.assertEqual(loaded.dump(), original)
+        self.assertEqual(self.merge(self.make("d", "one"))["duplicate_content"], 1)
+        self.assertEqual(self.journal.read_bytes(), original)
+
+    def test_historical_replay_still_rejects_invalid_revision(self):
+        legacy = sync.Journal()
+        legacy.append(self.make("a", "one", journal=legacy))
+        invalid = self.make("a", "two", now=T2, journal=legacy)
+        invalid["baseSha256"] = "f" * 64
+        legacy.append(invalid)
+        self.journal.write_bytes(legacy.dump())
+        with self.assertRaisesRegex(sync.SyncError, "superseded or unknown revision"):
+            sync.Journal.load(self.journal, expect_head=legacy.head)
+
     def test_command_line_round_trip(self):
         self.merge(self.make("seed", "seed"))
         scope = ("--tenant", "glorifier", "--subject", "shared")
