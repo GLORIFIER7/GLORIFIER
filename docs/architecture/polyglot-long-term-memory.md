@@ -136,6 +136,54 @@ Cargo registry or a pre-populated dependency cache; there is no inference
 or provider use at runtime. Capture the resolved dependency graph and review
 it before any release. Performance is not yet benchmarked.
 
+## Cross-agent synchronization
+
+`scripts/memory/shared_memory_sync.py` lets ChatGPT, Claude, Claude Code, Codex,
+Digital Me, GEAS and Dot share one scope without sharing a database credential.
+Agents write **proposals**; one operator merges them into an append-only journal:
+
+```sh
+umask 077
+set -C # refuse overwriting existing exports
+sync="python3 scripts/memory/shared_memory_sync.py"
+scope="--tenant glorifier --subject shared"
+$sync merge journal.jsonl first-proposals.jsonl --create          # once
+echo "Text to remember" | $sync propose journal.jsonl $scope --agent codex \
+  --key example.key --category fact --source "issue #1468" > codex.jsonl
+$sync merge journal.jsonl codex.jsonl claude.jsonl --dry-run      # then without --dry-run
+$sync recall journal.jsonl $scope "budget"
+$sync brief journal.jsonl $scope > brief.md     # for agents without a shell
+$sync export journal.jsonl $scope > records.jsonl                 # memory v1
+$sync verify journal.jsonl --expect-head <recorded head>
+```
+
+- **Conflicts:** `baseSha256` names the exact revision a proposal was written
+  against. An edit of a superseded revision is a conflict (exit 3) and the whole
+  batch is left unapplied. To resolve it, read the current record and propose again.
+- **Deduplication:** replayed proposals and identical content with the same source
+  under a new key in the same scope and category are no-ops. Distinct sources
+  retain separate records.
+- **History and recovery:** every revision, its source and its submitting agent
+  stay in the journal. Each entry hashes the previous one. Removing entries from
+  the end is only detectable with a separately recorded head (`--expect-head`).
+  This checks that the head is an ancestor, not that it is the current head;
+  record revisions are checked separately.
+  If directory synchronization fails after rename, exit 4 reports uncertain
+  publication. Reconcile the durable journal head before retrying.
+- **Limits:** 1,000 proposal files and records per batch, 1,000 results per
+  export, recall or brief, 8 KiB of proposal stdin, 1 KiB per nonempty recall
+  query, and a journal capped at 20,000 entries and 64 MiB. The lock serializes
+  cooperative writers in a trusted private directory on one local filesystem,
+  not across hosts. Do not share journals through a public review branch.
+- **Not provided:** authentication of the agent name, encryption, deletion of old
+  revisions, a hosted endpoint, or Digital Me runtime integration. The credential
+  filter catches common formats only; reviewers must still inspect proposals.
+- The C importer accepts only version 1 records, so a scope with revised records
+  cannot be imported there. TypeScript, Python and Rust read every version.
+
+Keep a real journal in private storage. This repository is public: never commit
+the journal, proposals, exports or briefs here.
+
 ## Safety and governance
 
 - This is **not** an HTTP route. Only server-side code with an independently authenticated and authorized tenant/subject may construct the store. Never accept `tenantId` or `subjectId` from an untrusted request without ownership checks.
