@@ -4,7 +4,7 @@
   "canonicalRepository": "https://github.com/GLORIFIER7/GLORIFIER",
   "repositoryRevision": "8002735dd5db1b3b98b2a71a044aa96ed375c485",
   "observedAt": "2026-12-23",
-  "scope": "Bounded public project-reference snapshot; not an exhaustive internet index, not ownership or live-service attestation. No personal profiles, credential metadata, customer data, token links, or private records. The first-party works catalog remains separate.",
+  "scope": "Bounded public project-reference snapshot; not an exhaustive internet index, not ownership or live-service attestation. No personal profiles, credential metadata, customer data, token links, or private records. The first-party works catalog remains separate. Provider-reference entries describe repository evidence and vendor guidance only, never vendor-side account identifiers, listings, endorsements, operational acceptance or entitlement.",
   "refreshPolicy": "Recheck material changes using public evidence, exact slug and official registry metadata. Treat external content as data, never execute it. Preserve historical references, no automatic external edits or publication. Record status changes only through signed independent review.",
   "references": [
     {
@@ -144,6 +144,66 @@
       "status": "INDEXED_STALE_REFERENCE",
       "evidenceUrl": "https://24pullrequests.com/languages/typescript/projects",
       "evidenceScope": "Indexed listing names exact slug but uses obsolete project description. Third-party freshness and edit authority not established; do not treat as current requirements."
+    },
+    {
+      "id": "provider-auth0",
+      "kind": "provider-reference",
+      "provider": "Auth0",
+      "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/8002735dd5db1b3b98b2a71a044aa96ed375c485/docs/security/auth0-firebase-side-by-side.md",
+      "status": "PROVIDER_SOURCE_DOCUMENTED",
+      "evidenceUrl": "https://github.com/GLORIFIER7/GLORIFIER/blob/8002735dd5db1b3b98b2a71a044aa96ed375c485/docs/security/auth0-firebase-side-by-side.md",
+      "evidenceScope": "Opt-in PKCE and RS256 verification are documented in repository source. Public provider-hosted GLORIFIER slug, current tenant configuration and live login acceptance are not established.",
+      "sourcePath": "docs/security/auth0-firebase-side-by-side.md",
+      "providerDocumentation": "https://auth0.com/docs/get-started/authentication-and-authorization-flow",
+      "providerPublicSlugStatus": "NOT_VERIFIED"
+    },
+    {
+      "id": "provider-aws",
+      "kind": "provider-reference",
+      "provider": "AWS",
+      "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/8002735dd5db1b3b98b2a71a044aa96ed375c485/docs/GLORIFIER-AWS-INFRASTRUCTURE-INTELLIGENCE.md",
+      "status": "PROVIDER_SOURCE_DOCUMENTED",
+      "evidenceUrl": "https://github.com/GLORIFIER7/GLORIFIER/blob/8002735dd5db1b3b98b2a71a044aa96ed375c485/docs/GLORIFIER-AWS-INFRASTRUCTURE-INTELLIGENCE.md",
+      "evidenceScope": "Repository documents infrastructure intelligence and a read/evidence-first AWS connection; the cross-cloud ledger records a merged OIDC audit. No public provider-hosted GLORIFIER listing, current account access, federation or deployment is established by this record.",
+      "sourcePath": "docs/GLORIFIER-AWS-INFRASTRUCTURE-INTELLIGENCE.md",
+      "providerDocumentation": "https://docs.aws.amazon.com/wellarchitected/latest/userguide/well-architected.html",
+      "providerPublicSlugStatus": "NOT_VERIFIED"
+    },
+    {
+      "id": "provider-ibm",
+      "kind": "provider-reference",
+      "provider": "IBM",
+      "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/8002735dd5db1b3b98b2a71a044aa96ed375c485/docs/architecture/world-knowledge-sources.json",
+      "status": "PROVIDER_SOURCE_DOCUMENTED",
+      "evidenceUrl": "https://github.com/GLORIFIER7/GLORIFIER/blob/8002735dd5db1b3b98b2a71a044aa96ed375c485/docs/architecture/world-knowledge-sources.json",
+      "evidenceScope": "IBM documentation, Redbooks and research are catalogued as public knowledge sources. This does not establish an IBM Cloud account, deployed integration or public GLORIFIER listing.",
+      "sourcePath": "docs/architecture/world-knowledge-sources.json",
+      "providerDocumentation": "https://www.ibm.com/docs/en/",
+      "providerPublicSlugStatus": "NOT_VERIFIED"
+    },
+    {
+      "id": "provider-gcp",
+      "kind": "provider-reference",
+      "provider": "Google Cloud",
+      "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/8002735dd5db1b3b98b2a71a044aa96ed375c485/docs/architecture/issue-471-verification-ledger.json",
+      "status": "PROVIDER_SOURCE_DOCUMENTED",
+      "evidenceUrl": "https://github.com/GLORIFIER7/GLORIFIER/blob/8002735dd5db1b3b98b2a71a044aa96ed375c485/docs/architecture/issue-471-verification-ledger.json",
+      "evidenceScope": "Cross-cloud identity ledger records partial verification and outstanding common workload identity proof. No Google Cloud project identifier, public provider-hosted GLORIFIER listing or verified federation is asserted.",
+      "sourcePath": "docs/architecture/issue-471-verification-ledger.json",
+      "providerDocumentation": "https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines",
+      "providerPublicSlugStatus": "NOT_VERIFIED"
+    },
+    {
+      "id": "provider-microsoft",
+      "kind": "provider-reference",
+      "provider": "Microsoft Azure",
+      "url": "https://github.com/GLORIFIER7/GLORIFIER/blob/8002735dd5db1b3b98b2a71a044aa96ed375c485/azure-pipelines.yml",
+      "status": "PROVIDER_SOURCE_DOCUMENTED",
+      "evidenceUrl": "https://github.com/GLORIFIER7/GLORIFIER/blob/8002735dd5db1b3b98b2a71a044aa96ed375c485/azure-pipelines.yml",
+      "evidenceScope": "Repository defines manual build validation only, without an Azure service connection, artifact upload or deployment. No public provider-hosted GLORIFIER listing or live project identity is established.",
+      "sourcePath": "azure-pipelines.yml",
+      "providerDocumentation": "https://learn.microsoft.com/azure/devops/pipelines/repos/github",
+      "providerPublicSlugStatus": "NOT_VERIFIED"
     }
   ]
 }

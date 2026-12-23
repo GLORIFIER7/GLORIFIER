@@ -101,7 +101,7 @@ test('public reference snapshot uses one canonical repository and separates exte
   assert.equal(refs.canonicalRepository, repo);
   assert.match(refs.repositoryRevision, /^[0-9a-f]{40}$/);
   assert.match(refs.observedAt, /^\d{4}-\d{2}-\d{2}$/);
-  const statuses = new Set(['CANONICAL','CANONICAL_LINK_OBSERVED','REACHABLE_NOT_BACKLINKED','EXACT_BYTES_OBSERVED','OWNER_CONFIGURED','INDEXED_STALE_REFERENCE']);
+  const statuses = new Set(['CANONICAL','CANONICAL_LINK_OBSERVED','REACHABLE_NOT_BACKLINKED','EXACT_BYTES_OBSERVED','OWNER_CONFIGURED','INDEXED_STALE_REFERENCE','PROVIDER_SOURCE_DOCUMENTED']);
   const ids = new Set();
   for (const entry of refs.references) {
     assert.match(entry.id, /^[a-z0-9-]+$/);
@@ -110,19 +110,52 @@ test('public reference snapshot uses one canonical repository and separates exte
     assert.ok(statuses.has(entry.status));
     assert.ok(entry.evidenceScope.trim());
     if (entry.version) assert.match(entry.version, /^\d+\.\d+\.\d+$/);
-    for (const value of [entry.url, entry.evidenceUrl]) {
+    if (entry.sha256) assert.match(entry.sha256, /^[0-9a-f]{64}$/);
+    for (const value of [entry.url, entry.evidenceUrl, ...(entry.providerDocumentation ? [entry.providerDocumentation] : [])]) {
       const url = new URL(value);
       assert.equal(url.protocol, 'https:');
       assert.equal(url.username + url.password + url.search + url.hash, '');
     }
     if (entry.kind === 'third-party-listing') assert.notEqual(entry.status, 'CANONICAL');
+    if (entry.kind === 'provider-reference') {
+      assert.equal(entry.status, 'PROVIDER_SOURCE_DOCUMENTED');
+      assert.equal(entry.providerPublicSlugStatus, 'NOT_VERIFIED');
+      assert.ok(entry.providerDocumentation);
+      assert.equal(entry.url, repo + '/blob/' + refs.repositoryRevision + '/' + entry.sourcePath);
+      assert.equal(entry.evidenceUrl, entry.url);
+    } else {
+      assert.equal(entry.providerPublicSlugStatus, undefined);
+    }
     if (entry.sourcePath) {
       assert.match(entry.sourcePath, /^(?:[a-zA-Z0-9_.-]+\/)*[a-zA-Z0-9_.-]+$/);
       assert.ok(entry.sourcePath.split('/').every(part => part !== '..' && part !== '.'));
       await readFile(new URL('../' + entry.sourcePath, import.meta.url));
     }
   }
+  assert.deepEqual([...ids].sort(), [
+    'github-repository','github-pages-project','cloudflare-project','cloudflare-app','github-pages-app',
+    'knowledge-catalog','fern-api-reference','python-sdk','python-sdk-release','javascript-sdk',
+    'docker-image','openssf-project','github-sponsors','agent-plugins-directory','24-pull-requests',
+    'provider-auth0','provider-aws','provider-ibm','provider-gcp','provider-microsoft',
+  ].sort());
+  const canonical = refs.references.find(entry => entry.id === 'github-repository');
+  assert.equal(canonical.kind, 'canonical');
+  assert.equal(canonical.status, 'CANONICAL');
+  assert.equal(canonical.url, repo);
+  assert.equal(canonical.evidenceUrl, repo);
   assert.equal(refs.references.filter(entry => entry.status === 'CANONICAL').length, 1);
+  assert.equal(refs.references.filter(entry => entry.kind === 'canonical').length, 1);
+  const providers = refs.references.filter(entry => entry.kind === 'provider-reference');
+  assert.deepEqual(Object.fromEntries(providers.map(entry => [entry.id, entry.provider])), {
+    'provider-auth0': 'Auth0', 'provider-aws': 'AWS', 'provider-ibm': 'IBM',
+    'provider-gcp': 'Google Cloud', 'provider-microsoft': 'Microsoft Azure',
+  });
+  const dockerIgnore = await readFile(new URL('../.dockerignore', import.meta.url), 'utf8');
+  assert.deepEqual(dockerIgnore.split(/\r?\n/).filter(line => /^!?\.github\//.test(line)), [
+    '.github/*','!.github/FUNDING.yml','!.github/workflows/','.github/workflows/*','!.github/workflows/cloudflare-worker.yml',
+  ]);
+  const funding = await readFile(new URL('../.github/FUNDING.yml', import.meta.url), 'utf8');
+  assert.equal(funding.trim(), 'github: GLORIFIER7');
   const catalogRef = refs.references.find(entry => entry.id === 'knowledge-catalog');
   assert.equal(catalogRef.sha256, sha(catalog));
   assert.equal(catalogRef.version, JSON.parse(catalog).version);
