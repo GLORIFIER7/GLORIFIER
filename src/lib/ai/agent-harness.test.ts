@@ -12,6 +12,11 @@ import {
 } from './agent-harness.ts';
 import type { PostgresAgentStateStore } from '../agent-state-store';
 import { before, test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 // The governed tool-call gate runs under the same CI step (npm run test:harness).
 import './agent-harness-tool-gate.test.ts';
 
@@ -154,6 +159,36 @@ assert.equal(
   'an invalid or unrelated approval must never be recorded as authorization',
 );
 
+const cancelledSession = await createAgentSession('harness-test-cancelled-before-start');
+const beforeStart = new AbortController();
+beforeStart.abort();
+let startedAfterCancellation = false;
+await assert.rejects(() => executeAgentTurn({
+  session: cancelledSession,
+  contextTokens: 1,
+  signal: beforeStart.signal,
+  run: async () => {
+    startedAfterCancellation = true;
+    return 'must-not-run';
+  },
+}), { name: 'AbortError' });
+assert.equal(startedAfterCancellation, false);
+assert.deepEqual(await getAgentSession(cancelledSession.id), cancelledSession);
+
+const running = new AbortController();
+const resultAfterCancellation = await executeAgentTurn({
+  session: cancelledSession,
+  contextTokens: 1,
+  signal: running.signal,
+  run: async (signal) => {
+    assert.equal(signal, running.signal);
+    running.abort();
+    return 'completed-result';
+  },
+});
+assert.equal(resultAfterCancellation.result, 'completed-result');
+assert.equal(resultAfterCancellation.session.turnCount, 1);
+
 const failedSession = await createAgentSession('harness-test-failed');
 await assert.rejects(
   () => executeAgentTurn({
@@ -171,6 +206,7 @@ assert.equal((await getAgentSession(failedSession.id))?.status, 'failed');
 // accumulate in the process-local fallback cache.
 const durableSessions = new Map<string, unknown>();
 let failDurableSave = false;
+let cancelOnApprovalSave: AbortController | undefined;
 const testStore = {
   initialize: async () => undefined,
   list: async <T>() => [] as T[],
@@ -178,6 +214,7 @@ const testStore = {
   save: async (_kind: 'task' | 'session', record: { id: string }) => {
     if (failDurableSave) throw new Error('simulated session persistence failure');
     durableSessions.set(record.id, structuredClone(record));
+    if ('lastHumanApproval' in record) cancelOnApprovalSave?.abort();
   },
   incrementSessionTurn: async <T>(_id: string, _contextTokens: number) => {
     if (failDurableSave) throw new Error('simulated session persistence failure');
@@ -235,6 +272,94 @@ await assert.rejects(
 assert.equal(executedAfterFailedReinitialize, false);
 assert.equal(await initializeAgentHarnessPersistence(testStore), true);
 
+const cancelWhileSavingApproval = new AbortController();
+cancelOnApprovalSave = cancelWhileSavingApproval;
+try {
+  await assert.rejects(() => executeAgentTurn({
+    session: durableSession,
+    contextTokens: 1,
+    tools: [dangerous],
+    approvedCapabilities: capability,
+    humanApproval: approval,
+    signal: cancelWhileSavingApproval.signal,
+    run: async () => { throw new Error('runner must not start after cancellation'); },
+  }), { name: 'AbortError' });
+} finally {
+  cancelOnApprovalSave = undefined;
+}
+assert.equal((await getAgentSession(durableSession.id))?.turnCount, 0);
+
+// Use only the existing harness and durable-store fixture. Both adapters are
+// synthetic: no provider process, tool, or network request is launched.
+for (const adapter of ['codex-shaped', 'claude-code-shaped']) {
+  const session = await createAgentSession(`harness-cooperative-${adapter}`);
+  const control = new AbortController();
+  const reason = new Error('cooperative cancellation');
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  let stop!: (error: unknown) => void;
+  const stopped = new Promise<never>((_, reject) => { stop = reject; });
+  // Cleanup may settle this before the callback begins.
+  void stopped.catch(() => {});
+  const deadlineError = new Error(`cooperative cancellation deadline: ${adapter}`);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(deadlineError), 2_000);
+  });
+  let starts = 0;
+  let detach = () => {};
+  const turn = executeAgentTurn({
+    session,
+    contextTokens: 1,
+    tools: [dangerous],
+    approvedCapabilities: capability,
+    humanApproval: approval,
+    signal: control.signal,
+    run: async (signal) => {
+      assert.equal(signal, control.signal);
+      assert.ok(signal);
+      signal.throwIfAborted();
+      ++starts;
+      const onAbort = () => stop(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+      detach = () => signal.removeEventListener('abort', onAbort);
+      markStarted();
+      return stopped;
+    },
+  });
+  try {
+    // Also surface an unexpected pre-start result or rejection.
+    await Promise.race([started, turn, deadline]);
+    assert.equal(starts, 1);
+    const persistedBeforeStop = await Promise.race([getAgentSession(session.id), deadline]);
+    assert.deepEqual(persistedBeforeStop?.lastHumanApproval, approval);
+    assert.equal(persistedBeforeStop?.turnCount, 0);
+    const rejected = assert.rejects(turn, (error) => error === reason);
+    control.abort(reason);
+    await Promise.race([rejected, deadline]);
+  } finally {
+    clearTimeout(timer);
+    control.abort(deadlineError);
+    stop(deadlineError);
+    detach();
+  }
+  assert.equal(await initializeAgentHarnessPersistence(testStore), true);
+  const recovered = await getAgentSession(session.id);
+  assert.equal(recovered?.status, 'failed');
+  assert.equal(recovered?.turnCount, 0);
+  assert.deepEqual(recovered?.lastHumanApproval, approval);
+  assert.ok(recovered);
+  await assert.rejects(() => executeAgentTurn({
+    session: recovered,
+    contextTokens: 1,
+    tools: [dangerous],
+    approvedCapabilities: capability,
+    run: async () => { ++starts; },
+  }), /Tool approval required/);
+  assert.equal(starts, 1, 'retained approval is not a completion or new authorization');
+  assert.equal((await getAgentSession(session.id))?.turnCount, 0);
+}
+
 const persistenceFailureSession = await createAgentSession('harness-test-post-action-persistence-failure');
 let externalActionCompleted = false;
 let persistenceFailure: unknown;
@@ -273,4 +398,26 @@ console.log('agent-harness approval and persistence-cache tests: PASS');
 
 test('existing assertions completed in setup hook', () => {
   assert.ok(assertionsCompleted, 'existing assertions completed before the test case');
+});
+
+test('fresh OS process recovers durable approval without replaying interrupted execution', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'glorifier-agent-restart-'));
+  try {
+    const fixture = fileURLToPath(new URL('./agent-harness-restart.fixture.ts', import.meta.url));
+    const database = join(directory, 'sessions.sqlite');
+    const run = (phase: 'interrupt' | 'recover') => spawnSync(
+      process.execPath, ['--import', 'tsx/esm', fixture, phase, database],
+      { encoding: 'utf8', timeout: 8_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024,
+        env: { PATH: process.env.PATH, HOME: directory, NODE_ENV: 'test' } },
+    );
+    const interrupted = run('interrupt');
+    assert.ifError(interrupted.error);
+    assert.equal(interrupted.status, 73, interrupted.stderr);
+    const recovered = run('recover');
+    assert.ifError(recovered.error);
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.deepEqual(JSON.parse(recovered.stdout), { turnCount: 0, localStarts: 1, autoReplay: false });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

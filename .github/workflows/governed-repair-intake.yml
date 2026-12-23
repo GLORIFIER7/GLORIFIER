@@ -50,9 +50,27 @@ jobs:
           gh run list --repo "$GITHUB_REPOSITORY" --branch main --limit 50 \
             --json databaseId,workflowName,headBranch,status,conclusion,event,createdAt \
             > "$RUNNER_TEMP/glorifier-repair-runs.json"
-          gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
-            --json number,isDraft,mergeStateStatus,headRefOid,statusCheckRollup \
-            > "$RUNNER_TEMP/glorifier-repair-pulls.json"
+          # Publish the inventory only after GitHub returns a complete response.
+          pr_tmp=$(mktemp -d "$RUNNER_TEMP/glorifier-repair-pulls.XXXXXXXX")
+          trap 'rm -rf -- "$pr_tmp"' EXIT
+          read_pulls() {
+            timeout --kill-after=2s 30s gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
+              --json number,isDraft,mergeStateStatus,headRefOid,statusCheckRollup \
+              > "$pr_tmp/pulls.json" 2> "$pr_tmp/error"
+          }
+          if ! read_pulls; then
+            if ! grep -Eq '^HTTP (502|503|504): [^[:cntrl:]]* \(https://api\.github\.com/graphql\)$' "$pr_tmp/error"; then
+              cat "$pr_tmp/error" >&2
+              exit 1
+            fi
+            echo '::warning::GitHub GraphQL gateway error; retrying the read-only PR inventory once.'
+            sleep 2
+            if ! read_pulls; then
+              cat "$pr_tmp/error" >&2
+              exit 1
+            fi
+          fi
+          mv -- "$pr_tmp/pulls.json" "$RUNNER_TEMP/glorifier-repair-pulls.json"
 
       - name: Generate evidence-based repair queue
         env:
