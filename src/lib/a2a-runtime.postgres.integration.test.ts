@@ -13,11 +13,14 @@ import {
   getA2ATaskForIdempotencyKeyForProtocol,
   initializeA2ARuntime,
 } from './a2a-runtime.ts';
+import { initializeAIWebNetwork, synchronizeAIWebNetwork } from './ai-web-network.ts';
 import {
   AUTOPILOT_ANALYSIS_REQUESTER, autopilotAnalysisIdempotencyKey, claimAutopilotMissionStep,
   claimNextAutopilotMission, createAutopilotMission, getAutopilotMissionStore,
-  initializeAutopilotMissionControl, recordAutopilotMissionPlan,
+  initializeAutopilotMissionControl, recordAutopilotMissionFailure, recordAutopilotMissionPlan,
+  recoverAutopilotMissionsWithSafeRetry,
 } from './autopilot-mission-control.ts';
+import { initializeModelNetwork } from './model-network.ts';
 
 let originalDatabaseUrl: string | undefined;
 let originalNodeEnv: string | undefined;
@@ -56,11 +59,11 @@ before(async () => {
 
   const pool = getPostgresPool();
   // Recovery scans the whole mission table. Refuse other data even on loopback.
-  for (const table of ['a2a_tasks', 'a2a_handoffs', 'glorifier_autopilot_missions'] as const) {
+  for (const table of ['a2a_tasks', 'a2a_handoffs', 'glorifier_autopilot_missions', 'glorifier_ai_web_edges', 'glorifier_ai_web_nodes', 'glorifier_ai_web_sync_runs'] as const) {
     const located = await pool.query('SELECT to_regclass($1) AS relation', [table]);
     if (located.rows[0]?.relation !== null) {
       const any = await pool.query(`SELECT EXISTS (SELECT 1 FROM ${table}) AS present`);
-      assert.equal(any.rows[0]?.present, false, 'A2A acceptance requires empty task, handoff and mission tables.');
+      assert.equal(any.rows[0]?.present, false, 'A2A acceptance requires empty task, handoff, mission and network tables.');
     }
   }
   // Create the pre-idempotency schema to exercise the additive upgrade path,
@@ -365,4 +368,67 @@ test('PostgreSQL rejects a delayed legacy queued insert after the task has been 
       if (delayed) await delayed;
     }
   });
+});
+
+test('PostgreSQL recovery reaches an interrupted mission behind 100 newer missions', { timeout: 20_000 }, async () => {
+  await initializeAutopilotMissionControl();
+  const store = getAutopilotMissionStore();
+  assert.ok(store);
+  const worker = 'recovery-fixture-worker';
+  const requester = newOwner();
+  const interrupted = await createAutopilotMission(store, {
+    requester, idempotencyKey: randomUUID(), objective: 'interrupted read-only fixture mission',
+    now: '2025-02-01T08:00:00.000Z',
+  });
+  missionIds.add(interrupted.id);
+  const claimed = await claimNextAutopilotMission(store, worker, 600_000, '2025-02-01T08:01:00.000Z');
+  assert.equal(claimed?.id, interrupted.id);
+  await recordAutopilotMissionPlan(store, interrupted.id, claimed!.version, worker, [{
+    id: 'repo', capability: 'github.get_repository', objective: 'fixture; no GitHub request',
+    effect: 'read-only', toolArguments: {},
+  }], '2025-02-01T08:02:00.000Z');
+  await claimAutopilotMissionStep(store, interrupted.id, 'repo', worker, undefined, '2025-02-01T08:03:00.000Z');
+  await recordAutopilotMissionFailure(store, interrupted.id, worker, new Error('fixture interruption'), '2025-02-01T08:04:00.000Z');
+  assert.equal((await store.get(interrupted.id))?.status, 'reconciliation-required');
+
+  for (let index = 0; index < 100; index += 1) {
+    const newer = await createAutopilotMission(store, {
+      requester, idempotencyKey: randomUUID(), objective: 'newer queued fixture mission',
+      nextRunAt: '2099-01-01T00:00:00.000Z', now: '2025-02-02T08:00:00.000Z',
+    });
+    missionIds.add(newer.id);
+  }
+
+  await recoverAutopilotMissionsWithSafeRetry(store, '2025-02-03T08:00:00.000Z', async () => null);
+  assert.equal((await store.get(interrupted.id))?.status, 'queued', 'the bounded read-only retry was scheduled');
+});
+
+test('PostgreSQL refreshes AI Web Network links on every sync, including links without a capability', { timeout: 20_000 }, async () => {
+  const pool = getPostgresPool();
+  const links = async () => (await pool.query(`
+    SELECT id, capability, observed_at FROM glorifier_ai_web_edges ORDER BY id
+  `)).rows as Array<{ id: string; capability: string | null; observed_at: Date }>;
+  await initializeModelNetwork();
+  await initializeAIWebNetwork();
+  // This fixture seeds an empty disposable database; never delete pre-existing records.
+  for (const table of ['glorifier_ai_web_edges', 'glorifier_ai_web_nodes', 'glorifier_ai_web_sync_runs']) {
+    assert.equal((await pool.query(`SELECT EXISTS (SELECT 1 FROM ${table}) AS present`)).rows[0]?.present, false);
+  }
+  const actor = 'postgres-fixture-' + randomUUID();
+  try {
+    await synchronizeAIWebNetwork(actor);
+    const first = await links();
+    assert.ok(first.some((link) => link.capability === null), 'the fixture covers links without a capability');
+
+    const again = await synchronizeAIWebNetwork(actor);
+    const second = await links();
+    assert.equal(again.ok, true);
+    assert.deepEqual(second.map((link) => link.id), first.map((link) => link.id), 'links are updated, not duplicated');
+    assert.ok(second.every((link, index) => link.observed_at > first[index].observed_at), 'every link was refreshed');
+  } finally {
+    // The entire network table was verified empty at entry, in this disposable DB.
+    await pool.query('DELETE FROM glorifier_ai_web_edges WHERE id = ANY($1::text[])', [(await links()).map(link => link.id)]);
+    await pool.query('DELETE FROM glorifier_ai_web_nodes WHERE id = ANY($1::text[])', [(await pool.query('SELECT id FROM glorifier_ai_web_nodes')).rows.map(node => node.id)]);
+    await pool.query('DELETE FROM glorifier_ai_web_sync_runs WHERE actor = $1', [actor]);
+  }
 });

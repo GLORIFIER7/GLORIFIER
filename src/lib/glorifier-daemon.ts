@@ -154,7 +154,10 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
     if (!errors.length) lastSuccessAt = new Date().toISOString();
     state = errors.length ? 'DEGRADED' : 'RUNNING';
     nextRunAt = new Date(Date.now() + getIntervalMs()).toISOString();
-    console.log('[GLORIFIERDaemon] cycle complete', { reason, cycleCount, discovery: runDiscovery, errors: errors.length, nextRunAt });
+    // Name the failing components, not their messages, which can carry provider details.
+    const failedComponents = [...new Set(errors.map(entry => entry.split(': ', 1)[0]))];
+    const logCycle = errors.length ? console.warn : console.log;
+    logCycle('[GLORIFIERDaemon] cycle complete', { reason, cycleCount, discovery: runDiscovery, errors: errors.length, failedComponents, nextRunAt });
   })().finally(() => { inFlight = null; inFlightCaptureMode = null; });
   await inFlight;
   return getGlorifierDaemonSnapshot();

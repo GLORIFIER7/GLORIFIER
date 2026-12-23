@@ -196,7 +196,7 @@ export class AIOrchestrator {
     const providers = this.isExplicitProviderRequest(request) ? [getProvider(request.provider as AIProviderId)] : [];
     const results = await Promise.allSettled(providers.map((provider) => this.callProvider(provider, request)));
     const responses = results.filter((r): r is PromiseFulfilledResult<AIResponse> => r.status === 'fulfilled').map((r) => r.value);
-    const normalized = responses.map((r) => r.text.trim().replace(/\\s+/g, ' '));
+    const normalized = responses.map((r) => r.text.trim().replace(/\s+/g, ' '));
     const agreementRatio = normalized.length < 2 ? 1 : new Set(normalized).size === 1 ? 1 : 1 / new Set(normalized).size;
     return { responses, agreementRatio, providerCount: providers.length, successfulCount: responses.length, consensusRequiresHumanReview: agreementRatio < 1 };
   }

@@ -117,6 +117,8 @@ export interface AutopilotMissionStore {
   create(mission: AutopilotMission): Promise<AutopilotMission>;
   get(id: string): Promise<AutopilotMission | null>;
   list(requester: string | undefined, limit: number, allowAll?: boolean): Promise<AutopilotMission[]>;
+  /** Missions awaiting reconciliation only, most recently updated first. */
+  listReconciliationRequired?(limit: number): Promise<AutopilotMission[]>;
   findByIdempotencyKey?(requester: string, idempotencyKey: string): Promise<AutopilotMission | null>;
   save(mission: AutopilotMission, expectedVersion: number): Promise<AutopilotMission | null>;
   claimNext(workerId: string, leaseMs: number, now: string): Promise<AutopilotMission | null>;
@@ -196,6 +198,16 @@ class PostgresAutopilotMissionStore implements AutopilotMissionStore {
         ? 'SELECT payload FROM glorifier_autopilot_missions ORDER BY updated_at DESC LIMIT $1'
         : 'SELECT payload FROM glorifier_autopilot_missions WHERE requester = $1 ORDER BY updated_at DESC LIMIT $2',
       allowAll ? [boundedLimit] : [requester!.trim(), boundedLimit],
+    );
+    return result.rows
+      .filter((row) => row.payload !== undefined && row.payload !== null)
+      .map((row) => parseMission(row.payload));
+  }
+
+  async listReconciliationRequired(limit: number): Promise<AutopilotMission[]> {
+    const result = await getPostgresPool().query(
+      "SELECT payload FROM glorifier_autopilot_missions WHERE status = 'reconciliation-required' ORDER BY updated_at DESC, id ASC LIMIT $1",
+      [Math.max(1, Math.min(100, Math.floor(limit)))],
     );
     return result.rows
       .filter((row) => row.payload !== undefined && row.payload !== null)
@@ -477,9 +489,11 @@ export async function recordAutopilotMissionFailure(
       !['planning', 'executing'].includes(mission.status)) return null;
 
   const rawMessage = error instanceof Error ? error.message : String(error || 'unknown execution failure');
-  const safeMessage = rawMessage
-    .replace(/Bearer\\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/(api[_-]?key|token|secret|password)\\s*[:=]\\s*[^\\s,;]+/gi, '$1=[REDACTED]')
+  // Limit processing of untrusted error text. Redact complete quoted values (including
+  // whitespace and escaped quotes), JSON-style keys, and common authorization schemes.
+  const safeMessage = rawMessage.slice(0, 16_000)
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
+    .replace(/\b(api[_-]?key|(?:access|refresh|id)[_-]?token|client[_-]?secret|token|secret|password)["']?\s*[:=]\s*(?:"(?:[^"\\\r\n]|\\.)*(?:"|$)|'(?:[^'\\\r\n]|\\.)*(?:'|$)|[^\s,;]+)/gim, '$1=[REDACTED]')
     .slice(0, 2_000);
 
   // An incomplete or unproven provider response means inference already ran; replaying it
@@ -859,7 +873,11 @@ export async function recoverAutopilotMissionsWithSafeRetry(
   const currentTime = timestamp(now);
   const quarantined = await store.recoverExpired(currentTime);
   const { isSupportedGithubCapability } = await import('./autopilot-execution-fabric');
-  const missions = await store.list(undefined, 100, true);
+  // The general listing returns the latest 100 missions of any status: full records that
+  // recovery would discard, and enough newer ones to hide an older interrupted mission.
+  const missions = store.listReconciliationRequired
+    ? await store.listReconciliationRequired(100)
+    : await store.list(undefined, 100, true);
   let requeued = 0;
 
   for (const mission of missions) {

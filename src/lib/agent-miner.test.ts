@@ -1,4 +1,5 @@
-import { getAgentMinerSnapshot, runAgentMinerCycle, setAgentMinerRunning, setComputeWorkerAuthorization } from './agent-miner';
+import { getPassiveBackgroundIntervalMs } from './background-cadence';
+import { getAgentMinerSnapshot, runAgentMinerCycle, setAgentMinerRunning, setComputeWorkerAuthorization, startAgentMinerDaemon } from './agent-miner';
 import { strict as assert } from 'node:assert';
 import { after, test } from 'node:test';
 
@@ -63,4 +64,33 @@ test('revoking compute authorization disables the compute worker', () => {
   assert.ok(worker, 'compute-worker provider must exist');
   assert.equal(worker.enabled, false, 'revoking authorization disables the worker');
   assert.equal(revoked.mode, 'intelligence');
+});
+
+
+test('passive miner timer resolver does not turn invalid or overflowing durations into tight polling', () => {
+  assert.equal(getPassiveBackgroundIntervalMs(undefined), 1_800_000);
+  assert.equal(getPassiveBackgroundIntervalMs('300000'), 300000);
+  assert.equal(getPassiveBackgroundIntervalMs('1'), 60000);
+  for (const raw of ['NaN', 'Infinity', '2147483648', '0', '-1', '']) {
+    assert.equal(getPassiveBackgroundIntervalMs(raw), 1_800_000, raw);
+  }
+});
+
+
+test('the optional miner schedules the passive default without enabling a real timer', (t) => {
+  const previousEnabled = process.env.AGENT_MINER_DAEMON;
+  const previousInterval = process.env.AGENT_MINER_INTERVAL_MS;
+  try {
+    process.env.AGENT_MINER_DAEMON = 'true';
+    delete process.env.AGENT_MINER_INTERVAL_MS;
+    const scheduler = t.mock.method(globalThis, 'setInterval', () => ({}));
+    startAgentMinerDaemon();
+    assert.equal(scheduler.mock.callCount(), 1);
+    assert.equal(scheduler.mock.calls[0].arguments[1], 1_800_000);
+  } finally {
+    if (previousEnabled === undefined) delete process.env.AGENT_MINER_DAEMON;
+    else process.env.AGENT_MINER_DAEMON = previousEnabled;
+    if (previousInterval === undefined) delete process.env.AGENT_MINER_INTERVAL_MS;
+    else process.env.AGENT_MINER_INTERVAL_MS = previousInterval;
+  }
 });

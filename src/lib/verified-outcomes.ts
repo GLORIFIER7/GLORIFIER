@@ -66,7 +66,7 @@ export async function verifyOutcome(id:string,input:{evidence?:Array<Record<stri
 
 export async function disputeOutcome(id:string,reason:string,actor='human-owner') {
   await initializeVerifiedOutcomes();
-  const r=await getPostgresPool().query(`UPDATE glorifier_verified_outcomes SET disputed=TRUE,verification_status='disputed',verification_basis=jsonb_build_object('reason',$2,'actor',$3),updated_at=NOW() WHERE id=$1 RETURNING *`,[id,reason,actor]);
+  const r=await getPostgresPool().query(`UPDATE glorifier_verified_outcomes SET disputed=TRUE,verification_status='disputed',verification_basis=jsonb_build_object('reason',$2::text,'actor',$3::text),updated_at=NOW() WHERE id=$1 RETURNING *`,[id,reason,actor]);
   if(!r.rows[0]) throw new Error('Verified outcome not found');
   return mapOutcome(r.rows[0]);
 }

@@ -74,3 +74,22 @@ export function extractAngleBracketContent(value: string): string | null {
   return null;
 }
 
+
+/** Recover a single JSON object from a raw or wrapped model response; primitives are not records. */
+export function parseResearchJsonObject(text: string): Record<string, unknown> {
+  const parse = (candidate: string): Record<string, unknown> | null => {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed as Record<string, unknown> : {};
+    } catch {
+      return null;
+    }
+  };
+  const raw = parse(text);
+  if (raw !== null) return raw;
+  const fenced = extractFirstFencedContent(text, 'json', { requireStandaloneClosing: true });
+  if (fenced !== null) return parse(fenced.trim()) ?? {};
+  const braced = extractGreedyBracedText(text);
+  return braced === null ? {} : parse(braced) ?? {};
+}

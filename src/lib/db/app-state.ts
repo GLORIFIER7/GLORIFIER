@@ -43,6 +43,11 @@ export async function initializeAppState() {
       user_reference TEXT NOT NULL, exposure_id TEXT NOT NULL, exposure_data JSONB NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (user_reference, exposure_id)
     );
+    CREATE TABLE IF NOT EXISTS marketplace_transactions (
+      id TEXT PRIMARY KEY, user_reference TEXT NOT NULL, offer_id TEXT, amount_minor BIGINT NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'USD', status TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
 }
 
