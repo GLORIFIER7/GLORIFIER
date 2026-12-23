@@ -42,3 +42,29 @@ The remaining repositories in the catalog are **not reviewed or approved**. Arch
 5. No automatic merges or deployments. Protect paid inference behind explicit authorization and a verified budget. Each addition needs a bounded task and independent PR approval.
 
 **This inventory does not integrate or install 118 external codebases.** It establishes an inspectable, refreshable source list and a safe selection process for actual future implementation.
+
+## Claude Code architecture checkpoint (2026-12-20)
+
+GLORIFIER baseline: `91aa01afb22bf66838a00fe403202ca334577112`. The dated organization inventory above is unchanged. This checkpoint is a focused source review, not a fresh organization-wide scan, dependency approval, or deployment.
+
+| Source | Reviewed revision and reuse decision |
+| --- | --- |
+| [Claude Code](https://github.com/anthropics/claude-code/blob/2e0468c387578a14e6f5facb759beb661cccb7cb/LICENSE.md) | `2e0468c387578a14e6f5facb759beb661cccb7cb`; GitHub did not verify this head's signature. License points to commercial terms. Read public documentation; do not vendor this distribution. |
+| [Official plugin directory](https://github.com/anthropics/claude-plugins-official/blob/c9308d8f85c0dd11919e9c9620743e5246980241/LICENSE) | `c9308d8f85c0dd11919e9c9620743e5246980241`; repository root Apache-2.0. Per-plugin dependency, notice, permission and runtime review still required. No installation or automatic updates. |
+| [Anthropic Skills](https://github.com/anthropics/skills/blob/c82f95bc9d46711013adb11f692bcd915f559ce0/README.md) | `c82f95bc9d46711013adb11f692bcd915f559ce0`; mixed licensing, check each pinned file and its dependencies. No skills copied. |
+| [Claude Code documentation](https://code.claude.com/docs/en/) | Live documentation observed on December 20, not represented as an immutable Git revision or redistribution grant. |
+
+### Capability map and proof boundaries
+
+| Documented pattern | GLORIFIER destination and remaining verification |
+| --- | --- |
+| [Agentic loop, repository navigation and context compaction](https://code.claude.com/docs/en/how-claude-code-works) | Keep existing Autopilot task state and NEURAL provider adapters. A summary aids navigation; it never restores a grant, exact revision, or evidence freshness. Provider substitution remains a separate acceptance test. |
+| [Delegated agents](https://code.claude.com/docs/en/sub-agents) and [isolated worktrees](https://code.claude.com/docs/en/worktrees) | COORD/1 handoff and existing Autopilot lease controls remain canonical. Worktrees isolate edits, not credentials. Real concurrent task isolation remains unverified. |
+| [Instructions and memory](https://code.claude.com/docs/en/memory) and [checkpoints](https://code.claude.com/docs/en/checkpointing) | Keep private durable records in the existing polyglot memory contract. Resume only from verified state and re-authorize every resumed side effect. File rewind is not rollback of an external operation. Continue the existing LangGraph recovery lane, not a second checkpoint engine. |
+| [Skills](https://code.claude.com/docs/en/skills), [plugins](https://code.claude.com/docs/en/plugins) and [MCP](https://code.claude.com/docs/en/mcp) | Inspect metadata through the existing assimilation inventory. SkillHub remains the governed package-review path; discovery does not authorize an invocation. Use the existing A2A/MCP interoperability registry evidence model. |
+| [Hooks](https://code.claude.com/docs/en/hooks), [permissions](https://code.claude.com/docs/en/permissions) and [sandboxing](https://code.claude.com/docs/en/sandboxing) | Existing `.claude/settings.json` and `.claude/hooks/agent-policy.mjs` are client-side defenses, not substitutes for GEAS or process containment. Treat imported hooks as executable software and do not load them automatically. |
+| [CLI automation](https://code.claude.com/docs/en/cli-reference), tests, structured output and Git collaboration | Keep the existing COORD/1 envelopes, independent review, exact-head CI and authorized Digital Me signing lane. CLI output alone does not attest a GitHub publication or live mission. Do not revive the retired paid workflow. |
+
+### First implementation slice
+
+The existing inventory rejects inconsistent repository identifiers and canonical URLs before admitting metadata. This only establishes internal record consistency, not upstream identity, license approval, or permission to install. No new dependencies, plugin, provider, scheduler, or runtime access. The existing coverage-gaps CI group already includes this test file.

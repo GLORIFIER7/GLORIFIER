@@ -70,3 +70,10 @@ test('does not send an authorization header without a supplied token', async () 
   });
   assert.equal(Object.hasOwn(headers, 'Authorization'), false);
 });
+
+test('rejects an inconsistent canonical URL during collection', async () => {
+  const record = repo('claude-code', { html_url: 'https://github.com/anthropics/skills' });
+  await assert.rejects(collectAnthropicRepositories({
+    fetchImpl: async () => response([record]), token: '',
+  }), /inconsistent repository provenance/);
+});
