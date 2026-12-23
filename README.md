@@ -147,6 +147,7 @@ The Docker publishing workflow is gated by successful `GLORIFIER CI` on a push t
 - [Token launch checklist](docs/token-launch-checklist.md)
 - [Smart contracts](contracts/README.md)
 - [Contributing guide](CONTRIBUTING.md)
+- [Automated contributor acknowledgments](docs/ai-contributors.md)
 - [Security policy](SECURITY.md)
 - [Support guide](SUPPORT.md)
 
