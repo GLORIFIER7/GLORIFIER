@@ -57,9 +57,46 @@ test('workflow slice helper fails closed when a required marker is missing', () 
   );
 });
 
-test('full build guardian runs hourly because infrastructure health owns rapid probes', () => {
+test('rapid health keeps five-minute liveness/auth coverage with hourly exact-count readiness', () => {
   assert.match(systemHealth, /cron:\s*"17 \* \* \* \*"/);
-  assert.match(infrastructureHealth, /cron:\s*"\*\/5 \* \* \* \*"/);
+  const schedules = [...infrastructureHealth.matchAll(/^    - cron: "([^"\n]+)"$/gm)].map((match) => match[1]);
+  assert.deepEqual(schedules, ['5-55/5 * * * *', '0 * * * *']);
+  assert.match(infrastructureHealth, /^  workflow_dispatch:/m);
+  const liveness = sliceBetweenMarkers(infrastructureHealth, '      - name: Check Cloudflare Worker liveness', '      - name: Check Worker, assets, and Neon Hyperdrive operational readiness');
+  assert.match(liveness, /^        if: \$\{\{ !cancelled\(\) \}\}$/m);
+  const runtime = sliceBetweenMarkers(infrastructureHealth, '      - name: Check Worker, assets, and Neon Hyperdrive operational readiness', '      - name: Check unauthenticated access');
+  assert.ok(runtime.includes("if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 * * * *') }}"));
+  assert.match(runtime, /test "\$status" = "200"/);
+  assert.match(runtime, /data\.checks\?\.database\?\.ok !== true/);
+  assert.doesNotMatch(runtime, /continue-on-error:/);
+  const auth = sliceBetweenMarkers(infrastructureHealth, '      - name: Check unauthenticated access', '      - name: Check configured application health endpoint');
+  assert.match(auth, /^        if: \$\{\{ !cancelled\(\) \}\}$/m);
+  assert.match(auth, /401\)/);
+  const guardianRuntime = sliceBetweenMarkers(systemHealth, '      - name: Verify Cloudflare Worker and Neon Hyperdrive runtime state', '      - name: Enforce diagnostic-only remediation boundary');
+  assert.doesNotMatch(guardianRuntime, /^        if:/m);
+  assert.match(guardianRuntime, /body\?\.checks\?\.database\?\.ok !== true/);
+  const notice = sliceBetweenMarkers(infrastructureHealth, '      - name: Report optional application endpoint is not configured', '      - name: Open recovery issue on failure');
+  assert.doesNotMatch(notice, /Neon Hyperdrive operational readiness were verified/);
+  assert.match(notice, /Runtime readiness was not probed on this rapid run/);
+  assert.doesNotMatch(infrastructureHealth, /^concurrency:/m);
+  assert.match(infrastructureHealth, /group: glorifier-infrastructure-health-\$\{\{ github.event.schedule == '5-55\/5 \* \* \* \*' && 'rapid' \|\| 'full' \}\}/);
+  assert.match(infrastructureHealth, /cancel-in-progress: \$\{\{ github.event.schedule == '5-55\/5 \* \* \* \*' \}\}/);
+  const configured = sliceBetweenMarkers(infrastructureHealth, '      - name: Check configured application health endpoint', '      - name: Report optional application endpoint is not configured');
+  assert.ok(configured.includes("if: ${{ !cancelled() && env.GLORIFIER_HEALTH_URL != '' }}"));
+  assert.ok(notice.includes("if: ${{ !cancelled() && env.GLORIFIER_HEALTH_URL == '' }}"));
+  assert.ok(notice.includes("if: ${{ !cancelled() && github.event_name == 'schedule'"));
+  const recovery = infrastructureHealth.slice(infrastructureHealth.indexOf('  recovery:\n'));
+  assert.ok(recovery.startsWith('  recovery:\n'));
+  assert.match(recovery, /^    needs: health$/m);
+  assert.ok(recovery.includes("if: ${{ !cancelled() && needs.health.result == 'failure' }}"));
+  assert.match(recovery, /^      group: glorifier-infrastructure-health-recovery$/m);
+  assert.match(recovery, /^      cancel-in-progress: false$/m);
+  assert.match(recovery, /^      - name: Open recovery issue on failure$/m);
+  assert.match(recovery, /set -euo pipefail/);
+  assert.match(recovery, /gh api --paginate/);
+  assert.doesNotMatch(recovery, /gh issue list.*--search/);
+  assert.match(recovery, /select\(\.pull_request == null and \.title == "Infrastructure health failure"\)/);
+  assert.doesNotMatch(infrastructureHealth, /continue-on-error:/);
 });
 
 test('Gemini PR review is manual-only and retains its owner and free-tier gate', () => {
