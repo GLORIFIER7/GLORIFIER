@@ -16,7 +16,7 @@ from zipfile import ZipFile
 
 from export_native_memory import SnapshotDurabilityUnknown, export_scope, mapped_lines, open_snapshot, publish_snapshot
 from memory_contract import validate_jsonl
-from verify_native_snapshot import verify_snapshot
+from verify_native_snapshot import plan_snapshot_import, verify_snapshot
 
 ROOT = Path(__file__).resolve().parents[2]
 STAMP = "2026-12-16T14:00:00.000Z"
@@ -304,6 +304,10 @@ class ExportNativeMemoryTests(unittest.TestCase):
                     "subject_id": "sub", "category": "fact"}
         options = (good_sig, allowed, signer)
         self.assertEqual(2, verify_snapshot(target, expected=expected, signing=options)["records"])
+        self.assertEqual(
+            {"baseline_candidates": 2, "unchanged": 0, "conflicts": 0},
+            plan_snapshot_import(target, expected=expected, signing=options, destination_rows=[]),
+        )
         with self.assertRaisesRegex(ValueError, "signature"):
             verify_snapshot(target, expected=expected, signing=(good_sig, allowed, "another-signer"))
         with self.assertRaisesRegex(ValueError, "signature"):
@@ -314,6 +318,13 @@ class ExportNativeMemoryTests(unittest.TestCase):
             verify_snapshot(target, expected={"source_id": "native-a"}, signing=options)
         with self.assertRaisesRegex(ValueError, "context mismatch"):
             verify_snapshot(target, expected={**expected, "source_scope": "wrong"}, signing=options)
+
+        # A valid signed manifest does not authenticate changed record bytes.
+        with ZipFile(target, "w") as changed:
+            changed.writestr("records.jsonl", records.replace(b'"first"', b'"other"', 1))
+            changed.writestr("manifest.json", manifest)
+        with self.assertRaisesRegex(ValueError, "snapshot integrity"):
+            plan_snapshot_import(target, expected=expected, signing=options, destination_rows=[])
 
         # Keep the exact same JSON object and records; changing even whitespace
         # in the manifest must invalidate its detached signature.

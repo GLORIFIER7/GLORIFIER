@@ -301,10 +301,12 @@ export async function executeAgentTurn<T>(options: {
   tools?: AgentToolRequest[];
   approvedCapabilities?: Set<string>;
   humanApproval?: HumanToolApproval;
-  run: () => Promise<T>;
+  signal?: AbortSignal;
+  run: (signal?: AbortSignal) => Promise<T>;
 }): Promise<{ result: T; session: AgentSession }> {
   // Fail closed before authorizing or starting any side effect.
   assertAgentHarnessReady();
+  options.signal?.throwIfAborted();
   const normalizedContextTokens = normalizeContextTokens(options.contextTokens);
   const approvedCapabilities = options.approvedCapabilities || new Set<string>();
   const toolRequests = filterDeferredTools(options.tools || []);
@@ -341,9 +343,11 @@ export async function executeAgentTurn<T>(options: {
 
   // The harness never receives secrets as part of this interface. Provider
   // credentials remain in the provider/connection layer.
+  // Approval persistence can yield. Never start a cancelled turn after that wait.
+  options.signal?.throwIfAborted();
   let result: T;
   try {
-    result = await options.run();
+    result = options.signal ? await options.run(options.signal) : await options.run();
   } catch (error) {
     try {
       const current = await getAgentSession(options.session.id) || options.session;
