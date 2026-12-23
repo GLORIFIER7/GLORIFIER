@@ -30,7 +30,7 @@
     "android:open": "npx cap open android",
     "prebuild:server": "npm run test:package-manifest-integrity && npm run test:brand-assets && npm run test:intelligence-report-json",
     "build:server": "esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
-    "test:harness": "node --import tsx/esm --test src/lib/ai/agent-harness.test.ts",
+    "test:harness": "node --import tsx/esm --test src/lib/ai/agent-harness.test.ts src/lib/ai/codex-stdio-adapter.test.ts",
     "test:provider-model-selection": "node --import tsx/esm --test src/lib/ai/registry.model-selection.test.ts",
     "test:provider-discovery": "node --import tsx/esm --test src/lib/ai/provider-discovery.test.ts src/lib/ai/provider-discovery-telemetry.test.mjs src/lib/glorifier-daemon-discovery.test.mjs",
     "test:gemini-model-policy": "node --import tsx/esm --test src/lib/ai/gemini-model-policy.test.ts",

@@ -1,17 +1,35 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
+import { AmbiguousProviderExecutionError } from './ai/completion.ts';
 import { getPostgresPool } from './db/postgres.ts';
 import {
   A2AIdempotencyConflictError,
+  createA2ATask,
   createA2ATaskForProtocol,
+  executeA2ATask,
+  getA2ATaskForRequesterProtocol,
   getA2ATaskForIdempotencyKeyForProtocol,
   initializeA2ARuntime,
 } from './a2a-runtime.ts';
+import {
+  AUTOPILOT_ANALYSIS_REQUESTER, autopilotAnalysisIdempotencyKey, claimAutopilotMissionStep,
+  claimNextAutopilotMission, createAutopilotMission, getAutopilotMissionStore,
+  initializeAutopilotMissionControl, recordAutopilotMissionPlan,
+} from './autopilot-mission-control.ts';
 
 let originalDatabaseUrl: string | undefined;
 let originalNodeEnv: string | undefined;
 let configured = false;
+const owners = new Set<string>();
+const missionIds = new Set<string>();
+const analysisTaskIds = new Set<string>();
+const newOwner = () => {
+  const owner = 'a2a-pg-idem-' + randomUUID();
+  owners.add(owner);
+  return owner;
+};
 
 before(async () => {
   const connectionString = process.env.A2A_TEST_DATABASE_URL;
@@ -25,11 +43,26 @@ before(async () => {
     throw new Error('A2A_TEST_DATABASE_URL must be separate from DATABASE_URL.');
   }
 
+  const url = new URL(connectionString);
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) ||
+      !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
+      url.pathname !== '/glorifier_test' || url.search || url.hash) {
+    throw new Error('A2A integration tests require the isolated loopback glorifier_test database.');
+  }
+
   process.env.NODE_ENV = 'test';
   process.env.DATABASE_URL = connectionString;
   configured = true;
 
   const pool = getPostgresPool();
+  // Recovery scans the whole mission table. Refuse other data even on loopback.
+  for (const table of ['a2a_tasks', 'a2a_handoffs', 'glorifier_autopilot_missions'] as const) {
+    const located = await pool.query('SELECT to_regclass($1) AS relation', [table]);
+    if (located.rows[0]?.relation !== null) {
+      const any = await pool.query(`SELECT EXISTS (SELECT 1 FROM ${table}) AS present`);
+      assert.equal(any.rows[0]?.present, false, 'A2A acceptance requires empty task, handoff and mission tables.');
+    }
+  }
   // Create the pre-idempotency schema to exercise the additive upgrade path,
   // not only the CREATE TABLE path used by a fresh install.
   await pool.query(`
@@ -58,7 +91,20 @@ after(async () => {
   if (configured) {
     try {
       const pool = getPostgresPool();
-      await pool.query("DELETE FROM a2a_tasks WHERE requester_agent_id LIKE 'a2a-pg-idem-%'");
+      for (const id of analysisTaskIds) {
+        await pool.query('DELETE FROM a2a_handoffs WHERE task_id = $1', [id]);
+        await pool.query('DELETE FROM a2a_tasks WHERE id = $1 AND requester_agent_id = $2', [id, AUTOPILOT_ANALYSIS_REQUESTER]);
+      }
+      for (const id of missionIds) {
+        await pool.query('DELETE FROM glorifier_autopilot_missions WHERE id = $1', [id]);
+      }
+      for (const owner of owners) {
+        await pool.query(
+          'DELETE FROM a2a_handoffs WHERE task_id IN (SELECT id FROM a2a_tasks WHERE requester_agent_id = $1)',
+          [owner],
+        );
+        await pool.query('DELETE FROM a2a_tasks WHERE requester_agent_id = $1', [owner]);
+      }
       await pool.end();
     } finally {
       if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL;
@@ -92,7 +138,7 @@ test('PostgreSQL migrates A2A idempotency and atomically deduplicates concurrent
   assert.match(String(index.rows[0].indexdef), /requester_agent_id, idempotency_key/i);
   assert.match(String(index.rows[0].indexdef), /idempotency_key IS NOT NULL/i);
 
-  const requesterAgentId = 'a2a-pg-idem-' + randomUUID();
+  const requesterAgentId = newOwner();
   const base = {
     requesterAgentId,
     capability: 'research',
@@ -131,8 +177,173 @@ test('PostgreSQL migrates A2A idempotency and atomically deduplicates concurrent
 
   const otherRequester = await createA2ATaskForProtocol({
     ...base,
-    requesterAgentId: 'a2a-pg-idem-' + randomUUID(),
+    requesterAgentId: newOwner(),
   });
   assert.notEqual(otherRequester.id, tasks[0].id,
     'the same messageId remains independent across authenticated requesters');
+});
+
+
+async function withFixtureSigning(operation: () => Promise<void>) {
+  const original = process.env.GLORIFIER_A2A_SIGNING_SECRET;
+  process.env.GLORIFIER_A2A_SIGNING_SECRET = 'isolated-postgres-a2a-fixture';
+  try { await operation(); }
+  finally {
+    if (original === undefined) delete process.env.GLORIFIER_A2A_SIGNING_SECRET;
+    else process.env.GLORIFIER_A2A_SIGNING_SECRET = original;
+  }
+}
+
+test('PostgreSQL admits one concurrent dispatch and does not reclaim a quarantined task', { timeout: 10_000 }, async () => {
+  await withFixtureSigning(async () => {
+    const owner = newOwner();
+    const task = await createA2ATaskForProtocol({ requesterAgentId: owner, capability: 'research', objective: 'fixture; no inference' });
+    const stale = structuredClone(task);
+    let dispatches = 0;
+    const run = async () => { ++dispatches; throw new AmbiguousProviderExecutionError(); };
+    const results = await Promise.all([executeA2ATask(task, run), executeA2ATask(structuredClone(stale), run)]);
+    assert.ok(results.some(result => result.status === 'blocked'));
+    const readback = await getA2ATaskForRequesterProtocol(task.id, owner);
+    assert.equal(readback?.status, 'blocked');
+    assert.equal(readback?.attempts, 1);
+    assert.equal((await executeA2ATask(stale, run)).status, 'blocked');
+    await assert.rejects(() => executeA2ATask({ ...stale, requesterAgentId: 'wrong-fixture-owner' }, run), /requester/);
+    assert.equal(dispatches, 1);
+  });
+});
+
+test('PostgreSQL blocks an older receipt after an isolated fixture advances the attempt', { timeout: 10_000 }, async () => {
+  await withFixtureSigning(async () => {
+    const owner = newOwner();
+    const task = await createA2ATaskForProtocol({ requesterAgentId: owner, capability: 'research', objective: 'fixture; no inference' });
+    await assert.rejects(() => executeA2ATask(task, async () => {
+      const changed = await getPostgresPool().query(
+        "UPDATE a2a_tasks SET attempts = 2 WHERE id = $1 AND requester_agent_id = $2 AND status = 'running' AND attempts = 1 RETURNING id",
+        [task.id, owner],
+      );
+      assert.equal(changed.rows.length, 1);
+      return { text: 'stale synthetic receipt', model: 'fixture' };
+    }), /transition fence/);
+    const readback = await getA2ATaskForRequesterProtocol(task.id, owner);
+    assert.equal(readback?.status, 'running');
+    assert.equal(readback?.attempts, 2);
+    assert.equal(readback?.evidenceId, undefined);
+  });
+});
+
+
+test('PostgreSQL restart quarantines an expired mission lease without replaying its running analysis', { timeout: 15_000 }, async () => {
+  await initializeAutopilotMissionControl();
+  const store = getAutopilotMissionStore();
+  assert.ok(store);
+  const worker = 'restart-fixture-worker';
+  const mission = await createAutopilotMission(store, {
+    requester: newOwner(), idempotencyKey: randomUUID(), objective: 'restart fixture mission',
+    now: '2025-01-01T08:00:00.000Z',
+  });
+  missionIds.add(mission.id);
+  const claimed = await claimNextAutopilotMission(store, worker, 300_000, '2025-01-01T08:01:00.000Z');
+  assert.ok(claimed && claimed.id === mission.id);
+  const planned = await recordAutopilotMissionPlan(store, mission.id, claimed.version, worker, [{
+    id: 'repo', capability: 'github.get_repository', objective: 'fixture; no GitHub request',
+    effect: 'read-only', toolArguments: {},
+  }], '2025-01-01T08:02:00.000Z');
+  const claimedStep = await claimAutopilotMissionStep(store, planned.id, 'repo', worker, undefined, '2025-01-01T08:03:00.000Z');
+  assert.ok(claimedStep.claimed);
+  const step = claimedStep.mission.steps[0];
+  const task = await createA2ATaskForProtocol({
+    requesterAgentId: AUTOPILOT_ANALYSIS_REQUESTER, capability: 'research',
+    idempotencyKey: autopilotAnalysisIdempotencyKey(step.idempotencyKey, 1),
+    objective: 'restart fixture; no provider',
+  });
+  analysisTaskIds.add(task.id);
+  const child = (phase: 'exit' | 'readback') => spawnSync(
+    process.execPath,
+    ['--import', 'tsx/esm', '--input-type=module', '-e', `
+      import { readFileSync } from 'node:fs';
+      import { executeA2ATask } from './src/lib/a2a-runtime.ts';
+      import { getPostgresPool } from './src/lib/db/postgres.ts';
+      import { getAutopilotMissionStore, initializeAutopilotMissionControl, claimNextAutopilotMission } from './src/lib/autopilot-mission-control.ts';
+      const { task, phase, missionId } = JSON.parse(readFileSync(0, 'utf8'));
+      try {
+        let missionStatus = null;
+        let nextClaim = null;
+        if (phase === 'readback') {
+          await initializeAutopilotMissionControl();
+          const store = getAutopilotMissionStore();
+          missionStatus = (await store.get(missionId))?.status;
+          nextClaim = (await claimNextAutopilotMission(store, 'restart-fixture-worker-2', 300_000))?.id ?? null;
+        }
+        const result = await executeA2ATask(task, async () => {
+          process.exit(phase === 'exit' ? 73 : 74);
+        });
+        process.stdout.write(JSON.stringify({ status: result.status, attempts: result.attempts, missionStatus, nextClaim }));
+      } finally { await getPostgresPool().end(); }
+    `],
+    {
+      cwd: new URL('../../', import.meta.url),
+      env: {
+        PATH: process.env.PATH, NODE_ENV: 'test', PGUSER: process.env.PGUSER,
+        DATABASE_URL: process.env.DATABASE_URL,
+        GLORIFIER_A2A_SIGNING_SECRET: 'isolated-postgres-restart-fixture',
+      },
+      input: JSON.stringify({ task, phase, missionId: mission.id }), encoding: 'utf8',
+      timeout: 5_000, killSignal: 'SIGKILL', maxBuffer: 32 * 1024,
+    },
+  );
+  const interrupted = child('exit');
+  assert.ifError(interrupted.error);
+  assert.equal(interrupted.status, 73, interrupted.stderr);
+  const recovered = child('readback');
+  assert.ifError(recovered.error);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.deepEqual(JSON.parse(recovered.stdout), {
+    status: 'running', attempts: 1, missionStatus: 'reconciliation-required', nextClaim: null,
+  });
+  const readback = await getA2ATaskForRequesterProtocol(task.id, task.requesterAgentId);
+  assert.equal(readback?.evidenceId, undefined);
+});
+
+test('PostgreSQL rejects a delayed legacy queued insert after the task has been quarantined', { timeout: 10_000 }, async (t) => {
+  await withFixtureSigning(async () => {
+    const pool = getPostgresPool();
+    const original = pool.query.bind(pool);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let delayed: Promise<unknown> | undefined;
+    let attempts = 0;
+    const owner = newOwner();
+    const hook = t.mock.method(pool, 'query', (sql: string, values: unknown[] = []) => {
+      if (sql.startsWith('INSERT INTO a2a_tasks(') && values[2] === owner && !delayed) {
+        // Hold only the real legacy creator's first INSERT. The fallback
+        // creation and all claims/receipts still run on real PostgreSQL.
+        delayed = gate.then(() => original(sql, values));
+        return delayed;
+      }
+      return original(sql, values);
+    });
+    try {
+      const task = createA2ATask({ requesterAgentId: owner, capability: 'research', objective: 'legacy delayed insert fixture' });
+      const stale = structuredClone(task);
+      assert.ok(delayed);
+      const blocked = await executeA2ATask(task, async () => {
+        ++attempts; throw new AmbiguousProviderExecutionError();
+      });
+      assert.equal(blocked.status, 'blocked');
+      const before = await getA2ATaskForRequesterProtocol(task.id, owner);
+      assert.equal(before?.attempts, 1);
+      release();
+      await delayed;
+      const after = await getA2ATaskForRequesterProtocol(task.id, owner);
+      assert.deepEqual(after, before, 'legacy insert must leave quarantined state and receipt metadata intact');
+      assert.equal((await executeA2ATask(stale, async () => {
+        ++attempts; throw new Error('quarantined task must not dispatch');
+      })).status, 'blocked');
+      assert.equal(attempts, 1);
+    } finally {
+      release();
+      hook.mock.restore();
+      if (delayed) await delayed;
+    }
+  });
 });

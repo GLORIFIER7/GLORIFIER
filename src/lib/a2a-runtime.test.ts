@@ -1,9 +1,11 @@
 import { strict as assert } from 'node:assert';
-import { a2aExecutorResultFromRegistry, createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictError, A2AInvalidPageTokenError, executeA2ATask, getA2AProtocolManifest, listA2ATasks, listA2ATaskPageForProtocol, getA2ATaskForRequesterProtocol, cancelA2ATaskForRequesterProtocol } from './a2a-runtime.ts';
+import { a2aExecutorResultFromRegistry, createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictError, A2AInvalidPageTokenError, executeA2ATask, getA2AProtocolManifest, listA2ATasks, listA2ATaskPageForProtocol, getA2ATaskForRequesterProtocol, cancelA2ATaskForRequesterProtocol, type A2ATask } from './a2a-runtime.ts';
 import { test } from 'node:test';
+import { PassThrough, Writable } from 'node:stream';
+import { CodexStdioAdapter } from './ai/codex-stdio-adapter.ts';
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
-import { IncompleteProviderResponseError, servedModelEvidence } from './ai/completion.ts';
+import { AmbiguousProviderExecutionError, IncompleteProviderResponseError, servedModelEvidence } from './ai/completion.ts';
 
 const withA2ATestEnvironment = async (run: () => Promise<void>): Promise<void> => {
   const previousDatabaseUrl = process.env.DATABASE_URL;
@@ -20,6 +22,13 @@ const withA2ATestEnvironment = async (run: () => Promise<void>): Promise<void> =
     else process.env.GLORIFIER_A2A_SIGNING_SECRET = previousSecret;
   }
 };
+
+const claimedRow = (task: A2ATask) => ({
+  id: task.id, parent_task_id: task.parentTaskId, requester_agent_id: task.requesterAgentId,
+  target_agent_id: task.targetAgentId, capability: task.capability, objective: task.objective,
+  input: task.input, status: 'running', attempts: 1, max_attempts: task.maxAttempts,
+  created_at: task.createdAt, updated_at: task.updatedAt,
+});
 
 await test('A2A task listing is requester-scoped unless an explicit all-task grant is present', async () => {
   await withA2ATestEnvironment(async () => {
@@ -678,7 +687,7 @@ await test('A2A execution never retries a provider after a successful result who
     let providerCalls = 0;
     let completedWrites = 0;
     const receiptWrite = (values: unknown[]) => {
-      if (values[7] === 'completed') {
+      if (values[4] === 'completed') {
         completedWrites += 1;
         if (completedWrites === 1) return Promise.reject(new Error('receipt persistence unavailable'));
       }
@@ -686,9 +695,9 @@ await test('A2A execution never retries a provider after a successful result who
     };
     const query = t.mock.method(pool, 'query', (sql: string, values: unknown[] = []) => {
       if (sql.includes('CREATE TABLE IF NOT EXISTS a2a_tasks')) return Promise.resolve({ rows: [] });
-      if (sql.includes("SET status = 'running'")) return Promise.resolve({ rows: [{ updated_at: new Date(task.updatedAt) }] });
+      if (sql.includes("SET status = 'running'")) return Promise.resolve({ rows: [claimedRow(task)] });
       if (sql.includes('INSERT INTO a2a_handoffs')) return Promise.resolve({ rows: [] });
-      if (sql.includes('INSERT INTO a2a_tasks')) return receiptWrite(values);
+      if (sql.includes('SET status = $5')) return receiptWrite(values);
       return Promise.reject(new Error('Unexpected test persistence query'));
     });
     try {
@@ -740,9 +749,9 @@ await test('A2A execution stores the signed hand-off before the receiving agent 
     let providerCalls = 0;
     const query = t.mock.method(pool, 'query', (sql: string) => {
       if (sql.includes('CREATE TABLE IF NOT EXISTS a2a_tasks')) return Promise.resolve({ rows: [] });
-      if (sql.includes("SET status = 'running'")) return Promise.resolve({ rows: [{ updated_at: new Date(task.updatedAt) }] });
+      if (sql.includes("SET status = 'running'")) return Promise.resolve({ rows: [claimedRow(task)] });
       if (sql.includes('INSERT INTO a2a_handoffs')) return Promise.reject(new Error('handoff store unavailable'));
-      if (sql.includes('INSERT INTO a2a_tasks')) return Promise.resolve({ rows: [] });
+      if (sql.includes('SET status = $5')) return Promise.resolve({ rows: [{ id: task.id }] });
       return Promise.reject(new Error('Unexpected test persistence query'));
     });
     try {
@@ -769,4 +778,224 @@ await test('served-model evidence compares exact model ids, ignoring only Gemini
   assert.equal(servedModelEvidence('team:model-v1', 'model-v1').servedModelVerification, 'differs');
   assert.equal(servedModelEvidence('ft:gpt-4o-mini:org::abc', 'ft:gpt-4o-mini:org::abc').servedModelVerification, 'matches');
   assert.equal(servedModelEvidence('gemini-2.5-flash', '   ').servedModelVerification, 'unreported');
+});
+
+await test('ambiguous dispatch fences the existing A2A task and stale queued callers cannot replay', async (t) => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'ambiguity-fixture',
+      capability: 'research',
+      objective: 'Check the dispatch reconciliation fence without a provider',
+      maxAttempts: 3,
+    });
+    const staleQueued = structuredClone(task);
+    process.env.DATABASE_URL = 'postgresql://fixture.invalid/not-used';
+    const events: string[] = [];
+    let state = 'queued';
+    const query = t.mock.method(getPostgresPool(), 'query', async (sql: string, values: unknown[] = []) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS a2a_tasks')) return { rows: [] };
+      if (sql.includes("SET status = 'running'")) {
+        assert.deepEqual(values, [task.id, task.requesterAgentId]);
+        if (state !== 'queued') return { rows: [] };
+        state = 'running'; events.push('claim');
+        return { rows: [claimedRow(task)] };
+      }
+      if (sql.includes('INSERT INTO a2a_handoffs')) { events.push('handoff'); return { rows: [] }; }
+      if (sql.includes("SET status = 'blocked'")) {
+        assert.match(sql, /requester_agent_id = \$2 AND status = 'running' AND attempts = \$3/);
+        assert.deepEqual(values.slice(0, 3), [task.id, task.requesterAgentId, 1]);
+        assert.equal(state, 'running');
+        state = 'blocked'; events.push('quarantine');
+        return { rows: [{ id: task.id }] };
+      }
+      if (sql.includes('FROM a2a_tasks')) return { rows: [{
+        id: task.id, requester_agent_id: task.requesterAgentId, capability: task.capability,
+        objective: task.objective, status: state, attempts: 1, max_attempts: 3,
+        created_at: task.createdAt, updated_at: task.updatedAt,
+      }] };
+      if (sql.includes('INSERT INTO a2a_tasks')) return { rows: [] };
+      throw new Error('Unexpected fixture SQL');
+    });
+    try {
+      // Connect actual adapter code to simulated peer pipes, with no child or
+      // credentials. Lose the response only after the request was written.
+      const stdout = new PassThrough();
+      const reply = (value: unknown) => stdout.write(JSON.stringify(value) + '\n');
+      const stdin = new Writable({ write(chunk, _encoding, callback) {
+        const frame = JSON.parse(String(chunk));
+        if (frame.method === 'initialize') reply({ id: frame.id, result: { userAgent: 'test-fixture' } });
+        else if (frame.method === 'thread/start') reply({ id: frame.id, result: { thread: { id: 'fixture-thread' } } });
+        else if (frame.method === 'turn/start') {
+          events.push('dispatch');
+          stdout.end();
+        }
+        callback();
+      } });
+      const adapter = new CodexStdioAdapter(stdin, stdout, () => true, 500, async () => true);
+      let result;
+      try {
+        result = await executeA2ATask(task, async () => {
+          await adapter.initialize();
+          await adapter.openThread();
+          await adapter.startTurn('model-free test');
+          throw new Error('A lost response must not return a turn');
+        });
+      } finally { adapter.close(); }
+      assert.equal(result.status, 'blocked');
+      assert.match(result.error ?? '', /reconciliation/);
+      assert.equal(result.evidenceId, undefined);
+      const attemptedReplay = await executeA2ATask(staleQueued, async () => {
+        events.push('duplicate-dispatch'); throw new Error('must not run');
+      });
+      assert.equal(attemptedReplay.status, 'blocked');
+      assert.deepEqual(events, ['claim', 'handoff', 'dispatch', 'quarantine']);
+    } finally { query.mock.restore(); }
+  });
+});
+
+for (const outcome of ['unavailable write', 'lost fence']) {
+  await test(`ambiguous dispatch with ${outcome} leaves the original claim running and does not retry`, async (t) => {
+    await withA2ATestEnvironment(async () => {
+      const task = createA2ATask({
+        requesterAgentId: 'ambiguity-write-failure-fixture', capability: 'research',
+        objective: 'Check quarantine failure does not restart a provider', maxAttempts: 3,
+      });
+      process.env.DATABASE_URL = 'postgresql://fixture.invalid/not-used';
+      let calls = 0;
+      const query = t.mock.method(getPostgresPool(), 'query', async (sql: string) => {
+        if (sql.includes('CREATE TABLE IF NOT EXISTS a2a_tasks')) return { rows: [] };
+        if (sql.includes("SET status = 'running'")) return { rows: [claimedRow(task)] };
+        if (sql.includes('INSERT INTO a2a_handoffs') || sql.includes('INSERT INTO a2a_tasks')) return { rows: [] };
+        if (sql.includes("SET status = 'blocked'")) {
+          if (outcome === 'unavailable write') throw new Error('fixture quarantine storage unavailable');
+          return { rows: [] };
+        }
+        throw new Error('Unexpected fixture SQL');
+      });
+      try {
+        await assert.rejects(() => executeA2ATask(task, async () => {
+          ++calls; throw new AmbiguousProviderExecutionError();
+        }), outcome === 'unavailable write' ? /fixture quarantine storage unavailable/ : /fence could not be confirmed/);
+        assert.equal(calls, 1);
+        assert.equal(task.status, 'running');
+        assert.equal(task.evidenceId, undefined);
+      } finally { query.mock.restore(); }
+    });
+  });
+}
+
+await test('fenced A2A stale durable receipt cannot replace a newer attempt or cause a second dispatch', async (t) => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'stale-receipt-fixture', capability: 'research',
+      objective: 'Check receipt compare-and-swap without a provider', maxAttempts: 3,
+    });
+    process.env.DATABASE_URL = 'postgresql://fixture.invalid/not-used';
+    let calls = 0;
+    let writes = 0;
+    const query = t.mock.method(getPostgresPool(), 'query', async (sql: string, values: unknown[] = []) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS a2a_tasks') || sql.includes('INSERT INTO a2a_handoffs')) return { rows: [] };
+      if (sql.includes("SET status = 'running'")) return { rows: [claimedRow(task)] };
+      if (sql.includes('SET status = $5')) {
+        ++writes;
+        assert.deepEqual(values.slice(0, 5), [task.id, task.requesterAgentId, 'running', 1, 'completed']);
+        assert.match(sql, /WHERE id = \$1 AND requester_agent_id = \$2 AND status = \$3 AND attempts = \$4/);
+        return { rows: [] };
+      }
+      if (sql.includes('INSERT INTO a2a_tasks')) throw new Error('unexpected unfenced upsert');
+      throw new Error('Unexpected fixture SQL');
+    });
+    try {
+      await assert.rejects(executeA2ATask(task, async () => {
+        ++calls;
+        return { text: 'fixture output', model: 'fixture' };
+      }), /transition fence/);
+      assert.equal(calls, 1);
+      assert.equal(writes, 1);
+      assert.equal(task.status, 'running');
+      assert.equal(task.evidenceId, undefined);
+    } finally { query.mock.restore(); }
+  });
+});
+
+await test('fenced A2A retry does not dispatch when another phase wins the durable row', async (t) => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'lost-retry-fence-fixture', capability: 'research',
+      objective: 'Do not dispatch when retry reservation is unconfirmed', maxAttempts: 3,
+    });
+    process.env.DATABASE_URL = 'postgresql://fixture.invalid/not-used';
+    const phases: unknown[][] = [];
+    let calls = 0;
+    const query = t.mock.method(getPostgresPool(), 'query', async (sql: string, values: unknown[] = []) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS a2a_tasks') || sql.includes('INSERT INTO a2a_handoffs')) return { rows: [] };
+      if (sql.includes("SET status = 'running'")) return { rows: [claimedRow(task)] };
+      if (sql.includes('SET status = $5')) {
+        phases.push(values.slice(2, 6));
+        return { rows: values[4] === 'degraded' ? [{ id: task.id }] : [] };
+      }
+      throw new Error('Unexpected fixture SQL');
+    });
+    try {
+      await assert.rejects(executeA2ATask(task, async () => {
+        ++calls; throw new Error('synthetic provider rejected before work');
+      }), /transition fence/);
+      assert.deepEqual(phases, [['running', 1, 'degraded', 1], ['degraded', 1, 'running', 2]]);
+      assert.equal(calls, 1);
+      assert.equal(task.status, 'degraded');
+      assert.equal(task.attempts, 1);
+    } finally { query.mock.restore(); }
+  });
+});
+
+await test('fenced A2A legacy asynchronous creation has no conflict-state write', async (t) => {
+  await withA2ATestEnvironment(async () => {
+    process.env.DATABASE_URL = 'postgresql://fixture.invalid/not-used';
+    let insert: { sql: string; values: unknown[] } | undefined;
+    const query = t.mock.method(getPostgresPool(), 'query', async (sql: string, values: unknown[] = []) => {
+      insert = { sql, values };
+      return { rows: [] };
+    });
+    try {
+      const task = createA2ATask({ requesterAgentId: 'late-create-fixture', capability: 'research', objective: 'fixture' });
+      assert.ok(insert);
+      assert.match(insert.sql, /ON CONFLICT\(id\) DO NOTHING/);
+      assert.doesNotMatch(insert.sql, /DO UPDATE/);
+      assert.deepEqual(insert.values.slice(7, 9), ['queued', 0]);
+      assert.equal(insert.values[0], task.id);
+      assert.equal(insert.values[2], task.requesterAgentId);
+    } finally { query.mock.restore(); }
+  });
+});
+
+
+await test('fenced A2A admission dispatches the claimed database snapshot, not stale caller input', async (t) => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'canonical-claim-fixture', capability: 'research',
+      objective: 'Durable fixture objective', input: { classification: 'durable' }, maxAttempts: 1,
+    });
+    const canonical = claimedRow(task);
+    const stale = { ...task, objective: 'stale objective', input: { classification: 'stale' }, maxAttempts: 3 };
+    process.env.DATABASE_URL = 'postgresql://fixture.invalid/not-used';
+    const query = t.mock.method(getPostgresPool(), 'query', async (sql: string) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS a2a_tasks') || sql.includes('INSERT INTO a2a_handoffs')) return { rows: [] };
+      if (sql.includes("SET status = 'running'")) {
+        assert.match(sql, /RETURNING id,parent_task_id,requester_agent_id/);
+        return { rows: [canonical] };
+      }
+      if (sql.includes('SET status = $5')) return { rows: [{ id: task.id }] };
+      throw new Error('Unexpected fixture SQL');
+    });
+    try {
+      const result = await executeA2ATask(stale, async prompt => {
+        assert.match(prompt, /Durable fixture objective/);
+        assert.match(prompt, /"classification":"durable"/);
+        assert.doesNotMatch(prompt, /stale/);
+        return { text: 'synthetic fixture receipt', model: 'fixture' };
+      });
+      assert.equal(result.status, 'completed');
+      assert.equal(stale.maxAttempts, 1);
+    } finally { query.mock.restore(); }
+  });
 });
