@@ -4,6 +4,7 @@ const API_ROOT = 'https://api.github.com';
 const TARGET_REPOSITORY = 'GLORIFIER7/GLORIFIER';
 const MAX_RESPONSE_CHARS = 32_000;
 const MAX_JWT_LIFETIME_SECONDS = 540;
+const MIN_RSA_MODULUS_BITS = 2048;
 const MAX_INSTALLATION_TOKEN_LIFETIME_MS = 70 * 60_000;
 
 type GithubAppEnvironment = Record<string, string | undefined>;
@@ -51,7 +52,8 @@ const isUsableRsaPrivateKey = (value: string | undefined): boolean => {
   if (typeof value !== 'string' || !value.trim()) return false;
   try {
     const key = createPrivateKey(value.trim().replace(/\\n/g, '\n'));
-    return key.type === 'private' && key.asymmetricKeyType === 'rsa';
+    return key.type === 'private' && key.asymmetricKeyType === 'rsa' &&
+      (key.asymmetricKeyDetails?.modulusLength ?? 0) >= MIN_RSA_MODULUS_BITS;
   } catch {
     return false;
   }

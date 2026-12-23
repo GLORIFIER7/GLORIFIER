@@ -6,7 +6,7 @@ LDLIBS ?= -lsqlite3
 all: glorifier-memory
 
 glorifier-memory: memory.c
-	$(CC) $(CFLAGS) -o $@ $< $(LDLIBS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS)
 
 test: glorifier-memory
 	python3 -m unittest discover -s tests -p 'test_*.py' -v

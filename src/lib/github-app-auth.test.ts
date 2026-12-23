@@ -90,6 +90,32 @@ test('GitHub App write configuration requires all app credentials and never trea
   assert.equal(hasGithubAppWriteConfiguration({ ...baseEnv, GLORIFIER_GITHUB_APP_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----invalid-----END PRIVATE KEY-----' }), false);
 });
 
+// Test both sides of the key-size admission policy using fresh disposable keys.
+// No key material is persisted, registered with GitHub, or used outside mocked tests.
+for (const { modulusLength, accepted } of [
+  { modulusLength: 1024, accepted: false },
+  { modulusLength: 2048, accepted: true },
+]) {
+  test(`GitHub App RSA modulus ${modulusLength}: accepted=${accepted}`, async () => {
+    const { privateKey: fixture } = generateKeyPairSync('rsa', { modulusLength });
+    assert.equal(fixture.asymmetricKeyType, 'rsa');
+    assert.equal(fixture.asymmetricKeyDetails?.modulusLength, modulusLength);
+    const env = {
+      ...baseEnv,
+      GLORIFIER_GITHUB_APP_PRIVATE_KEY: fixture.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    };
+    assert.equal(hasGithubAppWriteConfiguration(env), accepted);
+    if (!accepted) {
+      const { fetchImpl, calls } = fakeFetch();
+      await assert.rejects(
+        () => createGithubAppInstallationToken(env, fetchImpl, now),
+        /Owner-controlled GitHub App credentials are not configured/,
+      );
+      assert.equal(calls.length, 0);
+    }
+  });
+}
+
 test('GitHub App installation token is repository-scoped and verifies the owner-controlled bot identity', async () => {
   let requestedBody: Record<string, unknown> | undefined;
   const { fetchImpl, calls } = fakeFetch({
