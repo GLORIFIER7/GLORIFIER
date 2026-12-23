@@ -29,9 +29,17 @@ jobs:
           trap 'rm -rf -- "$diagnostics"' EXIT
           export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:log_path=$diagnostics/asan"
           export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1:log_path=$diagnostics/ubsan"
+          status=0
           make -C native/memory test \
-            CFLAGS='-std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie'
-          if [ -n "$(find "$diagnostics" -type f -print -quit)" ]; then
-            echo 'Native memory sanitizer emitted a diagnostic.'
-            exit 1
+            CFLAGS='-std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie' \
+            LDFLAGS='-no-pie' || status=$?
+          shopt -s nullglob
+          reports=("$diagnostics"/*)
+          if (( ${#reports[@]} > 0 )); then
+            echo 'Native memory sanitizer emitted a diagnostic.' >&2
+            for report in "${reports[@]}"; do
+              cat -- "$report" >&2 || echo 'Could not read sanitizer diagnostic.' >&2
+            done
+            if (( status == 0 )); then status=1; fi
           fi
+          exit "$status"

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { generateKeyPairSync, verify as verifySignature } from 'node:crypto';
+import { createPrivateKey, generateKeyPairSync, verify as verifySignature } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import {
   createGithubAppInstallationToken,
   hasGithubAppWriteConfiguration,
@@ -91,9 +92,18 @@ test('GitHub App write configuration requires all app credentials and never trea
 });
 
 test('GitHub App rejects RSA keys below 2048 bits before any network request', async () => {
+  // Public, disposable negative-test vector, generated offline only for this test.
+  // It has never been an App credential and must never be used as one.
+  const weakKey = createPrivateKey({
+    key: JSON.parse(readFileSync(new URL('./test-fixtures/rsa-1024-invalid-for-app-auth.json', import.meta.url), 'utf8')),
+    format: 'jwk',
+  });
+  assert.equal(weakKey.asymmetricKeyType, 'rsa');
+  assert.equal(weakKey.asymmetricKeyDetails?.modulusLength, 1024);
+  assert.equal(hasGithubAppWriteConfiguration(baseEnv), true);
   const weakEnv = {
     ...baseEnv,
-    GLORIFIER_GITHUB_APP_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----invalid-----END PRIVATE KEY-----',
+    GLORIFIER_GITHUB_APP_PRIVATE_KEY: weakKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
   };
   assert.equal(hasGithubAppWriteConfiguration(weakEnv), false);
   const { fetchImpl, calls } = fakeFetch();
