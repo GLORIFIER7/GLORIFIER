@@ -301,3 +301,27 @@ test('Cloudflare Worker internal-service and owner authorization fail closed', a
     claims: {},
   }, env), false, 'an unverified email cannot establish owner authority');
 });
+
+test('Cloudflare Worker Auth0 verification rejects RSA keys under 2048 bits', async () => {
+  const verifyWith = async (label: string, modulusLength: number, padModulus = false) => {
+    const sizedIssuer = `https://glorifier-worker-rsa-${label}.example/`;
+    const keys = generateKeyPairSync('rsa', { modulusLength });
+    const jwk = { ...keys.publicKey.export({ format: 'jwk' }), kid: 'sized-key', use: 'sig', alg: 'RS256' };
+    if (padModulus) {
+      // A short modulus padded with leading zero bytes is still a short modulus.
+      jwk.n = Buffer.concat([Buffer.alloc(128), Buffer.from(jwk.n as string, 'base64url')]).toString('base64url');
+    }
+    return verifyWorkerBearerToken(
+      bearer(makeJwt({
+        iss: sizedIssuer, sub: 'auth0|user-123', aud: audience, iat: nowSeconds - 10, exp: nowSeconds + 300,
+      }, keys.privateKey, 'sized-key')),
+      { AUTH0_ISSUER_BASE_URL: sizedIssuer, AUTH0_AUDIENCE: audience },
+      { fetcher: async () => Response.json({ keys: [jwk] }), nowSeconds },
+    );
+  };
+  assert.equal(await verifyWith('1024', 1024), null);
+  assert.equal(await verifyWith('1024-padded', 1024, true), null);
+  assert.equal(await verifyWith('2047', 2047), null);
+  assert.equal((await verifyWith('2048', 2048))?.uid, 'auth0|user-123');
+  assert.equal((await verifyWith('3072', 3072))?.uid, 'auth0|user-123');
+});

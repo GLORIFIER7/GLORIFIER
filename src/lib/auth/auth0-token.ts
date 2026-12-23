@@ -28,6 +28,8 @@ const jwksCache = new Map<string, { expiresAt: number; keys: JwkSet['keys'] }>()
 const jwksRefreshAt = new Map<string, number>();
 const jwksRefreshInFlight = new Map<string, Promise<JwkSet['keys'] | null>>();
 const JWKS_REFRESH_COOLDOWN_MS = 30_000;
+// NIST SP 800-131A minimum; Auth0 tenant keys are RSA-2048 by default.
+const MIN_RSA_MODULUS_BITS = 2048;
 
 function decodePart<T>(part: string): T {
   return JSON.parse(Buffer.from(part, 'base64url').toString('utf8')) as T;
@@ -122,6 +124,7 @@ export async function verifyAuth0AccessToken(
     const jwk = entry.keys.find((key) => key.kid === header.kid && key.kty === 'RSA' && (!key.use || key.use === 'sig') && (!key.alg || key.alg === 'RS256'));
     if (!jwk) return null;
     const publicKey = createPublicKey({ key: jwk as JsonWebKey, format: 'jwk' });
+    if ((publicKey.asymmetricKeyDetails?.modulusLength ?? 0) < MIN_RSA_MODULUS_BITS) return null;
     const signedData = Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8');
     const signature = Buffer.from(parts[2], 'base64url');
     if (!verifySignature('RSA-SHA256', signedData, publicKey, signature)) return null;

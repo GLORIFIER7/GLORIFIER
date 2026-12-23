@@ -80,3 +80,24 @@ test("Auth0 access-token validation regression cases", async () => {
   assert.equal(await verifyAuth0AccessToken(makeToken(), { env: { AUTH0_ISSUER_BASE_URL: issuer } as NodeJS.ProcessEnv, fetcher, nowSeconds }), null, 'missing audience configuration fails closed');
   console.log('Auth0 access-token validation tests passed');
 });
+
+test('Auth0 access tokens signed by an RSA key under 2048 bits are rejected', async () => {
+  const audience = 'https://api.glorifier.test';
+  const nowSeconds = 1_900_000_100;
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  for (const [modulusLength, accepted] of [[1024, false], [2047, false], [2048, true], [3072, true]] as const) {
+    const issuer = `https://glorifier-rsa-${modulusLength}.example/`;
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength });
+    const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'sized-key', use: 'sig', alg: 'RS256' };
+    const signed = `${encode({ alg: 'RS256', typ: 'JWT', kid: 'sized-key' })}.${encode({
+      iss: issuer, sub: 'auth0|user-123', aud: audience, iat: nowSeconds - 10, exp: nowSeconds + 300,
+    })}`;
+    const token = `${signed}.${sign('RSA-SHA256', Buffer.from(signed), privateKey).toString('base64url')}`;
+    const principal = await verifyAuth0AccessToken(token, {
+      env: { AUTH0_ISSUER_BASE_URL: issuer, AUTH0_AUDIENCE: audience } as NodeJS.ProcessEnv,
+      fetcher: async () => Response.json({ keys: [jwk] }),
+      nowSeconds,
+    });
+    assert.equal(principal?.uid ?? null, accepted ? 'auth0|user-123' : null, `RSA-${modulusLength}`);
+  }
+});
