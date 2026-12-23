@@ -16,6 +16,9 @@ export function normalizeAnthropicRepository(record) {
       !REPOSITORY_URL.test(record.html_url)) {
     throw new Error('GitHub returned a repository with an unexpected owner or URL');
   }
+  if (record.html_url !== 'https://github.com/' + record.full_name) {
+    throw new Error('GitHub returned inconsistent repository provenance');
+  }
   return {
     repository: record.full_name,
     url: record.html_url,
