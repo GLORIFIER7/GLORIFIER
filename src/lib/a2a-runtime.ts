@@ -783,7 +783,7 @@ type A2ARuntimeCancelOutcome = { task: A2ATask; transitioned: boolean };
 const cancelOwnedMemoryTask = (id: string, requester: string): A2ARuntimeCancelOutcome | null => {
   const task = getOwnedMemoryTask(id, requester);
   if (!task) return null;
-  if (task.status !== 'queued') return { task, transitioned: false };
+  if (task.status !== 'queued' || task.attempts !== 0) return { task, transitioned: false };
   task.status = 'canceled';
   task.updatedAt = new Date().toISOString();
   persistTask(task);
@@ -1004,7 +1004,7 @@ const beginRetryAttempt = async (task: A2ATask, attempt: number): Promise<void> 
   }
   await commitExecutionTransition(task, {
     ...task, status: 'running', attempts: attempt, updatedAt: new Date().toISOString(),
-    result: undefined, evidenceId: undefined,
+    result: undefined, error: undefined, evidenceId: undefined,
   });
 };
 

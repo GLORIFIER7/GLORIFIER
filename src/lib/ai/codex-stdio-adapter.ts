@@ -321,10 +321,15 @@ export class CodexStdioAdapter implements ProviderExecutionAdapter {
     const turn = this.active;
     const params = asObject(frame.params);
     if (!turn || !params || params.threadId !== this.threadId) return;
-    if (frame.method === 'item/agentMessage/delta' && turn.nativeId && params.turnId === turn.nativeId) {
+    if (frame.method === 'item/agentMessage/delta') {
+      // Output that cannot be attributed or read must not be dropped: a later
+      // valid completion would then report an incomplete answer as completed.
+      if (!turn.nativeId || typeof params.turnId !== 'string') { this.close(); return; }
+      if (params.turnId !== turn.nativeId) return;
+      if (typeof params.delta !== 'string') { this.close(); return; }
       // This is a synchronous sink. Refusal is terminal for this transport;
       // never build an unbounded queue behind a slow consumer.
-      if (typeof params.delta === 'string' && turn.onText?.(params.delta) === false) this.close();
+      if (turn.onText?.(params.delta) === false) this.close();
     } else if (frame.method === 'turn/completed') {
       const final = asObject(params.turn);
       if (!turn.nativeId) { this.close(); return; }

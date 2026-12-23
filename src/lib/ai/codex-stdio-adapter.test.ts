@@ -198,6 +198,61 @@ test('consumer backpressure refusal closes the stream without buffering or retry
 });
 
 
+for (const [name, params] of [
+  ['numeric delta', { turnId: 'turn-1', delta: 42 }],
+  ['missing delta', { turnId: 'turn-1' }],
+  ['missing turn id', { delta: 'lost' }],
+] as const) {
+  test(`malformed agent output (${name}) quarantines the turn instead of completing without it`, async (t) => {
+    const f = fixture((frame, send) => {
+      common(frame, send);
+      if (frame.method === 'turn/start') send({ id: frame.id, result: { turn: { id: 'turn-1' } } });
+    });
+    t.after(() => f.adapter.close());
+    await f.adapter.initialize();
+    await f.adapter.openThread();
+    const deltas: string[] = [];
+    const turn = await f.adapter.startTurn('bounded stream', delta => { deltas.push(delta); });
+    const rejects = assert.rejects(turn.completion, code('ambiguous'));
+    f.send({ method: 'item/agentMessage/delta', params: { threadId: 'thread-A', ...params } });
+    f.send({ method: 'turn/completed', params: { threadId: 'thread-A', turn: { id: 'turn-1', status: 'completed' } } });
+    await rejects;
+    assert.deepEqual(deltas, []);
+    assert.ok(f.input.destroyed && f.output.destroyed);
+  });
+}
+
+test('agent output before the start reply is ambiguous, never silently lost', async (t) => {
+  const f = fixture((frame, send) => {
+    common(frame, send);
+    if (frame.method !== 'turn/start') return;
+    send({ method: 'item/agentMessage/delta', params: { threadId: 'thread-A', turnId: 'turn-1', delta: 'early' } });
+    send({ id: frame.id, result: { turn: { id: 'turn-1' } } });
+  });
+  t.after(() => f.adapter.close());
+  await f.adapter.initialize();
+  await f.adapter.openThread();
+  await assert.rejects(() => f.adapter.startTurn('bounded stream', () => {}), code('ambiguous'));
+  assert.equal(f.sent.filter(frame => frame.method === 'turn/start').length, 1);
+});
+
+test('well-formed output for another turn is ignored without failing the active turn', async (t) => {
+  const f = fixture((frame, send) => {
+    common(frame, send);
+    if (frame.method === 'turn/start') send({ id: frame.id, result: { turn: { id: 'turn-1' } } });
+  });
+  t.after(() => f.adapter.close());
+  await f.adapter.initialize();
+  await f.adapter.openThread();
+  const deltas: string[] = [];
+  const turn = await f.adapter.startTurn('bounded stream', delta => { deltas.push(delta); });
+  f.send({ method: 'item/agentMessage/delta', params: { threadId: 'thread-A', turnId: 'turn-0', delta: 'stale' } });
+  f.send({ method: 'item/agentMessage/delta', params: { threadId: 'thread-A', turnId: 'turn-1', delta: 'ok' } });
+  f.send({ method: 'turn/completed', params: { threadId: 'thread-A', turn: { id: 'turn-1', status: 'completed' } } });
+  assert.deepEqual(await turn.completion, { status: 'completed', nativeId: 'turn-1' });
+  assert.deepEqual(deltas, ['ok']);
+});
+
 test('thread open waits for ownership readback and cannot submit a turn while binding is pending', async (t) => {
   let markEntered!: (value: { nativeId: string; resumed: boolean }) => void;
   let finish!: (value: boolean) => void;

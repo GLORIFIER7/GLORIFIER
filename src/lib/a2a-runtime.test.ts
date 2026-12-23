@@ -999,3 +999,31 @@ await test('fenced A2A admission dispatches the claimed database snapshot, not s
     } finally { query.mock.restore(); }
   });
 });
+
+await test('memory-only cancellation leaves a previously attempted task untouched, like the PostgreSQL predicate', async () => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({ requesterAgentId: 'attempted-cancel-fixture', capability: 'research', objective: 'fixture' });
+    task.attempts = 1;
+    const outcome = await cancelA2ATaskForRequesterProtocol(task.id, task.requesterAgentId);
+    assert.equal(outcome?.transitioned, false);
+    assert.equal(outcome?.task.status, 'queued');
+    assert.equal((await getA2ATaskForRequesterProtocol(task.id, task.requesterAgentId))?.status, 'queued');
+  });
+});
+
+await test('a reserved retry does not carry the previous attempt error while it is running', async () => {
+  await withA2ATestEnvironment(async () => {
+    const task = createA2ATask({
+      requesterAgentId: 'retry-error-fixture', capability: 'research', objective: 'fixture', maxAttempts: 2,
+    });
+    const observed: Array<[string | undefined, number | undefined, string | undefined]> = [];
+    const result = await executeA2ATask(task, async () => {
+      const current = await getA2ATaskForRequesterProtocol(task.id, task.requesterAgentId);
+      observed.push([current?.status, current?.attempts, current?.error]);
+      if (observed.length === 1) throw new Error('synthetic first failure');
+      return { text: 'fixture output', model: 'fixture' };
+    });
+    assert.deepEqual(observed, [['running', 1, undefined], ['running', 2, undefined]]);
+    assert.equal(result.status, 'completed');
+  });
+});

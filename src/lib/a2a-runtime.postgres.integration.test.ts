@@ -232,6 +232,25 @@ test('PostgreSQL blocks an older receipt after an isolated fixture advances the 
 });
 
 
+test('PostgreSQL retry reservation clears the previous attempt error before dispatch', { timeout: 10_000 }, async () => {
+  await withFixtureSigning(async () => {
+    const owner = newOwner();
+    const task = await createA2ATaskForProtocol({ requesterAgentId: owner, capability: 'research', objective: 'fixture; no inference', maxAttempts: 2 });
+    const observed: unknown[] = [];
+    const result = await executeA2ATask(task, async () => {
+      const row = await getPostgresPool().query('SELECT status, attempts, error FROM a2a_tasks WHERE id = $1', [task.id]);
+      observed.push({ ...row.rows[0] });
+      if (observed.length === 1) throw new Error('synthetic first failure');
+      return { text: 'synthetic receipt', model: 'fixture' };
+    });
+    assert.deepEqual(observed, [
+      { status: 'running', attempts: 1, error: null },
+      { status: 'running', attempts: 2, error: null },
+    ]);
+    assert.equal(result.status, 'completed');
+  });
+});
+
 test('PostgreSQL restart quarantines an expired mission lease without replaying its running analysis', { timeout: 15_000 }, async () => {
   await initializeAutopilotMissionControl();
   const store = getAutopilotMissionStore();
