@@ -42,6 +42,8 @@ type CachedJwks = { expiresAt: number; keys: Jwk[] };
 const MAX_BEARER_TOKEN_LENGTH = 16_384;
 const JWKS_CACHE_TTL_MS = 5 * 60_000;
 const JWKS_REFRESH_COOLDOWN_MS = 30_000;
+// NIST SP 800-131A minimum; Auth0 tenant keys are RSA-2048 by default.
+const MIN_RSA_MODULUS_BITS = 2048;
 const jwksCache = new Map<string, CachedJwks>();
 const jwksRefreshAt = new Map<string, number>();
 const jwksRefreshInFlight = new Map<string, Promise<Jwk[] | null>>();
@@ -58,6 +60,14 @@ function decodeBase64Url(value: string): Uint8Array | null {
   } catch {
     return null;
   }
+}
+
+/** Significant bits of a JWK RSA modulus; leading zero bytes do not count. */
+function rsaModulusBits(n: string | undefined): number {
+  const bytes = decodeBase64Url(n ?? '');
+  const first = bytes?.findIndex(byte => byte !== 0) ?? -1;
+  if (!bytes || first < 0) return 0;
+  return (bytes.length - first) * 8 - (Math.clz32(bytes[first]) - 24);
 }
 
 function decodeJsonPart<T>(value: string): T | null {
@@ -188,7 +198,7 @@ async function verifyAuth0Token(
   const fetcher = dependencies.fetcher ?? fetch;
   const keys = await fetchJwks(issuer, fetcher, Date.now(), jwt.header.kid);
   const jwk = keys?.find(key => key.kid === jwt.header.kid);
-  if (!jwk) return null;
+  if (!jwk || rsaModulusBits(jwk.n) < MIN_RSA_MODULUS_BITS) return null;
 
   try {
     const publicKey = await crypto.subtle.importKey(
