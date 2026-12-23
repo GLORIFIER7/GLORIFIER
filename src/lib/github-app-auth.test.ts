@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createPrivateKey, generateKeyPairSync, verify as verifySignature } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { generateKeyPairSync, verify as verifySignature } from 'node:crypto';
 import {
   createGithubAppInstallationToken,
   hasGithubAppWriteConfiguration,
@@ -91,28 +90,31 @@ test('GitHub App write configuration requires all app credentials and never trea
   assert.equal(hasGithubAppWriteConfiguration({ ...baseEnv, GLORIFIER_GITHUB_APP_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----invalid-----END PRIVATE KEY-----' }), false);
 });
 
-test('GitHub App rejects RSA keys below 2048 bits before any network request', async () => {
-  // Public, disposable negative-test vector, generated offline only for this test.
-  // It has never been an App credential and must never be used as one.
-  const weakKey = createPrivateKey({
-    key: JSON.parse(readFileSync(new URL('./test-fixtures/rsa-1024-invalid-for-app-auth.json', import.meta.url), 'utf8')),
-    format: 'jwk',
+// Test both sides of the key-size admission policy using fresh disposable keys.
+// No key material is persisted, registered with GitHub, or used outside mocked tests.
+for (const { modulusLength, accepted } of [
+  { modulusLength: 1024, accepted: false },
+  { modulusLength: 2048, accepted: true },
+]) {
+  test(`GitHub App RSA modulus ${modulusLength}: accepted=${accepted}`, async () => {
+    const { privateKey: fixture } = generateKeyPairSync('rsa', { modulusLength });
+    assert.equal(fixture.asymmetricKeyType, 'rsa');
+    assert.equal(fixture.asymmetricKeyDetails?.modulusLength, modulusLength);
+    const env = {
+      ...baseEnv,
+      GLORIFIER_GITHUB_APP_PRIVATE_KEY: fixture.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    };
+    assert.equal(hasGithubAppWriteConfiguration(env), accepted);
+    if (!accepted) {
+      const { fetchImpl, calls } = fakeFetch();
+      await assert.rejects(
+        () => createGithubAppInstallationToken(env, fetchImpl, now),
+        /Owner-controlled GitHub App credentials are not configured/,
+      );
+      assert.equal(calls.length, 0);
+    }
   });
-  assert.equal(weakKey.asymmetricKeyType, 'rsa');
-  assert.equal(weakKey.asymmetricKeyDetails?.modulusLength, 1024);
-  assert.equal(hasGithubAppWriteConfiguration(baseEnv), true);
-  const weakEnv = {
-    ...baseEnv,
-    GLORIFIER_GITHUB_APP_PRIVATE_KEY: weakKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-  };
-  assert.equal(hasGithubAppWriteConfiguration(weakEnv), false);
-  const { fetchImpl, calls } = fakeFetch();
-  await assert.rejects(
-    () => createGithubAppInstallationToken(weakEnv, fetchImpl, now),
-    /Owner-controlled GitHub App credentials are not configured/,
-  );
-  assert.equal(calls.length, 0);
-});
+}
 
 test('GitHub App installation token is repository-scoped and verifies the owner-controlled bot identity', async () => {
   let requestedBody: Record<string, unknown> | undefined;
