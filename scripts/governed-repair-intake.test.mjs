@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { buildRepairIntake, renderRepairIntakeMarkdown } from './governed-repair-intake.mjs';
 
 const observedAt = '2026-11-21T06:00:00.000Z';
@@ -263,4 +266,49 @@ test('recognizes only the exact governed scheduler title, preserves evidence con
   const superseded = buildRepairIntake({ ...sample, runs: [failure, similarlyNamed, success], pulls: [] });
   assert.equal(superseded.observedCounts.failedMainRuns, 0);
   assert.equal(superseded.candidates.length, 0);
+});
+
+test('PR metadata collection retries one GitHub gateway error and never exports a failed response', {
+  skip: process.platform !== 'linux',
+}, () => {
+  const workflow = readFileSync(new URL('../.github/workflows/governed-repair-intake.yml', import.meta.url), 'utf8');
+  const step = workflow.split('      - name: Collect bounded GitHub read-only evidence\n')[1]
+    .split('      - name:')[0].split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const fake = String.raw`
+gh() {
+  if [[ "$1 $2" == 'run list' ]]; then echo '[]'; return; fi
+  [[ "$1 $2" == 'pr list' ]] || exit 91
+  n=1
+  [[ ! -f "$RUNNER_TEMP/calls" ]] || n=$(( $(cat "$RUNNER_TEMP/calls") + 1 ))
+  echo "$n" > "$RUNNER_TEMP/calls"
+  if [[ "$SCENARIO" == recover && "$n" == 2 ]]; then echo '[{"number":1}]'; return; fi
+  echo 'partial response'
+  case "$SCENARIO" in
+    auth) echo 'HTTP 403: Forbidden (https://api.github.com/graphql)' >&2 ;;
+    *) echo 'HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)' >&2 ;;
+  esac
+  return 1
+}
+sleep() { [[ "$1" == 2 ]]; }
+timeout() { shift 2; "$@"; }
+`;
+  for (const [scenario, calls, status] of [['recover', '2', 0], ['persistent', '2', 1], ['auth', '1', 1]]) {
+    const temp = mkdtempSync(join(tmpdir(), 'glr-intake-'));
+    try {
+      const r = spawnSync('bash', ['-c', fake + step], {
+        encoding: 'utf8', timeout: 4000,
+        env: { PATH: '/usr/bin:/bin', GITHUB_REPOSITORY: 'GLORIFIER7/GLORIFIER',
+          RUNNER_TEMP: temp, SCENARIO: scenario },
+      });
+      assert.equal(r.status, status, scenario);
+      assert.equal(readFileSync(join(temp, 'calls'), 'utf8').trim(), calls, scenario);
+      const files = readdirSync(temp).sort();
+      assert.deepEqual(files, status === 0
+        ? ['calls', 'glorifier-repair-pulls.json', 'glorifier-repair-runs.json']
+        : ['calls', 'glorifier-repair-runs.json'], scenario);
+      if (status === 0) assert.deepEqual(JSON.parse(readFileSync(join(temp, 'glorifier-repair-pulls.json'), 'utf8')), [{number:1}]);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
 });
