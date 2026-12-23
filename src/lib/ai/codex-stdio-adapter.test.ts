@@ -123,6 +123,58 @@ test('resume error retains numeric RPC code but never provider message text', as
   });
 });
 
+for (const method of ['thread/start', 'turn/start'] as const) {
+  test(`definitive ${method} rejection preserves the remote code without retry or disclosure`, async (t) => {
+    let bindings = 0;
+    const f = fixture((frame, send) => {
+      if (frame.method === method) {
+        send({ id: frame.id, error: { code: -32602, message: 'DO NOT LEAK' } });
+      } else common(frame, send);
+    }, true, 500, async () => { ++bindings; return true; });
+    t.after(() => f.adapter.close());
+    await f.adapter.initialize();
+    if (method === 'turn/start') await f.adapter.openThread();
+    const operation = method === 'thread/start'
+      ? () => f.adapter.openThread()
+      : () => f.adapter.startTurn('fixture');
+    await assert.rejects(operation, (error: unknown) => {
+      assert.ok(error instanceof ProviderExecutionError);
+      assert.equal(error.code, 'remote');
+      assert.equal(error.phase, method);
+      assert.equal(error.remoteCode, -32602);
+      assert.doesNotMatch(error.message, /DO NOT LEAK/);
+      return true;
+    });
+    assert.equal(bindings, method === 'thread/start' ? 0 : 1);
+    assert.ok(f.input.destroyed && f.output.destroyed);
+    await assert.rejects(operation, code('invalid-state'));
+    assert.equal(f.sent.filter(frame => frame.method === method).length, 1);
+  });
+}
+
+for (const method of ['thread/start', 'turn/start'] as const) {
+  for (const [name, response] of [
+    ['both error and result', { error: { code: -32602, message: 'fixture' }, result: {} }],
+    ['missing message', { error: { code: -32602 } }],
+    ['fractional code', { error: { code: -32602.5, message: 'fixture' } }],
+  ] as const) {
+    test(`malformed ${method} rejection (${name}) remains ambiguous`, async (t) => {
+      const f = fixture((frame, send) => {
+        if (frame.method === method) send({ id: frame.id, ...response });
+        else common(frame, send);
+      });
+      t.after(() => f.adapter.close());
+      await f.adapter.initialize();
+      if (method === 'turn/start') await f.adapter.openThread();
+      await assert.rejects(
+        method === 'thread/start' ? () => f.adapter.openThread() : () => f.adapter.startTurn('fixture'),
+        code('ambiguous'),
+      );
+      assert.ok(f.input.destroyed && f.output.destroyed);
+    });
+  }
+}
+
 test('authorization callback cannot synchronously re-enter thread admission or reopen after close', async (t) => {
   let nested: Promise<unknown> | undefined;
   let entered = false;
@@ -222,6 +274,35 @@ for (const [name, params] of [
   });
 }
 
+for (const [name, params] of [
+  ['missing params', undefined],
+  ['null params', null],
+  ['array params', []],
+  ['missing thread id', { turnId: 'turn-1', delta: 'lost' }],
+  ['invalid thread id', { threadId: '', turnId: 'turn-1', delta: 'lost' }],
+  ['invalid turn id', { threadId: 'thread-A', turnId: '', delta: 'lost' }],
+  ['conflicting thread id', { threadId: 'thread-B', turnId: 'turn-1', delta: 'lost' }],
+] as const) {
+  test(`unattributed agent output (${name}) quarantines rather than completing partially`, async (t) => {
+    const f = fixture((frame, send) => {
+      common(frame, send);
+      if (frame.method === 'turn/start') send({ id: frame.id, result: { turn: { id: 'turn-1' } } });
+    });
+    t.after(() => f.adapter.close());
+    await f.adapter.initialize();
+    await f.adapter.openThread();
+    const deltas: string[] = [];
+    const turn = await f.adapter.startTurn('bounded stream', delta => { deltas.push(delta); });
+    const rejected = assert.rejects(turn.completion, code('ambiguous'));
+    f.send({ method: 'item/agentMessage/delta', params });
+    f.send({ method: 'turn/completed', params: { threadId: 'thread-A', turn: { id: 'turn-1', status: 'completed' } } });
+    await rejected;
+    assert.deepEqual(deltas, []);
+    assert.ok(f.input.destroyed && f.output.destroyed);
+    await assert.rejects(() => f.adapter.startTurn('never replay'), code('invalid-state'));
+  });
+}
+
 test('agent output before the start reply is ambiguous, never silently lost', async (t) => {
   const f = fixture((frame, send) => {
     common(frame, send);
@@ -247,6 +328,7 @@ test('well-formed output for another turn is ignored without failing the active 
   const deltas: string[] = [];
   const turn = await f.adapter.startTurn('bounded stream', delta => { deltas.push(delta); });
   f.send({ method: 'item/agentMessage/delta', params: { threadId: 'thread-A', turnId: 'turn-0', delta: 'stale' } });
+  f.send({ method: 'item/agentMessage/delta', params: { threadId: 'thread-B', turnId: 'turn-2', delta: 'other thread' } });
   f.send({ method: 'item/agentMessage/delta', params: { threadId: 'thread-A', turnId: 'turn-1', delta: 'ok' } });
   f.send({ method: 'turn/completed', params: { threadId: 'thread-A', turn: { id: 'turn-1', status: 'completed' } } });
   assert.deepEqual(await turn.completion, { status: 'completed', nativeId: 'turn-1' });

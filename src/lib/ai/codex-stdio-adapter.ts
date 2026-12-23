@@ -143,6 +143,8 @@ export class CodexStdioAdapter implements ProviderExecutionAdapter {
       return this.threadId;
     } catch (error) {
       this.close();
+      // A correlated remote rejection is a known result, not a lost creation.
+      if (error instanceof ProviderExecutionError && error.code === 'remote') throw error;
       if (resumeId === undefined) throw new AmbiguousProviderExecutionError();
       throw error;
     }
@@ -174,9 +176,11 @@ export class CodexStdioAdapter implements ProviderExecutionAdapter {
       });
       if (!turn.nativeId) throw new ProviderExecutionError('protocol', 'turn/start');
       return { nativeId: turn.nativeId, completion };
-    } catch {
-      // A sent request may have reached the provider even if no result is usable.
+    } catch (error) {
       this.close();
+      // Preserve a definitive, correlated rejection. All unknown outcomes
+      // after dispatch remain ambiguous and cannot be replayed here.
+      if (error instanceof ProviderExecutionError && error.code === 'remote') throw error;
       throw new AmbiguousProviderExecutionError();
     }
   }
@@ -306,7 +310,8 @@ export class CodexStdioAdapter implements ProviderExecutionAdapter {
       this.pending.delete(frame.id);
       clearTimeout(p.timer);
       const err = asObject(frame.error);
-      if (err && typeof err.code === 'number' && !('result' in frame)) {
+      if (err && typeof err.code === 'number' && Number.isSafeInteger(err.code) &&
+          typeof err.message === 'string' && !('result' in frame)) {
         p.reject(new ProviderExecutionError('remote', p.method, err.code));
       } else if ('result' in frame && !('error' in frame)) {
         try { p.onResult?.(frame.result); p.resolve(frame.result); }
@@ -320,17 +325,22 @@ export class CodexStdioAdapter implements ProviderExecutionAdapter {
 
     const turn = this.active;
     const params = asObject(frame.params);
-    if (!turn || !params || params.threadId !== this.threadId) return;
+    if (!turn) return;
     if (frame.method === 'item/agentMessage/delta') {
-      // Output that cannot be attributed or read must not be dropped: a later
-      // valid completion would then report an incomplete answer as completed.
-      if (!turn.nativeId || typeof params.turnId !== 'string') { this.close(); return; }
+      // Validate shape before filtering. Missing attribution or contradictory
+      // active-turn identity cannot be silently discarded as unrelated output.
+      if (!params || !validId(params.threadId) || !validId(params.turnId) ||
+          typeof params.delta !== 'string' || !turn.nativeId) { this.close(); return; }
+      if (params.threadId !== this.threadId) {
+        if (params.turnId === turn.nativeId) this.close();
+        return;
+      }
       if (params.turnId !== turn.nativeId) return;
-      if (typeof params.delta !== 'string') { this.close(); return; }
       // This is a synchronous sink. Refusal is terminal for this transport;
       // never build an unbounded queue behind a slow consumer.
       if (turn.onText?.(params.delta) === false) this.close();
     } else if (frame.method === 'turn/completed') {
+      if (!params || params.threadId !== this.threadId) return;
       const final = asObject(params.turn);
       if (!turn.nativeId) { this.close(); return; }
       if (final?.id !== turn.nativeId) return;
