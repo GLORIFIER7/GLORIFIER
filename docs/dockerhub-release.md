@@ -32,6 +32,21 @@ The Docker workflow follows these gates:
 4. A passing scan and configured Docker Hub credentials are required before publishing the `latest`, package-version, and source-SHA tags.
 5. No image is published from a pull request. The workflow does not deploy the image to a production service.
 
+## Continuous build identity and release notes
+
+The current workflow publishes snapshots of CI-validated `main` commits. The `latest` and package-version tags are moving aliases, not immutable release identities. Source-specific tags `sha-<full-commit>` and `0.0.0-<full-commit>` identify the intended source revision but can still be republished; use the registry content digest to pin the exact image. Do not treat a mutable `0.2.1` tag as a unique immutable release or signed release tag.
+
+A read-only [Docker Hub tag inventory](https://hub.docker.com/v2/repositories/glorifier/glorifier/tags/?page_size=100) on 2026-12-23 reported these observed source-specific images:
+
+| Source revision | Image digest | User-facing change summary |
+|---|---|---|
+| [`1e8d8cd48f5beef0be027e851fa6d78ac81f0a45`](https://github.com/GLORIFIER7/GLORIFIER/commit/1e8d8cd48f5beef0be027e851fa6d78ac81f0a45) | `sha256:19fe62cc9a6861f16ff65e694e9a4ddc79996f3e62a98c30918ddff5b06d0abd` | PR [#1517](https://github.com/GLORIFIER7/GLORIFIER/pull/1517) separates rapid and full infrastructure probes and serializes failure recovery; it changes CI governance, not the application API. No application migration introduced by that PR. |
+| [`c58392564fc6350c68db4ce19bc44a2af6bf796b`](https://github.com/GLORIFIER7/GLORIFIER/commit/c58392564fc6350c68db4ce19bc44a2af6bf796b) | `sha256:091d292d2af282105454e1b9947bd805cc43f2360e2cc598bf39df3cbfcab361` | PR [#1512](https://github.com/GLORIFIER7/GLORIFIER/pull/1512) documents the published standalone npm SDK. Documentation-only change; no application migration introduced by that PR. |
+
+For an exact image use `docker pull glorifier/glorifier@sha256:19fe62cc9a6861f16ff65e694e9a4ddc79996f3e62a98c30918ddff5b06d0abd` rather than relying on a moving alias. These registry observations establish a tag-to-digest mapping at the observation time, not the result of pulling or independently reproducing image bytes. They do not assert the image is free of vulnerabilities.
+
+Formal user-facing container releases need reviewed release notes and a distinct immutable identity before publication; see [release and change-control policy](wiki/Releases-and-Change-Control.md). A complete historic image-release inventory and vulnerability disposition have not been established. Do not infer all container release-note criteria are satisfied by the two observations above.
+
 ## Required repository secrets
 
 Configure these under **Settings → Secrets and variables → Actions**:

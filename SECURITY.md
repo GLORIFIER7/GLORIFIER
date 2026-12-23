@@ -8,7 +8,7 @@ Security fixes are prioritized for the actively maintained default branch and su
 
 **Do not report security vulnerabilities through public GitHub issues, discussions, or pull requests.**
 
-Use GitHub's private security reporting mechanism for this repository when available. Include:
+Use [GitHub's private vulnerability report form](https://github.com/GLORIFIER7/GLORIFIER/security/advisories/new) for this repository. It sends the report privately to the maintainers; do not open a public issue instead. Include:
 - A concise description of the vulnerability.
 - Affected component, endpoint, workflow, or dependency.
 - Reproduction steps or a minimal proof of concept.

@@ -90,6 +90,21 @@ test('GitHub App write configuration requires all app credentials and never trea
   assert.equal(hasGithubAppWriteConfiguration({ ...baseEnv, GLORIFIER_GITHUB_APP_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----invalid-----END PRIVATE KEY-----' }), false);
 });
 
+test('GitHub App rejects RSA keys below 2048 bits before any network request', async () => {
+  const weakKey = generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey;
+  const weakEnv = {
+    ...baseEnv,
+    GLORIFIER_GITHUB_APP_PRIVATE_KEY: weakKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+  };
+  assert.equal(hasGithubAppWriteConfiguration(weakEnv), false);
+  const { fetchImpl, calls } = fakeFetch();
+  await assert.rejects(
+    () => createGithubAppInstallationToken(weakEnv, fetchImpl, now),
+    /Owner-controlled GitHub App credentials are not configured/,
+  );
+  assert.equal(calls.length, 0);
+});
+
 test('GitHub App installation token is repository-scoped and verifies the owner-controlled bot identity', async () => {
   let requestedBody: Record<string, unknown> | undefined;
   const { fetchImpl, calls } = fakeFetch({

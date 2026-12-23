@@ -22,5 +22,16 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install SQLite development headers
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
-      - name: Build and test C memory store
-        run: make -C native/memory test
+      - name: Build and test C memory store with memory safety instrumentation
+        run: |
+          set -euo pipefail
+          diagnostics=$(mktemp -d)
+          trap 'rm -rf -- "$diagnostics"' EXIT
+          export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:log_path=$diagnostics/asan"
+          export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1:log_path=$diagnostics/ubsan"
+          make -C native/memory test \
+            CFLAGS='-std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie'
+          if [ -n "$(find "$diagnostics" -type f -print -quit)" ]; then
+            echo 'Native memory sanitizer emitted a diagnostic.'
+            exit 1
+          fi
