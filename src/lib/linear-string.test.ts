@@ -110,3 +110,21 @@ test('research JSON recovery handles prose, nested values, and rejects non-recor
     assert.deepEqual(parseResearchJsonObject(input), {});
   }
 });
+
+test('research recovery continues after malformed or non-object fences without promoting arrays', () => {
+  const fence = (value: string, language = 'json') => ['```' + language, value, '```'].join('\n');
+  const dossier = {status:'candidate', nested:{value:1}};
+  const good = JSON.stringify(dossier);
+  for (const prefix of [fence('invalid'), fence('[{"status":"wrong"}]'), fence('null'), fence('{"status":"wrong"}', 'js')]) {
+    assert.deepEqual(parseResearchJsonObject(prefix + '\n' + fence(good)), dossier);
+  }
+  assert.deepEqual(parseResearchJsonObject(fence('model prose: ' + good)), dossier);
+  assert.deepEqual(parseResearchJsonObject('Model response: ' + fence(good)), dossier);
+  assert.deepEqual(parseResearchJsonObject('Model response: ' + fence('[{"status":"wrong"}]')), {});
+  assert.deepEqual(parseResearchJsonObject('Model response: ' + fence('invalid') + '\n' + fence(good)), dossier);
+  assert.deepEqual(parseResearchJsonObject(fence('invalid') + '\nHere: ' + good), dossier);
+  assert.deepEqual(parseResearchJsonObject(fence('[{"status":"wrong"}]')), {});
+  assert.deepEqual(parseResearchJsonObject('[{"status":"wrong"}]'), {});
+  assert.deepEqual(parseResearchJsonObject(fence('{"status":"wrong"}', 'js')), {});
+  assert.deepEqual(parseResearchJsonObject('```json\n' + good), {});
+});

@@ -66,7 +66,7 @@ test('IP and ISO research keep the findings of a model answer wrapped in prose',
   const instructions: string[] = [];
   t.mock.method(aiOrchestrator, 'resilientGenerate', async (request: { messages: Array<{ role: string; content: string }> }) => {
     instructions.push(request.messages[0].content);
-    const text = ['Here is the analysis:', '```json', JSON.stringify(answer), '```'].join('\n');
+    const text = ['Here is the analysis:', '```json', 'invalid first attempt', '```', '```json', JSON.stringify(answer), '```'].join('\n');
     return { text, provider: 'openai', model: 'fixture-model' };
   });
 

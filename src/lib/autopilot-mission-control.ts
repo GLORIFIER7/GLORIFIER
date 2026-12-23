@@ -117,7 +117,7 @@ export interface AutopilotMissionStore {
   create(mission: AutopilotMission): Promise<AutopilotMission>;
   get(id: string): Promise<AutopilotMission | null>;
   list(requester: string | undefined, limit: number, allowAll?: boolean): Promise<AutopilotMission[]>;
-  /** Missions awaiting reconciliation only, most recently updated first. */
+  /** Bounded fair rotation of quarantined missions. Absent means automatic retry is unsupported. */
   listReconciliationRequired?(limit: number): Promise<AutopilotMission[]>;
   findByIdempotencyKey?(requester: string, idempotencyKey: string): Promise<AutopilotMission | null>;
   save(mission: AutopilotMission, expectedVersion: number): Promise<AutopilotMission | null>;
@@ -149,6 +149,10 @@ class PostgresAutopilotMissionStore implements AutopilotMissionStore {
         updated_at TIMESTAMPTZ NOT NULL,
         UNIQUE (requester, idempotency_key)
       );
+      ALTER TABLE glorifier_autopilot_missions ADD COLUMN IF NOT EXISTS reconciliation_scan_at TIMESTAMPTZ;
+      CREATE INDEX IF NOT EXISTS idx_glorifier_autopilot_missions_reconciliation_scan
+        ON glorifier_autopilot_missions (reconciliation_scan_at ASC NULLS FIRST, updated_at ASC, id ASC)
+        WHERE status = 'reconciliation-required';
       CREATE INDEX IF NOT EXISTS idx_glorifier_autopilot_missions_status_due
         ON glorifier_autopilot_missions(status, next_run_at, created_at);
       CREATE INDEX IF NOT EXISTS idx_glorifier_autopilot_missions_requester_updated
@@ -206,7 +210,19 @@ class PostgresAutopilotMissionStore implements AutopilotMissionStore {
 
   async listReconciliationRequired(limit: number): Promise<AutopilotMission[]> {
     const result = await getPostgresPool().query(
-      "SELECT payload FROM glorifier_autopilot_missions WHERE status = 'reconciliation-required' ORDER BY updated_at DESC, id ASC LIMIT $1",
+      `WITH selected AS (
+         SELECT id
+         FROM glorifier_autopilot_missions
+         WHERE status = 'reconciliation-required'
+         ORDER BY reconciliation_scan_at ASC NULLS FIRST, updated_at ASC, id ASC
+         FOR UPDATE SKIP LOCKED
+         LIMIT $1
+       )
+       UPDATE glorifier_autopilot_missions AS mission
+       SET reconciliation_scan_at = statement_timestamp()
+       FROM selected
+       WHERE mission.id = selected.id AND mission.status = 'reconciliation-required'
+       RETURNING mission.payload`,
       [Math.max(1, Math.min(100, Math.floor(limit)))],
     );
     return result.rows
@@ -232,7 +248,9 @@ class PostgresAutopilotMissionStore implements AutopilotMissionStore {
            next_run_at = $5::timestamptz,
            lease_owner = $6,
            lease_expires_at = $7::timestamptz,
-           updated_at = $8::timestamptz
+           updated_at = $8::timestamptz,
+           reconciliation_scan_at = CASE WHEN status = 'reconciliation-required' AND $3 = status
+             THEN reconciliation_scan_at ELSE NULL END
        WHERE id = $1 AND version = $2
        RETURNING payload`,
       [
@@ -299,6 +317,7 @@ class PostgresAutopilotMissionStore implements AutopilotMissionStore {
     const result = await getPostgresPool().query(
       `UPDATE glorifier_autopilot_missions
        SET status = 'reconciliation-required',
+           reconciliation_scan_at = NULL,
            version = version + 1,
            lease_owner = NULL,
            lease_expires_at = NULL,
@@ -492,8 +511,9 @@ export async function recordAutopilotMissionFailure(
   // Limit processing of untrusted error text. Redact complete quoted values (including
   // whitespace and escaped quotes), JSON-style keys, and common authorization schemes.
   const safeMessage = rawMessage.slice(0, 16_000)
+    .replace(/\b(?:proxy[-_])?authorization["']?\s*[:=]\s*(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)/gi, 'Authorization=[REDACTED]')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
-    .replace(/\b(api[_-]?key|(?:access|refresh|id)[_-]?token|client[_-]?secret|token|secret|password)["']?\s*[:=]\s*(?:"(?:[^"\\\r\n]|\\.)*(?:"|$)|'(?:[^'\\\r\n]|\\.)*(?:'|$)|[^\s,;]+)/gim, '$1=[REDACTED]')
+    .replace(/\b(api[_-]?key|(?:access|refresh|id)[_-]?token|client[_-]?secret|token|secret|password)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^\s,;]+)/gim, '$1=[REDACTED]')
     .slice(0, 2_000);
 
   // An incomplete or unproven provider response means inference already ran; replaying it
@@ -873,11 +893,13 @@ export async function recoverAutopilotMissionsWithSafeRetry(
   const currentTime = timestamp(now);
   const quarantined = await store.recoverExpired(currentTime);
   const { isSupportedGithubCapability } = await import('./autopilot-execution-fabric');
-  // The general listing returns the latest 100 missions of any status: full records that
-  // recovery would discard, and enough newer ones to hide an older interrupted mission.
-  const missions = store.listReconciliationRequired
-    ? await store.listReconciliationRequired(100)
-    : await store.list(undefined, 100, true);
+  // The scan marker rotates even nonretryable quarantines to the end of the bounded
+  // selection, durably across restarts. This is scheduling metadata, not an execution
+  // reservation or authority to replay. A store without this capability (for example the
+  // requester-scoped Worker, whose writes require an active lease) stays quarantined.
+  // Never fall back to an unscoped cross-requester list.
+  if (!store.listReconciliationRequired) return { quarantined, requeued: 0 };
+  const missions = await store.listReconciliationRequired(100);
   let requeued = 0;
 
   for (const mission of missions) {

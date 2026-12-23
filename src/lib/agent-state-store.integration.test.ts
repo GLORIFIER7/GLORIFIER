@@ -243,17 +243,30 @@ test('features work on a database where nothing has been used yet', async t => {
       assert.equal(runs.rows[0].count, 2, 'the third view had the same evidence as the second');
     });
 
-    await t.test("a new user's app state loads", async () => {
-      const { initializePayoutRegistry } = await import('./payouts.ts');
-      const { initializeRevenueLedger } = await import('./revenue/engine.ts');
-      const { initializeAppState, readAppState } = await import('./db/app-state.ts');
-      // The server runs these two at start-up, and the third before every read.
-      await initializePayoutRegistry();
-      await initializeRevenueLedger();
-      await initializeAppState();
-      const state = await readAppState('new-user');
+    await t.test("a new user's app state loads without startup initializers", async () => {
+      const { readAppState } = await import('./db/app-state.ts');
+      const [state, concurrent] = await Promise.all([readAppState('new-user'), readAppState('another-user')]);
       assert.deepEqual(state.transactions, []);
+      assert.deepEqual(concurrent.transactions, []);
       assert.equal(state.stats.totalEarnedUsd, 0);
+
+      // Exercise the pre-existing Express/Worker minor-unit compatibility contract
+      // without confusing it with the separately governed party marketplace.
+      await getPostgresPool().query(`
+        INSERT INTO marketplace_transactions(id,user_reference,offer_id,amount_minor,status,created_at)
+        VALUES ('older','new-user','offer-1',123,'accepted','2025-01-01'),
+               ('newer','new-user','offer-2',456,'accepted','2025-01-02'),
+               ('private','another-user','offer-3',999,'accepted','2025-01-03')
+      `);
+      const populated = await readAppState('new-user');
+      assert.deepEqual(populated.transactions.map((entry: any) => [entry.id, entry.amountUsd]),
+        [['newer', 4.56], ['older', 1.23]]);
+      assert.equal(populated.stats.totalEarnedUsd, 0, 'pending compatibility rows are not verified revenue');
+      const index = await getPostgresPool().query(`
+        SELECT indexdef FROM pg_indexes
+        WHERE schemaname=current_schema() AND indexname='marketplace_transactions_user_created_idx'
+      `);
+      assert.match(index.rows[0]?.indexdef ?? '', /\(user_reference, created_at DESC\)/);
     });
 
     await t.test('ROI evidence is recorded with every value in its own column', async () => {

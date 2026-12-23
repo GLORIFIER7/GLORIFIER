@@ -46,6 +46,11 @@ class MemoryMissionStore implements AutopilotMissionStore {
       .slice(0, limit)
       .map((item) => structuredClone(item));
   }
+  async listReconciliationRequired(limit: number) {
+    return [...this.records.values()]
+      .filter(item => item.status === 'reconciliation-required')
+      .slice(0, limit).map(item => structuredClone(item));
+  }
   async save(mission: AutopilotMission, expectedVersion: number) {
     const current = this.records.get(mission.id);
     if (!current || current.version !== expectedVersion) return null;
@@ -792,13 +797,26 @@ test('a recorded mission failure never stores credentials from the error text', 
     now: '2026-11-13T08:00:00.000Z',
   });
   await claimNextAutopilotMission(store, 'worker-1', 120_000, '2026-11-13T08:01:00.000Z');
-  const samples = ['sample.bearer-value', 'sample-key-value', 'sample-pass-value', 'sample-tok-value', 'sample-sec-value', 'sample quoted credential', 'sample-json-secret', 'sample.basic-value'];
-  const [bearer, apiKey, password, token, secret, quoted, jsonValue, basic] = samples;
-  const failure = await recordAutopilotMissionFailure(store, created.id, 'worker-1', new Error(
-    `401 from provider. Authorization: Bearer ${bearer} api_key=${apiKey}, password: ${password}; token = ${token} secret:${secret}; password="${quoted}"; {"client_secret":"${jsonValue}"}; Authorization: Basic ${basic}`,
-  ), '2026-11-13T08:01:30.000Z');
-
-  assert.match(failure?.lastError ?? '', /401 from provider\. Authorization: Bearer \[REDACTED\]/);
+  const samples = ['sample.bearer-value', 'sample-key-value', 'sample-pass-value', 'sample-tok-value',
+    'sample-sec-value', 'sample quoted credential', 'sample-json-secret', 'sample.basic-value',
+    'sample.digest-nonce', 'sample.signature-secret', 'sample.continued-secret', 'sample.multiline-secret-first',
+    'sample.multiline-secret-last', 'sample.quoted-auth-first', 'sample.quoted-auth-last', 'sample.trailing-escape-secret'];
+  const [bearer, apiKey, password, token, secret, quoted, jsonValue, basic, digest, signature, continuation,
+    multilineFirst, multilineLast, authFirst, authLast, trailingEscape] = samples;
+  const failure = await recordAutopilotMissionFailure(store, created.id, 'worker-1', new Error([
+    '401 from provider.',
+    `Authorization: Bearer ${bearer}`,
+    `api_key=${apiKey}, password: ${password}; token = ${token} secret:${secret}; password="${quoted}"; {"client_secret":"${jsonValue}"}`,
+    `Authorization: Basic ${basic}`,
+    `Authorization: Digest nonce="${digest}", signature="${signature}"`,
+    `  ${continuation}`,
+    `password="${multilineFirst}
+${multilineLast}"`,
+    `"authorization": "Custom ${authFirst}
+${authLast}"`,
+    `password="prefix\n${trailingEscape}\\`,
+  ].join('\n')), '2026-11-13T08:01:30.000Z');
+  assert.match(failure?.lastError ?? '', /401 from provider\.\nAuthorization=\[REDACTED\]/);
   const stored = JSON.stringify([...store.records.values()]);
   for (const sample of samples) assert.ok(!stored.includes(sample), `${sample} must not be stored`);
 });

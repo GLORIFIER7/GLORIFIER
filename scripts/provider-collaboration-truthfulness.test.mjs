@@ -11,6 +11,7 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
 /** Run the real supervisor against a local backend and return its first cycle result. */
 async function firstSupervisorCycle(t, failingPaths, overrides = {}, extraEnv = {}) {
+  const fixtureToken = 'fixture-only-internal-service-token-not-a-secret';
   const successfulBodies = {
     '/api/health': { ok: true },
     '/api/sync/global': { ok: true, status: 'synchronized', manifest: { id: 'fixture' } },
@@ -19,6 +20,11 @@ async function firstSupervisorCycle(t, failingPaths, overrides = {}, extraEnv = 
     '/api/ai/specialist-council': { result: { specialistCount: 1, findings: [{ output: 'fixture output' }] } },
   };
   const backend = createServer((request, response) => {
+    if (request.url === '/api/sync/global' && request.headers['x-glorifier-internal-token'] !== fixtureToken) {
+      response.writeHead(401, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ ok: false }));
+      return;
+    }
     const failing = failingPaths.includes(request.url);
     const { status, body } = overrides[request.url] ?? {
       status: failing ? 503 : 200,
@@ -30,7 +36,7 @@ async function firstSupervisorCycle(t, failingPaths, overrides = {}, extraEnv = 
   backend.listen(0, '127.0.0.1');
   await once(backend, 'listening');
   const supervisor = spawn(process.execPath, [fileURLToPath(new URL('./permanent-orchestrator.mjs', import.meta.url))], {
-    env: { PATH: process.env.PATH, GLORIFIER_APP_HEALTH_URL: `http://127.0.0.1:${backend.address().port}/api/health`, ...extraEnv },
+    env: { PATH: process.env.PATH, GLORIFIER_APP_HEALTH_URL: `http://127.0.0.1:${backend.address().port}/api/health`, GLORIFIER_INTERNAL_SERVICE_TOKEN: fixtureToken, ...extraEnv },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.after(() => {
@@ -167,4 +173,10 @@ test('HTTP 200 without positive route-specific evidence is degraded', { timeout:
   });
   assert.equal(cycle.event, 'AUTONOMOUS_CYCLE_DEGRADED');
   assert.deepEqual(cycle.failedMissions, ['global-sync', 'agent-runtime', 'gpt-coworking', 'specialist-council']);
+});
+
+test('global sync cannot complete without the configured shared service token', { timeout: 20_000 }, async (t) => {
+  const cycle = await firstSupervisorCycle(t, [], {}, { GLORIFIER_INTERNAL_SERVICE_TOKEN: 'incorrect-fixture-token' });
+  assert.equal(cycle.event, 'AUTONOMOUS_CYCLE_DEGRADED');
+  assert.deepEqual(cycle.failedMissions, ['global-sync']);
 });
