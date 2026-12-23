@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { completionEvidence, describeCompletion, isIncompleteProviderResponseError, servedModelEvidence, type AICompletion } from './ai/completion';
+import { AmbiguousProviderExecutionError, completionEvidence, describeCompletion, isIncompleteProviderResponseError, servedModelEvidence, type AICompletion } from './ai/completion';
 import { getPostgresPool } from './db/postgres';
 import type { AIResponse } from './ai/types';
 import { listAgentCards, routeAgentCapability } from './agent-runtime';
@@ -147,10 +147,15 @@ export function initializeA2ARuntime(): Promise<void> {
 }
 
 async function persistTaskDurably(task: A2ATask): Promise<void> {
+  // Creation never edits an existing row. In particular, a delayed legacy
+  // insert must not replace a canceled, claimed, completed or quarantined task.
+  if (task.status !== 'queued' || task.attempts !== 0) {
+    throw new Error('Only an unclaimed A2A task can be inserted.');
+  }
   await getPostgresPool().query(
     `INSERT INTO a2a_tasks(id,parent_task_id,requester_agent_id,target_agent_id,capability,objective,input,status,attempts,max_attempts,result,error,evidence_id,created_at,updated_at)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-     ON CONFLICT(id) DO UPDATE SET status=EXCLUDED.status,attempts=EXCLUDED.attempts,result=EXCLUDED.result,error=EXCLUDED.error,evidence_id=EXCLUDED.evidence_id,updated_at=EXCLUDED.updated_at`,
+     ON CONFLICT(id) DO NOTHING`,
     [task.id, task.parentTaskId, task.requesterAgentId, task.targetAgentId, task.capability, task.objective,
       task.input ?? null, task.status, task.attempts, task.maxAttempts, task.result ?? null, task.error ?? null,
       task.evidenceId ?? null, task.createdAt, task.updatedAt]
@@ -778,7 +783,7 @@ type A2ARuntimeCancelOutcome = { task: A2ATask; transitioned: boolean };
 const cancelOwnedMemoryTask = (id: string, requester: string): A2ARuntimeCancelOutcome | null => {
   const task = getOwnedMemoryTask(id, requester);
   if (!task) return null;
-  if (task.status !== 'queued') return { task, transitioned: false };
+  if (task.status !== 'queued' || task.attempts !== 0) return { task, transitioned: false };
   task.status = 'canceled';
   task.updatedAt = new Date().toISOString();
   persistTask(task);
@@ -798,7 +803,7 @@ export const cancelA2ATaskForRequesterProtocol = async (
   const result = await getPostgresPool().query(
     `UPDATE a2a_tasks
        SET status = 'canceled', updated_at = NOW()
-     WHERE id = $1 AND requester_agent_id = $2 AND status = 'queued'
+     WHERE id = $1 AND requester_agent_id = $2 AND status = 'queued' AND attempts = 0
      RETURNING id,parent_task_id,requester_agent_id,target_agent_id,capability,objective,input,status,
                attempts,max_attempts,result,error,evidence_id,created_at,updated_at`,
     [id, requester],
@@ -912,50 +917,52 @@ const markTaskRunning = (task: A2ATask, updatedAt: string, attempts = 1): void =
 
 const claimMemoryExecution = (task: A2ATask): ExecutionClaim => {
   const current = memoryTasks.get(task.id);
-  if (current && current.status !== 'queued') return { claimed: false, task: current };
-  markTaskRunning(task, new Date().toISOString());
-  return { claimed: true, task };
+  if (!current || current.requesterAgentId !== task.requesterAgentId) {
+    throw new Error('A2A task admission could not be confirmed for requester.');
+  }
+  if (current.status !== 'queued' || current.attempts !== 0) return { claimed: false, task: current };
+  markTaskRunning(current, new Date().toISOString());
+  return { claimed: true, task: current };
 };
 
 const claimQueuedPostgresTask = (task: A2ATask) => getPostgresPool().query(
   `UPDATE a2a_tasks
       SET status = 'running', attempts = 1, updated_at = NOW()
-    WHERE id = $1 AND requester_agent_id = $2 AND status = 'queued'
-    RETURNING updated_at`,
+    WHERE id = $1 AND requester_agent_id = $2 AND status = 'queued' AND attempts = 0
+    RETURNING id,parent_task_id,requester_agent_id,target_agent_id,capability,objective,input,status,
+              attempts,max_attempts,result,error,evidence_id,created_at,updated_at`,
   [task.id, task.requesterAgentId],
 );
 
-const claimTimestamp = (value: unknown): string =>
-  value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString();
-
-const confirmPostgresClaim = (task: A2ATask, updatedAt: unknown): ExecutionClaim => {
-  markTaskRunning(task, claimTimestamp(updatedAt));
-  return { claimed: true, task };
-};
-
-const readUnclaimedExecution = async (task: A2ATask): Promise<ExecutionClaim> => ({
-  claimed: false,
-  task: (await getA2ATaskForProtocol(task.id)) || task,
-});
-
-const retryLegacyTaskClaim = async (task: A2ATask): Promise<ExecutionClaim> => {
-  const cached = memoryTasks.get(task.id);
-  if (!cached) return { claimed: false, task };
-  if (cached.status !== 'queued') return { claimed: false, task: cached };
-  // Legacy in-process creation may have persisted asynchronously.
-  await persistTaskDurably(cached);
-  const retry = await claimQueuedPostgresTask(task);
-  if (retry.rows.length) return confirmPostgresClaim(task, retry.rows[0].updated_at);
-  return await readUnclaimedExecution(task);
+const confirmPostgresClaim = (task: A2ATask, row: Record<string, unknown>): ExecutionClaim => {
+  const durable = mapPersistedA2ATask(row);
+  if (durable.id !== task.id || durable.requesterAgentId !== task.requesterAgentId ||
+      durable.status !== 'running' || durable.attempts !== 1) {
+    throw new Error('A2A claimed row does not match the requested execution.');
+  }
+  // Dispatch only the database-authorized task, not stale caller input.
+  memoryTasks.set(durable.id, durable);
+  return { claimed: true, task: durable };
 };
 
 const claimPostgresExecution = async (task: A2ATask): Promise<ExecutionClaim> => {
   await initializeA2ARuntime();
   const claim = await claimQueuedPostgresTask(task);
-  if (claim.rows.length) return confirmPostgresClaim(task, claim.rows[0].updated_at);
-  const current = await getA2ATaskForProtocol(task.id);
+  if (claim.rows.length) return confirmPostgresClaim(task, claim.rows[0]);
+  const current = await getA2ATaskForRequesterProtocol(task.id, task.requesterAgentId);
   if (current) return { claimed: false, task: current };
-  return retryLegacyTaskClaim(task);
+
+  // Legacy in-process creation may still be inserting. Only reinsert our
+  // own queued cache record; the insert cannot overwrite any durable state.
+  const cached = getOwnedMemoryTask(task.id, task.requesterAgentId);
+  if (cached?.status === 'queued' && cached.attempts === 0) {
+    await persistTaskDurably(cached);
+    const retry = await claimQueuedPostgresTask(task);
+    if (retry.rows.length) return confirmPostgresClaim(task, retry.rows[0]);
+    const readback = await getA2ATaskForRequesterProtocol(task.id, task.requesterAgentId);
+    if (readback) return { claimed: false, task: readback };
+  }
+  throw new Error('A2A task admission could not be confirmed for requester.');
 };
 
 const selectExecutionAgents = (task: A2ATask): string[] => {
@@ -964,15 +971,41 @@ const selectExecutionAgents = (task: A2ATask): string[] => {
   return route.specialists.length ? route.specialists : ['ai-ceo'];
 };
 
-const persistExecutionState = async (task: A2ATask): Promise<void> => {
-  if (process.env.DATABASE_URL) await persistTaskDurably(task);
-  else persistTask(task);
+const commitExecutionTransition = async (
+  current: A2ATask, next: A2ATask,
+): Promise<A2ATask> => {
+  if (current.id !== next.id || current.requesterAgentId !== next.requesterAgentId) {
+    throw new Error('A2A transition cannot change task identity.');
+  }
+  if (process.env.DATABASE_URL) {
+    // Status and attempt together identify the exact execution phase, not the
+    // freshness of a caller's clock. Never use a task upsert as a state write.
+    const written = await getPostgresPool().query(
+      `UPDATE a2a_tasks
+          SET status = $5, attempts = $6, result = $7, error = $8, evidence_id = $9, updated_at = $10
+        WHERE id = $1 AND requester_agent_id = $2 AND status = $3 AND attempts = $4
+        RETURNING id`,
+      [current.id, current.requesterAgentId, current.status, current.attempts, next.status, next.attempts,
+        next.result ?? null, next.error ?? null, next.evidenceId ?? null, next.updatedAt],
+    );
+    if (written.rows.length !== 1 || written.rows[0].id !== current.id) {
+      throw new Error('A2A transition fence could not be confirmed; execution must not be replayed.');
+    }
+  }
+  Object.assign(current, next);
+  memoryTasks.set(current.id, current);
+  return current;
 };
 
 const beginRetryAttempt = async (task: A2ATask, attempt: number): Promise<void> => {
   if (attempt === 1) return;
-  markTaskRunning(task, new Date().toISOString(), attempt);
-  await persistExecutionState(task);
+  if (task.status !== 'degraded' || task.attempts + 1 !== attempt) {
+    throw new Error('A2A retry requires a confirmed preceding attempt.');
+  }
+  await commitExecutionTransition(task, {
+    ...task, status: 'running', attempts: attempt, updatedAt: new Date().toISOString(),
+    result: undefined, error: undefined, evidenceId: undefined,
+  });
 };
 
 const buildExecutionPrompt = (task: A2ATask, target: string): string => [
@@ -1049,17 +1082,40 @@ const runProviderAttempt = async (task: A2ATask, target: string, executor: A2AEx
   };
 };
 
-const recordProviderFailure = async (task: A2ATask, attempt: number, error: unknown): Promise<void> => {
-  task.error = error instanceof Error ? error.message : String(error);
-  task.status = attempt === task.maxAttempts ? 'failed' : 'degraded';
-  task.updatedAt = new Date().toISOString();
-  await persistExecutionState(task);
+const recordProviderFailure = async (
+  task: A2ATask, terminal: boolean, error: unknown,
+): Promise<void> => {
+  await commitExecutionTransition(task, {
+    ...task,
+    status: terminal ? 'failed' : 'degraded',
+    error: error instanceof Error ? error.message : String(error),
+    result: undefined,
+    evidenceId: undefined,
+    updatedAt: new Date().toISOString(),
+  });
 };
 
-const commitCompletedExecution = async (task: A2ATask, completedTask: A2ATask): Promise<A2ATask> => {
-  // Never retry inference on an ambiguous or failed receipt write.
-  await persistExecutionState(completedTask);
-  Object.assign(task, completedTask);
+/**
+ * Do not convert an unknown external outcome to a provider failure eligible for
+ * retry. Reuse the existing claimed task row as the reconciliation fence.
+ */
+const quarantineAmbiguousExecution = async (task: A2ATask): Promise<A2ATask> => {
+  const reason = 'Provider execution outcome is unknown; reconciliation required before any new dispatch.';
+  const updatedAt = new Date().toISOString();
+  if (process.env.DATABASE_URL) {
+    const written = await getPostgresPool().query(
+      `UPDATE a2a_tasks
+          SET status = 'blocked', result = NULL, error = $4, evidence_id = NULL, updated_at = $5
+        WHERE id = $1 AND requester_agent_id = $2 AND status = 'running' AND attempts = $3
+        RETURNING id`,
+      [task.id, task.requesterAgentId, task.attempts, reason, updatedAt],
+    );
+    // Lost fence means the task is no longer ours to mutate or re-dispatch.
+    if (written.rows.length !== 1 || written.rows[0].id !== task.id) {
+      throw new Error('A2A reconciliation fence could not be confirmed; execution must not be replayed.');
+    }
+  }
+  Object.assign(task, { status: 'blocked', result: undefined, error: reason, evidenceId: undefined, updatedAt });
   memoryTasks.set(task.id, task);
   return task;
 };
@@ -1068,7 +1124,7 @@ const executeClaimedTask = async (task: A2ATask, executor: A2AExecutor): Promise
   if (!signingSecret()) {
     // A missing signing secret is a configuration fault, not a provider failure: no attempt
     // can produce a signed hand-off, so fail once instead of burning every retry.
-    await recordProviderFailure(task, task.maxAttempts, new Error('A2A signing is not configured'));
+    await recordProviderFailure(task, true, new Error('A2A signing is not configured'));
     return task;
   }
   const candidates = selectExecutionAgents(task);
@@ -1079,12 +1135,13 @@ const executeClaimedTask = async (task: A2ATask, executor: A2AExecutor): Promise
     try {
       completedTask = await runProviderAttempt(task, target, executor);
     } catch (error) {
-      await recordProviderFailure(task, attempt, error);
+      if (error instanceof AmbiguousProviderExecutionError) return quarantineAmbiguousExecution(task);
+      await recordProviderFailure(task, attempt === task.maxAttempts, error);
       continue;
     }
     // Any returned attempt is final, including a failed incomplete one: inference already
     // ran, so it is committed and never retried.
-    return commitCompletedExecution(task, completedTask);
+    return commitExecutionTransition(task, completedTask);
   }
   return task;
 };
@@ -1093,7 +1150,13 @@ export const executeA2ATask = async (task: A2ATask, executor: A2AExecutor): Prom
   if (task.status !== 'queued') return task;
   const claim = process.env.DATABASE_URL ? await claimPostgresExecution(task) : claimMemoryExecution(task);
   if (!claim.claimed) return claim.task;
-  return executeClaimedTask(claim.task, executor);
+  try {
+    return await executeClaimedTask(claim.task, executor);
+  } finally {
+    // Preserve the legacy caller's observed state without sharing its mutable
+    // payload with the provider dispatch or the in-flight execution snapshot.
+    if (task !== claim.task) Object.assign(task, structuredClone(claim.task));
+  }
 };
 
 const readExecutionResult = (result: unknown): { agentId?: string; handoffId?: string } => {

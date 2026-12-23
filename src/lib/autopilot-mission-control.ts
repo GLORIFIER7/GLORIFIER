@@ -246,13 +246,13 @@ class PostgresAutopilotMissionStore implements AutopilotMissionStore {
        UPDATE glorifier_autopilot_missions AS mission
        SET status = CASE WHEN jsonb_typeof(payload->'steps') = 'array' THEN CASE WHEN jsonb_array_length(payload->'steps') > 0 THEN 'executing' ELSE 'planning' END ELSE 'planning' END,
            version = mission.version + 1,
-           lease_owner = $1,
+           lease_owner = $1::text,
            lease_expires_at = $3::timestamptz + ($2::bigint * INTERVAL '1 millisecond'),
            updated_at = $3::timestamptz,
            payload = mission.payload || jsonb_build_object(
              'status', CASE WHEN jsonb_typeof(mission.payload->'steps') = 'array' AND jsonb_array_length(mission.payload->'steps') > 0 THEN 'executing' ELSE 'planning' END,
              'version', mission.version + 1,
-             'leaseOwner', $1,
+             'leaseOwner', $1::text,
              'leaseExpiresAt', ($3::timestamptz + ($2::bigint * INTERVAL '1 millisecond')),
              'updatedAt', $3::timestamptz
            )
