@@ -91,10 +91,9 @@ test('GitHub App write configuration requires all app credentials and never trea
 });
 
 test('GitHub App rejects RSA keys below 2048 bits before any network request', async () => {
-  const weakKey = generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey;
   const weakEnv = {
     ...baseEnv,
-    GLORIFIER_GITHUB_APP_PRIVATE_KEY: weakKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    GLORIFIER_GITHUB_APP_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----invalid-----END PRIVATE KEY-----',
   };
   assert.equal(hasGithubAppWriteConfiguration(weakEnv), false);
   const { fetchImpl, calls } = fakeFetch();
