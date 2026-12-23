@@ -15,6 +15,13 @@ const dependencies = {".github/workflows/governed-repair-intake.yml": "9a88cdce5
 // absent: dependency bumps change its bytes on most merges, and the proof needs only its
 // module scope, which verifyPackageScope checks and fails closed on.
 export const pinnedProofAssets = Object.freeze({...dependencies});
+// #1516 changed the proof test and workflow together, not the repair's source.
+// Recognize that exact independently reviewed post-repair tuple only as applied.
+// Retain the historical before/after and proof inputs for deterministic derivation.
+const afterIntakeRetry = [after[0], {sha256:'2e7954bf55e64eeea99aad1ad9a42009065b7fcd4ab021fa913676e88230a966',blob:'2bcf25ede391355069e38819aa67021e4e1feaca'}];
+const retryProofAssets = Object.freeze({...dependencies,
+  '.github/workflows/governed-repair-intake.yml':'789f2ccfaaf85e56baa4b28ad517e3e293e29116ab787ab2af744f8f5e926389'});
+
 const edits = [["const REPAIR_ROLES = Object.freeze({", "const GOVERNED_SCHEDULER_WORKFLOW = 'GLORIFIER Digital Me — governed mission scheduler';\nconst REPAIR_ROLES = Object.freeze({"], ["function safeId(id) {", "function safeWorkflowName(name) {\n  return name === GOVERNED_SCHEDULER_WORKFLOW ? name : safeName(name);\n}\nfunction safeId(id) {"], ["&& safeName(item.workflowName)).sort(sortNewest);", "&& safeWorkflowName(item.workflowName)).sort(sortNewest);"], ["workflow: safeName(item.workflowName),", "workflow: safeWorkflowName(item.workflowName),"]];
 const regression = "\ntest('recognizes only the exact governed scheduler title, preserves evidence controls and respects supersession', () => {\n  const workflowName = 'GLORIFIER Digital Me — governed mission scheduler';\n  const failure = { databaseId: 121, workflowName, headBranch: 'main', status: 'completed',\n    conclusion: 'failure', event: 'schedule', createdAt: '2026-11-21T05:00:00Z' };\n  const similarlyNamed = { ...failure, databaseId: 122, workflowName: workflowName + ' — other' };\n  const pulls = [{ ...sample.pulls[0], statusCheckRollup: [\n    { name: workflowName, status: 'COMPLETED', conclusion: 'FAILURE' },\n  ] }];\n  const report = buildRepairIntake({ ...sample, runs: [failure, similarlyNamed], pulls });\n  const ci = report.candidates.filter(item => item.kind === 'ci-failure');\n  assert.deepEqual(ci.map(item => item.workflow), [workflowName], 'official-scheduler-title-missing');\n  assert.equal(ci[0].reference, '121');\n  assert.equal(ci[0].proposedAction, 'investigate-only');\n  assert.deepEqual(report.candidates.find(item => item.kind === 'pull-request-review').failingChecks, []);\n  assert.equal(report.controls.evidenceOnly, true);\n  assert.equal(report.controls.geasAuthorizedExecution, false);\n  assert.equal(report.controls.signingOrPaymentAuthorized, false);\n  const success = { ...failure, databaseId: 123, conclusion: 'success', createdAt: '2026-11-21T05:30:00Z' };\n  const superseded = buildRepairIntake({ ...sample, runs: [failure, similarlyNamed, success], pulls: [] });\n  assert.equal(superseded.observedCounts.failedMainRuns, 0);\n  assert.equal(superseded.candidates.length, 0);\n});\n";
 
@@ -27,9 +34,13 @@ const match = (files,pins)=>files.every((b,i)=>sha256(b)===pins[i].sha256&&blob(
 
 export function repairStatus(files) {
   if (!Array.isArray(files)||files.length!==2||!Object.hasOwn(files,0)||!Object.hasOwn(files,1)||!Buffer.isBuffer(files[0])||!Buffer.isBuffer(files[1])) throw Error('REPAIR_FILES_INVALID');
-  if (match(files,after)) return 'already-applied';
+  if (match(files,after)||match(files,afterIntakeRetry)) return 'already-applied';
   if (match(files,before)) return 'repair-required';
   throw Error('REPAIR_RULE_DENIED');
+}
+export function pinnedProofAssetsFor(files) {
+  repairStatus(files);
+  return match(files,afterIntakeRetry) ? retryProofAssets : pinnedProofAssets;
 }
 export function deriveRepair(files) {
   if (repairStatus(files)!=='repair-required') throw Error('REPAIR_ALREADY_APPLIED');
@@ -71,7 +82,7 @@ function readInputs(cwd,sourceSha) {
   if(!/^[a-f0-9]{40}$/.test(sourceSha??'')||git(cwd,'rev-parse','HEAD').toString().trim()!==sourceSha)throw Error('SOURCE_CHANGED');
   const files=recipePaths.map(path=>readCommitted(cwd,sourceSha,path));
   const manifest=verifyPackageScope(cwd,sourceSha);
-  const assets=Object.entries(dependencies).map(([path,hash])=>{
+  const assets=Object.entries(pinnedProofAssetsFor(files)).map(([path,hash])=>{
     const bytes=readCommitted(cwd,sourceSha,path);
     if(sha256(bytes)!==hash)throw Error('SOURCE_FILE_CHANGED');
     return [path,bytes];
