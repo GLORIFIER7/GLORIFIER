@@ -9,6 +9,7 @@ import unittest
 EXE = Path(__file__).resolve().parents[1] / "glorifier-memory"
 sys.path.insert(0, str(EXE.parents[2] / "scripts/memory"))
 from compare_native_restore import compare_native_restore
+from export_native_memory import NATIVE_COLUMNS
 
 
 class RestoreTests(unittest.TestCase):
@@ -31,11 +32,20 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(compare_native_restore(self.source, self.replica), 3)
         self.assertEqual(originals, [file.read_bytes() for file in (self.source, self.replica)])
 
-    def test_content_or_timestamp_changes_fail(self):
-        with sqlite3.connect(self.replica) as connection:
-            connection.execute("UPDATE memory_v1 SET updated_at='changed' WHERE scope='Scope'")
-        with self.assertRaisesRegex(ValueError, "native row mismatch"):
-            compare_native_restore(self.source, self.replica)
+    def test_a_change_to_any_single_native_field_fails(self):
+        for field in NATIVE_COLUMNS:
+            with self.subTest(field=field):
+                # A new copy each time, so no write-ahead log carries over.
+                replica = self.replica.with_name(f"changed-{field}.db")
+                replica.write_bytes(self.replica.read_bytes())
+                self.assertEqual(compare_native_restore(self.source, replica), 3)
+                with sqlite3.connect(replica) as connection:
+                    changed = connection.execute(
+                        f"UPDATE memory_v1 SET {field}={field} || '!' "
+                        "WHERE scope COLLATE BINARY='Scope'")
+                self.assertEqual(changed.rowcount, 1)
+                with self.assertRaisesRegex(ValueError, "native row mismatch"):
+                    compare_native_restore(self.source, replica)
 
     def test_omitted_case_distinct_row_fails(self):
         with sqlite3.connect(self.replica) as connection:

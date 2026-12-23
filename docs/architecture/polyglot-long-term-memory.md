@@ -248,7 +248,7 @@ Path-scoped CI performs these contract tests. Only successful GitHub checks at t
 
 After making an authorized native backup and restoring a copy to an isolated path,
 compare distinct, stable SQLite files using
-`python scripts/memory/compare_native_restore.py /private/source.db /private/restored.db`.
+`python3 scripts/memory/compare_native_restore.py /private/source.db /private/restored.db`.
 This opens both files read-only and checks all six native fields byte-for-byte,
 including values beyond the portable v1 field limits. A mismatch, unsupported
 schema or storage class, or verification-budget exhaustion fails closed. Do not

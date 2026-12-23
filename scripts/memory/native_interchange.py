@@ -33,10 +33,10 @@ def field_bytes(field: str, limit: int) -> bytes:
 
 
 def encode_row(row: tuple[str, ...]) -> bytes:
-    for field, limit in zip(row, FIELD_LIMITS, strict=True):
-        field_bytes(field, limit)
     if len(row) != len(FIELD_LIMITS):
         raise ValueError("invalid native row length")
+    for field, limit in zip(row, FIELD_LIMITS, strict=True):
+        field_bytes(field, limit)
     encoded = (json.dumps([TAG, *row], ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     if len(encoded) > MAX_LINE_BYTES:
         raise ValueError("native row exceeds the wire budget")
@@ -55,7 +55,10 @@ def read_rows(stream: BinaryIO, scope: str) -> Iterator[tuple[str, ...]]:
         total += len(line)
         if len(line) > MAX_LINE_BYTES or total > MAX_SNAPSHOT_BYTES or count > MAX_ROWS:
             raise ValueError("native interchange exceeds its budget")
-        row = json.loads(line.decode("utf-8", errors="strict"))
+        try:
+            row = json.loads(line.decode("utf-8", errors="strict"))
+        except (ValueError, RecursionError) as exc:
+            raise ValueError("invalid native interchange JSON") from exc
         if not isinstance(row, list) or len(row) != 7 or row[0] != TAG or row[1] != scope:
             raise ValueError("invalid native row tag, length, or scope")
         fields = tuple(row[1:])

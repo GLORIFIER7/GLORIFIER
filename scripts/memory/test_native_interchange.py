@@ -36,6 +36,15 @@ class InterchangeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(read_rows(io.BytesIO(data), "A"))
 
+    def test_deeply_nested_line_is_rejected_as_invalid_input(self):
+        with self.assertRaisesRegex(ValueError, "invalid native interchange JSON"):
+            list(read_rows(io.BytesIO(b"[" * 200_000 + b"\n"), "A"))
+
+    def test_wrong_row_length_reports_the_length_guard(self):
+        for row in (SAMPLE[:5], (*SAMPLE, "extra"), ()):
+            with self.subTest(length=len(row)), self.assertRaisesRegex(ValueError, "invalid native row length"):
+                encode_row(row)
+
     def test_actual_sqlite_scope_and_byte_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "memory.sqlite"
