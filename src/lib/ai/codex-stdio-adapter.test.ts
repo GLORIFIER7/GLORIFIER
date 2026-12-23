@@ -43,7 +43,7 @@ test('Codex stdio lifecycle correlates events and distinguishes interrupt acknow
   void turn.completion.then(() => { finished = true; });
   await adapter.interrupt();
   assert.equal(finished, false);
-  send({ method: 'turn/completed', params: { threadId: 'thread-B', turn: { id: 'turn-1', status: 'completed' } } });
+  send({ method: 'turn/completed', params: { threadId: 'thread-B', turn: { id: 'other-turn', status: 'completed' } } });
   assert.equal(finished, false);
   send({ method: 'turn/completed', params: { threadId: 'thread-A', turn: { id: 'turn-1', status: 'interrupted' } } });
   assert.deepEqual(await turn.completion, { status: 'interrupted', nativeId: 'turn-1' });
@@ -333,6 +333,57 @@ test('well-formed output for another turn is ignored without failing the active 
   f.send({ method: 'turn/completed', params: { threadId: 'thread-A', turn: { id: 'turn-1', status: 'completed' } } });
   assert.deepEqual(await turn.completion, { status: 'completed', nativeId: 'turn-1' });
   assert.deepEqual(deltas, ['ok']);
+});
+
+for (const [name, params] of [
+  ['missing params', undefined],
+  ['null params', null],
+  ['array params', []],
+  ['missing thread id', { turn: { id: 'turn-1', status: 'completed' } }],
+  ['invalid thread id', { threadId: '', turn: { id: 'turn-1', status: 'completed' } }],
+  ['missing turn', { threadId: 'thread-A' }],
+  ['array turn', { threadId: 'thread-A', turn: [] }],
+  ['missing turn id', { threadId: 'thread-A', turn: { status: 'completed' } }],
+  ['invalid turn id', { threadId: 'thread-A', turn: { id: '', status: 'completed' } }],
+  ['missing status', { threadId: 'thread-A', turn: { id: 'turn-1' } }],
+  ['invalid status on active turn', { threadId: 'thread-A', turn: { id: 'turn-1', status: 'unknown' } }],
+  ['invalid status on other turn', { threadId: 'thread-B', turn: { id: 'other-turn', status: 'unknown' } }],
+  ['active turn with contradictory thread', { threadId: 'thread-B', turn: { id: 'turn-1', status: 'completed' } }],
+  ['active thread with contradictory turn', { threadId: 'thread-A', turn: { id: 'other-turn', status: 'completed' } }],
+] as const) {
+  test(`malformed or contradictory terminal event (${name}) quarantines despite later valid completion`, async (t) => {
+    const f = fixture((frame, send) => {
+      common(frame, send);
+      if (frame.method === 'turn/start') send({ id: frame.id, result: { turn: { id: 'turn-1' } } });
+    });
+    t.after(() => f.adapter.close());
+    await f.adapter.initialize();
+    await f.adapter.openThread();
+    const turn = await f.adapter.startTurn('fixture');
+    const rejected = assert.rejects(turn.completion, code('ambiguous'));
+    f.send({ method: 'turn/completed', params });
+    f.send({ method: 'turn/completed', params: { threadId: 'thread-A', turn: { id: 'turn-1', status: 'completed' } } });
+    await rejected;
+    assert.ok(f.input.destroyed && f.output.destroyed);
+    await assert.rejects(() => f.adapter.startTurn('never replay'), code('invalid-state'));
+    assert.equal(f.sent.filter(frame => frame.method === 'turn/start').length, 1);
+  });
+}
+
+test('terminal event before native turn identity is known quarantines the start response', async (t) => {
+  const f = fixture((frame, send) => {
+    common(frame, send);
+    if (frame.method !== 'turn/start') return;
+    send({ method: 'turn/completed', params: { threadId: 'thread-B', turn: { id: 'other-turn', status: 'completed' } } });
+    send({ id: frame.id, result: { turn: { id: 'turn-1' } } });
+    send({ method: 'turn/completed', params: { threadId: 'thread-A', turn: { id: 'turn-1', status: 'completed' } } });
+  });
+  t.after(() => f.adapter.close());
+  await f.adapter.initialize();
+  await f.adapter.openThread();
+  await assert.rejects(() => f.adapter.startTurn('fixture'), code('ambiguous'));
+  await assert.rejects(() => f.adapter.startTurn('never replay'), code('invalid-state'));
+  assert.ok(f.input.destroyed && f.output.destroyed);
 });
 
 test('thread open waits for ownership readback and cannot submit a turn while binding is pending', async (t) => {

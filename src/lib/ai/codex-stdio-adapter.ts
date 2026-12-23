@@ -340,15 +340,20 @@ export class CodexStdioAdapter implements ProviderExecutionAdapter {
       // never build an unbounded queue behind a slow consumer.
       if (turn.onText?.(params.delta) === false) this.close();
     } else if (frame.method === 'turn/completed') {
-      if (!params || params.threadId !== this.threadId) return;
-      const final = asObject(params.turn);
-      if (!turn.nativeId) { this.close(); return; }
-      if (final?.id !== turn.nativeId) return;
-      const status = final.status;
-      if (status !== 'completed' && status !== 'failed' && status !== 'interrupted') {
+      const final = asObject(params?.turn);
+      const status = final?.status;
+      // A terminal event is authoritative only when the complete shape and
+      // both identities agree. A partial match contradicts the active binding;
+      // before the start reply we cannot prove any completion is unrelated.
+      if (!params || !validId(params.threadId) || !final || !validId(final.id) ||
+          !turn.nativeId || (status !== 'completed' && status !== 'failed' && status !== 'interrupted')) {
         this.close();
         return;
       }
+      const threadMatches = params.threadId === this.threadId;
+      const turnMatches = final.id === turn.nativeId;
+      if (!threadMatches && !turnMatches) return;
+      if (!threadMatches || !turnMatches) { this.close(); return; }
       this.active = undefined;
       clearTimeout(turn.timer);
       turn.resolve({ status, nativeId: turn.nativeId });
