@@ -99,9 +99,10 @@ def verify_detached(manifest_bytes: bytes, signature: Path, signers: Path, princ
             raise ValueError("manifest signature verification failed")
 
 
-def verify_snapshot(path: Path, expected_source: str | None = None, *,
-                    expected: dict | None = None,
-                    signing: tuple[Path, Path, str] | None = None) -> dict:
+def _scan_snapshot(path: Path, expected_source: str | None = None, *,
+                   expected: dict | None = None,
+                   signing: tuple[Path, Path, str] | None = None,
+                   on_record=None) -> dict:
     if signing is not None and expected is None:
         raise ValueError("signature verification requires independently trusted snapshot context")
     if expected is not None and (not isinstance(expected, dict) or set(expected) != TRUST_FIELDS
@@ -152,6 +153,8 @@ def verify_snapshot(path: Path, expected_source: str | None = None, *,
                             or record["version"] != 1):
                         raise ValueError("invalid record order or manifest binding")
                     previous = key
+                    if on_record is not None:
+                        on_record(record)
                     digest.update(line)
                     count += 1
             expected = manifest["jsonl_sha256"]
@@ -161,6 +164,56 @@ def verify_snapshot(path: Path, expected_source: str | None = None, *,
                     or expected != digest.hexdigest()):
                 raise ValueError("snapshot integrity mismatch")
             return manifest
+
+
+def verify_snapshot(path: Path, expected_source: str | None = None, *,
+                    expected: dict | None = None,
+                    signing: tuple[Path, Path, str] | None = None) -> dict:
+    return _scan_snapshot(path, expected_source, expected=expected, signing=signing)
+
+
+def plan_snapshot_import(path: Path, *, expected: dict,
+                         signing: tuple[Path, Path, str], destination_rows) -> dict[str, int]:
+    """Classify frozen v1 destination rows offline. Never authorize or apply writes."""
+    if (not isinstance(signing, tuple) or len(signing) != 3
+            or not all(isinstance(item, Path) for item in signing[:2])
+            or not isinstance(signing[2], str) or not signing[2]):
+        raise ValueError("planning requires detached signing inputs")
+    if (not isinstance(expected, dict) or set(expected) != TRUST_FIELDS
+            or any(not isinstance(value, str) for value in expected.values())):
+        raise ValueError("invalid trusted snapshot context")
+    context = dict(expected)
+    destination = {}
+    total_bytes = 0
+    for count, value in enumerate(destination_rows, 1):
+        if count > 10_000:
+            raise ValueError("destination exceeds the row budget")
+        row = parse_memory_record(value)
+        key = row["memoryKey"]
+        if (row["tenantId"] != context["tenant_id"] or row["subjectId"] != context["subject_id"]
+                or key in destination):
+            raise ValueError("destination rows are outside context or have duplicate keys")
+        total_bytes += sum(len(field.encode("utf-8")) for field in row.values() if isinstance(field, str))
+        if total_bytes > 8 * 1024 * 1024:
+            raise ValueError("destination exceeds the byte budget")
+        destination[key] = row
+
+    summary = {"baseline_candidates": 0, "unchanged": 0, "conflicts": 0}
+
+    def classify(record):
+        current = destination.get(record["memoryKey"])
+        if current is None:
+            summary["baseline_candidates"] += 1
+        elif current == record:
+            summary["unchanged"] += 1
+        else:
+            # The native v1 snapshot is a baseline, not a newer revision.
+            summary["conflicts"] += 1
+
+    # The same open archive is scanned once. No plan is returned until its
+    # signature, scoped records, counts and digest have all been accepted.
+    _scan_snapshot(path, expected=context, signing=signing, on_record=classify)
+    return summary
 
 
 if __name__ == "__main__":
