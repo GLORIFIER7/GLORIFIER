@@ -16,20 +16,20 @@ Snapshot: 2026-12-23 UTC. The [repository Contributors API](https://api.github.c
 
 ## Review, security and infrastructure participants
 
-The following additional identities appeared in GitHub PR discussions or review records during a bounded inspection of 30 recent and historical PRs. Evidence links identify the observed participant. An automated comment may be a finding, completed review, status report, or unavailability notice; these are not interchangeable. Devin also provided review feedback and is credited once above.
+Observation date: 2026-12-23 UTC, for the inspection and every row below. The following additional identities appeared in GitHub PR discussions or review records during that bounded inspection of 30 recent and historical PRs. Evidence links identify the observed participant. Evidence dates are when GitHub recorded each linked item as posted; some services later edit the same comment. An automated comment may be a finding, completed review, status report, or unavailability notice; these are not interchangeable. Devin also provided review feedback and is credited once above.
 
-| GitHub login | Actor ID | Observed activity | Public evidence |
-| --- | ---: | --- | --- |
-| amazon-q-developer[bot] | 208079219 | Automated review | [Review #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#pullrequestreview-6484772794) |
-| chatgpt-codex-connector[bot] | 199175422 | Review summary | [Review summary #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8003919793) |
-| cloudflare-workers-and-pages[bot] | 73139402 | Historical deployment-status report | [Status #1336](https://github.com/GLORIFIER7/GLORIFIER/pull/1336#issuecomment-7454389197) |
-| codeant-ai[bot] | 151821869 | Review completion report | [Review status #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8003917703) |
-| coderabbitai[bot] | 136622811 | Review-service status; review skipped on sampled PR | [Status #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8003868574) |
-| cubic-dev-ai[bot] | 191113872 | Automated defect finding | [Recovery finding #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#discussion_r5036869389) |
-| gitar-bot[bot] | 159877585 | Review-service status | [Status #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8003884867) |
-| github-advanced-security[bot] | 62310815 | Security-analysis annotation | [Annotation #1518](https://github.com/GLORIFIER7/GLORIFIER/pull/1518#discussion_r5030916748) |
-| qodo-code-review[bot] | 151058649 | Historical reliability finding; trial ended on sampled recent PR | [Finding #1383](https://github.com/GLORIFIER7/GLORIFIER/pull/1383#discussion_r4865545297); [status #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8003917425) |
-| sonarqubecloud[bot] | 39514782 | Quality-gate report | [Report #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8004425025) |
+| GitHub login | Actor ID | Observed activity | Evidence date (UTC) | Public evidence |
+| --- | ---: | --- | --- | --- |
+| amazon-q-developer[bot] | 208079219 | Automated review | 2026-12-23 | [Review #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#pullrequestreview-6484772794) |
+| chatgpt-codex-connector[bot] | 199175422 | Review summary | 2026-12-23 | [Review summary #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8003919793) |
+| cloudflare-workers-and-pages[bot] | 73139402 | Historical preview-deployment status report | 2026-12-06 | [Status #1336](https://github.com/GLORIFIER7/GLORIFIER/pull/1336#issuecomment-7454389197) |
+| codeant-ai[bot] | 151821869 | Review completion report | 2026-12-23 | [Review status #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8003917703) |
+| coderabbitai[bot] | 136622811 | Review-service status; review skipped on sampled PR | 2026-12-23 | [Status #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8003868574) |
+| cubic-dev-ai[bot] | 191113872 | Automated defect finding | 2026-12-23 | [Recovery finding #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#discussion_r5036869389) |
+| gitar-bot[bot] | 159877585 | Review-service status; usage-limit notice, no review result shown | 2026-12-23 | [Status #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8003884867) |
+| github-advanced-security[bot] | 62310815 | Security-analysis annotation | 2026-12-23 | [Annotation #1518](https://github.com/GLORIFIER7/GLORIFIER/pull/1518#discussion_r5030916748) |
+| qodo-code-review[bot] | 151058649 | Historical reliability finding; trial ended on sampled recent PR | 2026-12-10 (finding); 2026-12-23 (status) | [Finding #1383](https://github.com/GLORIFIER7/GLORIFIER/pull/1383#discussion_r4865545297); [status #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8003917425) |
+| sonarqubecloud[bot] | 39514782 | Quality-gate report | 2026-12-23 | [Report #1522](https://github.com/GLORIFIER7/GLORIFIER/pull/1522#issuecomment-8004425025) |
 
 ## Maintenance and authority
 
