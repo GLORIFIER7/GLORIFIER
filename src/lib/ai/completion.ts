@@ -312,3 +312,13 @@ export function assertCompleteForAutonomousExecution(
     use,
   });
 }
+
+/** The provider may already have acted. Only reconciliation, never retry by default. */
+export class AmbiguousProviderExecutionError extends Error {
+  readonly code = 'ambiguous';
+
+  constructor() {
+    super('Provider execution outcome is unknown and requires reconciliation.');
+    this.name = 'AmbiguousProviderExecutionError';
+  }
+}
