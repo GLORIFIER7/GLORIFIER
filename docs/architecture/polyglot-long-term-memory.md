@@ -243,3 +243,39 @@ python3 scripts/memory/check_rust_memory_reader.py native/memory/rust/target/deb
 ```
 
 Path-scoped CI performs these contract tests. Only successful GitHub checks at the exact commit are verifiable CI evidence. A real PostgreSQL integration test, live authorization review, migrations/rollback plan, backup restoration exercise, SDK authorization design, and a production deployment approval are separate future gates.
+
+### Offline native restore readback
+
+After making an authorized native backup and restoring a copy to an isolated path,
+compare distinct, stable SQLite files using
+`python scripts/memory/compare_native_restore.py /private/source.db /private/restored.db`.
+This opens both files read-only and checks all six native fields byte-for-byte,
+including values beyond the portable v1 field limits. A mismatch, unsupported
+schema or storage class, or verification-budget exhaustion fails closed. Do not
+overwrite a source, compare a database against an alias of itself, or compare
+sources that are still receiving writes. `NATIVE_ROWS_MATCH` establishes logical
+row equality only, not signer authenticity, data freshness, encrypted recovery,
+file-level integrity, or live operational acceptance.
+
+#### Offline native snapshot import planning
+
+`plan_snapshot_import` requires the existing detached manifest signature and
+independently trusted snapshot context. For a frozen, authorized caller-provided
+memory-v1 destination view, it returns counts only: absent keys are baseline
+candidates, equal records after v1 normalization are unchanged, and
+any differing existing row is a conflict. The destination view must cover the
+intended tenant and subject; the planner cannot establish that the view is
+complete or current. It rejects duplicate keys and cross-subject inputs.
+This is not a database reader or writer, a runtime authorization or an import
+receipt. Applying a plan requires separate authority, a destination lock or
+transactional compare-and-set, and durable provenance and replay handling.
+
+### Native revision acceptance limits
+
+The lossless interchange uses a separate private native record tag. It is not
+canonical memory-v1 and must not be published. The opt-in revision transaction
+preserves an observed baseline and succeeding revisions only. Do not enable
+it until GEAS authorizes one writer, retention and deletion are defined, and
+legacy direct writers are fenced off. Import planning does not authorize an
+import. An encrypted disposable backup rehearsal is not proof of approved
+key custody or production recovery.
