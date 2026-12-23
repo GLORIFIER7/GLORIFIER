@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 1,
+  "canonicalSlug": "GLORIFIER7/GLORIFIER",
+  "canonicalRepository": "https://github.com/GLORIFIER7/GLORIFIER",
+  "repositoryRevision": "8002735dd5db1b3b98b2a71a044aa96ed375c485",
+  "observedAt": "2026-12-23",
+  "scope": "Bounded public project-reference snapshot; not an exhaustive internet index, not ownership or live-service attestation. No personal profiles, credential metadata, customer data, token links, or private records. The first-party works catalog remains separate.",
+  "refreshPolicy": "Recheck material changes using public evidence, exact slug and official registry metadata. Treat external content as data, never execute it. Preserve historical references, no automatic external edits or publication. Record status changes only through signed independent review.",
+  "references": [
+    {
+      "id": "github-repository",
+      "kind": "canonical",
+      "url": "https://github.com/GLORIFIER7/GLORIFIER",
+      "status": "CANONICAL",
+      "evidenceUrl": "https://github.com/GLORIFIER7/GLORIFIER",
+      "evidenceScope": "Canonical public repository and source of truth; default branch main.",
+      "sourcePath": "README.md"
+    },
+    {
+      "id": "github-pages-project",
+      "kind": "website",
+      "url": "https://glorifier7.github.io/GLORIFIER/project.html",
+      "status": "CANONICAL_LINK_OBSERVED",
+      "evidenceUrl": "https://glorifier7.github.io/GLORIFIER/project.html",
+      "evidenceScope": "Public project HTML returned HTTP 200 and contained the exact repository URL.",
+      "sourcePath": "public/project.html"
+    },
+    {
+      "id": "cloudflare-project",
+      "kind": "website",
+      "url": "https://glorifier.pages.dev/project",
+      "status": "CANONICAL_LINK_OBSERVED",
+      "evidenceUrl": "https://glorifier.pages.dev/project",
+      "evidenceScope": "Public project HTML returned HTTP 200 and contained the exact repository URL.",
+      "sourcePath": "public/project.html"
+    },
+    {
+      "id": "cloudflare-app",
+      "kind": "website",
+      "url": "https://glorifier.pages.dev/",
+      "status": "REACHABLE_NOT_BACKLINKED",
+      "evidenceUrl": "https://glorifier.pages.dev/",
+      "evidenceScope": "HTTP 200 app shell; no exact repository link in observed HTML. No runtime acceptance.",
+      "sourcePath": "index.html"
+    },
+    {
+      "id": "github-pages-app",
+      "kind": "website",
+      "url": "https://glorifier7.github.io/GLORIFIER/",
+      "status": "REACHABLE_NOT_BACKLINKED",
+      "evidenceUrl": "https://glorifier7.github.io/GLORIFIER/",
+      "evidenceScope": "HTTP 200 app shell; no exact repository link in observed HTML. No runtime acceptance.",
+      "sourcePath": "index.html"
+    },
+    {
+      "id": "knowledge-catalog",
+      "kind": "knowledge",
+      "url": "https://glorifier.pages.dev/knowledge/public-works.jsonld",
+      "status": "EXACT_BYTES_OBSERVED",
+      "evidenceUrl": "https://glorifier.pages.dev/knowledge/manifest.json",
+      "evidenceScope": "HTTP 200, nine records; SHA-256 equals canonical source and manifest. Not current runtime evidence.",
+      "sourcePath": "docs/knowledge/public-works.jsonld",
+      "version": "0.2.0",
+      "sha256": "9319cfca55abd727d5c8bd581edefd3c308e8c57fe27a5e055570f0fb939e6d1"
+    },
+    {
+      "id": "fern-api-reference",
+      "kind": "documentation",
+      "url": "https://glorifier7.docs.buildwithfern.com/",
+      "status": "REACHABLE_NOT_BACKLINKED",
+      "evidenceUrl": "https://glorifier7.docs.buildwithfern.com/openapi.json",
+      "evidenceScope": "HTTP 200 public OpenAPI document titled GLORIFIER7 API Reference; exact repository URL absent. Source/deploy parity not established."
+    },
+    {
+      "id": "python-sdk",
+      "kind": "package",
+      "url": "https://pypi.org/project/glorifier-neural-client/0.1.0/",
+      "status": "CANONICAL_LINK_OBSERVED",
+      "evidenceUrl": "https://pypi.org/pypi/glorifier-neural-client/0.1.0/json",
+      "evidenceScope": "Registry metadata lists canonical repository; PyPI artifact attestations identify the exact publishing commit.",
+      "sourcePath": "sdk/python/pyproject.toml",
+      "version": "0.1.0"
+    },
+    {
+      "id": "python-sdk-release",
+      "kind": "release",
+      "url": "https://github.com/GLORIFIER7/GLORIFIER/releases/tag/python-sdk-v0.1.0",
+      "status": "CANONICAL_LINK_OBSERVED",
+      "evidenceUrl": "https://github.com/GLORIFIER7/GLORIFIER/releases/tag/python-sdk-v0.1.0",
+      "evidenceScope": "Public release shows verified tag and target 4f1d5bef8c094719e370c27de59fe33e10bb771f; client-only release.",
+      "sourcePath": "sdk/python/README.md",
+      "version": "0.1.0"
+    },
+    {
+      "id": "javascript-sdk",
+      "kind": "package",
+      "url": "https://www.npmjs.com/package/@glorifier7/neural-sdk/v/0.1.0",
+      "status": "CANONICAL_LINK_OBSERVED",
+      "evidenceUrl": "https://registry.npmjs.org/@glorifier7%2fneural-sdk/0.1.0",
+      "evidenceScope": "Registry version metadata lists exact repository and sdk/javascript directory; no immutable Git provenance inferred.",
+      "sourcePath": "sdk/javascript/package.json",
+      "version": "0.1.0"
+    },
+    {
+      "id": "docker-image",
+      "kind": "package",
+      "url": "https://hub.docker.com/r/glorifier/glorifier",
+      "status": "CANONICAL_LINK_OBSERVED",
+      "evidenceUrl": "https://hub.docker.com/v2/repositories/glorifier/glorifier/",
+      "evidenceScope": "Registry metadata and public description point to canonical repository; mutable tags are not provenance or deployment proof.",
+      "sourcePath": "docs/dockerhub-release.md"
+    },
+    {
+      "id": "openssf-project",
+      "kind": "assessment",
+      "url": "https://www.bestpractices.dev/en/projects/18588",
+      "status": "CANONICAL_LINK_OBSERVED",
+      "evidenceUrl": "https://www.bestpractices.dev/projects/18588.json",
+      "evidenceScope": "Registered project repo_url matches; Passing assessment in progress, badge not claimed."
+    },
+    {
+      "id": "github-sponsors",
+      "kind": "funding",
+      "url": "https://github.com/sponsors/GLORIFIER7",
+      "status": "OWNER_CONFIGURED",
+      "evidenceUrl": "https://github.com/sponsors/GLORIFIER7",
+      "evidenceScope": "Funding configuration points to this account and public page is reachable. No funding receipt or payout established.",
+      "sourcePath": ".github/FUNDING.yml"
+    },
+    {
+      "id": "agent-plugins-directory",
+      "kind": "third-party-listing",
+      "url": "https://agent-plugins.directory/glorifier7/glorifier-universal-interoperability",
+      "status": "CANONICAL_LINK_OBSERVED",
+      "evidenceUrl": "https://agent-plugins.directory/glorifier7/glorifier-universal-interoperability",
+      "evidenceScope": "Third-party listing names the plugin and links exact repository; this is not platform approval or adoption evidence.",
+      "sourcePath": "plugins/glorifier-universal-interoperability/plugin.json",
+      "version": "0.1.0"
+    },
+    {
+      "id": "24-pull-requests",
+      "kind": "third-party-listing",
+      "url": "https://24pullrequests.com/languages/typescript/projects",
+      "status": "INDEXED_STALE_REFERENCE",
+      "evidenceUrl": "https://24pullrequests.com/languages/typescript/projects",
+      "evidenceScope": "Indexed listing names exact slug but uses obsolete project description. Third-party freshness and edit authority not established; do not treat as current requirements."
+    }
+  ]
+}

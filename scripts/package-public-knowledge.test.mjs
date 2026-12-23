@@ -92,3 +92,48 @@ test('Cloudflare media rules and vocabulary anchors agree with the canonical cat
   assert.equal(terms.size,6);
   for (const term of terms) assert.ok(page.includes('id="'+term.slice(2)+'"'));
 });
+
+test('public reference snapshot uses one canonical repository and separates external evidence', async () => {
+  const repo = 'https://github.com/GLORIFIER7/GLORIFIER';
+  const refs = JSON.parse(await readFile(new URL('public-references.json', fixture), 'utf8'));
+  assert.equal(refs.schemaVersion, 1);
+  assert.equal(refs.canonicalSlug, 'GLORIFIER7/GLORIFIER');
+  assert.equal(refs.canonicalRepository, repo);
+  assert.match(refs.repositoryRevision, /^[0-9a-f]{40}$/);
+  assert.match(refs.observedAt, /^\d{4}-\d{2}-\d{2}$/);
+  const statuses = new Set(['CANONICAL','CANONICAL_LINK_OBSERVED','REACHABLE_NOT_BACKLINKED','EXACT_BYTES_OBSERVED','OWNER_CONFIGURED','INDEXED_STALE_REFERENCE']);
+  const ids = new Set();
+  for (const entry of refs.references) {
+    assert.match(entry.id, /^[a-z0-9-]+$/);
+    assert.ok(!ids.has(entry.id), 'reference IDs must be unique');
+    ids.add(entry.id);
+    assert.ok(statuses.has(entry.status));
+    assert.ok(entry.evidenceScope.trim());
+    if (entry.version) assert.match(entry.version, /^\d+\.\d+\.\d+$/);
+    for (const value of [entry.url, entry.evidenceUrl]) {
+      const url = new URL(value);
+      assert.equal(url.protocol, 'https:');
+      assert.equal(url.username + url.password + url.search + url.hash, '');
+    }
+    if (entry.kind === 'third-party-listing') assert.notEqual(entry.status, 'CANONICAL');
+    if (entry.sourcePath) {
+      assert.match(entry.sourcePath, /^(?:[a-zA-Z0-9_.-]+\/)*[a-zA-Z0-9_.-]+$/);
+      assert.ok(entry.sourcePath.split('/').every(part => part !== '..' && part !== '.'));
+      await readFile(new URL('../' + entry.sourcePath, import.meta.url));
+    }
+  }
+  assert.equal(refs.references.filter(entry => entry.status === 'CANONICAL').length, 1);
+  const catalogRef = refs.references.find(entry => entry.id === 'knowledge-catalog');
+  assert.equal(catalogRef.sha256, sha(catalog));
+  assert.equal(catalogRef.version, JSON.parse(catalog).version);
+  const js = JSON.parse(await readFile(new URL('../sdk/javascript/package.json', import.meta.url), 'utf8'));
+  assert.equal(js.repository.url, 'git+' + repo + '.git');
+  assert.ok(refs.references.find(entry => entry.id === 'javascript-sdk').url.includes(js.name));
+  const plugin = JSON.parse(await readFile(new URL('../plugins/glorifier-universal-interoperability/plugin.json', import.meta.url), 'utf8'));
+  assert.equal(plugin.repository, repo);
+  assert.ok(refs.references.find(entry => entry.id === 'agent-plugins-directory').url.endsWith('/' + plugin.name));
+  const py = await readFile(new URL('../sdk/python/pyproject.toml', import.meta.url), 'utf8');
+  assert.ok(py.includes('Repository = "' + repo + '"'));
+  assert.ok(py.includes('name = "glorifier-neural-client"'));
+  assert.ok(refs.references.find(entry => entry.id === 'python-sdk').url.includes('/glorifier-neural-client/'));
+});
