@@ -20,7 +20,9 @@ HEALTH → OBSERVE → ANALYZE → PLAN → QUEUE → EXECUTE (AUTHORIZED ONLY) 
 
 ## 24x7 operation
 
-On the long-lived Railway worker, set AGENT_MINER_DAEMON=true. Optionally set AGENT_MINER_INTERVAL_MS (minimum 60 seconds; default 5 minutes).
+On the long-lived Railway worker, set AGENT_MINER_DAEMON=true. Optionally set AGENT_MINER_INTERVAL_MS (minimum 60 seconds; default 30 minutes).
+
+The Agent Miner timer change does not alter explicit authorization, persistence, or the separate GLORIFIER daemon cadence. Other database activity may still prevent auto-suspend.
 
 Persistent economic evidence should be written to the authoritative Neon ledger before being called verified.
 

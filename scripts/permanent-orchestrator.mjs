@@ -134,13 +134,42 @@ async function healthCheck() {
   }
 }
 
+// HTTP 202 acknowledges receipt, not completion. Also reject explicit application
+// failures even when a route incorrectly wraps them in a successful HTTP status.
+function isStandingMissionSuccess(response, body, mission) {
+  if (!response.ok || response.status === 202) return false;
+  try {
+    const parsed = JSON.parse(body);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+        || parsed.ok === false || parsed.success === false || parsed.error) return false;
+    switch (mission) {
+      case 'global-sync':
+        return parsed.ok === true && parsed.status === 'synchronized'
+          && typeof parsed.manifest?.id === 'string' && Boolean(parsed.manifest.id);
+      case 'agent-runtime':
+        return parsed.ok === true && parsed.task?.status === 'completed';
+      case 'gpt-coworking':
+        return parsed.success === true && [parsed.gptContribution, parsed.geminiPeerReview]
+          .some(value => typeof value === 'string' && value.trim());
+      case 'specialist-council':
+        return Array.isArray(parsed.result?.findings) && parsed.result.findings.length > 0
+          && parsed.result.specialistCount === parsed.result.findings.length
+          && parsed.result.findings.every(finding => typeof finding?.output === 'string' && finding.output.trim());
+      default:
+        return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
 async function standingSpecialistMission() {
   if (REVENUE_MILESTONE_VERIFIED) {
-    log('STANDING_REVENUE_MISSION_COMPLETE', {
-      reason: 'verified milestone flag is enabled',
+    log('STANDING_REVENUE_MISSION_SKIPPED', {
+      reason: 'configured milestone flag is enabled; settled revenue is not proven by this flag',
       targetUsd: 1_000_000,
     });
-    return;
+    return 'skipped';
   }
 
   try {
@@ -155,17 +184,19 @@ async function standingSpecialistMission() {
       signal: AbortSignal.timeout(10 * 60_000),
     });
     const body = await response.text();
-    if (!response.ok) throw new Error(describeFailedResponse(response.status, body));
+    if (!isStandingMissionSuccess(response, body, 'specialist-council')) throw new Error(describeFailedResponse(response.status, body));
     log('STANDING_SPECIALIST_MISSION_OK', {
       targetUsd: 1_000_000,
       successCondition: 'verified settled funds received in an authorized bank/payment account',
       response: body.slice(-4000),
     });
+    return true;
   } catch (error) {
     log('STANDING_SPECIALIST_MISSION_FAILED', {
       error: error instanceof Error ? error.message : String(error),
       action: 'continue_next_cycle',
     });
+    return false;
   }
 }
 
@@ -182,13 +213,15 @@ async function standingAgentRuntimeMission() {
       signal: AbortSignal.timeout(10 * 60_000),
     });
     const body = await response.text();
-    if (!response.ok) throw new Error(describeFailedResponse(response.status, body));
+    if (!isStandingMissionSuccess(response, body, 'agent-runtime')) throw new Error(describeFailedResponse(response.status, body));
     log('AI_TO_AI_RUNTIME_OK', { response: body.slice(-4000) });
+    return true;
   } catch (error) {
     log('AI_TO_AI_RUNTIME_FAILED', {
       error: error instanceof Error ? error.message : String(error),
       action: 'continue_next_cycle',
     });
+    return false;
   }
 }
 
@@ -205,16 +238,18 @@ async function standingGptCoWorkingMission() {
       signal: AbortSignal.timeout(10 * 60_000),
     });
     const body = await response.text();
-    if (!response.ok) throw new Error(describeFailedResponse(response.status, body));
+    if (!isStandingMissionSuccess(response, body, 'gpt-coworking')) throw new Error(describeFailedResponse(response.status, body));
     log('STANDING_GPT_COWORKING_OK', {
       mission: '24/7 continuous provider-neutral AI collaboration; use whichever eligible intelligence providers are available.',
       response: body.slice(-2000),
     });
+    return true;
   } catch (error) {
     log('STANDING_GPT_COWORKING_FAILED', {
       error: error instanceof Error ? error.message : String(error),
       action: 'continue_next_cycle',
     });
+    return false;
   }
 }
 
@@ -226,18 +261,28 @@ async function standingGlobalSyncMission() {
       signal: AbortSignal.timeout(10 * 60_000),
     });
     const body = await response.text();
-    if (!response.ok) throw new Error(describeFailedResponse(response.status, body));
+    if (!isStandingMissionSuccess(response, body, 'global-sync')) throw new Error(describeFailedResponse(response.status, body));
     log('GLOBAL_SYNC_AND_SYNTHESIS_OK', {
       mission: 'Synchronize authorized GLORIFIER intelligence and ecosystem signals across connected agents and providers; do not imply universal internet access.',
       response: body.slice(-2000),
     });
+    return true;
   } catch (error) {
     log('GLOBAL_SYNC_AND_SYNTHESIS_FAILED', {
       error: error instanceof Error ? error.message : String(error),
       action: 'continue_next_cycle',
     });
+    return false;
   }
 }
+
+// Each mission handles its own failure and reports whether it succeeded.
+const STANDING_MISSIONS = [
+  ['global-sync', standingGlobalSyncMission],
+  ['agent-runtime', standingAgentRuntimeMission],
+  ['gpt-coworking', standingGptCoWorkingMission],
+  ['specialist-council', standingSpecialistMission],
+];
 
 async function autonomousCycle() {
   if (running || stopping) return;
@@ -255,13 +300,22 @@ async function autonomousCycle() {
   });
 
   try {
-    await standingGlobalSyncMission();
-    await standingAgentRuntimeMission();
-    await standingGptCoWorkingMission();
-    await standingSpecialistMission();
+    const failedMissions = [];
+    const skippedMissions = [];
+    for (const [mission, run] of STANDING_MISSIONS) {
+      const outcome = await run();
+      if (outcome === 'skipped') skippedMissions.push(mission);
+      else if (outcome !== true) failedMissions.push(mission);
+    }
 
-    log('AUTONOMOUS_CYCLE_OK', {
+    let event = 'AUTONOMOUS_CYCLE_OK';
+    if (failedMissions.length) event = 'AUTONOMOUS_CYCLE_DEGRADED';
+    else if (skippedMissions.length) event = 'AUTONOMOUS_CYCLE_PARTIAL';
+    log(event, {
       mode: 'headless-supervisor',
+      evidenceScope: 'endpoint response only; not independent mission acceptance or revenue proof',
+      failedMissions,
+      skippedMissions,
       nextAction: 'continue_next_cycle',
       truthRule: 'No evidence means UNKNOWN or NOT VERIFIED'
     });

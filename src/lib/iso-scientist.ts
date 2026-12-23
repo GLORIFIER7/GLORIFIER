@@ -3,6 +3,7 @@ import { newId } from './new-id';
 import { aiOrchestrator } from './ai/orchestrator';
 import { getGlorifierAiTrustControls } from './ai/trust-standard';
 import { getIso42001AlignmentTargets } from './iso-integration';
+import { parseResearchJsonObject } from './linear-string';
 
 const query = (text: string, values?: unknown[]) => getPostgresPool().query(text, values);
 
@@ -55,12 +56,7 @@ function arr(value: unknown): string[] {
   return Array.isArray(value) ? value.map(String).filter(Boolean) : [];
 }
 
-function parse(text: string): Record<string, unknown> {
-  try { return JSON.parse(text); } catch {}
-  const m = text.match(/\\{[\\s\\S]*\\}/);
-  if (m) try { return JSON.parse(m[0]); } catch {}
-  return {};
-}
+
 
 export async function runIsoScientistResearch(input: {
   scope?: string;
@@ -82,7 +78,7 @@ export async function runIsoScientistResearch(input: {
     'Treat missing evidence as a gap or evidence need, never as proof of noncompliance.',
     'Distinguish internal GLORIFIER framework conformance from independent certification.',
     'Return JSON keys: status, findings, gaps, evidencePlan, riskQuestions, lifecycleQuestions, improvementActions, sources.'
-  ].join('\\n');
+  ].join('\n');
 
   const prompt = [
     `Scope: ${scope}`,
@@ -92,14 +88,14 @@ export async function runIsoScientistResearch(input: {
     `Known gaps supplied: ${JSON.stringify(knownGaps)}`,
     'Assess governance, risk, lifecycle, transparency, monitoring, documentation, human oversight and continual-improvement evidence.',
     'Return conservative findings suitable for human review.'
-  ].join('\\n');
+  ].join('\n');
 
   const response = await aiOrchestrator.resilientGenerate({
     messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
     evaluate: true
   });
 
-  const p = parse(response.text);
+  const p = parseResearchJsonObject(response.text);
   const allowed = ['observed','gap-identified','needs-evidence','human-review'];
   const status = allowed.includes(String(p.status)) ? String(p.status) as IsoScientistStatus : 'human-review';
   const record: IsoResearchRun = {

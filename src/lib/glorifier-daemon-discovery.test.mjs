@@ -106,6 +106,20 @@ test('integration failure inside the fabric still degrades the daemon', async ()
   }
 });
 
+test('a degraded cycle names the failing components in its log line, without their messages', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  integrationFailure = true;
+  try {
+    await runGlorifierDaemonCycle('scheduled');
+  } finally {
+    integrationFailure = false;
+  }
+  const cycle = warn.mock.calls.map(call => call.arguments).find(([message]) => message === '[GLORIFIERDaemon] cycle complete');
+  assert.ok(cycle, 'a degraded cycle is logged as a warning');
+  assert.deepEqual(cycle[1].failedComponents, ['global-verification']);
+  assert.doesNotMatch(JSON.stringify(cycle), /offline integration fixture failure/);
+});
+
 test('manual global verification still performs its own fresh pass', async () => {
   observed.length = 0;
   await runGlobalVerificationFabricNow('authorized-request');

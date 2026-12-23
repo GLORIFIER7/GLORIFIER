@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { recoverAutopilotMissionsWithSafeRetry } from './autopilot-mission-control';
 import { WorkerAutopilotMissionStore } from './autopilot-worker-store';
 
 const sampleMission = (overrides: Record<string, unknown> = {}) => ({
@@ -171,6 +172,24 @@ test('internal-service claiming and recovery remain requester-scoped with allowA
   const settings = fake.statements.find(statement => statement.sql.includes("set_config('glorifier.requester'"));
   assert.ok(settings);
   assert.deepEqual(settings.values, ['glorifier-internal-service', 'false']);
+});
+
+test('scoped Worker recovery quarantines expired leases but never falls back to broad listing or replay', async () => {
+  const fake = fakeFactory((sql, values) => {
+    if (sql.includes('WHERE status IN')) {
+      assert.match(sql, /AND requester = \$1/);
+      assert.deepEqual(values, ['glorifier-internal-service']);
+      return { rows: [], rowCount: 1 };
+    }
+    assert.doesNotMatch(sql, /SELECT payload|ORDER BY updated_at/i);
+    return { rows: [] };
+  });
+  const store = new WorkerAutopilotMissionStore(binding, {
+    requester: 'glorifier-internal-service', allowAll: false, source: 'internal-service',
+  }, fake.factory as never);
+  assert.deepEqual(await recoverAutopilotMissionsWithSafeRetry(store, '2026-11-15T10:00:00.000Z',
+    async () => { throw new Error('Worker must not perform automatic reconciliation lookup'); }),
+    { quarantined: 1, requeued: 0 });
 });
 
 test('Worker Autopilot renews an active lease against the database clock', async () => {

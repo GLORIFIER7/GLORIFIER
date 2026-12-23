@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { aiOrchestrator } from './ai/orchestrator';
 import { getPostgresPool } from './db/postgres';
 import { getLatestIntelligenceReport, normalizeIntelligenceSynthesis, parseJson, sanitizeIntelligenceAnalysisOutput } from './intelligence';
+import { runIpResearch } from './ip-research';
+import { runIsoScientistResearch } from './iso-scientist';
 
 test('valid raw JSON preserves triple-backtick values inside report fields', () => {
   const expected = {
@@ -45,6 +48,44 @@ test('Markdown-fenced JSON preserves backticks inside JSON string values', () =>
 test('invalid JSON returns the caller-provided fallback', () => {
   const fallback = { executiveSummary: 'fallback' };
   assert.deepEqual(parseJson('not JSON or a fenced JSON value', fallback), fallback);
+});
+
+test('IP and ISO research keep the findings of a model answer wrapped in prose', async (t) => {
+  const previousUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = 'postgresql://localhost/intelligence_test';
+  t.after(() => {
+    if (previousUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousUrl;
+  });
+  t.mock.method(getPostgresPool(), 'query', async (sql: string) => ({
+    rows: sql.includes('FROM glorifier_invention_registry')
+      ? [{ id: 'invention-1', title: 'Bounded lease', summary: 'A lease.', humanContributors: ['Founder'], codeRefs: [], evidenceRefs: [] }]
+      : [],
+  }));
+  let answer: Record<string, unknown> = {};
+  const instructions: string[] = [];
+  t.mock.method(aiOrchestrator, 'resilientGenerate', async (request: { messages: Array<{ role: string; content: string }> }) => {
+    instructions.push(request.messages[0].content);
+    const text = ['Here is the analysis:', '```json', 'invalid first attempt', '```', '```json', JSON.stringify(answer), '```'].join('\n');
+    return { text, provider: 'openai', model: 'fixture-model' };
+  });
+
+  answer = { disposition: 'candidate', technicalSolution: 'Bounded renewal.', distinguishingFeatures: ['feature A'] };
+  const ip = await runIpResearch({ inventionId: 'invention-1' });
+  assert.equal(ip.disposition, 'candidate');
+  assert.equal(ip.technicalSolution, 'Bounded renewal.');
+  assert.deepEqual(ip.distinguishingFeatures, ['feature A']);
+
+  answer = { status: 'gap-identified', findings: ['finding A'], gaps: ['gap A'] };
+  const iso = await runIsoScientistResearch({ evidence: ['policy document'] });
+  assert.equal(iso.status, 'gap-identified');
+  assert.deepEqual([iso.findings, iso.gaps], [['finding A'], ['gap A']]);
+
+  assert.equal(instructions.length, 2);
+  for (const instruction of instructions) {
+    assert.ok(instruction.split('\n').length > 1, 'instructions are separate lines');
+    assert.ok(!instruction.includes(String.raw`\n`), 'instructions hold no literal backslash-n');
+  }
 });
 
 

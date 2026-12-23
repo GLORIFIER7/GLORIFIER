@@ -1,4 +1,14 @@
 import crypto from 'node:crypto';
+import { initializeBountyRevenueLedger } from './bounty-revenue';
+import { initializeBusinessModel } from './business-model';
+import { initializeClaimableAssetRegistry } from './claimable-assets';
+import { createMemoizedAsyncInitializer } from './connection-approval';
+import { initializeConnectionRegistry } from './connection-registry';
+import { initializeInventionRegistry } from './invention-registry';
+import { initializeIotRegistry } from './iot-registry';
+import { initializeIpResearchRegistry } from './ip-research';
+import { initializeMonetizationEngine } from './monetization-engine';
+import { initializeSaasRegistry } from './saas-registry';
 import { getPostgresPool } from './db/postgres';
 
 /**
@@ -199,7 +209,20 @@ function percentile(values: number[], p: number) {
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (index - lo);
 }
 
+const initializeEvidenceSources = createMemoizedAsyncInitializer(async () => {
+  await initializeSaasRegistry();
+  await initializeBountyRevenueLedger();
+  await initializeBusinessModel();
+  await initializeConnectionRegistry();
+  await initializeIpResearchRegistry();
+  await initializeInventionRegistry();
+  await initializeIotRegistry();
+  await initializeMonetizationEngine();
+  await initializeClaimableAssetRegistry();
+});
+
 async function collectObservedInputs() {
+  await initializeEvidenceSources();
   const db = getPostgresPool();
 
   const [
@@ -226,7 +249,7 @@ async function collectObservedInputs() {
     db.query(`SELECT COUNT(*)::int AS executions, COALESCE(SUM(units),0) AS units FROM glorifier_work_units`),
     db.query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE status='authorized')::int AS authorized FROM connection_registry`),
     db.query(`SELECT COUNT(*)::int AS count FROM glorifier_ip_research_runs`),
-    db.query(`SELECT COUNT(*)::int AS count FROM glorifier_inventions`),
+    db.query(`SELECT COUNT(*)::int AS count FROM glorifier_invention_registry`),
     db.query(`SELECT COUNT(*)::int AS count FROM iot_devices WHERE status <> 'disabled'`),
     db.query(`SELECT COUNT(*)::int AS count FROM monetization_opportunities WHERE status NOT IN ('lost','rejected')`),
     db.query(`SELECT COUNT(*)::int AS count FROM claimable_asset_registry WHERE status NOT IN ('expired','rejected')`),
@@ -343,21 +366,52 @@ export async function calculateGlorifierValuation() {
     ? Math.min(0.95, 0.25 + Math.min(0.50, evidenceCount / 100) + (methodEstimates.length >= 2 ? 0.20 : 0))
     : 0;
 
-  const id = `gvr-${crypto.randomUUID()}`;
-  await getPostgresPool().query(
-    `INSERT INTO glorifier_valuation_runs
-      (id,status,currency,low_value,high_value,midpoint,confidence,methods,inputs,limitations)
-     VALUES($1,$2,'USD',$3,$4,$5,$6,$7,$8,$9)`,
-    [
-      id, status, lowValue, highValue, midpoint, confidence,
+  // Serialize only the short persistence decision. Reuse the latest exact evidence
+  // and method/result tuple, never return an ID for a row that did not persist.
+  const client = await getPostgresPool().connect();
+  let persisted: { id: string; created_at: Date };
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(207121, 1)');
+    const values = [
+      status, lowValue, highValue, midpoint, confidence,
       JSON.stringify(methods), JSON.stringify(inputs), JSON.stringify(limitations)
-    ]
-  );
+    ];
+    const existing = await client.query(
+      `SELECT id,created_at FROM (
+         SELECT * FROM glorifier_valuation_runs ORDER BY created_at DESC,id DESC LIMIT 1
+       ) latest
+       WHERE status=$1 AND currency='USD'
+         AND low_value IS NOT DISTINCT FROM $2::numeric
+         AND high_value IS NOT DISTINCT FROM $3::numeric
+         AND midpoint IS NOT DISTINCT FROM $4::numeric
+         AND confidence IS NOT DISTINCT FROM $5::numeric
+         AND methods=$6::jsonb AND inputs=$7::jsonb AND limitations=$8::jsonb`,
+      values
+    );
+    if (existing.rows[0]) {
+      persisted = existing.rows[0];
+    } else {
+      const inserted = await client.query(
+        `INSERT INTO glorifier_valuation_runs
+          (id,status,currency,low_value,high_value,midpoint,confidence,methods,inputs,limitations)
+         VALUES($1,$2,'USD',$3,$4,$5,$6,$7,$8,$9) RETURNING id,created_at`,
+        [`gvr-${crypto.randomUUID()}`, ...values]
+      );
+      persisted = inserted.rows[0];
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { client.release(true); throw error; }
+    client.release();
+    throw error;
+  }
+  client.release();
 
   return {
-    id,
+    id: persisted.id,
     version: GLORIFIER_VALUATION_ENGINE_VERSION,
-    generatedAt: new Date().toISOString(),
+    generatedAt: new Date(persisted.created_at).toISOString(),
     status,
     valuation: {
       low: lowValue,

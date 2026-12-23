@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { getPassiveBackgroundIntervalMs } from './background-cadence';
 import { getPostgresPool } from './db/postgres';
 import { MONETIZATION_SCIENTISTS, createMonetizationOpportunity } from './monetization-sprint';
 import { listAgentCards } from './agent-runtime';
@@ -95,7 +96,7 @@ export async function initialize24x7OpportunityDiscovery() {
 }
 
 export function get24x7OpportunityDiscoveryPolicy() {
-  return { version: GLORIFIER_24X7_DISCOVERY_VERSION, objective: 'DISCOVER → FILTER → VERIFY → QUALIFY → EVIDENCE → VALUE → PRIORITIZE → ASSIGN → ACT → MEASURE → LEARN → REPEAT', continuous: true, defaultIntervalMs: Math.max(60000, Number(process.env.GLORIFIER_DISCOVERY_INTERVAL_MS) || 600000), delegatesToAllConfiguredScientists: true, configuredScientists: MONETIZATION_SCIENTISTS, sourceModel: 'provider-neutral adapters plus configured public/API sources', economicTruth: 'Observed opportunities and estimates are never treated as verified revenue.', executionBoundary: 'Discovery is autonomous; consequential external actions remain governed and provider-authorized.', antiFabrication: true };
+  return { version: GLORIFIER_24X7_DISCOVERY_VERSION, objective: 'DISCOVER → FILTER → VERIFY → QUALIFY → EVIDENCE → VALUE → PRIORITIZE → ASSIGN → ACT → MEASURE → LEARN → REPEAT', continuous: true, defaultIntervalMs: getPassiveBackgroundIntervalMs(process.env.GLORIFIER_DISCOVERY_INTERVAL_MS), delegatesToAllConfiguredScientists: true, configuredScientists: MONETIZATION_SCIENTISTS, sourceModel: 'provider-neutral adapters plus configured public/API sources', economicTruth: 'Observed opportunities and estimates are never treated as verified revenue.', executionBoundary: 'Discovery is autonomous; consequential external actions remain governed and provider-authorized.', antiFabrication: true };
 }
 
 export async function run24x7OpportunityDiscoveryCycle(actor = 'ai-ceo-autonomous') {

@@ -46,6 +46,11 @@ class MemoryMissionStore implements AutopilotMissionStore {
       .slice(0, limit)
       .map((item) => structuredClone(item));
   }
+  async listReconciliationRequired(limit: number) {
+    return [...this.records.values()]
+      .filter(item => item.status === 'reconciliation-required')
+      .slice(0, limit).map(item => structuredClone(item));
+  }
   async save(mission: AutopilotMission, expectedVersion: number) {
     const current = this.records.get(mission.id);
     if (!current || current.version !== expectedVersion) return null;
@@ -434,6 +439,36 @@ test('Autopilot retries only known read-only steps once after lease reconciliati
   assert.equal(quarantined?.steps[0].status, 'reconciliation-required');
 });
 
+test('Autopilot recovery reads only quarantined missions from a store that can select them', async () => {
+  class SelectiveMissionStore extends MemoryMissionStore {
+    async list(): Promise<AutopilotMission[]> {
+      throw new Error('recovery must not read missions of every status');
+    }
+    async listReconciliationRequired(limit: number) {
+      return [...this.records.values()]
+        .filter((item) => item.status === 'reconciliation-required')
+        .slice(0, limit)
+        .map((item) => structuredClone(item));
+    }
+  }
+  const store = new SelectiveMissionStore();
+  await createAutopilotMission(store, {
+    requester: 'owner',
+    idempotencyKey: 'selective-recovery-001',
+    objective: 'Read the current public repository metadata.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  const claimed = await claimNextAutopilotMission(store, 'worker-1', 300_000, '2026-11-13T08:01:00.000Z');
+  const planned = await recordAutopilotMissionPlan(store, claimed!.id, claimed!.version, 'worker-1', [
+    { id: 'repo', capability: 'github.get_repository', objective: 'Read repo metadata.', effect: 'read-only', toolArguments: {} },
+  ], '2026-11-13T08:02:00.000Z');
+  await claimAutopilotMissionStep(store, planned.id, 'repo', 'worker-1', undefined, '2026-11-13T08:03:00.000Z');
+
+  assert.deepEqual(
+    await recoverAutopilotMissionsWithSafeRetry(store, '2026-11-13T08:10:00.000Z', async () => null),
+    { quarantined: 1, requeued: 1 },
+  );
+});
 
 test('Autopilot renews only an active lease owned by the worker', async () => {
   const store = new MemoryMissionStore();
@@ -751,6 +786,39 @@ test('Autopilot records planning failures with one bounded retry and quarantines
   assert.equal(executionFailure?.leaseOwner, undefined);
   assert.equal(executionFailure?.leaseExpiresAt, undefined);
   assert.match(executionFailure?.lastError || '', /read-only tool execution failed/);
+});
+
+test('a recorded mission failure never stores credentials from the error text', async () => {
+  const store = new MemoryMissionStore();
+  const created = await createAutopilotMission(store, {
+    requester: 'owner',
+    idempotencyKey: 'failure-redaction-001',
+    objective: 'Record a provider failure without its credentials.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  await claimNextAutopilotMission(store, 'worker-1', 120_000, '2026-11-13T08:01:00.000Z');
+  const samples = ['sample.bearer-value', 'sample-key-value', 'sample-pass-value', 'sample-tok-value',
+    'sample-sec-value', 'sample quoted credential', 'sample-json-secret', 'sample.basic-value',
+    'sample.digest-nonce', 'sample.signature-secret', 'sample.continued-secret', 'sample.multiline-secret-first',
+    'sample.multiline-secret-last', 'sample.quoted-auth-first', 'sample.quoted-auth-last', 'sample.trailing-escape-secret'];
+  const [bearer, apiKey, password, token, secret, quoted, jsonValue, basic, digest, signature, continuation,
+    multilineFirst, multilineLast, authFirst, authLast, trailingEscape] = samples;
+  const failure = await recordAutopilotMissionFailure(store, created.id, 'worker-1', new Error([
+    '401 from provider.',
+    `Authorization: Bearer ${bearer}`,
+    `api_key=${apiKey}, password: ${password}; token = ${token} secret:${secret}; password="${quoted}"; {"client_secret":"${jsonValue}"}`,
+    `Authorization: Basic ${basic}`,
+    `Authorization: Digest nonce="${digest}", signature="${signature}"`,
+    `  ${continuation}`,
+    `password="${multilineFirst}
+${multilineLast}"`,
+    `"authorization": "Custom ${authFirst}
+${authLast}"`,
+    `password="prefix\n${trailingEscape}\\`,
+  ].join('\n')), '2026-11-13T08:01:30.000Z');
+  assert.match(failure?.lastError ?? '', /401 from provider\.\nAuthorization=\[REDACTED\]/);
+  const stored = JSON.stringify([...store.records.values()]);
+  for (const sample of samples) assert.ok(!stored.includes(sample), `${sample} must not be stored`);
 });
 
 test('Autopilot mission creation distinguishes invalid input from persistence failures', async () => {

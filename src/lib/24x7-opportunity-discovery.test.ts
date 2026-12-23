@@ -1,4 +1,4 @@
-import { isPotentialPaidWork, isPublicInterestCandidate } from './24x7-opportunity-discovery';
+import { get24x7OpportunityDiscoveryPolicy, isPotentialPaidWork, isPublicInterestCandidate } from './24x7-opportunity-discovery';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -47,4 +47,20 @@ test('public-interest intake is classified atomically at insertion, before comme
   assert.match(source, /const initialStatus = publicInterest \? 'public-interest-review' : publicInterestSource \? 'observed-noncommercial' : 'observed'/);
   assert.match(source, /scientist_id,status,evidence\) VALUES\(\$1,\$2,\$3,\$4,\$5,\$6,\$7,\$8,\$9,\$10::jsonb\)/);
   assert.ok(source.indexOf('if (!insert.rowCount || publicInterestSource) continue') < source.indexOf('if (!isPotentialPaidWork(finding))'));
+});
+
+
+test('passive opportunity discovery defaults to 30 minutes and honors bounded explicit intervals', () => {
+  const previous = process.env.GLORIFIER_DISCOVERY_INTERVAL_MS;
+  try {
+    delete process.env.GLORIFIER_DISCOVERY_INTERVAL_MS;
+    assert.equal(get24x7OpportunityDiscoveryPolicy().defaultIntervalMs, 1_800_000);
+    for (const [value, expected] of [['600000', 600000], ['1000', 60000], ['Infinity', 1_800_000], ['2147483648', 1_800_000], ['-42', 1_800_000], ['0', 1_800_000]] as const) {
+      process.env.GLORIFIER_DISCOVERY_INTERVAL_MS = value;
+      assert.equal(get24x7OpportunityDiscoveryPolicy().defaultIntervalMs, expected, value);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.GLORIFIER_DISCOVERY_INTERVAL_MS;
+    else process.env.GLORIFIER_DISCOVERY_INTERVAL_MS = previous;
+  }
 });

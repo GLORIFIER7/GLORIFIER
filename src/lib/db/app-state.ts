@@ -1,4 +1,7 @@
 import { getPostgresPool } from './postgres';
+import { createMemoizedAsyncInitializer } from '../connection-approval';
+import { initializeRevenueLedger } from '../revenue/engine';
+import { initializePayoutRegistry } from '../payouts';
 
 export type AppState = {
   policy?: unknown;
@@ -11,7 +14,7 @@ export type AppState = {
   stats: Record<string, number>;
 };
 
-export async function initializeAppState() {
+export const initializeAppState = createMemoizedAsyncInitializer(async () => {
   const db = getPostgresPool();
   await db.query(`
     CREATE TABLE IF NOT EXISTS app_policies (
@@ -43,8 +46,25 @@ export async function initializeAppState() {
       user_reference TEXT NOT NULL, exposure_id TEXT NOT NULL, exposure_data JSONB NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (user_reference, exposure_id)
     );
+    -- Compatibility read contract shared by Express and the Worker. This is not
+    -- the governed buyer/seller marketplace ledger, which has no user_reference
+    -- or amount_minor columns. Do not import party transactions without an explicit
+    -- identity and currency mapping; this compatibility table has no app writer.
+    CREATE TABLE IF NOT EXISTS marketplace_transactions (
+      id TEXT PRIMARY KEY, user_reference TEXT NOT NULL, offer_id TEXT, amount_minor BIGINT NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'USD', status TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS marketplace_transactions_user_created_idx
+      ON marketplace_transactions(user_reference, created_at DESC);
   `);
-}
+});
+
+const initializeAppStateReadDependencies = createMemoizedAsyncInitializer(async () => {
+  await initializeAppState();
+  await initializeRevenueLedger();
+  await initializePayoutRegistry();
+});
 
 const TABLES = {
   offers: 'app_offers',
@@ -61,6 +81,7 @@ function user(value: string | undefined) {
 }
 
 export async function readAppState(userReference?: string): Promise<AppState> {
+  await initializeAppStateReadDependencies();
   const u = user(userReference);
   const db = getPostgresPool();
   const [policy, offers, grants, telemetry, transactions, footprints, exposures] = await Promise.all([
