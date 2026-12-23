@@ -4,16 +4,24 @@ This route is only for `@glorifier7/neural-sdk`. The root application and PyPI
 distribution are out of scope. The existing `publish-package.yml` validates
 the installed SDK archive and does not publish anything.
 
-## First package version
+## Current package state
 
-Before the package exists, npm Trusted Publishing is not configured. The first
-registry action requires a separate approval for the reviewed archive from
-signed main. Use an authenticated npm maintainer session to stage it; this
-creates a public `0.0.0-stage` placeholder. Review the staged archive and use
-npm's maintainer 2FA approval only if release is separately authorized. Do not
-add an npm token to GitHub.
+The standalone SDK has a published
+[npm version 0.1.0](https://www.npmjs.com/package/@glorifier7/neural-sdk/v/0.1.0),
+available since December 7, 2026. Install that version with
+`npm install @glorifier7/neural-sdk@0.1.0`. The initial package bootstrap is
+complete; do not recreate the `0.0.0-stage` placeholder or republish 0.1.0.
 
-## Enable GitHub staging after bootstrap
+The instructions below apply only to separately authorized future SDK versions.
+They do not establish that the trusted publisher or protected environment is
+configured, that any new staging or release is approved, or that the live
+Neural service is ready.
+
+## Configure GitHub staging for future versions
+
+Before requesting authorization, verify the proposed version is not already
+published and reconcile any existing staged entry. Leave staging disabled if
+any gate cannot be verified. Do not add an npm token to GitHub.
 
 1. Through repository governance, configure the `npm-sdk-staging` GitHub
    environment for protected `main`, with an eligible independent required

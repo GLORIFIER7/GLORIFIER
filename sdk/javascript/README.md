@@ -9,13 +9,13 @@ A server-side Node.js client for the versioned GLORIFIER Neural HTTPS/JSON API. 
 
 ## Install and use
 
-The registry release is not available yet. For local development, install
-the standalone SDK from a verified checkout. Do not install or publish the
-root GLORIFIER application as the SDK.
+The standalone SDK is available on the [npm registry](https://www.npmjs.com/package/@glorifier7/neural-sdk/v/0.1.0). Install the published 0.1.0 version:
 
 ```sh
-npm install ./sdk/javascript
+npm install @glorifier7/neural-sdk@0.1.0
 ```
+
+For local development, install from a verified checkout with `npm install ./sdk/javascript`. Do not install or publish the root GLORIFIER application as the SDK. Package availability does not establish live Neural service readiness.
 
 ```js
 import { GlorifierNeuralClient } from '@glorifier7/neural-sdk';
@@ -77,6 +77,4 @@ The archive must contain only the package manifest, the ESM client,
 TypeScript declarations, README, and license. The test suite installs a
 local archive into an empty project with scripts and network access
 disabled. The existing GitHub workflow is validation-only; a GitHub
-Release does not publish this package or the root application. First
-registry staging and subsequent GitHub Trusted Publishing require
-separate maintainer approval.
+Release does not publish this package or the root application. Any future registry staging or publication requires separate maintainer approval. Do not republish the existing 0.1.0 version.
