@@ -101,3 +101,18 @@ These spot checks are **not** blanket clearance of the 17 organizations, the rem
 - GEAS benchmark using verified-task success rate, latency, token spend and retry cost under the same test corpus.
 - Provider adapters or GitHub coding agents only after proven gap, approved credentials and no-cost operation.
 - Optional future sources: additional **verified** GitHub organizations, upstream GitLab/GitForge metadata, official model registries and public standards—each requires its own adapter and legal/security review. Never infer that an arbitrary internet repository is authoritative.
+
+## Codex harness checkpoint (2026-12-20)
+
+Upstream: [OpenAI Codex at a48588f0e9468c1d84fd1f66a01c6b0a6c44476b](https://github.com/openai/codex/tree/a48588f0e9468c1d84fd1f66a01c6b0a6c44476b). GitHub did not verify that head's signature. Review pin only, not an approved install. Root [Apache-2.0 license](https://github.com/openai/codex/blob/a48588f0e9468c1d84fd1f66a01c6b0a6c44476b/LICENSE) and [NOTICE](https://github.com/openai/codex/blob/a48588f0e9468c1d84fd1f66a01c6b0a6c44476b/NOTICE), including the Ratatui attribution, remain upstream. No source was copied. Direct reuse would require exact per-component and transitive license, notice, dependency and security review. OpenAI's [platform overview](https://developers.openai.com/blog/codex-as-a-platform) is a live reference, not an immutable source pin.
+
+| Reviewed surface | Decision / native destination |
+| --- | --- |
+| `codex-rs/core` | Reference only: runtime auth, session context, native sandbox and MCP dependencies. GEAS and the governed tool gate remain authoritative. Do not make platform-specific sandbox claims from manifest inspection. |
+| `protocol` and `app-server-protocol` | Refer to the separate typed event and transport contracts. Normalize session, turn and tool evidence at the existing harness boundary; retain COORD/1, A2A and MCP semantics. |
+| `app-server` and `app-server-client` | Separate transport delivery, execution result and session reconciliation. Model interruption as a request, not evidence that work stopped; pair future streaming with bounded buffers and terminal outcomes. |
+| `exec`, TypeScript and Python SDKs | Potential optional adapters after dependency and permission review. Treat provider thread identifiers as opaque metadata, not GEAS grants. No daemon or SDK dependency added. |
+
+First native slice, drafted against signed main commit `91aa01afb22bf66838a00fe403202ca334577112` and reconciled onto signed main `f030b6759b6766a56ad07ac8122e7ad4d2975f5d`: the existing agent harness accepts a provider-neutral AbortSignal; it fences pre-aborted turns and rechecks after approval persistence before entering the runner. The runner receives that signal to opt into cooperative interruption. A late abort does not hide completed work, and abort acknowledgement is not proof of rollback. There is no automatic retry, process kill, or change to approval checks. Existing tool authorization, state persistence and reconciliation continue to apply.
+
+This contract has offline evidence only. Fixture tests cover stdio frame and output limits, consumer backpressure refusal, malformed or unattributed output, interrupt acknowledgement, cooperative harness cancellation, and recovery in a new OS process (`src/lib/ai/codex-stdio-adapter.test.ts`, `src/lib/ai/agent-harness.test.ts`, `src/lib/a2a-runtime.postgres.integration.test.ts`). They use synthetic peers and disposable databases. Live provider execution, sandbox containment, provider-side cancellation, multi-agent handoff and production recovery remain NOT VERIFIED. Continue the existing GEAS/Autopilot and Claude Code assimilation lanes; do not introduce another ledger or orchestration service.
