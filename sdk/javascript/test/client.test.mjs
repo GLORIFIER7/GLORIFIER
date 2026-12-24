@@ -152,6 +152,39 @@ test('errors keep the status and retry time when the answer is not a JSON object
   }
 });
 
+test('an interrupted body keeps the status and retry time, without raw proxy text', async () => {
+  const headers = { 'Retry-After': '30', 'X-Correlation-ID': '4bf92f35-77b3-4da6-a3ce-929d0e0e4736' };
+  const interruptedBy = connect => async (_url, { signal }) => new Response(
+    new ReadableStream({ start: stream => connect(stream, signal) }), { status: 429, headers },
+  );
+  const untilAborted = interruptedBy((stream, signal) => {
+    signal.addEventListener('abort', () => stream.error(signal.reason), { once: true });
+  });
+  const expectError = (request, message, cause) => assert.rejects(request, error => {
+    assert.ok(error instanceof GlorifierApiError);
+    assert.match(error.message, message);
+    assert.deepEqual([error.status, error.retryAfter, error.correlationId], [429, '30', headers['X-Correlation-ID']]);
+    assert.equal(error.cause, cause);
+    return true;
+  });
+
+  // The HTTP parser attaches the bytes it rejected to its error, so that cause must not be kept.
+  const parserError = Object.assign(new Error('Invalid character in chunk size'), { data: '<html>internal-host-17</html>' });
+  const dropped = new GlorifierNeuralClient({
+    fetchImpl: interruptedBy(stream => stream.error(new TypeError('terminated', { cause: parserError }))),
+  });
+  await expectError(dropped.ready(), /transport failed/, undefined);
+
+  const caller = new AbortController();
+  const reason = new Error('caller stopped waiting');
+  const cancelled = new GlorifierNeuralClient({ fetchImpl: untilAborted }).ready({ signal: caller.signal });
+  caller.abort(reason);
+  await expectError(cancelled, /transport failed/, reason);
+
+  const stalled = new GlorifierNeuralClient({ timeoutMs: 25, fetchImpl: untilAborted });
+  await assert.rejects(stalled.ready(), error => /timed out/.test(error.message) && error.status === 429 && error.retryAfter === '30');
+});
+
 test('applies a finite timeout and redacts low-level transport errors', async () => {
   const sdk = new GlorifierNeuralClient({
     timeoutMs: 25,

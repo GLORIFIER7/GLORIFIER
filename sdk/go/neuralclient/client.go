@@ -387,14 +387,14 @@ func (c *Client) perform(ctx context.Context, method, path string, body []byte, 
 		return nil, ResponseMetadata{}, fmt.Errorf("send GLORIFIER request: %w", err)
 	}
 	defer response.Body.Close()
-	responseBody, err := io.ReadAll(io.LimitReader(response.Body, MaxResponseBodyBytes+1))
-	if err != nil {
-		return nil, ResponseMetadata{}, fmt.Errorf("read GLORIFIER response: %w", err)
-	}
 	metadata := ResponseMetadata{
 		HTTPStatus: response.StatusCode,
 		CorrelationID: response.Header.Get("X-Correlation-ID"),
 		RetryAfter: response.Header.Get("Retry-After"),
+	}
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, MaxResponseBodyBytes+1))
+	if err != nil {
+		return nil, metadata, fmt.Errorf("read GLORIFIER response: %w", err)
 	}
 	if int64(len(responseBody)) > MaxResponseBodyBytes {
 		return nil, metadata, fmt.Errorf("GLORIFIER response body exceeds %d bytes", MaxResponseBodyBytes)

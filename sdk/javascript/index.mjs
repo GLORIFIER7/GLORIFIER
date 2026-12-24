@@ -217,6 +217,7 @@ export class GlorifierNeuralClient {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
     const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+    let metadata;
     try {
       const response = await this.fetchImpl(this.origin + path, {
         method,
@@ -225,7 +226,7 @@ export class GlorifierNeuralClient {
         redirect: 'manual',
         signal,
       });
-      const metadata = {
+      metadata = {
         status: response.status,
         correlationId: response.headers.get('X-Correlation-ID') || undefined,
         retryAfter: response.headers.get('Retry-After') || undefined,
@@ -235,7 +236,10 @@ export class GlorifierNeuralClient {
     } catch (cause) {
       if (cause instanceof GlorifierApiError) throw cause;
       const timedOut = controller.signal.aborted && !options.signal?.aborted;
-      throw new GlorifierApiError(timedOut ? 'GLORIFIER API request timed out' : 'GLORIFIER API transport failed', { cause });
+      // Once a response has started, transport errors can contain raw proxy text; an abort reason cannot.
+      throw new GlorifierApiError(timedOut ? 'GLORIFIER API request timed out' : 'GLORIFIER API transport failed', {
+        ...metadata, cause: metadata && !signal.aborted ? undefined : cause,
+      });
     } finally {
       clearTimeout(timeout);
     }

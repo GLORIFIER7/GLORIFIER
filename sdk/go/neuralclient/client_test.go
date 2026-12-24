@@ -3,7 +3,9 @@ package neuralclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -300,4 +302,26 @@ func TestErrorPagesKeepStatusAndRetryTime(t *testing.T) {
 		t.Fatalf("status or retry time lost: %#v %#v", err, metadata)
 	}
 	if strings.Contains(err.Error(), "internal-host-17") { t.Fatal("the error exposes the raw page") }
+}
+
+func TestInterruptedBodyKeepsStatusAndRetryTime(t *testing.T) {
+	const correlationID = "4bf92f35-77b3-4da6-a3ce-929d0e0e4736"
+	for _, status := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("X-Correlation-ID", correlationID)
+			// Promise more than is sent, so the connection ends part-way through the body.
+			w.Header().Set("Content-Length", "500")
+			w.WriteHeader(status)
+			_, _ = fmt.Fprint(w, `{"code":`)
+		}))
+		_, metadata, err := testClient(t, server, "caller-token").SubmitTask(context.Background(), TaskRequest{Task: "hello"}, CallOptions{})
+		server.Close()
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("HTTP %d: expected an interrupted read, got %v", status, err)
+		}
+		if want := (ResponseMetadata{HTTPStatus: status, CorrelationID: correlationID, RetryAfter: "30"}); metadata != want {
+			t.Errorf("HTTP %d: response metadata lost: %+v", status, metadata)
+		}
+	}
 }

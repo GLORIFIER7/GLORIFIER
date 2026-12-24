@@ -51,7 +51,7 @@ console.log(task.status, task.body);
 - Redirects are not followed. Task submissions are not automatically retried because the current API has no idempotency key.
 - Task JSON is limited to 65,536 UTF-8 bytes; task text is limited to 20,000 Unicode code points.
 - Response bodies are limited to 1 MiB. Requests have a bounded timeout (default 8 seconds; maximum 60 seconds).
-- Stable HTTP status, correlation ID and Retry-After metadata are returned to callers. Invalid UTF-8/JSON and oversized responses raise `GlorifierApiError`, which also carries the same metadata in the unreleased source checkout (not a claim about the published 0.1.0 package).
+- Stable HTTP status, correlation ID and Retry-After metadata are returned to callers. Invalid UTF-8/JSON, oversized and interrupted responses raise `GlorifierApiError`, which also carries the same metadata in the unreleased source checkout (not a claim about the published 0.1.0 package).
 - No provider credentials, wallet keys, blockchain-write capabilities, or governance bypasses are provided.
 
 ## Conformance
