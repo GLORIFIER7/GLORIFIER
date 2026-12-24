@@ -2,6 +2,7 @@ import { getPostgresPool } from './db/postgres';
 import { newId } from './new-id';
 import { aiOrchestrator } from './ai/orchestrator';
 import { listInventions } from './invention-registry';
+import { parseResearchJsonObject } from './linear-string';
 
 const query = (text: string, values?: unknown[]) => getPostgresPool().query(text, values);
 
@@ -62,14 +63,7 @@ function cleanArray(value: unknown): string[] {
   return Array.isArray(value) ? value.map(String).filter(Boolean) : [];
 }
 
-function extractJson(text: string): Record<string, unknown> {
-  try { return JSON.parse(text); } catch {}
-  const match = text.match(/\\{[\\s\\S]*\\}/);
-  if (match) {
-    try { return JSON.parse(match[0]); } catch {}
-  }
-  return {};
-}
+
 
 export async function runIpResearch(input: {
   inventionId: string;
@@ -95,7 +89,7 @@ export async function runIpResearch(input: {
     'Separate technical analysis from legal conclusions. Flag uncertainty explicitly.',
     'Do not claim that a patent should be filed; identify questions for qualified human counsel.',
     'Return JSON with keys: disposition, humanInventorAnalysis, technicalProblem, technicalSolution, distinguishingFeatures, priorArtQuestions, patentabilityIssues, evidencePlan, draftOutline, sources.'
-  ].join('\\n');
+  ].join('\n');
 
   const prompt = [
     `Invention ID: ${invention.id}`,
@@ -107,7 +101,7 @@ export async function runIpResearch(input: {
     `Prior-art references supplied by requester: ${JSON.stringify(priorArt)}`,
     `Technical evidence supplied by requester: ${JSON.stringify(technicalEvidence)}`,
     'Produce a conservative research dossier. Missing evidence must be described as missing, never as negative evidence.'
-  ].join('\\n');
+  ].join('\n');
 
   const response = await aiOrchestrator.resilientGenerate({
     messages: [
@@ -117,7 +111,7 @@ export async function runIpResearch(input: {
     evaluate: true
   });
 
-  const parsed = extractJson(response.text);
+  const parsed = parseResearchJsonObject(response.text);
   const disposition = ['candidate','needs-prior-art','needs-human-counsel','ready-for-counsel'].includes(String(parsed.disposition))
     ? String(parsed.disposition) as IpResearchDisposition
     : 'needs-human-counsel';

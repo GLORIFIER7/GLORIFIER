@@ -20,6 +20,17 @@ test('Gmail governance marks its effect fetch as intentionally detached', () => 
   assert.ok(source.includes('void fetchEmails();'));
 });
 
+test('known whitespace-normalization and credential-redaction expressions use real whitespace classes', () => {
+  // Guard only the specific application expressions repaired here. A repository-wide text
+  // scanner cannot generally distinguish intentional literal backslashes, templates and comments.
+  const orchestrator = read('src/lib/ai/orchestrator.ts');
+  const missionControl = read('src/lib/autopilot-mission-control.ts');
+  assert.ok(orchestrator.includes(String.raw`replace(/\s+/g, ' ')`));
+  assert.ok(missionControl.includes(String.raw`(Bearer|Basic)\s+`));
+  assert.ok(!orchestrator.includes(String.raw`replace(/\\s+/g`));
+  assert.ok(!missionControl.includes(String.raw`Bearer\\s+`));
+});
+
 test('flagged numeric inputs use the Number static parsing methods', () => {
   const files = [
     'src/components/AiModelsCollaborationManagement.tsx',

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { SovereignStats, MonetizationPolicy } from '../types';
 import { authenticatedFetch } from '../lib/firebase';
+import { isValidGcashNumber, normalizeGcashNumber } from '../lib/payout-destination';
 
 interface WithdrawModalProps {
   stats: SovereignStats;
@@ -184,7 +185,7 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
   };
 
   const isCurrentAddressValid = () => {
-    if (payoutCategory === 'gcash') return /^09\\d{9}$/.test(gcashAccount.replace(/\\s|-/g, ''));
+    if (payoutCategory === 'gcash') return isValidGcashNumber(gcashAccount);
     if (payoutCategory === 'binance') return binanceAccount.trim().length >= 4;
     if (payoutCategory === 'fiat') return fiatAccount.trim().length > 3;
     if (!walletAddress.trim()) return false;
@@ -317,7 +318,7 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
       const destination = payoutCategory === 'crypto'
         ? walletAddress
         : payoutCategory === 'gcash'
-          ? gcashAccount.replace(/\\s|-/g, '')
+          ? normalizeGcashNumber(gcashAccount)
           : payoutCategory === 'binance'
             ? binanceAccount.trim()
             : fiatAccount;

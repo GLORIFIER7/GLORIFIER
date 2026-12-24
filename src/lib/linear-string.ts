@@ -74,3 +74,56 @@ export function extractAngleBracketContent(value: string): string | null {
   return null;
 }
 
+
+/** Recover a single JSON object from a raw or wrapped model response; primitives are not records. */
+export function parseResearchJsonObject(text: string): Record<string, unknown> {
+  const parse = (candidate: string): { valid: boolean; object: Record<string, unknown> | null } => {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      return {
+        valid: true,
+        object: parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? parsed as Record<string, unknown> : null,
+      };
+    } catch {
+      return { valid: false, object: null };
+    }
+  };
+  const parseWrapped = (candidate: string): Record<string, unknown> | null => {
+    const parsed = parse(candidate);
+    // A valid array or primitive is not a dossier, even if it contains braces.
+    if (parsed.valid) return parsed.object;
+    const braced = extractGreedyBracedText(candidate);
+    return braced === null ? null : parse(braced).object;
+  };
+  const raw = parse(text);
+  if (raw.valid) return raw.object ?? {};
+
+  // Inspect complete Markdown fences in source order without rescanning the
+  // entire response for each invalid candidate. Ignore non-JSON fence bodies.
+  let opening: { language: string; start: number } | null = null;
+  let outsideStart = 0;
+  let outsideObject: Record<string, unknown> | null = null;
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    const lineStart = offset;
+    offset += line.length + 1;
+    const fenceIndex = line.indexOf('```');
+    if (fenceIndex < 0) continue;
+    if (opening === null) {
+      // Preserve inline openings such as "Model response: ```json", not
+      // just standalone Markdown headings. Unknown fence bodies are ignored.
+      outsideObject ??= parseWrapped(text.slice(outsideStart, lineStart + fenceIndex));
+      opening = { language: line.slice(fenceIndex + 3).trim().toLowerCase(), start: offset };
+    } else if (line.trim() === '```') {
+      if (opening.language === 'json') {
+        const dossier = parseWrapped(text.slice(opening.start, lineStart));
+        if (dossier !== null) return dossier;
+      }
+      opening = null;
+      outsideStart = offset;
+    }
+  }
+  if (opening !== null) return outsideObject ?? {};
+  return outsideObject ?? parseWrapped(text.slice(outsideStart)) ?? {};
+}

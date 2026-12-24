@@ -83,10 +83,12 @@ async function upsertNode(node: AIWebNetworkNode) {
 async function upsertEdge(fromNode: string, toNode: string, edgeType: AIWebEdgeType, capability: string | null, evidenceRefs: string[], observedAt: string) {
   const base = { fromNode, toNode, edgeType, capability, evidenceRefs, observedAt };
   const id = 'edge-' + hash({ fromNode, toNode, edgeType, capability }).slice(0, 32);
+  // Match on the id, which is derived from the same four values. Provider and protocol
+  // edges have no capability, and PostgreSQL never treats two NULLs as a conflict.
   await getPostgresPool().query(`
     INSERT INTO ${EDGE_TABLE}(id,from_node,to_node,edge_type,capability,evidence_refs,observed_at,observation_hash)
     VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8)
-    ON CONFLICT(from_node,to_node,edge_type,capability) DO UPDATE SET
+    ON CONFLICT(id) DO UPDATE SET
       evidence_refs=EXCLUDED.evidence_refs, observed_at=EXCLUDED.observed_at, observation_hash=EXCLUDED.observation_hash
   `, [id,fromNode,toNode,edgeType,capability,JSON.stringify(evidenceRefs),observedAt,hash(base)]);
 }

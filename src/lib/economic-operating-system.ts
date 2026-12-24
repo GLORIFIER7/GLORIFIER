@@ -307,7 +307,7 @@ export async function recordCustomerRoiEvidence(input: {
     `INSERT INTO glorifier_economic_events
       (id,object_type,object_id,event_type,status,amount,currency,evidence_status,source,metadata)
      VALUES($1,'roi',$2,'roi-observed','active',$3,$4,$5,$6,$7) RETURNING *`,
-    [id,input.tenantId,'roi-observed',Number(input.quantity),input.currency || null,input.evidenceStatus || 'not_verified',
+    [id,input.tenantId,Number(input.quantity),input.currency || null,input.evidenceStatus || 'not_verified',
       input.sourceRef || null,JSON.stringify({metricType:input.metricType,notes:input.notes || null})]
   );
   return r.rows[0];

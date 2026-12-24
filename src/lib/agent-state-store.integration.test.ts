@@ -19,6 +19,12 @@ before(async () => {
     throw new Error('AGENT_STATE_TEST_DATABASE_URL must be separate from DATABASE_URL.');
   }
 
+  const testUrl = new URL(connectionString);
+  if (!['postgres:', 'postgresql:'].includes(testUrl.protocol) ||
+      !['localhost', '127.0.0.1', '[::1]'].includes(testUrl.hostname) ||
+      testUrl.pathname !== '/glorifier_test' || testUrl.search || testUrl.hash) {
+    throw new Error('Integration tests require the isolated loopback glorifier_test database.');
+  }
   schemaName = 'agent_state_test_' + randomUUID().replace(/-/g, '');
   adminPool = new Pool({ connectionString, max: 2 });
   await adminPool.query(`CREATE SCHEMA "${schemaName}"`);
@@ -202,4 +208,96 @@ test('recovers stale running tasks without replaying them or interrupting fresh 
     'completed',
     'startup recovery must not change an already completed task',
   );
+});
+
+// CI runs only the database test files its workflow names, so these cases share this one.
+// They use the application's own pool, pointed at an empty schema: a new installation.
+test('features work on a database where nothing has been used yet', async t => {
+  const schema = 'new_installation_test_' + randomUUID().replace(/-/g, '');
+  const url = new URL(process.env.AGENT_STATE_TEST_DATABASE_URL!);
+  url.searchParams.set('options', '-c search_path=' + schema);
+  const originalDatabaseUrl = process.env.DATABASE_URL;
+  await adminPool!.query(`CREATE SCHEMA "${schema}"`);
+  process.env.DATABASE_URL = url.toString();
+  const { getPostgresPool } = await import('./db/postgres.ts');
+  assert.equal((await getPostgresPool().query('SELECT current_schema() AS name')).rows[0].name, schema);
+
+  try {
+    await t.test('the valuation counts registered inventions and stores unchanged evidence once', async () => {
+      const { calculateGlorifierValuation } = await import('./valuation-engine.ts');
+      const { registerInvention } = await import('./invention-registry.ts');
+      const empty = await calculateGlorifierValuation();
+      assert.equal(empty.status, 'insufficient-evidence');
+      assert.equal(empty.observedInputs.inventions, 0);
+
+      await registerInvention({
+        title: 'Fixture', summary: 'Fixture', status: 'candidate', confidentiality: 'internal',
+        humanContributors: [], codeRefs: [], evidenceRefs: [], priorArtStatus: 'not-reviewed', metadata: {},
+      });
+      assert.equal((await calculateGlorifierValuation()).observedInputs.inventions, 1);
+      const duplicates = await Promise.all([calculateGlorifierValuation(), calculateGlorifierValuation()]);
+      assert.equal(duplicates[0].id, duplicates[1].id, 'duplicate callers reference the same persisted record');
+      const latest = await getPostgresPool().query('SELECT id FROM glorifier_valuation_runs ORDER BY created_at DESC,id DESC LIMIT 1');
+      assert.equal(duplicates[0].id, latest.rows[0].id);
+      const runs = await getPostgresPool().query('SELECT COUNT(*)::int AS count FROM glorifier_valuation_runs');
+      assert.equal(runs.rows[0].count, 2, 'the third view had the same evidence as the second');
+    });
+
+    await t.test("a new user's app state loads without startup initializers", async () => {
+      const { readAppState } = await import('./db/app-state.ts');
+      const [state, concurrent] = await Promise.all([readAppState('new-user'), readAppState('another-user')]);
+      assert.deepEqual(state.transactions, []);
+      assert.deepEqual(concurrent.transactions, []);
+      assert.equal(state.stats.totalEarnedUsd, 0);
+
+      // Exercise the pre-existing Express/Worker minor-unit compatibility contract
+      // without confusing it with the separately governed party marketplace.
+      await getPostgresPool().query(`
+        INSERT INTO marketplace_transactions(id,user_reference,offer_id,amount_minor,status,created_at)
+        VALUES ('older','new-user','offer-1',123,'accepted','2025-01-01'),
+               ('newer','new-user','offer-2',456,'accepted','2025-01-02'),
+               ('private','another-user','offer-3',999,'accepted','2025-01-03')
+      `);
+      const populated = await readAppState('new-user');
+      assert.deepEqual(populated.transactions.map((entry: any) => [entry.id, entry.amountUsd]),
+        [['newer', 4.56], ['older', 1.23]]);
+      assert.equal(populated.stats.totalEarnedUsd, 0, 'pending compatibility rows are not verified revenue');
+      const index = await getPostgresPool().query(`
+        SELECT indexdef FROM pg_indexes
+        WHERE schemaname=current_schema() AND indexname='marketplace_transactions_user_created_idx'
+      `);
+      assert.match(index.rows[0]?.indexdef ?? '', /\(user_reference, created_at DESC\)/);
+    });
+
+    await t.test('ROI evidence is recorded with every value in its own column', async () => {
+      const { recordCustomerRoiEvidence } = await import('./economic-operating-system.ts');
+      const row = await recordCustomerRoiEvidence({
+        tenantId: 'tenant-1', metricType: 'hours-saved', quantity: 12.5, currency: 'USD', sourceRef: 'report-1',
+      });
+      assert.equal(row.object_id, 'tenant-1');
+      assert.equal(row.event_type, 'roi-observed');
+      assert.equal(Number(row.amount), 12.5);
+      assert.equal(row.currency, 'USD');
+      assert.equal(row.evidence_status, 'not_verified');
+      assert.equal(row.source, 'report-1');
+      assert.equal(row.metadata.metricType, 'hours-saved');
+    });
+
+    await t.test('a recorded outcome can be disputed', async () => {
+      const { disputeOutcome, recordVerifiedOutcome } = await import('./verified-outcomes.ts');
+      const outcome = await recordVerifiedOutcome({
+        opportunityRef: 'opportunity-1', observedWhat: {}, opportunityWhat: {}, actionWhat: {},
+      });
+      const disputed = await disputeOutcome(outcome.id, 'amount does not match', 'reviewer-1');
+      assert.equal(disputed.disputed, true);
+      assert.deepEqual(disputed.verificationBasis, { reason: 'amount does not match', actor: 'reviewer-1' });
+    });
+
+
+  } finally {
+    await getPostgresPool().end();
+    if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = originalDatabaseUrl;
+    await adminPool!.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+  }
 });

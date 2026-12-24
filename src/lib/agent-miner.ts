@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { getPassiveBackgroundIntervalMs } from './background-cadence';
 import { getProviderCircuitStatus } from './ai/registry';
 import { loadAgentMinerState, persistAgentMinerCycle, persistAgentMinerState } from './agent-miner-state';
 
@@ -154,7 +155,7 @@ export function startAgentMinerDaemon() {
   if (process.env.AGENT_MINER_DAEMON !== 'true' || daemonTimer) return;
   if (status === 'STOPPED') return;
   status = 'RUNNING';
-  const intervalMs = Math.max(60_000, Number(process.env.AGENT_MINER_INTERVAL_MS) || 300_000);
+  const intervalMs = getPassiveBackgroundIntervalMs(process.env.AGENT_MINER_INTERVAL_MS);
   void runAgentMinerCycle().catch(() => { status = 'DEGRADED'; });
   daemonTimer = setInterval(() => {
     if (status !== 'RUNNING') return;
