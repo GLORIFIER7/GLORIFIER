@@ -236,9 +236,10 @@ export class GlorifierNeuralClient {
     } catch (cause) {
       if (cause instanceof GlorifierApiError) throw cause;
       const timedOut = controller.signal.aborted && !options.signal?.aborted;
-      // Once a response has started, transport errors can contain raw proxy text; an abort reason cannot.
+      // Once a response has started, its transport errors can contain raw proxy text. Keep only an
+      // abort reason, which is undefined unless the caller or the timeout ended the request.
       throw new GlorifierApiError(timedOut ? 'GLORIFIER API request timed out' : 'GLORIFIER API transport failed', {
-        ...metadata, cause: metadata && !signal.aborted ? undefined : cause,
+        ...metadata, cause: metadata ? signal.reason : cause,
       });
     } finally {
       clearTimeout(timeout);
