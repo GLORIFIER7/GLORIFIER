@@ -2,6 +2,7 @@ import io
 import json
 import unittest
 from email.message import Message
+from http.client import IncompleteRead
 from unittest.mock import patch
 from urllib.error import HTTPError
 
@@ -186,6 +187,40 @@ class ClientTests(unittest.TestCase):
                                  (200, "30", "fixture-correlation-id"))
                 self.assertNotIn("private-host", str(error))
                 self.assertIsNone(error.__cause__)
+
+    def test_body_read_failure_preserves_known_response_metadata(self):
+        headers = Message()
+        headers["Retry-After"] = "30"
+        headers["X-Correlation-ID"] = "fixture-correlation-id"
+
+        for failure in (TimeoutError("private-host"), OSError("private-host"),
+                        IncompleteRead(b"private-host")):
+            for status in (200, 429):
+                response = Response(b"", status=status, headers=headers)
+                if status == 200:
+                    with patch.object(response, "read", side_effect=failure), patch(
+                        "glorifier_neural_client.urlopen", return_value=response
+                    ):
+                        with self.subTest(status=status, failure=type(failure)), self.assertRaises(GlorifierAPIError) as raised:
+                            GlorifierNeuralClient("https://api.example.com").ready()
+                else:
+                    error = HTTPError("https://api.example.com", status, "Error", headers, io.BytesIO())
+                    with patch.object(error, "read", side_effect=failure), patch(
+                        "glorifier_neural_client.urlopen", side_effect=error
+                    ):
+                        with self.subTest(status=status, failure=type(failure)), self.assertRaises(GlorifierAPIError) as raised:
+                            GlorifierNeuralClient("https://api.example.com").ready()
+                self.assertEqual((raised.exception.status, raised.exception.retry_after, raised.exception.correlation_id),
+                                 (status, "30", "fixture-correlation-id"))
+                self.assertNotIn("private-host", str(raised.exception))
+                self.assertIsNone(raised.exception.__cause__)
+
+    def test_no_response_transport_failure_has_no_metadata(self):
+        with patch("glorifier_neural_client.urlopen", side_effect=TimeoutError("private-host")):
+            with self.assertRaises(GlorifierAPIError) as raised:
+                GlorifierNeuralClient("https://api.example.com").ready()
+        self.assertEqual((raised.exception.status, raised.exception.retry_after, raised.exception.correlation_id),
+                         (None, None, None))
 
     def test_timeout_is_bounded(self):
         with self.assertRaises(ValueError):

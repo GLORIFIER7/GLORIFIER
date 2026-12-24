@@ -59,10 +59,13 @@ type TaskRequest struct {
 	ActionClass string `json:"action_class,omitempty"`
 }
 
-// UnmarshalJSON rejects any field the API does not define, and an empty purpose or action_class.
+// UnmarshalJSON rejects malformed UTF-8, unknown fields, a blank task, and empty optional strings.
 // Dropping one silently could hide a misspelled action_class, and the server would then treat the
 // task as read-only.
 func (t *TaskRequest) UnmarshalJSON(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("decode task: invalid UTF-8")
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	first, err := decoder.Token()
 	if err != nil || first != json.Delim('{') {
@@ -87,6 +90,9 @@ func (t *TaskRequest) UnmarshalJSON(data []byte) error {
 		switch key {
 		case "task":
 			err = json.Unmarshal(value, &decoded.Task)
+			if err == nil && strings.TrimSpace(decoded.Task) == "" {
+				err = errors.New("empty task")
+			}
 		case "purpose":
 			err = json.Unmarshal(value, &decoded.Purpose)
 			if err == nil && decoded.Purpose == "" {

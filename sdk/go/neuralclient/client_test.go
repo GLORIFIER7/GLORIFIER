@@ -270,6 +270,23 @@ func TestTaskFromJSONRefusesAnythingItWouldOtherwiseDrop(t *testing.T) {
 	}
 }
 
+func TestTaskJSONRejectsBlankAndInvalidUTF8(t *testing.T) {
+	for _, input := range [][]byte{
+		[]byte(`{"task":""}`), []byte(`{"task":" \t\n"}`),
+		append(append([]byte(`{"task":"`), 0xff), []byte(`"}`)...),
+		append(append([]byte(`{"task":"valid","purpose":"`), 0xff), []byte(`"}`)...),
+	} {
+		decoded := TaskRequest{Task: "unchanged"}
+		if err := json.Unmarshal(input, &decoded); err == nil || decoded.Task != "unchanged" {
+			t.Errorf("invalid input was accepted or mutated destination: %q %#v %v", input, decoded, err)
+		}
+	}
+	var valid TaskRequest
+	if err := json.Unmarshal([]byte(`{"task":"valid �"}`), &valid); err != nil || valid.Task != "valid �" {
+		t.Fatalf("valid UTF-8 altered: %#v %v", valid, err)
+	}
+}
+
 func TestErrorPagesKeepStatusAndRetryTime(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "30")

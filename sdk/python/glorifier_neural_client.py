@@ -6,6 +6,7 @@ implicit endpoint discovery are performed. See docs/architecture/language-neutra
 from __future__ import annotations
 
 import json
+from http.client import HTTPException
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -124,15 +125,28 @@ class GlorifierNeuralClient:
         request = Request(self._origin + path, data=body, headers=headers, method=method)
         try:
             with urlopen(request, timeout=self._timeout) as response:
-                raw = response.read(MAX_RESPONSE_BODY_BYTES + 1)
                 status = response.status
                 response_headers = getattr(response, "headers", None)
                 correlation_id = response_headers.get("X-Correlation-ID") if response_headers else None
                 retry_after = response_headers.get("Retry-After") if response_headers else None
+                try:
+                    raw = response.read(MAX_RESPONSE_BODY_BYTES + 1)
+                except (OSError, HTTPException):
+                    raise GlorifierAPIError(
+                        "GLORIFIER API response body could not be read", status=status,
+                        correlation_id=correlation_id, retry_after=retry_after,
+                    ) from None
         except HTTPError as exc:
             correlation_id = exc.headers.get("X-Correlation-ID") if exc.headers else None
             retry_after = exc.headers.get("Retry-After") if exc.headers else None
-            raw = exc.read(MAX_RESPONSE_BODY_BYTES + 1)
+            try:
+                with exc:
+                    raw = exc.read(MAX_RESPONSE_BODY_BYTES + 1)
+            except (OSError, HTTPException):
+                raise GlorifierAPIError(
+                    "GLORIFIER API error response body could not be read", status=exc.code,
+                    correlation_id=correlation_id, retry_after=retry_after,
+                ) from None
             if len(raw) > MAX_RESPONSE_BODY_BYTES:
                 raise GlorifierAPIError(
                     "GLORIFIER API error response exceeds the 1 MiB limit",
