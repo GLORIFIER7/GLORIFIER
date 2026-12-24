@@ -452,7 +452,7 @@ test('PostgreSQL fairly rotates a bounded batch past 100 nonretryable quarantine
   assert.equal(unsafe.rows[0].count, 100);
 });
 
-test('PostgreSQL refreshes AI Web Network links on every sync, including links without a capability', { timeout: 20_000 }, async () => {
+test('PostgreSQL refreshes AI Web Network links on every sync, including links without a capability', { timeout: 60_000 }, async () => {
   const pool = getPostgresPool();
   const links = async () => (await pool.query(`
     SELECT id, capability, observed_at FROM glorifier_ai_web_edges ORDER BY id
@@ -486,10 +486,52 @@ test('PostgreSQL refreshes AI Web Network links on every sync, including links w
     assert.equal(again.ok, true);
     assert.deepEqual(second.map((link) => link.id), first.map((link) => link.id), 'links are updated, not duplicated');
     assert.ok(second.every(link => link.observed_at.toISOString() === again.observedAt), 'every link was refreshed to the exact second sync timestamp');
+
+    // More links than fit in one statement, from two writers at once: neither may deadlock,
+    // and a capability listed twice with different casing must not reject its whole batch.
+    await pool.query(`
+      INSERT INTO glorifier_model_network_nodes(id,provider_id,provider_name,model,capabilities,state,observed_at,evidence_refs,metadata,observation_hash)
+      SELECT $1 || n, $1, 'Fixture', 'model-' || n, '["Reasoning","reasoning","code","vision"]'::jsonb, 'AVAILABLE',
+             NOW() + n * INTERVAL '1 millisecond', '["fixture:probe"]'::jsonb, '{}'::jsonb, 'fixture'
+      FROM generate_series(1, 600) AS n`, [actor]);
+    const [one, two] = await Promise.all([synchronizeAIWebNetwork(actor), synchronizeAIWebNetwork(actor)]);
+    assert.deepEqual([one.ok, two.ok, one.nodeCount], [true, true, two.nodeCount]);
+    const stored = (await pool.query(`
+      SELECT edge_type, capability, COUNT(*)::int AS links FROM glorifier_ai_web_edges
+      WHERE from_node LIKE $1 GROUP BY 1, 2 ORDER BY 1, 2`, [`model:${actor}:%`])).rows;
+    assert.deepEqual(stored, [
+      { edge_type: 'capability', capability: 'code', links: 600 },
+      { edge_type: 'capability', capability: 'reasoning', links: 600 },
+      { edge_type: 'capability', capability: 'vision', links: 600 },
+      { edge_type: 'provider', capability: null, links: 600 },
+    ]);
+    const sample = (await pool.query('SELECT * FROM glorifier_ai_web_nodes WHERE id = $1', [`model:${actor}:model-1`])).rows[0];
+    assert.deepEqual(
+      [sample.node_type, sample.name, sample.provider, sample.capabilities, sample.status, sample.protocol, sample.evidence_refs],
+      ['model', 'model-1', 'Fixture', ['Reasoning', 'reasoning', 'code', 'vision'], 'AVAILABLE', null, ['fixture:probe']],
+    );
+    const newest = [one.observedAt, two.observedAt].sort().at(-1)!;
+    assert.equal(sample.observed_at.toISOString(), newest);
+    assert.ok((await links()).every(link => link.observed_at.toISOString() === newest));
+
+    // Simulate an older in-flight observation arriving after a newer writer committed.
+    // No process clock changes and every row is scoped to this isolated fixture.
+    const future = '2099-01-01T00:00:00.000Z';
+    const sampleId = `model:${actor}:model-1`;
+    await pool.query("UPDATE glorifier_ai_web_nodes SET observed_at = $1, observation_hash = 'newer-fixture' WHERE id = $2", [future, sampleId]);
+    await pool.query("UPDATE glorifier_ai_web_edges SET observed_at = $1, observation_hash = 'newer-fixture' WHERE from_node = $2", [future, sampleId]);
+    await synchronizeAIWebNetwork(actor);
+    const newerNode = (await pool.query('SELECT observed_at, observation_hash FROM glorifier_ai_web_nodes WHERE id = $1', [sampleId])).rows[0];
+    assert.equal(newerNode.observed_at.toISOString(), future);
+    assert.equal(newerNode.observation_hash, 'newer-fixture');
+    const newerEdges = (await pool.query('SELECT observed_at, observation_hash FROM glorifier_ai_web_edges WHERE from_node = $1', [sampleId])).rows;
+    assert.equal(newerEdges.length, 4);
+    assert.ok(newerEdges.every(row => row.observed_at.toISOString() === future && row.observation_hash === 'newer-fixture'));
   } finally {
     // The entire network table was verified empty at entry, in this disposable DB.
     await pool.query('DELETE FROM glorifier_ai_web_edges WHERE id = ANY($1::text[])', [(await links()).map(link => link.id)]);
     await pool.query('DELETE FROM glorifier_ai_web_nodes WHERE id = ANY($1::text[])', [(await pool.query('SELECT id FROM glorifier_ai_web_nodes')).rows.map(node => node.id)]);
+    await pool.query('DELETE FROM glorifier_model_network_nodes WHERE provider_id = $1', [actor]);
     await pool.query('DELETE FROM glorifier_ai_web_sync_runs WHERE actor = $1', [actor]);
     for (const table of ['glorifier_registered_agents', 'connection_registry']) {
       const located = await pool.query('SELECT to_regclass($1) AS relation', [table]);
