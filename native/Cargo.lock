@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "glorifier-core"
+version = "0.1.0"
+
+[[package]]
 name = "glorifier-memory"
 version = "0.1.0"
 dependencies = [
