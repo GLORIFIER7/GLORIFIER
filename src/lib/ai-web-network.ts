@@ -76,16 +76,16 @@ interface AIWebNetworkEdge {
   evidenceRefs: string[];
 }
 
-// The server and its database can be on different continents (about 0.1 s per round trip in
-// production), so a re-index sends its rows in batches. One statement per row took 12 minutes.
+// Batch rows during a re-index to reduce database round trips.
 async function upsertNodes(nodes: Array<AIWebNetworkNode & { observationHash: string }>) {
   const rows = nodes.map(node => ({
     id: node.id, node_type: node.type, name: node.name, provider: node.provider, capabilities: node.capabilities,
     status: node.status, protocol: node.protocol, evidence_refs: node.evidenceRefs, observed_at: node.observedAt,
     observation_hash: node.observationHash
   }));
+  const acceptedIds = new Set<string>();
   for (const batch of toUpsertBatches(rows, row => row.id)) {
-    await getPostgresPool().query(`
+    const result = await getPostgresPool().query(`
       INSERT INTO ${NODE_TABLE}(id,node_type,name,provider,capabilities,status,protocol,evidence_refs,observed_at,observation_hash)
       SELECT id,node_type,name,provider,capabilities,status,protocol,evidence_refs,observed_at,observation_hash
       FROM jsonb_to_recordset($1::jsonb) AS incoming(
@@ -97,9 +97,12 @@ async function upsertNodes(nodes: Array<AIWebNetworkNode & { observationHash: st
         name=EXCLUDED.name, provider=EXCLUDED.provider, capabilities=EXCLUDED.capabilities,
         status=EXCLUDED.status, protocol=EXCLUDED.protocol, evidence_refs=EXCLUDED.evidence_refs,
         observed_at=EXCLUDED.observed_at, observation_hash=EXCLUDED.observation_hash
-      WHERE ${NODE_TABLE}.observed_at <= EXCLUDED.observed_at
+      WHERE ${NODE_TABLE}.observed_at < EXCLUDED.observed_at
+      RETURNING id
     `, [JSON.stringify(batch)]);
+    for (const row of result.rows) acceptedIds.add(row.id);
   }
+  return acceptedIds;
 }
 
 async function upsertEdges(edges: AIWebNetworkEdge[], observedAt: string) {
@@ -110,8 +113,10 @@ async function upsertEdges(edges: AIWebNetworkEdge[], observedAt: string) {
   }));
   // Match on the id, which is derived from the same four values. Provider and protocol
   // edges have no capability, and PostgreSQL never treats two NULLs as a conflict.
+  let submittedCount = 0;
+  let acceptedCount = 0;
   for (const batch of toUpsertBatches(rows, row => row.id)) {
-    await getPostgresPool().query(`
+    const result = await getPostgresPool().query(`
       INSERT INTO ${EDGE_TABLE}(id,from_node,to_node,edge_type,capability,evidence_refs,observed_at,observation_hash)
       SELECT id,from_node,to_node,edge_type,capability,evidence_refs,observed_at,observation_hash
       FROM jsonb_to_recordset($1::jsonb) AS incoming(
@@ -121,9 +126,12 @@ async function upsertEdges(edges: AIWebNetworkEdge[], observedAt: string) {
       ORDER BY id COLLATE "C"
       ON CONFLICT(id) DO UPDATE SET
         evidence_refs=EXCLUDED.evidence_refs, observed_at=EXCLUDED.observed_at, observation_hash=EXCLUDED.observation_hash
-      WHERE ${EDGE_TABLE}.observed_at <= EXCLUDED.observed_at
+      WHERE ${EDGE_TABLE}.observed_at < EXCLUDED.observed_at
     `, [JSON.stringify(batch)]);
+    submittedCount += batch.length;
+    acceptedCount += result.rowCount ?? 0;
   }
+  return { submittedCount, acceptedCount };
 }
 
 export async function synchronizeAIWebNetwork(actor = 'glorifier-daemon') {
@@ -162,13 +170,21 @@ export async function synchronizeAIWebNetwork(actor = 'glorifier-daemon') {
     relationEdges.push({ fromNode: `agent:${capability.agentId}`, toNode: `protocol:${capability.protocol}`, edgeType: 'protocol', capability: null, evidenceRefs: [] });
   }
 
-  await upsertNodes(nodes);
-  await upsertEdges([...capabilityEdges, ...relationEdges], observedAt);
+  // First committed observation wins on timestamp ties; an ambiguous tie is never
+  // treated as proof of freshness. Expose acceptance separately from observation.
+  const acceptedNodeIds = await upsertNodes(nodes);
+  const edgeWrites = await upsertEdges([...capabilityEdges, ...relationEdges], observedAt);
+  const observedNodes = [...new Map(nodes.map(node => [node.id, node])).values()]
+    .map(node => ({ ...node, writeAccepted: acceptedNodeIds.has(node.id) }));
 
   const result = {
     ok: errors.length === 0, version: GLORIFIER_AI_WEB_NETWORK_VERSION, actor, observedAt,
-    nodeCount: nodes.length, edgeCount: capabilityEdges.length,
-    nodes,
+    // The existing sync ledger stores unique observed input counts, not global DB totals.
+    nodeCount: observedNodes.length, edgeCount: edgeWrites.submittedCount,
+    acceptedNodeCount: acceptedNodeIds.size, acceptedEdgeCount: edgeWrites.acceptedCount,
+    countEvidence: 'unique-observations-submitted',
+    nodeEvidence: 'observed-input-with-write-acceptance-not-current-snapshot',
+    nodes: observedNodes,
     protocolSurface: ['/\.well-known/glorifier-agent.json','/api/a2a/manifest','/api/a2a/capabilities'],
     truthBoundary: 'Network presence, discovery, or registration does not prove authorization, reachability, execution, settlement, ownership, or revenue.',
     executionRule: 'Only explicitly authorized capabilities and connections may execute; high-risk and irreversible actions remain human-governed.',
@@ -188,8 +204,8 @@ export async function runAIWebNetworkCycle(actor = 'glorifier-daemon') {
     ok: true, version: GLORIFIER_AI_WEB_NETWORK_VERSION, actor,
     stages: {
       persistentDiscovery: { ok: true, observationCount: discovery.observationCount },
-      modelIdentityDiscovery: { ok: true, nodeCount: models.nodeCount },
-      capabilityAndAgentNetwork: { ok: true, nodeCount: network.nodeCount, edgeCount: network.edgeCount },
+      modelIdentityDiscovery: { ok: true, nodeCount: models.nodeCount, acceptedNodeCount: models.acceptedNodeCount, countEvidence: 'unique-observations-submitted' },
+      capabilityAndAgentNetwork: { ok: true, nodeCount: network.nodeCount, edgeCount: network.edgeCount, acceptedNodeCount: network.acceptedNodeCount, acceptedEdgeCount: network.acceptedEdgeCount, countEvidence: network.countEvidence },
       governedOpportunityDiscovery: { ok: true, opportunitiesCreated: opportunities.opportunitiesCreated, findingsObserved: opportunities.findingsObserved },
       verifiedOutcomes: { count: outcomes.filter((x:any) => x.verificationStatus === 'verified').length }
     },

@@ -55,8 +55,10 @@ async function upsertModelNodes(nodes: ModelNetworkNode[]) {
     capabilities: node.capabilities, state: node.state, observed_at: node.observedAt, evidence_refs: node.evidenceRefs,
     metadata: node.metadata, observation_hash: node.observationHash
   }));
+  let submittedCount = 0;
+  let acceptedCount = 0;
   for (const batch of toUpsertBatches(rows, row => JSON.stringify([row.provider_id, row.model]))) {
-    await getPostgresPool().query(
+    const result = await getPostgresPool().query(
       `INSERT INTO ${TABLE}
         (id,provider_id,provider_name,model,capabilities,state,observed_at,evidence_refs,metadata,observation_hash)
        SELECT id,provider_id,provider_name,model,capabilities,state,observed_at,evidence_refs,metadata,observation_hash
@@ -73,10 +75,13 @@ async function upsertModelNodes(nodes: ModelNetworkNode[]) {
          evidence_refs=EXCLUDED.evidence_refs,
          metadata=EXCLUDED.metadata,
          observation_hash=EXCLUDED.observation_hash
-       WHERE ${TABLE}.observed_at <= EXCLUDED.observed_at`,
+       WHERE ${TABLE}.observed_at < EXCLUDED.observed_at`,
       [JSON.stringify(batch)]
     );
+    submittedCount += batch.length;
+    acceptedCount += result.rowCount ?? 0;
   }
+  return { submittedCount, acceptedCount };
 }
 
 export async function runModelNetworkDiscovery(actor = 'glorifier-daemon') {
@@ -110,14 +115,17 @@ export async function runModelNetworkDiscovery(actor = 'glorifier-daemon') {
       nodes.push({ ...base, id, observationHash: hash });
     }
   }
-  await upsertModelNodes(nodes);
+  const observedNodes = [...new Map(nodes.map(node => [JSON.stringify([node.providerId, node.model]), node])).values()];
+  const writes = await upsertModelNodes(observedNodes);
 
   return {
     ok: true,
     actor,
     cycleAt: observedAt,
-    nodeCount: nodes.length,
-    nodes,
+    nodeCount: writes.submittedCount,
+    acceptedNodeCount: writes.acceptedCount,
+    nodeEvidence: 'observed-input-not-current-snapshot',
+    nodes: observedNodes,
     truthBoundary: 'A discovered model is not proof of authorization, availability, execution capability, ownership, or revenue.',
     routingRule: 'Select only from authorized and currently available nodes; preserve provider neutrality and evidence provenance.'
   };

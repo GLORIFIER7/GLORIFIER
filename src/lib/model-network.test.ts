@@ -79,8 +79,11 @@ test('storing a provider catalog of 1,200 models takes a few statements, not one
     statements.push(sql);
     if (/INSERT INTO/.test(sql) && String(params[0]).startsWith('[')) {
       assert.ok(sql.includes('ORDER BY provider_id COLLATE "C", model COLLATE "C"'));
-      assert.ok(sql.includes('WHERE glorifier_model_network_nodes.observed_at <= EXCLUDED.observed_at'));
-      rows.push(...JSON.parse(String(params[0])));
+      assert.ok(sql.includes('WHERE glorifier_model_network_nodes.observed_at < EXCLUDED.observed_at'));
+      const batch = JSON.parse(String(params[0]));
+      assert.ok(batch.length <= 500);
+      rows.push(...batch);
+      return { rows: [], rowCount: batch.length };
     }
     return { rows: [], rowCount: 0 };
   };
@@ -91,6 +94,7 @@ test('storing a provider catalog of 1,200 models takes a few statements, not one
     assert.equal(discovered.length, 1200);
     assert.ok(statements.length < 10, `discovery sent ${statements.length} statements`);
     assert.equal(rows.length, result.nodeCount);
+    assert.equal(result.acceptedNodeCount, result.nodeCount);
     const node = discovered.find(entry => entry.model === 'vendor/model-1199')!;
     assert.deepEqual(rows.find(row => row.id === node.id), {
       id: node.id, provider_id: 'openrouter', provider_name: 'OpenRouter', model: 'vendor/model-1199',

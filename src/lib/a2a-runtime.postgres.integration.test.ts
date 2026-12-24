@@ -8,6 +8,7 @@ import {
   A2AIdempotencyConflictError,
   createA2ATask,
   createA2ATaskForProtocol,
+  discoverA2ACapabilities,
   executeA2ATask,
   getA2ATaskForRequesterProtocol,
   getA2ATaskForIdempotencyKeyForProtocol,
@@ -20,7 +21,8 @@ import {
   initializeAutopilotMissionControl, recordAutopilotMissionFailure, recordAutopilotMissionPlan,
   recoverAutopilotMissionsWithSafeRetry,
 } from './autopilot-mission-control.ts';
-import { initializeModelNetwork } from './model-network.ts';
+import { initializeModelNetwork, runModelNetworkDiscovery } from './model-network.ts';
+import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './ai/provider-discovery.ts';
 
 let originalDatabaseUrl: string | undefined;
 let originalNodeEnv: string | undefined;
@@ -452,7 +454,7 @@ test('PostgreSQL fairly rotates a bounded batch past 100 nonretryable quarantine
   assert.equal(unsafe.rows[0].count, 100);
 });
 
-test('PostgreSQL refreshes AI Web Network links on every sync, including links without a capability', { timeout: 60_000 }, async () => {
+test('PostgreSQL refreshes AI Web Network links on every sync, including links without a capability', { timeout: 60_000 }, async (t) => {
   const pool = getPostgresPool();
   const links = async () => (await pool.query(`
     SELECT id, capability, observed_at FROM glorifier_ai_web_edges ORDER BY id
@@ -473,9 +475,18 @@ test('PostgreSQL refreshes AI Web Network links on every sync, including links w
     }
   }
   const actor = 'postgres-fixture-' + randomUUID();
+  // Only built-in registry records and this exact model fixture can be inserted by this test.
+  const fixtureAgentIds = ['glorifier-ai-ceo', 'openai-gpt', 'google-gemini', 'hugging-face', 'meta-ai'];
+  const fixtureAgentNodes = fixtureAgentIds.map(id => `agent:${id}`);
+  const fixtureEdgeSources = [...new Set([
+    ...fixtureAgentNodes, ...discoverA2ACapabilities().map(capability => `agent:${capability.agentId}`),
+  ])];
   try {
-    await synchronizeAIWebNetwork(actor);
+    const initial = await synchronizeAIWebNetwork(actor);
     const first = await links();
+    assert.equal(initial.edgeCount, first.length);
+    assert.equal(initial.acceptedEdgeCount, first.length);
+    assert.equal(initial.acceptedNodeCount, initial.nodeCount);
     assert.ok(first.some((link) => link.capability === null), 'the fixture covers links without a capability');
 
     // Backdate fixture rows, not the process clock. This makes the refresh assertion
@@ -486,6 +497,8 @@ test('PostgreSQL refreshes AI Web Network links on every sync, including links w
     assert.equal(again.ok, true);
     assert.deepEqual(second.map((link) => link.id), first.map((link) => link.id), 'links are updated, not duplicated');
     assert.ok(second.every(link => link.observed_at.toISOString() === again.observedAt), 'every link was refreshed to the exact second sync timestamp');
+    assert.equal(again.edgeCount, second.length);
+    assert.equal(again.acceptedEdgeCount, second.length);
 
     // More links than fit in one statement, from two writers at once: neither may deadlock,
     // and a capability listed twice with different casing must not reject its whole batch.
@@ -512,7 +525,10 @@ test('PostgreSQL refreshes AI Web Network links on every sync, including links w
     );
     const newest = [one.observedAt, two.observedAt].sort().at(-1)!;
     assert.equal(sample.observed_at.toISOString(), newest);
-    assert.ok((await links()).every(link => link.observed_at.toISOString() === newest));
+    const concurrentLinks = await links();
+    assert.ok(concurrentLinks.every(link => link.observed_at.toISOString() === newest));
+    assert.equal(one.edgeCount, concurrentLinks.length);
+    assert.equal(two.edgeCount, concurrentLinks.length);
 
     // Simulate an older in-flight observation arriving after a newer writer committed.
     // No process clock changes and every row is scoped to this isolated fixture.
@@ -520,7 +536,18 @@ test('PostgreSQL refreshes AI Web Network links on every sync, including links w
     const sampleId = `model:${actor}:model-1`;
     await pool.query("UPDATE glorifier_ai_web_nodes SET observed_at = $1, observation_hash = 'newer-fixture' WHERE id = $2", [future, sampleId]);
     await pool.query("UPDATE glorifier_ai_web_edges SET observed_at = $1, observation_hash = 'newer-fixture' WHERE from_node = $2", [future, sampleId]);
-    await synchronizeAIWebNetwork(actor);
+    const stale = await synchronizeAIWebNetwork(actor);
+    assert.equal(stale.nodes.find(node => node.id === sampleId)?.writeAccepted, false);
+    assert.ok(stale.acceptedNodeCount < stale.nodeCount);
+    assert.ok(stale.acceptedEdgeCount < stale.edgeCount);
+    // An identical timestamp may not replace a committed observation either.
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse(future) });
+    const equal = await synchronizeAIWebNetwork(actor);
+    t.mock.timers.reset();
+    assert.equal(equal.observedAt, future);
+    assert.equal(equal.nodes.find(node => node.id === sampleId)?.writeAccepted, false);
+    assert.equal(equal.acceptedNodeCount, equal.nodeCount - 1);
+    assert.equal(equal.acceptedEdgeCount, equal.edgeCount - 4);
     const newerNode = (await pool.query('SELECT observed_at, observation_hash FROM glorifier_ai_web_nodes WHERE id = $1', [sampleId])).rows[0];
     assert.equal(newerNode.observed_at.toISOString(), future);
     assert.equal(newerNode.observation_hash, 'newer-fixture');
@@ -528,17 +555,14 @@ test('PostgreSQL refreshes AI Web Network links on every sync, including links w
     assert.equal(newerEdges.length, 4);
     assert.ok(newerEdges.every(row => row.observed_at.toISOString() === future && row.observation_hash === 'newer-fixture'));
   } finally {
-    // The entire network table was verified empty at entry, in this disposable DB.
-    await pool.query('DELETE FROM glorifier_ai_web_edges WHERE id = ANY($1::text[])', [(await links()).map(link => link.id)]);
-    await pool.query('DELETE FROM glorifier_ai_web_nodes WHERE id = ANY($1::text[])', [(await pool.query('SELECT id FROM glorifier_ai_web_nodes')).rows.map(node => node.id)]);
+    // Delete only known built-in fixture IDs or model IDs belonging to this actor.
+    await pool.query('DELETE FROM glorifier_ai_web_edges WHERE from_node = ANY($1::text[]) OR from_node LIKE $2', [fixtureEdgeSources, `model:${actor}:%`]);
+    await pool.query('DELETE FROM glorifier_ai_web_nodes WHERE id = ANY($1::text[]) OR id LIKE $2', [fixtureAgentNodes, `model:${actor}:%`]);
     await pool.query('DELETE FROM glorifier_model_network_nodes WHERE provider_id = $1', [actor]);
     await pool.query('DELETE FROM glorifier_ai_web_sync_runs WHERE actor = $1', [actor]);
-    for (const table of ['glorifier_registered_agents', 'connection_registry']) {
-      const located = await pool.query('SELECT to_regclass($1) AS relation', [table]);
-      if (located.rows[0]?.relation !== null) {
-        const ids = (await pool.query(`SELECT id FROM ${table}`)).rows.map(row => row.id);
-        await pool.query(`DELETE FROM ${table} WHERE id = ANY($1::text[])`, [ids]);
-      }
+    const connectionTable = await pool.query("SELECT to_regclass('connection_registry') AS relation");
+    if (connectionTable.rows[0]?.relation !== null) {
+      await pool.query('DELETE FROM connection_registry WHERE id = ANY($1::text[])', [fixtureAgentIds.map(id => `agent-${id}`)]);
     }
     // Registry child rows have ON DELETE CASCADE; no fixture rows may leak to later suites.
     for (const table of fixtureTables) {
@@ -547,5 +571,52 @@ test('PostgreSQL refreshes AI Web Network links on every sync, including links w
         assert.equal((await pool.query(`SELECT EXISTS (SELECT 1 FROM ${table}) AS present`)).rows[0]?.present, false);
       }
     }
+  }
+});
+
+test('PostgreSQL model catalog refuses stale and equal timestamps', { timeout: 20_000 }, async (t) => {
+  const model = 'fixture-model-' + randomUUID();
+  const owner = 'catalog-fixture-' + randomUUID();
+  const pool = getPostgresPool();
+  const previousKey = process.env.OPENROUTER_API_KEY;
+  const previousUrl = process.env.OPENROUTER_BASE_URL;
+  process.env.OPENROUTER_API_KEY = 'local-fixture-only';
+  process.env.OPENROUTER_BASE_URL = '';
+  // No provider is contacted, even if the environment has unrelated configuration.
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const hostname = new URL(input instanceof Request ? input.url : String(input)).hostname;
+    return hostname === 'openrouter.ai'
+      ? Response.json({ data: [{ id: model }] })
+      : Response.json({ error: 'offline fixture' }, { status: 503 });
+  });
+  try {
+    await discoverGlobalProviders(owner, { persistConnections: false });
+    const discovered = getGlobalProviderDiscoverySnapshot().flatMap(provider =>
+      provider.models.map(name => [provider.id, name]));
+    assert.deepEqual(discovered, [['openrouter', model]], 'only the isolated model may be written');
+    const first = await runModelNetworkDiscovery(owner);
+    assert.equal(first.nodeCount, 1);
+    assert.equal(first.acceptedNodeCount, 1);
+    const future = '2099-01-01T00:00:00.000Z';
+    await pool.query("UPDATE glorifier_model_network_nodes SET observed_at=$1, observation_hash='newer-fixture' WHERE provider_id='openrouter' AND model=$2", [future, model]);
+    const stale = await runModelNetworkDiscovery(owner);
+    assert.equal(stale.acceptedNodeCount, 0);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse(future) });
+    try {
+      const equal = await runModelNetworkDiscovery(owner);
+      assert.equal(equal.cycleAt, future);
+      assert.equal(equal.acceptedNodeCount, 0);
+    } finally {
+      t.mock.timers.reset();
+    }
+    const stored = (await pool.query("SELECT observed_at, observation_hash FROM glorifier_model_network_nodes WHERE provider_id='openrouter' AND model=$1", [model])).rows[0];
+    assert.equal(stored.observed_at.toISOString(), future);
+    assert.equal(stored.observation_hash, 'newer-fixture');
+  } finally {
+    if (previousKey === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = previousKey;
+    if (previousUrl === undefined) delete process.env.OPENROUTER_BASE_URL;
+    else process.env.OPENROUTER_BASE_URL = previousUrl;
+    await pool.query("DELETE FROM glorifier_model_network_nodes WHERE provider_id='openrouter' AND model=$1", [model]);
   }
 });
