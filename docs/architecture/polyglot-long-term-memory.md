@@ -108,7 +108,9 @@ python3 scripts/memory/export_native_memory.py memory.sqlite \
 ```
 
 Keep the temporary directory private and remove it using your approved retention procedure.
-The CLI reports only the validated count on success. The Rust library
+The CLI validates the complete export and reports only the validated count on
+success. It retains only the bounded set of unique keys and the current
+record, not the indexed record contents. The Rust library
 `ScopedMemoryIndex::from_reader` validates the whole input before making its
 in-memory, case-sensitive exact-key index available. The caller must supply
 the independently authorized tenant and subject; a foreign-scope or duplicate
