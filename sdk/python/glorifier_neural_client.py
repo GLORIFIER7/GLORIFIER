@@ -32,10 +32,15 @@ _ALLOWED_TASK_FIELDS = {"task", "purpose", "require_approval", "action_class"}
 class GlorifierAPIError(RuntimeError):
     """HTTP or transport error returned by the GLORIFIER API."""
 
-    def __init__(self, message: str, *, status: int | None = None, code: str | None = None):
+    def __init__(
+        self, message: str, *, status: int | None = None, code: str | None = None,
+        correlation_id: str | None = None, retry_after: str | None = None,
+    ):
         super().__init__(message)
         self.status = status
         self.code = code
+        self.correlation_id = correlation_id
+        self.retry_after = retry_after
 
 
 class GlorifierNeuralClient:
@@ -121,35 +126,44 @@ class GlorifierNeuralClient:
             with urlopen(request, timeout=self._timeout) as response:
                 raw = response.read(MAX_RESPONSE_BODY_BYTES + 1)
                 status = response.status
+                response_headers = getattr(response, "headers", None)
+                correlation_id = response_headers.get("X-Correlation-ID") if response_headers else None
+                retry_after = response_headers.get("Retry-After") if response_headers else None
         except HTTPError as exc:
+            correlation_id = exc.headers.get("X-Correlation-ID") if exc.headers else None
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
             raw = exc.read(MAX_RESPONSE_BODY_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BODY_BYTES:
                 raise GlorifierAPIError(
                     "GLORIFIER API error response exceeds the 1 MiB limit",
-                    status=exc.code,
+                    status=exc.code, correlation_id=correlation_id, retry_after=retry_after,
                 ) from exc
             try:
                 data = json.loads(raw.decode("utf-8")) if raw else {}
             except (UnicodeDecodeError, json.JSONDecodeError):
                 data = {}
+            if not isinstance(data, dict):  # Valid JSON, but not the API's error object.
+                data = {}
             raise GlorifierAPIError(
                 str(data.get("message") or data.get("error") or f"GLORIFIER API returned HTTP {exc.code}"),
                 status=exc.code,
                 code=data.get("code") if isinstance(data.get("code"), str) else None,
+                correlation_id=correlation_id, retry_after=retry_after,
             ) from exc
         except (URLError, TimeoutError, OSError) as exc:
             raise GlorifierAPIError("GLORIFIER API transport failed or timed out") from exc
 
         if len(raw) > MAX_RESPONSE_BODY_BYTES:
             raise GlorifierAPIError(
-                "GLORIFIER API response exceeds the 1 MiB limit", status=status
+                "GLORIFIER API response exceeds the 1 MiB limit", status=status,
+                correlation_id=correlation_id, retry_after=retry_after
             )
         if not 200 <= status < 300:
-            raise GlorifierAPIError(f"GLORIFIER API returned HTTP {status}", status=status)
+            raise GlorifierAPIError(f"GLORIFIER API returned HTTP {status}", status=status, correlation_id=correlation_id, retry_after=retry_after)
         try:
             data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise GlorifierAPIError("GLORIFIER API returned invalid JSON", status=status) from exc
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise GlorifierAPIError("GLORIFIER API returned invalid JSON", status=status, correlation_id=correlation_id, retry_after=retry_after) from None
         if not isinstance(data, dict):
-            raise GlorifierAPIError("GLORIFIER API response must be a JSON object", status=status)
+            raise GlorifierAPIError("GLORIFIER API response must be a JSON object", status=status, correlation_id=correlation_id, retry_after=retry_after)
         return data

@@ -1,16 +1,19 @@
 import io
 import json
 import unittest
+from email.message import Message
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from glorifier_neural_client import GlorifierAPIError, GlorifierNeuralClient, _NoRedirectHandler
 from urllib.request import Request
 
 
 class Response:
-    def __init__(self, body, status=200):
+    def __init__(self, body, status=200, headers=None):
         self._body = body
         self.status = status
+        self.headers = headers
 
     def __enter__(self):
         return self
@@ -143,6 +146,46 @@ class ClientTests(unittest.TestCase):
         with patch("glorifier_neural_client.urlopen", return_value=Response(b'[]')):
             with self.assertRaises(GlorifierAPIError):
                 GlorifierNeuralClient("https://api.example.com").health()
+
+    def test_error_answers_keep_status_and_retry_time(self):
+        headers = Message()
+        headers["Retry-After"] = "30"
+        headers["X-Correlation-ID"] = "4bf92f35-77b3-4da6-a3ce-929d0e0e4736"
+        cases = (
+            (429, b'{"code":"RATE_LIMITED","error":"try again"}', "RATE_LIMITED", "try again"),
+            (502, b"<html>502 Bad Gateway: internal-host-17</html>", None, "GLORIFIER API returned HTTP 502"),
+            (503, b"", None, "GLORIFIER API returned HTTP 503"),
+            # Valid JSON that is not an object used to escape as an AttributeError.
+            (500, b'["unexpected"]', None, "GLORIFIER API returned HTTP 500"),
+            (500, b"null", None, "GLORIFIER API returned HTTP 500"),
+            (500, b"x" * (1_048_576 + 1), None, "GLORIFIER API error response exceeds the 1 MiB limit"),
+        )
+        for status, body, code, message in cases:
+            error = HTTPError("https://api.example.com", status, "Error", headers, io.BytesIO(body))
+            with self.subTest(status=status, body=body[:20]), patch("glorifier_neural_client.urlopen", side_effect=error):
+                with self.assertRaises(GlorifierAPIError) as raised:
+                    GlorifierNeuralClient("https://api.example.com").ready()
+                self.assertEqual((raised.exception.status, raised.exception.code, str(raised.exception)), (status, code, message))
+                self.assertEqual(
+                    (raised.exception.retry_after, raised.exception.correlation_id),
+                    ("30", "4bf92f35-77b3-4da6-a3ce-929d0e0e4736"),
+                )
+
+    def test_unreadable_success_response_preserves_metadata(self):
+        headers = Message()
+        headers["Retry-After"] = "30"
+        headers["X-Correlation-ID"] = "fixture-correlation-id"
+        for body in (b"<html>private-host</html>", b"[]", b"x" * (1_048_576 + 1)):
+            with self.subTest(body=body[:20]), patch(
+                "glorifier_neural_client.urlopen", return_value=Response(body, headers=headers)
+            ):
+                with self.assertRaises(GlorifierAPIError) as raised:
+                    GlorifierNeuralClient("https://api.example.com").ready()
+                error = raised.exception
+                self.assertEqual((error.status, error.retry_after, error.correlation_id),
+                                 (200, "30", "fixture-correlation-id"))
+                self.assertNotIn("private-host", str(error))
+                self.assertIsNone(error.__cause__)
 
     def test_timeout_is_bounded(self):
         with self.assertRaises(ValueError):

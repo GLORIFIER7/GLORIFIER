@@ -59,6 +59,64 @@ type TaskRequest struct {
 	ActionClass string `json:"action_class,omitempty"`
 }
 
+// UnmarshalJSON rejects any field the API does not define, and an empty purpose or action_class.
+// Dropping one silently could hide a misspelled action_class, and the server would then treat the
+// task as read-only.
+func (t *TaskRequest) UnmarshalJSON(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	first, err := decoder.Token()
+	if err != nil || first != json.Delim('{') {
+		return errors.New("decode task: expected a JSON object")
+	}
+	var decoded TaskRequest
+	seen := make(map[string]bool, 4)
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return errors.New("decode task: invalid field name")
+		}
+		key, ok := token.(string)
+		if !ok || seen[key] {
+			return errors.New("decode task: invalid or duplicate field")
+		}
+		seen[key] = true
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return errors.New("decode task: invalid or null field value")
+		}
+		switch key {
+		case "task":
+			err = json.Unmarshal(value, &decoded.Task)
+		case "purpose":
+			err = json.Unmarshal(value, &decoded.Purpose)
+			if err == nil && decoded.Purpose == "" {
+				err = errors.New("empty purpose")
+			}
+		case "require_approval":
+			err = json.Unmarshal(value, &decoded.RequireApproval)
+		case "action_class":
+			err = json.Unmarshal(value, &decoded.ActionClass)
+			if err == nil && decoded.ActionClass == "" {
+				err = errors.New("empty action_class")
+			}
+		default:
+			return errors.New("decode task: unknown field")
+		}
+		if err != nil {
+			return errors.New("decode task: invalid field value")
+		}
+	}
+	last, err := decoder.Token()
+	if err != nil || last != json.Delim('}') || !seen["task"] {
+		return errors.New("decode task: expected a complete object containing task")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("decode task: unexpected trailing data")
+	}
+	*t = decoded
+	return nil
+}
+
 type TaskResponse struct {
 	Status string `json:"status"`
 	Provider *string `json:"provider"`

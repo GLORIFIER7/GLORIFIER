@@ -44,3 +44,5 @@ python -m unittest -v test_glorifier_neural_client.py
 ```
 
 These tests mock HTTP responses; they do not verify a live service. Use a real staging origin only after its configuration and authorization have been reviewed.
+
+For the unreleased source checkout, HTTP errors also expose `correlation_id` and `retry_after`; do not assume the published 0.1.0 package includes these fields.

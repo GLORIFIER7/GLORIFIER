@@ -134,6 +134,24 @@ test('bounds response bodies and rejects invalid response shapes', async () => {
   await assert.rejects(arrayResponse.health(), /JSON object/);
 });
 
+test('errors keep the status and retry time when the answer is not a JSON object', async () => {
+  const headers = { 'Retry-After': '30', 'X-Correlation-ID': '4bf92f35-77b3-4da6-a3ce-929d0e0e4736' };
+  const answers = [
+    [502, '<html>502 Bad Gateway: internal-host-17</html>'], [429, '[1]'], [500, 'null'],
+    [502, new Uint8Array([0xff])], [200, new Uint8Array(MAX_RESPONSE_BODY_BYTES + 1)],
+  ];
+  for (const [status, body] of answers) {
+    const sdk = new GlorifierNeuralClient({ token: 'caller-token', fetchImpl: async () => new Response(body, { status, headers }) });
+    await assert.rejects(sdk.submitTask({ task: 'check' }), error => {
+      assert.ok(error instanceof GlorifierApiError);
+      assert.deepEqual([error.status, error.retryAfter, error.correlationId], [status, '30', headers['X-Correlation-ID']]);
+      assert.doesNotMatch(error.message, /internal-host-17/);
+      assert.equal(error.cause, undefined, 'must not retain parser errors with untrusted response text');
+      return true;
+    });
+  }
+});
+
 test('applies a finite timeout and redacts low-level transport errors', async () => {
   const sdk = new GlorifierNeuralClient({
     timeoutMs: 25,

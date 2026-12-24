@@ -78,7 +78,7 @@ function validateTask(task) {
   }
 }
 
-async function readLimitedBody(response) {
+async function readLimitedBody(response, metadata) {
   if (!response.body) return new Uint8Array();
   const reader = response.body.getReader();
   const chunks = [];
@@ -90,7 +90,7 @@ async function readLimitedBody(response) {
       size += value.byteLength;
       if (size > MAX_RESPONSE_BODY_BYTES) {
         await reader.cancel().catch(() => {});
-        throw new GlorifierApiError('GLORIFIER API response exceeds the 1 MiB limit', { status: response.status });
+        throw new GlorifierApiError('GLORIFIER API response exceeds the 1 MiB limit', metadata);
       }
       chunks.push(value);
     }
@@ -107,23 +107,24 @@ async function readLimitedBody(response) {
   return result;
 }
 
-function parseJsonObject(bytes, status) {
+function parseJsonObject(bytes, metadata) {
   if (bytes.byteLength === 0) return {};
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch (cause) {
-    throw new GlorifierApiError('GLORIFIER API returned invalid UTF-8', { status, cause });
+  } catch {
+    throw new GlorifierApiError('GLORIFIER API returned invalid UTF-8', metadata);
   }
 
   let value;
   try {
     value = JSON.parse(text);
-  } catch (cause) {
-    throw new GlorifierApiError('GLORIFIER API returned invalid JSON', { status, cause });
+  } catch {
+    // JSON parser messages can contain raw proxy response text.
+    throw new GlorifierApiError('GLORIFIER API returned invalid JSON', metadata);
   }
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new GlorifierApiError('GLORIFIER API response must be a JSON object', { status });
+    throw new GlorifierApiError('GLORIFIER API response must be a JSON object', metadata);
   }
   return value;
 }
@@ -224,15 +225,13 @@ export class GlorifierNeuralClient {
         redirect: 'manual',
         signal,
       });
-      const bytes = await readLimitedBody(response);
-      const responseBody = parseJsonObject(bytes, response.status);
-      return {
+      const metadata = {
         status: response.status,
-        ok: response.ok,
-        body: responseBody,
         correlationId: response.headers.get('X-Correlation-ID') || undefined,
         retryAfter: response.headers.get('Retry-After') || undefined,
       };
+      const bytes = await readLimitedBody(response, metadata);
+      return { ...metadata, ok: response.ok, body: parseJsonObject(bytes, metadata) };
     } catch (cause) {
       if (cause instanceof GlorifierApiError) throw cause;
       const timedOut = controller.signal.aborted && !options.signal?.aborted;
