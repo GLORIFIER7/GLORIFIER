@@ -10,22 +10,56 @@ const agaveSources = [
   readFileSync(new URL('../.github/workflows/glorifier-solana-devnet-reconcile.yml', import.meta.url), 'utf8'),
   readFileSync(new URL('../.github/workflows/glorifier-solana-devnet-resume.yml', import.meta.url), 'utf8'),
   readFileSync(new URL('../.github/workflows/glorifier-solana-devnet.yml', import.meta.url), 'utf8'),
+  readFileSync(new URL('../.github/workflows/glorifier-solana-mainnet-release.yml', import.meta.url), 'utf8'),
 ];
 const agaveSha256 = '5fc8684f7430038105fde953d4308ed56addf627f658daa61709f345448247ee';
 
+function installerSteps(source) {
+  return source.split(/\n(?= {6}- )/).filter(step => /^ {6}- name: Install Solana CLI\s*$/m.test(step));
+}
+
+function assertArchiveVerified(step) {
+  assert.ok(step.includes(`ARCHIVE_SHA256="${agaveSha256}"`));
+  assert.match(step, /curl --fail --show-error --silent --location --proto '=https' --tlsv1\.2/);
+  assert.ok(step.includes('"$ARCHIVE_URL" --output "$ARCHIVE"'));
+  assert.ok(step.includes('sha256sum --check --strict'));
+  const downloadIndex = step.indexOf('"$ARCHIVE_URL" --output "$ARCHIVE"');
+  const checksumIndex = step.indexOf('sha256sum --check --strict');
+  const extractionIndex = step.indexOf('tar -xjf "$ARCHIVE"');
+  assert.ok(downloadIndex >= 0 && checksumIndex > downloadIndex && extractionIndex > checksumIndex,
+    'each installer must download, verify and extract in that order');
+}
+
 for (const [index, source] of agaveSources.entries()) {
-  test('Agave Devnet workflow ' + (index + 1) + ' verifies the exact downloaded archive before extraction', () => {
-    assert.ok(source.includes(agaveSha256));
-    assert.match(source, /curl --fail --show-error --silent --location --proto '=https' --tlsv1\.2/);
-    assert.ok(source.includes('"$ARCHIVE_URL" --output "$ARCHIVE"'));
-    assert.ok(source.includes("printf '%s  %s\\n' \"$ARCHIVE_SHA256\" \"$ARCHIVE\" | sha256sum --check --strict"));
-    assert.ok(source.includes('tar -xjf "$ARCHIVE"'));
-    const checksumIndex = source.indexOf('sha256sum --check --strict');
-    const extractionIndex = source.indexOf('tar -xjf "$ARCHIVE"');
-    assert.ok(checksumIndex >= 0 && extractionIndex > checksumIndex, 'the exact verified archive must be extracted after checksum validation');
-    assert.doesNotMatch(source, /sh -c "\$\(curl[^"]*release\.anza\.xyz/);
+  test('Agave workflow ' + (index + 1) + ' verifies every downloaded archive before extraction', () => {
+    const installs = installerSteps(source);
+    assert.equal(installs.length, index === 3 ? 3 : 1);
+    for (const install of installs) assertArchiveVerified(install);
+    assert.doesNotMatch(source, /release\.anza\.xyz/, 'an installer script must not be piped into a shell');
+  });
+
+  test('Agave workflow ' + (index + 1) + ' uses step-scoped wallet and private RPC environment variables', () => {
+    // For these checked-in files, job-level env entries have six spaces and step env entries ten.
+    for (const line of source.split(/\r?\n/).filter(text => /secrets\.(?:[A-Z_]*KEYPAIR|SOLANA_MAINNET_RPC_URL)/.test(text))) {
+      assert.match(line, /^ {10}\S/, 'wallet/RPC secret must not be supplied to the whole job: ' + line.trim());
+    }
   });
 }
+
+test('each Mainnet install is checked individually, not just the first', () => {
+  for (const step of installerSteps(agaveSources.at(-1))) {
+    assert.throws(() => assertArchiveVerified(step.replace(agaveSha256, '0'.repeat(64))));
+    assert.throws(() => assertArchiveVerified(step.replace('sha256sum --check --strict', 'true')));
+    assert.throws(() => assertArchiveVerified(step.replace('tar -xjf "$ARCHIVE"', 'true')));
+  }
+});
+
+test('the Mainnet wallet key and private RPC address stay out of every step that installs software', () => {
+  const steps = agaveSources.at(-1).split(/\n(?= {6}- )/);
+  const installing = steps.filter(step => /cargo install|apt-get install|curl [^\n]*--output/.test(step));
+  assert.ok(installing.length >= 5, 'the install steps were found');
+  for (const step of installing) assert.doesNotMatch(step, /secrets\./);
+});
 
 const geminiPrReviewWorkflow = readFileSync(
   new URL('../.github/workflows/gemini-pr-review.yml', import.meta.url),

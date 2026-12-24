@@ -155,17 +155,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: glorifier-solana-mainnet
+    # Scope secret environment variables to their consumers rather than software setup.
+    # This reduces exposure; it is not an isolation boundary against compromised earlier steps.
     env:
-      SOLANA_RPC_URL: ${{ secrets.SOLANA_MAINNET_RPC_URL }}
-      GLORIFIER_SOLANA_KEYPAIR_JSON: ${{ secrets.GLORIFIER_SOLANA_MAINNET_KEYPAIR_JSON }}
+      AGAVE_VERSION: v4.2.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install Solana CLI
         run: |
           set -euo pipefail
-          sh -c "curl -sSfL https://release.anza.xyz/v4.2.2/install | sh"
-          SOLANA_BIN="$HOME/.local/share/solana/install/active_release/bin"
-          test -x "$SOLANA_BIN/solana" || { echo "::error::Solana CLI installer completed but the expected binary was not found."; exit 1; }
+          ARCHIVE="$RUNNER_TEMP/solana-release-${AGAVE_VERSION}-x86_64-unknown-linux-gnu.tar.bz2"
+          ARCHIVE_SHA256="5fc8684f7430038105fde953d4308ed56addf627f658daa61709f345448247ee"
+          ARCHIVE_URL="https://github.com/anza-xyz/agave/releases/download/${AGAVE_VERSION}/solana-release-x86_64-unknown-linux-gnu.tar.bz2"
+          curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 "$ARCHIVE_URL" --output "$ARCHIVE"
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/agave-release"
+          tar -xjf "$ARCHIVE" -C "$RUNNER_TEMP/agave-release"
+          SOLANA_BIN="$RUNNER_TEMP/agave-release/solana-release/bin"
+          test -x "$SOLANA_BIN/solana" || { echo "::error::The verified Solana release does not contain the expected binary."; exit 1; }
           export PATH="$SOLANA_BIN:$PATH"
           hash -r
           echo "$SOLANA_BIN" >> "$GITHUB_PATH"
@@ -181,6 +188,9 @@ jobs:
           "$HOME/.cargo/bin/spl-token" --version
           test "$("$HOME/.cargo/bin/spl-token" --version | awk '{print $2}')" = "5.6.1"
       - name: Validate mainnet environment secrets
+        env:
+          SOLANA_RPC_URL: ${{ secrets.SOLANA_MAINNET_RPC_URL }}
+          GLORIFIER_SOLANA_KEYPAIR_JSON: ${{ secrets.GLORIFIER_SOLANA_MAINNET_KEYPAIR_JSON }}
         run: |
           set -euo pipefail
           test -n "$SOLANA_RPC_URL"
@@ -258,6 +268,7 @@ jobs:
       - name: Execute real mainnet deployment
         env:
           GLORIFIER_AUTHORIZED_MAINNET_WORKFLOW: "true"
+          SOLANA_RPC_URL: ${{ secrets.SOLANA_MAINNET_RPC_URL }}
         run: |
           set -euo pipefail
           chmod +x solana/deploy-token2022-mainnet.sh
@@ -287,15 +298,21 @@ jobs:
     runs-on: ubuntu-latest
     environment: glorifier-solana-mainnet
     env:
-      SOLANA_RPC_URL: ${{ secrets.SOLANA_MAINNET_RPC_URL }}
+      AGAVE_VERSION: v4.2.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install Solana CLI
         run: |
           set -euo pipefail
-          sh -c "curl -sSfL https://release.anza.xyz/v4.2.2/install | sh"
-          SOLANA_BIN="$HOME/.local/share/solana/install/active_release/bin"
-          test -x "$SOLANA_BIN/solana" || { echo "::error::Solana CLI installer completed but the expected binary was not found."; exit 1; }
+          ARCHIVE="$RUNNER_TEMP/solana-release-${AGAVE_VERSION}-x86_64-unknown-linux-gnu.tar.bz2"
+          ARCHIVE_SHA256="5fc8684f7430038105fde953d4308ed56addf627f658daa61709f345448247ee"
+          ARCHIVE_URL="https://github.com/anza-xyz/agave/releases/download/${AGAVE_VERSION}/solana-release-x86_64-unknown-linux-gnu.tar.bz2"
+          curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 "$ARCHIVE_URL" --output "$ARCHIVE"
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/agave-release"
+          tar -xjf "$ARCHIVE" -C "$RUNNER_TEMP/agave-release"
+          SOLANA_BIN="$RUNNER_TEMP/agave-release/solana-release/bin"
+          test -x "$SOLANA_BIN/solana" || { echo "::error::The verified Solana release does not contain the expected binary."; exit 1; }
           export PATH="$SOLANA_BIN:$PATH"
           hash -r
           echo "$SOLANA_BIN" >> "$GITHUB_PATH"
@@ -311,6 +328,8 @@ jobs:
           "$HOME/.cargo/bin/spl-token" --version
           test "$("$HOME/.cargo/bin/spl-token" --version | awk '{print $2}')" = "5.6.1"
       - name: Configure mainnet RPC
+        env:
+          SOLANA_RPC_URL: ${{ secrets.SOLANA_MAINNET_RPC_URL }}
         run: |
           set -euo pipefail
           case "$SOLANA_RPC_URL" in https://api.mainnet.solana.com|https://api.mainnet.solana.com/*|https://api.mainnet-beta.solana.com|https://api.mainnet-beta.solana.com/*) exit 1;; esac
@@ -361,6 +380,8 @@ jobs:
           cp "$EVIDENCE_FILE" solana/deployment-mainnet-evidence.json
           jq --arg run_id "$SOURCE_RUN_ID" --arg run_url "https://github.com/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" --arg artifact_id "$ARTIFACT_ID" --arg artifact_digest "$ARTIFACT_DIGEST" '. + {deploymentRunId:$run_id,deploymentRunUrl:$run_url,deploymentArtifactId:$artifact_id,deploymentArtifactDigest:$artifact_digest}' "$EVIDENCE_FILE" > solana/deployment-mainnet-provenance.json
       - name: Reconcile without mutation
+        env:
+          SOLANA_RPC_URL: ${{ secrets.SOLANA_MAINNET_RPC_URL }}
         run: |
           set -euo pipefail
           MINT="$(jq -r '.mint' /tmp/glr-mainnet/deployment-mainnet-evidence.json)"
@@ -394,19 +415,30 @@ jobs:
       actions: read
       pull-requests: write
     env:
-      SOLANA_RPC_URL: ${{ secrets.SOLANA_MAINNET_RPC_URL }}
+      AGAVE_VERSION: v4.2.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install Solana CLI
         run: |
           set -euo pipefail
-          sh -c "curl -sSfL https://release.anza.xyz/v4.2.2/install | sh"
-          SOLANA_BIN="$HOME/.local/share/solana/install/active_release/bin"
-          test -x "$SOLANA_BIN/solana" || { echo "::error::Solana CLI installer completed but the expected binary was not found."; exit 1; }
+          ARCHIVE="$RUNNER_TEMP/solana-release-${AGAVE_VERSION}-x86_64-unknown-linux-gnu.tar.bz2"
+          ARCHIVE_SHA256="5fc8684f7430038105fde953d4308ed56addf627f658daa61709f345448247ee"
+          ARCHIVE_URL="https://github.com/anza-xyz/agave/releases/download/${AGAVE_VERSION}/solana-release-x86_64-unknown-linux-gnu.tar.bz2"
+          curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 "$ARCHIVE_URL" --output "$ARCHIVE"
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/agave-release"
+          tar -xjf "$ARCHIVE" -C "$RUNNER_TEMP/agave-release"
+          SOLANA_BIN="$RUNNER_TEMP/agave-release/solana-release/bin"
+          test -x "$SOLANA_BIN/solana" || { echo "::error::The verified Solana release does not contain the expected binary."; exit 1; }
           export PATH="$SOLANA_BIN:$PATH"
           hash -r
           echo "$SOLANA_BIN" >> "$GITHUB_PATH"
           solana --version
+      - name: Configure mainnet RPC
+        env:
+          SOLANA_RPC_URL: ${{ secrets.SOLANA_MAINNET_RPC_URL }}
+        run: |
+          set -euo pipefail
           case "$SOLANA_RPC_URL" in https://api.mainnet.solana.com|https://api.mainnet.solana.com/*|https://api.mainnet-beta.solana.com|https://api.mainnet-beta.solana.com/*) echo "::error::Dedicated/private mainnet RPC required."; exit 1;; esac
           MAINNET_GENESIS="$(curl -sSfL --retry 3 --retry-delay 1 --max-time 20 "$SOLANA_RPC_URL" -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"getGenesisHash"}' | jq -r '.result // empty')"
           test "$MAINNET_GENESIS" = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" || { echo "::error::Configured RPC is not Solana Mainnet Beta."; exit 1; }
