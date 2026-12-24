@@ -22,9 +22,10 @@ function assertArchiveVerified(step) {
   assert.ok(step.includes(`ARCHIVE_SHA256="${agaveSha256}"`));
   assert.match(step, /curl --fail --show-error --silent --location --proto '=https' --tlsv1\.2/);
   assert.ok(step.includes('"$ARCHIVE_URL" --output "$ARCHIVE"'));
-  assert.ok(step.includes('sha256sum --check --strict'));
+  const verifyArchive = "printf '%s  %s\\n' \"$ARCHIVE_SHA256\" \"$ARCHIVE\" | sha256sum --check --strict";
+  assert.ok(step.split(/\r?\n/).some(line => line.trim() === verifyArchive));
   const downloadIndex = step.indexOf('"$ARCHIVE_URL" --output "$ARCHIVE"');
-  const checksumIndex = step.indexOf('sha256sum --check --strict');
+  const checksumIndex = step.indexOf(verifyArchive);
   const extractionIndex = step.indexOf('tar -xjf "$ARCHIVE"');
   assert.ok(downloadIndex >= 0 && checksumIndex > downloadIndex && extractionIndex > checksumIndex,
     'each installer must download, verify and extract in that order');
@@ -50,7 +51,19 @@ test('each Mainnet install is checked individually, not just the first', () => {
   for (const step of installerSteps(agaveSources.at(-1))) {
     assert.throws(() => assertArchiveVerified(step.replace(agaveSha256, '0'.repeat(64))));
     assert.throws(() => assertArchiveVerified(step.replace('sha256sum --check --strict', 'true')));
+    assert.throws(() => assertArchiveVerified(step.replace('"$ARCHIVE_SHA256" "$ARCHIVE"', '"$ARCHIVE_SHA256" "$OTHER_ARCHIVE"')));
+    assert.throws(() => assertArchiveVerified(step.replace('"$ARCHIVE_SHA256" "$ARCHIVE"', '"$OTHER_DIGEST" "$ARCHIVE"')));
     assert.throws(() => assertArchiveVerified(step.replace('tar -xjf "$ARCHIVE"', 'true')));
+  }
+});
+
+test('every mainnet public RPC denial explains the reason without revealing the configured URL', () => {
+  const source = agaveSources.at(-1);
+  const denials = source.split(/\r?\n/).filter(line => line.includes('case "$SOLANA_RPC_URL" in https://api.mainnet.solana.com'));
+  assert.equal(denials.length, 3);
+  for (const line of denials) {
+    assert.ok(line.includes('echo "::error::Dedicated/private mainnet RPC required."; exit 1;; esac'));
+    assert.doesNotMatch(line, /echo [^;]*\$SOLANA_RPC_URL/);
   }
 });
 

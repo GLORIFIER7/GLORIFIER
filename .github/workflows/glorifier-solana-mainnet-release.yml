@@ -332,7 +332,7 @@ jobs:
           SOLANA_RPC_URL: ${{ secrets.SOLANA_MAINNET_RPC_URL }}
         run: |
           set -euo pipefail
-          case "$SOLANA_RPC_URL" in https://api.mainnet.solana.com|https://api.mainnet.solana.com/*|https://api.mainnet-beta.solana.com|https://api.mainnet-beta.solana.com/*) exit 1;; esac
+          case "$SOLANA_RPC_URL" in https://api.mainnet.solana.com|https://api.mainnet.solana.com/*|https://api.mainnet-beta.solana.com|https://api.mainnet-beta.solana.com/*) echo "::error::Dedicated/private mainnet RPC required."; exit 1;; esac
           MAINNET_GENESIS="$(curl -sSfL --retry 3 --retry-delay 1 --max-time 20 "$SOLANA_RPC_URL" -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"getGenesisHash"}' | jq -r '.result // empty')"
           test "$MAINNET_GENESIS" = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
           solana config set --url "$SOLANA_RPC_URL"
