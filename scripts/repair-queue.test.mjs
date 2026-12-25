@@ -214,7 +214,7 @@ test('reads past the first 100 workflows, jobs, checks, statuses and pull reques
     pulls: [...ok, { number: 101, body: 'Repair item: workflow:last.yml', head: { repo: { full_name: REPOSITORY } } }],
   });
   const { queue } = await check();
-  assert.equal(queue.open[0].repair, 101);
+  assert.deepEqual(queue.open[0].repairs, [101]);
   assert.deepEqual(names(queue.open), ['last', 'Status 101', 'Check 101']);
   assert.equal(queue.open[0].where, 'job 101');
 });
@@ -274,7 +274,7 @@ test('a failed read never writes, so it cannot close the list', async () => {
   assert.deepEqual(writes, []);
 });
 
-test('shows which open pull request fixes an item, and a fork cannot claim one', async () => {
+test('shows every open pull request that fixes an item, and leaves out forks', async () => {
   const from = (number, repository, body) => ({ number, body, head: { repo: repository && { full_name: repository } } });
   const { check, issues } = github({
     workflows: { 'a.yml': [result('failure', 1)], 'b.yml': [result('failure', 2)], 'c.yml': [result('failure', 3)] },
@@ -284,13 +284,14 @@ test('shows which open pull request fixes an item, and a fork cannot claim one',
       from(22, 'someone/GLORIFIER', 'Repair item: workflow:b.yml'),
       from(23, null, 'Repair item: workflow:b.yml'),
       from(24, REPOSITORY, null),
+      from(26, REPOSITORY, 'Repair item: workflow:a.yml\nRepair item: workflow:a.yml'),
       from(25, REPOSITORY, 'It has the same cause as Repair item: workflow:c.yml'),
     ],
   });
   const { queue } = await check();
-  assert.deepEqual(queue.open.map(item => [item.name, item.repair]), [['a', 21], ['b', undefined], ['c', undefined], ['Deploy (production)', 21]]);
+  assert.deepEqual(queue.open.map(item => [item.name, item.repairs]), [['a', [21, 26]], ['b', []], ['c', []], ['Deploy (production)', [21]]]);
   const lines = issues[0].body.split('\n').filter(text => /^\d+\. /.test(text));
-  assert.match(lines[0], /Fix proposed in #21\..*Item: `workflow:a\.yml`\./);
+  assert.match(lines[0], /Fix proposed in #21, #26\..*Item: `workflow:a\.yml`\./);
   assert.doesNotMatch(lines[1], /Fix proposed/);
   assert.match(lines[3], /Item: `check:Deploy \(production\)`\./);
 });

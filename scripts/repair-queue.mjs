@@ -166,11 +166,20 @@ async function readLiveApi(api, fetchLive, sha) {
   }
 }
 
-/** Which open pull request says that it fixes an item. A fork cannot claim one, or anyone could stop a repair. */
+/**
+ * Which open pull requests say that they fix an item. A fork is left out, or anyone could stop a repair.
+ * This only shows what is open now. It reserves nothing: two agents can start on one item before either
+ * opens a pull request. Then both numbers show.
+ */
 async function readRepairs(api) {
   const pulls = await readAll(api, '/pulls?state=open');
-  return new Map(pulls.filter(pull => pull.head?.repo?.full_name === REPOSITORY)
-    .flatMap(pull => [...(pull.body ?? '').matchAll(REPAIR_LINE)].map(([, key]) => [key, pull.number])));
+  const repairs = new Map();
+  for (const pull of pulls.filter(item => item.head?.repo?.full_name === REPOSITORY)) {
+    for (const [, key] of (pull.body ?? '').matchAll(REPAIR_LINE)) {
+      repairs.set(key, (repairs.get(key) ?? new Set()).add(pull.number));
+    }
+  }
+  return repairs;
 }
 
 export async function collect({ api, fetchLive, hasFile = existsSync }) {
@@ -193,7 +202,7 @@ export function buildQueue({ sha, results, live, repairs, firstSeen = {}, now })
     // An outside check that failed before and still runs on the newest commit has not passed yet.
     if (item.state !== 'failing' && !(item.state === 'pending' && item.key in firstSeen)) continue;
     const entry = {
-      ...item, required: REQUIRED.has(item.path), since: item.since ?? firstSeen[item.key] ?? now, repair: repairs.get(item.key),
+      ...item, required: REQUIRED.has(item.path), since: item.since ?? firstSeen[item.key] ?? now, repairs: [...(repairs.get(item.key) ?? [])],
     };
     if (entry.changed) queue.changed.push(entry);
     else if (entry.event === BY_HAND) queue.byHand.push(entry);
@@ -213,7 +222,7 @@ const day = iso => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
 const line = item => {
   const count = item.failedRuns ? `, ${item.atLeast ? 'at least ' : ''}${item.failedRuns} failed ${item.failedRuns === 1 ? 'run' : 'runs'}` : '';
   return `**${item.name}**${item.required ? ' (required for merging)' : ''}: failing since ${day(item.since)}${count}.`
-    + `${item.where ? ` Breaks at: ${item.where}.` : ''}${item.repair ? ` Fix proposed in #${item.repair}.` : ''} [Newest result](${item.url}). Item: \`${item.key}\`.`;
+    + `${item.where ? ` Breaks at: ${item.where}.` : ''}${item.repairs.length ? ` Fix proposed in ${item.repairs.map(number => `#${number}`).join(', ')}.` : ''} [Newest result](${item.url}). Item: \`${item.key}\`.`;
 };
 
 export function renderIssue(queue) {
