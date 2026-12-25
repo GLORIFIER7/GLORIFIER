@@ -9,6 +9,7 @@ import { getWorkUnitSummary, initializeBusinessModel } from './business-model';
 import { listClaimableAssets, recordClaimableEvidence, registerClaimableAsset } from './claimable-assets';
 import { buildGLRAIServiceQuote, divideDecimal } from './glr-commerce';
 import { readAppState } from './db/app-state';
+import { initializeGithubBountyPipeline, recordVerifiedBountyPayout } from './github-bounty-pipeline';
 import { getPostgresPool } from './db/postgres';
 import { postgresFixture } from './db/postgres.fixture';
 import { createCommercialInvoice, listEconomicOperatingSnapshot, recordPaymentEvidence } from './economic-operating-system';
@@ -1085,6 +1086,45 @@ test('evidence for a claimable asset is kept, but its caller cannot declare it v
   assert.deepEqual(database.rows('SELECT claimable_asset_id, source FROM claimable_asset_evidence'), [{ claimable_asset_id: id, source: 'caller' }]);
   const [asset] = await listClaimableAssets();
   assert.deepEqual([asset.status, asset.verificationStatus], ['discovered', 'not_verified']);
+});
+
+test('bounty settlement claims normalize whitespace, deduplicate, and preserve historical evidence', async t => {
+  const database = postgresFixture(t);
+  await initializeGithubBountyPipeline();
+  await initializeRevenueLedger();
+  const db = getPostgresPool();
+  const claim = { id: 'bounty-current', userReference: 'earner', paymentReference: 'PAYMENT-1',
+    evidenceUrl: 'https://example.test/proof', amount: 5, currency: 'USD', actor: 'fixture' };
+  const padded = { ...claim, userReference: ' earner ', paymentReference: '\tPAYMENT-1 ',
+    evidenceUrl: ' https://example.test/proof\n' };
+  const canonicalEvidence = { type: 'settlement-claim', userReference: claim.userReference,
+    paymentReference: claim.paymentReference, evidenceUrl: claim.evidenceUrl, amount: claim.amount,
+    currency: claim.currency, actor: claim.actor, verification: 'not-provider-bound' };
+  const historicalEvidence = [{ ...canonicalEvidence, userReference: padded.userReference,
+    paymentReference: padded.paymentReference, evidenceUrl: padded.evidenceUrl }];
+  const insert = (id: string, evidence: unknown[]) => db.query(
+    'INSERT INTO github_bounty_opportunities(id,source_url,repository,issue_number,title,stage,evidence) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)',
+    [id, 'https://example.test/issue/' + id, 'fixture/project', 1, 'fixture', 'ACCEPTED', JSON.stringify(evidence)]);
+  await insert(claim.id, []);
+  await insert('bounty-historical', historicalEvidence);
+  const historicalBefore = database.rows("SELECT stage,evidence FROM github_bounty_opportunities WHERE id='bounty-historical'");
+  const results = [];
+  results.push(await recordVerifiedBountyPayout(padded));
+  results.push(await recordVerifiedBountyPayout(claim));
+  // A historical whitespace claim must be recognized without issuing a write.
+  database.rejects = sql => /^UPDATE github_bounty_opportunities SET evidence=/.test(sql);
+  results.push(await recordVerifiedBountyPayout({ ...claim, id: 'bounty-historical' }));
+  for (const result of results) {
+    assert.deepEqual([result.userReference, result.paymentReference, result.evidenceUrl],
+      [claim.userReference, claim.paymentReference, claim.evidenceUrl]);
+    assert.equal(result.economicTruth, 'NOT_VERIFIED');
+    assert.equal(result.ledgerInserted, false);
+  }
+  const current = database.rows("SELECT stage,evidence FROM github_bounty_opportunities WHERE id='bounty-current'");
+  assert.equal(current[0].stage, 'ACCEPTED');
+  assert.deepEqual(JSON.parse(String(current[0].evidence)), [canonicalEvidence]);
+  assert.deepEqual(database.rows("SELECT stage,evidence FROM github_bounty_opportunities WHERE id='bounty-historical'"), historicalBefore);
+  assert.deepEqual(database.rows('SELECT event_id FROM revenue_ledger'), []);
 });
 
 /** The growth settings of a server where only the owner is configured, and ledger entries for that account. */

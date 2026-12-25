@@ -178,6 +178,25 @@ test('isolated PostgreSQL keeps unbound and reused claims pending and excludes u
     assert.equal(retained.evidence.length,1);
     assert.equal((await pool.query('SELECT COUNT(*)::int AS count FROM revenue_ledger')).rows[0].count,ledgerCount);
 
+    // Exercise a preexisting legacy claim with whitespace on the real database.
+    // The row's xmin and JSONB text must remain unchanged, proving no UPDATE.
+    const legacyClaim = { type:'settlement-claim', userReference:padded.userReference,
+      paymentReference:padded.paymentReference, evidenceUrl:padded.evidenceUrl, amount:claim.amount,
+      currency:claim.currency, actor:claim.actor, verification:'not-provider-bound' };
+    await pool.query(`INSERT INTO github_bounty_opportunities(id,source_url,repository,issue_number,title,stage,evidence)
+      VALUES('bounty-historical','https://example.test/issue/2','fixture/project',2,'fixture','ACCEPTED',$1::jsonb)`, [JSON.stringify([legacyClaim])]);
+    const readHistorical = async () => (await pool.query(
+      "SELECT stage,evidence::text AS evidence,xmin::text AS row_version FROM github_bounty_opportunities WHERE id='bounty-historical'")).rows[0];
+    const historicalBefore = await readHistorical();
+    const historicalResult = await recordVerifiedBountyPayout({ ...claim, id:'bounty-historical' });
+    assert.deepEqual([historicalResult.userReference,historicalResult.paymentReference,historicalResult.evidenceUrl],
+      [claim.userReference,claim.paymentReference,claim.evidenceUrl]);
+    assert.equal(historicalResult.economicTruth,'NOT_VERIFIED');
+    assert.equal(historicalResult.ledgerInserted,false);
+    assert.deepEqual(await readHistorical(),historicalBefore,'legacy evidence must be recognized without rewriting its row');
+    assert.deepEqual(JSON.parse(historicalBefore.evidence),[legacyClaim]);
+    assert.equal((await pool.query('SELECT COUNT(*)::int AS count FROM revenue_ledger')).rows[0].count,ledgerCount);
+
     // Stale automatic payout configuration cannot reserve funds in the real database.
     const growthSettings = { GLORIFIER_OWNER_UID:'fixture-growth', PAYOUT_OWNER_USER_REFERENCE:'fixture-growth',
       GLORIFIER_AUTO_PAYOUT_ENABLED:'true', GLORIFIER_AUTO_PAYOUT_METHOD:'bank',
