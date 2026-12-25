@@ -6,6 +6,7 @@ import { getProviderEndpointUrl } from './ai/registry';
 import { completionFromEvidence, findProviderCompletionRejection } from './ai/completion';
 import { getRepositoryFreeContributorPolicy, normalizeRepositoryProviderEndpoint } from './ai/repository-contributor-policy.mjs';
 import { hasGithubAppWriteConfiguration } from './github-app-auth';
+import { redactCredentials } from './credential-redaction';
 import { MAX_GRAPH_NODES, MAX_LEGACY_MISSION_STEPS, normalizeAutopilotGraph } from './autopilot-graph';
 import { listControlledAgents } from './governance/agent-control-plane';
 
@@ -47,11 +48,13 @@ export type AutopilotMissionApproval = {
 export type AutopilotExecutionTrace = {
   schemaVersion: 1;
   plannedAt: string;
-  aiCeo: { provider: string; model: string };
+  /** `model` was requested; `servedModel` is what the provider reported, absent when it reported none. */
+  aiCeo: { provider: string; model: string; servedModel?: string };
   specialists: Array<{
     roleId: string;
     provider: string;
     model: string;
+    servedModel?: string;
     findingSha256: string;
   }>;
   stepAuthorizations: Array<{
@@ -121,7 +124,8 @@ export interface AutopilotMissionStore {
   listReconciliationRequired?(limit: number): Promise<AutopilotMission[]>;
   findByIdempotencyKey?(requester: string, idempotencyKey: string): Promise<AutopilotMission | null>;
   save(mission: AutopilotMission, expectedVersion: number): Promise<AutopilotMission | null>;
-  claimNext(workerId: string, leaseMs: number, now: string): Promise<AutopilotMission | null>;
+  /** With missionIds, only those missions may be claimed; every other mission stays queued. */
+  claimNext(workerId: string, leaseMs: number, now: string, missionIds?: readonly string[]): Promise<AutopilotMission | null>;
   renewLease(id: string, workerId: string, leaseMs: number, now: string): Promise<AutopilotMission | null>;
   recoverExpired(now: string): Promise<number>;
 }
@@ -261,7 +265,7 @@ class PostgresAutopilotMissionStore implements AutopilotMissionStore {
     return result.rows[0]?.payload ? parseMission(result.rows[0].payload) : null;
   }
 
-  async claimNext(workerId: string, leaseMs: number, now: string): Promise<AutopilotMission | null> {
+  async claimNext(workerId: string, leaseMs: number, now: string, missionIds?: readonly string[]): Promise<AutopilotMission | null> {
     const result = await getPostgresPool().query(
       `WITH candidate AS (
          SELECT id
@@ -269,6 +273,7 @@ class PostgresAutopilotMissionStore implements AutopilotMissionStore {
          WHERE status = 'queued'
            AND (next_run_at IS NULL OR next_run_at <= $3::timestamptz)
            AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz)
+           AND ($4::text[] IS NULL OR id = ANY($4::text[]))
          ORDER BY COALESCE(next_run_at, created_at), created_at
          FOR UPDATE SKIP LOCKED
          LIMIT 1
@@ -288,7 +293,7 @@ class PostgresAutopilotMissionStore implements AutopilotMissionStore {
            )
        WHERE mission.id = (SELECT id FROM candidate)
        RETURNING mission.payload`,
-      [workerId, leaseMs, now],
+      [workerId, leaseMs, now, missionIds ?? null],
     );
     return result.rows[0]?.payload ? parseMission(result.rows[0].payload) : null;
   }
@@ -508,13 +513,8 @@ export async function recordAutopilotMissionFailure(
       !['planning', 'executing'].includes(mission.status)) return null;
 
   const rawMessage = error instanceof Error ? error.message : String(error || 'unknown execution failure');
-  // Limit processing of untrusted error text. Redact complete quoted values (including
-  // whitespace and escaped quotes), JSON-style keys, and common authorization schemes.
-  const safeMessage = rawMessage.slice(0, 16_000)
-    .replace(/\b(?:proxy[-_])?authorization["']?\s*[:=]\s*(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)/gi, 'Authorization=[REDACTED]')
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
-    .replace(/\b(api[_-]?key|(?:access|refresh|id)[_-]?token|client[_-]?secret|token|secret|password)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^\s,;]+)/gim, '$1=[REDACTED]')
-    .slice(0, 2_000);
+  // Limit processing of untrusted error text.
+  const safeMessage = redactCredentials(rawMessage.slice(0, 16_000)).slice(0, 2_000);
 
   // An incomplete or unproven provider response means inference already ran; replaying it
   // would dispatch more inference, so such a failure is terminal for planning and execution.
@@ -557,10 +557,12 @@ export async function claimNextAutopilotMission(
   workerId: string,
   leaseMs = 5 * 60_000,
   now = new Date().toISOString(),
+  missionIds?: readonly string[],
 ): Promise<AutopilotMission | null> {
   const worker = requireNonEmpty(workerId, 'workerId', 256);
   validateLease(leaseMs);
-  return store.claimNext(worker, leaseMs, timestamp(now));
+  if (missionIds?.length === 0) return null;
+  return store.claimNext(worker, leaseMs, timestamp(now), missionIds);
 }
 
 function validateAutopilotExecutionTrace(

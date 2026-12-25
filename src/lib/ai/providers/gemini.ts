@@ -11,8 +11,9 @@ export function resolveGeminiModelCandidates(requestedModel?: string, configured
     : undefined;
   const selected = requested && requested.toLowerCase() !== 'auto'
     ? requested
-    : selectedConfigured || 'gemini-3.1-flash-lite';
-  return [selected];
+    : selectedConfigured;
+  const normalized = reportedServedModel(selected);
+  return normalized === undefined ? [] : [normalized];
 }
 
 const nonNegativeCount = (value: unknown): number | undefined =>
@@ -81,7 +82,7 @@ export class GeminiProvider implements AIProvider {
   }
 
   status() {
-    return process.env.GEMINI_API_KEY ? 'connected' as const : 'disconnected' as const;
+    return process.env.GEMINI_API_KEY && this.models().length > 0 ? 'connected' as const : 'disconnected' as const;
   }
 
   models() {
@@ -89,10 +90,11 @@ export class GeminiProvider implements AIProvider {
   }
 
   async generate(request: AIRequest): Promise<AIResponse> {
+    const [model] = resolveGeminiModelCandidates(request.model, process.env.GEMINI_MODEL);
+    if (!model) throw new Error('Gemini model is not configured. Set an explicit GEMINI_MODEL; no default model is selected.');
     const client = this.getClient();
     if (!client) throw new Error('Gemini is not configured. Set GEMINI_API_KEY.');
 
-    const [model] = resolveGeminiModelCandidates(request.model, process.env.GEMINI_MODEL);
     const prompt = toGeminiPrompt(request.messages);
     try {
       // One governed invocation owns one upstream dispatch. In particular, a

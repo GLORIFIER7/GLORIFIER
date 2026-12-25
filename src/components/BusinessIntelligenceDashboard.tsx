@@ -22,7 +22,7 @@ const ICONS: Record<string, React.ElementType> = {
 };
 
 export const BusinessIntelligenceDashboard: React.FC = () => {
-  const [report, setReport] = useState<{generatedAt:string; insights: Insight[]; executiveSummary:string} | null>(null);
+  const [report, setReport] = useState<{generatedAt:string | null; insights: Insight[]; executiveSummary:string} | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -69,7 +69,7 @@ export const BusinessIntelligenceDashboard: React.FC = () => {
           <div className="mt-4 rounded-lg bg-slate-950 border border-slate-800 p-4">
             <div className="text-[10px] uppercase tracking-wider text-slate-500">Executive summary</div>
             <p className="text-sm text-slate-200 mt-1">{report.executiveSummary}</p>
-            <div className="text-[10px] text-slate-600 mt-2">Generated {new Date(report.generatedAt).toLocaleString()}</div>
+            {report.generatedAt && <div className="text-[10px] text-slate-600 mt-2">Generated {new Date(report.generatedAt).toLocaleString()}</div>}
           </div>
         )}
       </section>

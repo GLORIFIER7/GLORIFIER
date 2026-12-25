@@ -44,22 +44,68 @@ let mode: MinerMode = 'intelligence';
 let lastCycle: MinerCycle | null = null;
 let cyclesCompleted = 0;
 let computeAuthorized = false;
+/** The last Start or Pause of the owner. Undefined until the owner decides or the state is restored. */
+let pausedByOwner: boolean | undefined;
+
+/** Explicit owner pause. Legacy PAUSED is also treated as a pause, never automatically resumed. */
+const OWNER_PAUSE = 'PAUSED_BY_OWNER';
+
+// Only explicit control requests persist control state. Background health
+// cycles cannot overwrite a pause recorded by another process.
+let pendingControlWrite = Promise.resolve();
+let controlRevision = 0;
+let pendingControls = 0;
+let unconfirmedControl = false;
+
+async function saveControlState(changeStatus = true) {
+  const revision = ++controlRevision;
+  const stored = !changeStatus || pausedByOwner === undefined ? null : pausedByOwner ? OWNER_PAUSE : status;
+  const savedMode = mode, savedAuthorization = computeAuthorized;
+  pendingControls++;
+  const write = pendingControlWrite.then(() => persistAgentMinerState(stored, savedMode, savedAuthorization));
+  pendingControlWrite = write.catch(() => undefined);
+  try {
+    await write;
+    if (revision === controlRevision && changeStatus) unconfirmedControl = false;
+  } catch {
+    // This process stops immediately. A failed pause is not reported durable:
+    // the owner must retry rather than assume restart will honor an unsaved marker.
+    if (revision === controlRevision) {
+      unconfirmedControl = true;
+      pausedByOwner = true;
+      status = 'PAUSED';
+      computeAuthorized = false;
+      mode = 'intelligence';
+      const worker = providers.find(p => p.id === 'compute-worker');
+      if (worker) { worker.enabled = false; worker.healthy = false; }
+    }
+    throw new Error('Agent Miner control state was not persisted; operation not confirmed.');
+  } finally {
+    pendingControls--;
+  }
+}
+
+function applyAgentMinerControl(saved: Awaited<ReturnType<typeof loadAgentMinerState>>) {
+  pausedByOwner = !saved || !['RUNNING', 'DEGRADED'].includes(saved.status);
+  if (saved?.status === 'STOPPED') status = 'STOPPED';
+  else if (pausedByOwner || !daemonTimer) status = 'PAUSED';
+  else status = 'RUNNING';
+  computeAuthorized = (saved?.compute_authorized === true || saved?.compute_authorized === 1) && saved?.mode === 'authorized-compute';
+  mode = computeAuthorized ? 'authorized-compute' : 'intelligence';
+  const worker = providers.find(p => p.id === 'compute-worker');
+  if (worker) { worker.enabled = computeAuthorized && mode === 'authorized-compute'; if (!worker.enabled) worker.healthy = false; }
+}
 
 export async function restoreAgentMinerState() {
   try {
     const saved = await loadAgentMinerState();
-    if (!saved) return getAgentMinerSnapshot();
-    status = saved.status === 'RUNNING' ? 'PAUSED' : saved.status as MinerStatus;
-    mode = saved.mode as MinerMode;
-    computeAuthorized = Boolean(saved.compute_authorized);
-    const worker = providers.find((p) => p.id === 'compute-worker');
-    if (worker) worker.enabled = computeAuthorized;
+    // Ignore a late read after a control decision in this process. A missing
+    // or unknown saved state is never automatic authorization.
+    if (controlRevision > 0) return getAgentMinerSnapshot();
+    applyAgentMinerControl(saved);
   } catch (error) {
-    // Fail closed in memory, then propagate the persistence failure so the
-    // backend readiness gate cannot mistake an unsuccessful state restore for success.
-    computeAuthorized = false;
-    const worker = providers.find((p) => p.id === 'compute-worker');
-    if (worker) worker.enabled = false;
+    // The backend readiness gate must not mistake a failed restore for success.
+    applyAgentMinerControl(null);
     throw error;
   }
   return getAgentMinerSnapshot();
@@ -85,19 +131,20 @@ export function getAgentMinerSnapshot() {
   };
 }
 
-export function setAgentMinerRunning(running: boolean, requestedMode?: MinerMode) {
-  if (requestedMode) mode = requestedMode;
+export async function setAgentMinerRunning(running: boolean, requestedMode?: MinerMode) {
+  if (requestedMode) mode = requestedMode === 'authorized-compute' && !computeAuthorized ? 'intelligence' : requestedMode;
+  pausedByOwner = !running;
   if (running && !daemonTimer) {
     status = 'PAUSED';
-    void persistAgentMinerState(status, mode, computeAuthorized).catch(() => undefined);
+    pausedByOwner = true;
     return { ...getAgentMinerSnapshot(), actionError: 'The background daemon is not configured or running; Agent Miner cannot be marked RUNNING.' };
   }
   status = running ? 'RUNNING' : 'PAUSED';
-  void persistAgentMinerState(status, mode, computeAuthorized).catch(() => undefined);
+  await saveControlState();
   return getAgentMinerSnapshot();
 }
 
-export function setComputeWorkerAuthorization(enabled: boolean) {
+export async function setComputeWorkerAuthorization(enabled: boolean) {
   const worker = providers.find((p) => p.id === 'compute-worker');
   if (worker) {
     worker.enabled = enabled;
@@ -106,7 +153,8 @@ export function setComputeWorkerAuthorization(enabled: boolean) {
   }
   if (enabled && mode === 'intelligence') mode = 'authorized-compute';
   if (!enabled && mode === 'authorized-compute') mode = 'intelligence';
-  void persistAgentMinerState(status, mode, computeAuthorized).catch(() => undefined);
+  // A compute-only decision must not overwrite a different process's owner pause.
+  await saveControlState(false);
   return getAgentMinerSnapshot();
 }
 
@@ -143,23 +191,48 @@ export async function runAgentMinerCycle(): Promise<MinerCycle> {
 
   lastCycle = cycle;
   cyclesCompleted += 1;
-  if (!healthyProviders.length) status = 'DEGRADED';
+  // A cycle reports provider health only; a human pause or stop stays in force.
+  if (status === 'RUNNING' || status === 'DEGRADED') status = healthyProviders.length ? 'RUNNING' : 'DEGRADED';
   void persistAgentMinerCycle(cycle).catch(() => undefined);
-  void persistAgentMinerState(status, mode, computeAuthorized).catch(() => undefined);
   return cycle;
 }
 
 let daemonTimer: ReturnType<typeof setInterval> | null = null;
 
+let scheduledCycle: Promise<void> | null = null;
+
+/** Check the shared owner decision before every existing scheduled observation.
+ * A concurrent already-started observation is read-only; no external execution is authorized. */
+function refreshAndRunScheduledCycle(): Promise<void> {
+  if (scheduledCycle) return scheduledCycle;
+  if (pendingControls || unconfirmedControl) return Promise.resolve();
+  const revision = controlRevision;
+  const current = () => revision === controlRevision && pendingControls === 0 && !unconfirmedControl;
+  const run = async () => {
+    let saved;
+    try { saved = await loadAgentMinerState(); }
+    catch {
+      if (current()) applyAgentMinerControl(null);
+      return;
+    }
+    if (!current()) return;
+    applyAgentMinerControl(saved);
+    if (pausedByOwner !== false || status === 'PAUSED' || status === 'STOPPED') return;
+    try { await runAgentMinerCycle(); }
+    catch {
+      if (current() && pausedByOwner === false && (status === 'RUNNING' || status === 'DEGRADED')) status = 'DEGRADED';
+    }
+  };
+  scheduledCycle = run().finally(() => { scheduledCycle = null; });
+  return scheduledCycle;
+}
+
 export function startAgentMinerDaemon() {
   if (process.env.AGENT_MINER_DAEMON !== 'true' || daemonTimer) return;
   if (status === 'STOPPED') return;
-  status = 'RUNNING';
   const intervalMs = getPassiveBackgroundIntervalMs(process.env.AGENT_MINER_INTERVAL_MS);
-  void runAgentMinerCycle().catch(() => { status = 'DEGRADED'; });
-  daemonTimer = setInterval(() => {
-    if (status !== 'RUNNING') return;
-    void runAgentMinerCycle().catch(() => { status = 'DEGRADED'; });
-  }, intervalMs);
+  // A paused worker checks the same durable row on the existing cadence so
+  // remote owner changes are observed without a second timer.
+  daemonTimer = setInterval(() => refreshAndRunScheduledCycle(), intervalMs);
+  if (pausedByOwner === false) return refreshAndRunScheduledCycle();
 }
-

@@ -184,7 +184,7 @@ export async function getAIWebNetworkSnapshot(limit = 250) {
     opportunityFreshness: opportunities.freshness,
     verifiedOutcomeCount: outcomes.filter((x:any) => x.verificationStatus === 'verified').length,
     evidenceBackedOutcomeCount: outcomes.filter((x:any) => x.verificationStatus === 'evidence_backed').length,
-    truthBoundary: 'No evidence means UNKNOWN / NOT VERIFIED. Verified economic outcomes require qualifying external evidence and an external reference.'
+    truthBoundary: 'No evidence means UNKNOWN / NOT VERIFIED. Verified economic outcomes require an authoritative provider receipt bound to the specific transaction and outcome. Unbound references and historical verification claims remain evidence-backed, not verified.'
   };
 }
 

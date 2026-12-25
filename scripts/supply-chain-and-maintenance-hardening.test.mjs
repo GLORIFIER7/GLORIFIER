@@ -66,6 +66,18 @@ test('Gemini PR review workflow retains its bounded legacy CLI mode', () => {
       name + ' must not use a third-party YOLO action or unrestricted mode');
   }
 });
+test('required CI checkout and Node setup actions use immutable commit references', () => {
+  const source = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const refs = Array.from(source.matchAll(/^\s*(?:-\s+)?uses\s*:\s*['"]?(actions\/(?:checkout|setup-node))@([^'"\s#]+)/gim));
+  for (const action of ['actions/checkout', 'actions/setup-node']) {
+    const matches = refs.filter(([, name]) => name.toLowerCase() === action);
+    assert.ok(matches.length > 0, 'expected active uses entries for ' + action);
+    for (const [ref, , revision] of matches) {
+      assert.match(revision, /^[a-f0-9]{40}$/, 'unexpected or mutable action reference: ' + ref.trim());
+    }
+  }
+});
+
 test('all four Foundry workflow actions are pinned to the reviewed immutable commit', () => {
   for (const source of foundryWorkflows) {
     assertPinnedAction(source, 'foundry-rs/foundry-toolchain', 'dba66c27052e63476d886f22216e119ba7e615bf');
