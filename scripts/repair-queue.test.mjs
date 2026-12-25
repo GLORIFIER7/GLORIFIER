@@ -47,7 +47,7 @@ function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, 
     const workflow = /^\/actions\/workflows\/(\d+)\/runs$/.exec(url.pathname);
     if (workflow) {
       const [event, status] = ['event', 'status'].map(name => url.searchParams.get(name));
-      if (!['completed', 'success', 'failure', 'timed_out'].includes(status)) throw new Error(`GitHub answered 422 to status=${status}`);
+      if (!['completed', 'success', 'failure', 'timed_out', 'skipped'].includes(status)) throw new Error(`GitHub answered 422 to status=${status}`);
       const all = rows[workflow[1] - 1].runs.filter(item => (!event || item.event === event) && [item.status, item.conclusion].includes(status))
         .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
       return { total_count: all.length, workflow_runs: all.slice(0, Number(url.searchParams.get('per_page'))) };
@@ -153,7 +153,8 @@ test('says that a workflow is switched off when its timed run is skipped, and ne
   const { check, issues } = github({
     files,
     workflows: {
-      'off.yml': [skipped, ...failed],
+      // Runs started by comments fill the first page, so the skipped run is not on it.
+      'off.yml': [...Array.from({ length: 40 }, () => result('skipped', 17, 'issue_comment')), skipped, ...failed],
       // The same failures and the same skipped run, but nobody changed the workflow.
       'hidden.yml': [skipped, ...failed],
       // Changed too, and no timed run has come since. A skipped comment run says nothing.

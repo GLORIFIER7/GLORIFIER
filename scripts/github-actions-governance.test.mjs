@@ -319,6 +319,7 @@ test('one native SDK run needs two Macs, and a failing probe on the shared one d
 
 test('the brand scan runs on time only when the owner switched it on, and always when started by hand', async () => {
   const workflow = await read('../.github/workflows/brand-web-monitor.yml');
+  assert.match(workflow, /\non:\n  schedule:\n    - cron: '\*\/30 \* \* \* \*'\n  workflow_dispatch:\n/);
   assert.match(workflow, /\n    if: \$\{\{ github\.event_name == 'workflow_dispatch' \|\| vars\.BRAND_MONITOR_ENABLED == 'true' \}\}\n/);
   assert.doesNotMatch(workflow, /continue-on-error|\|\| true/);
 });

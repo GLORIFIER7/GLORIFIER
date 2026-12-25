@@ -166,7 +166,7 @@ jobs:
           temp_identity="$(mktemp)"
           temp_recovery="${temp_identity}.recovery.json"
           temp_mismatch_recovery="${temp_identity}.mismatch-recovery.json"
-          trap 'rm -f "$temp_identity" "$temp_recovery" "$temp_mismatch_recovery"' EXIT
+          trap 'rm -f "$temp_identity" "$temp_recovery" "$temp_mismatch_recovery" "${temp_identity}.log"' EXIT
           jq '.status = "NOT VERIFIED" | .canonical_mint = null | .creation_transaction = null | .mint_transaction = null | .authority_revocation_transaction = null' solana/canonical-devnet-identity.json > "$temp_identity"
           # Prove a clean initial identity can pass even when no recovery record exists.
           bash solana/validate-devnet-identity-contract.sh "$temp_identity" "$temp_recovery"

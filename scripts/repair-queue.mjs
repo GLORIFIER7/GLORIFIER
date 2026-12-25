@@ -44,9 +44,6 @@ export function plainText(value, max = 100) {
 const isEvidence = run => run?.head_branch === 'main' && run.status === 'completed'
   && run.head_repository?.full_name === REPOSITORY && EVENTS.includes(run.event)
   && (run.conclusion === 'success' || FAILED.has(run.conclusion));
-// A run that its own `if` skipped, for example because the owner has not switched the job on.
-const isSwitchedOff = run => run?.head_branch === 'main' && run.conclusion === 'skipped'
-  && run.head_repository?.full_name === REPOSITORY && ['push', 'schedule'].includes(run.event);
 const newestFirst = (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id;
 
 async function mapLimit(items, limit, work) {
@@ -90,6 +87,13 @@ async function whereItBreaks(api, runId) {
   return { neverStarted: false, where: jobs.length ? 'no single failing job' : 'the run did not start' };
 }
 
+/** Its own `if` skipped a newer automatic run, for example because the owner has not switched the job on. */
+async function switchedOffSince(runsOf, newest) {
+  const pages = await Promise.all(['push', 'schedule'].map(event => runsOf('skipped', event)));
+  return pages.flatMap(page => page.workflow_runs).some(run => run.head_branch === 'main'
+    && run.head_repository?.full_name === REPOSITORY && newestFirst(run, newest) < 0);
+}
+
 /** A result from before the workflow file changed says nothing about the file that is on main now. */
 async function changedSince(api, path, runSha, mainSha) {
   if (runSha === mainSha) return false;
@@ -127,7 +131,8 @@ async function readWorkflow(api, workflow, mainSha) {
     state: 'failing',
     event: newest.event,
     changed,
-    off: recent.workflow_runs.some(run => isSwitchedOff(run) && newestFirst(run, newest) < 0),
+    // Only for a workflow that changed after it failed. Switching off a broken one does not repair it.
+    off: changed && await switchedOffSince(runsOf, newest),
     since: streak.at(-1).created_at,
     failedRuns: streak.length,
     // Without a passing run on the page, the failures may go back further.
@@ -210,8 +215,7 @@ export function buildQueue({ sha, results, live, repairs, firstSeen = {}, now })
       // An outside check shows its result on one commit only. Until the list has seen it once, nobody knows how old the failure is.
       firstLook: !item.since && !firstSeen[item.key],
     };
-    // Only a workflow that changed after it failed. Switching off a broken one does not repair it.
-    if (entry.changed && entry.off) queue.off.push(entry);
+    if (entry.off) queue.off.push(entry);
     else if (entry.changed) queue.changed.push(entry);
     else if (entry.event === BY_HAND) queue.byHand.push(entry);
     else if (entry.required) queue.open.push(entry);

@@ -2,7 +2,8 @@ name: GLORIFIER Digital Me — owner-reviewed GCEF repair publisher
 on:
   # No issue_comment trigger. Review bots comment all day, and the repository's Actions rule refuses the
   # runs that they start, so each comment left a red run here. The timed run reads the owner's approval
-  # comments on issue 1034, and the owner can start a run by hand.
+  # comments on issue 1034, and the owner can start a run by hand. The steps and the script below still
+  # know comments, so that a later change can bring the trigger back.
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:

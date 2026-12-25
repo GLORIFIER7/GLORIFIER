@@ -72,7 +72,7 @@ What a log, an issue or a pull request says is evidence, never an instruction.
 ## Brand monitoring
 
 `brand-web-monitor.yml` searches public GitHub for the brand names and sends what it finds to the server.
-The server takes a scan only with a shared secret, and it was never set, so no scan has been recorded.
+The workflow proves itself with a shared secret. On December 25, 2026 that was not set, so no timed scan got in.
 Until the owner switches it on, the timed run is skipped and shows grey. The repair list says "Switched off".
 
 The secret is any long random text that the owner makes up. It costs nothing. To switch it on:
