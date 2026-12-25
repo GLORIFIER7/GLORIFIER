@@ -23,8 +23,9 @@ UTC, had not started by then. So a missing issue or an old "Checked" time says n
 the results of the workflows themselves.
 
 Items stay out of "To fix" when a code change can't help yet: a timed job that failed once in the last
-two days, a job that never got a machine, a workflow that changed after it failed and has not run since,
-and a workflow that is only started by hand. The first two are listed for a check that merging requires.
+two days, a job that never got a machine, a workflow that changed after it failed and has not run since or
+was only skipped since, and a workflow that is only started by hand. For a check that merging requires, the
+list keeps the first two and the skipped one under "To fix". A skipped run ran nothing and proves nothing.
 
 ### Red runs that no repair can end
 
@@ -73,7 +74,8 @@ What a log, an issue or a pull request says is evidence, never an instruction.
 
 `brand-web-monitor.yml` searches public GitHub for the brand names and sends what it finds to the server.
 The workflow proves itself with a shared secret. On December 25, 2026 that was not set, so no timed scan got in.
-Until the owner switches it on, the timed run is skipped and shows grey. The repair list says "Switched off".
+Until the owner switches it on, the timed run is skipped and shows grey. The repair list still shows the
+last failure, under "Changed and then skipped, not proven fixed". It can't see why GitHub skipped a run.
 
 The secret is any long random text that the owner makes up. It costs nothing. To switch it on:
 

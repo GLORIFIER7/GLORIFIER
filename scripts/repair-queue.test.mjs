@@ -146,26 +146,33 @@ test('a failure from before the workflow file changed waits for its next run', a
   assert.deepEqual([names(queue.open), names(queue.changed)], [['same'], ['changed']]);
 });
 
-test('says that a workflow is switched off when its timed run is skipped, and never lets that hide a failure', async () => {
-  const failed = [result('failure', 14, 'schedule', { head_sha: OLD }), result('failure', 12, 'schedule', { head_sha: OLD })];
-  const skipped = result('skipped', 16, 'schedule');
-  const files = { [`off.yml@${OLD}`]: 'before', [`off.yml@${MAIN}`]: 'after', [`waits.yml@${OLD}`]: 'before', [`waits.yml@${MAIN}`]: 'after' };
+test('a skipped run proves neither a repair nor that the owner switched the workflow off', async () => {
+  const failed = event => [result('failure', 14, event, { head_sha: OLD }), result('failure', 12, event, { head_sha: OLD })];
+  const changed = name => ({ [`${name}@${OLD}`]: 'before', [`${name}@${LIVE}`]: 'between', [`${name}@${MAIN}`]: 'after' });
   const { check, issues } = github({
-    files,
+    files: { ...changed('skipped.yml'), ...changed('ci.yml'), ...changed('waits.yml'), ...changed('between.yml') },
     workflows: {
       // Runs started by comments fill the first page, so the skipped run is not on it.
-      'off.yml': [...Array.from({ length: 40 }, () => result('skipped', 17, 'issue_comment')), skipped, ...failed],
+      'skipped.yml': [...Array.from({ length: 40 }, () => result('skipped', 17, 'issue_comment')), result('skipped', 16, 'schedule'), ...failed('schedule')],
+      // The same for a check that main requires.
+      'ci.yml': [result('skipped', 16), ...failed('push')],
       // The same failures and the same skipped run, but nobody changed the workflow.
-      'hidden.yml': [skipped, ...failed],
+      'hidden.yml': [result('skipped', 16, 'schedule'), ...failed('schedule')],
       // Changed too, and no timed run has come since. A skipped comment run says nothing.
-      'waits.yml': [result('skipped', 17, 'issue_comment'), result('skipped', 11, 'schedule'), ...failed],
+      'waits.yml': [result('skipped', 17, 'issue_comment'), result('skipped', 11, 'schedule'), ...failed('schedule')],
+      // The skipped run used a version that is not on main any more.
+      'between.yml': [result('skipped', 16, 'schedule', { head_sha: LIVE }), ...failed('schedule')],
     },
   });
   const { queue } = await check();
-  assert.deepEqual(names(queue.off), ['off']);
-  assert.deepEqual(names(queue.open), ['hidden']);
-  assert.deepEqual(names(queue.changed), ['waits']);
-  assert.match(issues[0].body, /## Switched off\n\n- \*\*off\*\* does nothing until the owner switches it on\./);
+  assert.deepEqual(names(queue.skipped), ['skipped']);
+  assert.deepEqual(names(queue.open), ['ci', 'hidden']);
+  assert.deepEqual(names(queue.changed), ['waits', 'between']);
+  const [{ body }] = issues;
+  const history = 'failing since 2026-12-25 12:00 UTC, at least 2 failed runs. Breaks at: build → Test. It changed after that, and its newer run was skipped. The reason is not checked, so a repair is not proven.';
+  assert.ok(body.includes(`## Changed and then skipped, not proven fixed\n\n- **skipped**: ${history}`), body);
+  assert.ok(body.includes(`1. **ci** (required for merging): ${history}`), body);
+  assert.doesNotMatch(body, /switche[sd] (?:it )?(?:off|on)|owner/i);
 });
 
 test('one missed timed run is watched, two in a row are a defect', async () => {

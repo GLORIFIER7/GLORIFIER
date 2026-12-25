@@ -87,18 +87,22 @@ async function whereItBreaks(api, runId) {
   return { neverStarted: false, where: jobs.length ? 'no single failing job' : 'the run did not start' };
 }
 
-/** Its own `if` skipped a newer automatic run, for example because the owner has not switched the job on. */
-async function switchedOffSince(runsOf, newest) {
-  const pages = await Promise.all(['push', 'schedule'].map(event => runsOf('skipped', event)));
-  return pages.flatMap(page => page.workflow_runs).some(run => run.head_branch === 'main'
-    && run.head_repository?.full_name === REPOSITORY && newestFirst(run, newest) < 0);
-}
-
 /** A result from before the workflow file changed says nothing about the file that is on main now. */
 async function changedSince(api, path, runSha, mainSha) {
   if (runSha === mainSha) return false;
   const [then, now] = await Promise.all([runSha, mainSha].map(ref => api(`/contents/${path}?ref=${ref}`, { allow: [404] })));
   return then?.sha !== now?.sha;
+}
+
+/**
+ * Whether GitHub skipped an automatic run of the file that is on main now, after the newest result.
+ * A skipped run ran nothing. It does not say why, so it proves neither a repair nor the owner's choice.
+ */
+async function skippedSince(api, runsOf, path, newest, mainSha) {
+  const pages = await Promise.all(['push', 'schedule'].map(event => runsOf('skipped', event)));
+  const [last] = pages.flatMap(page => page.workflow_runs).filter(run => run.head_branch === 'main'
+    && run.head_repository?.full_name === REPOSITORY && newestFirst(run, newest) < 0).sort(newestFirst);
+  return Boolean(last) && !await changedSince(api, path, last.head_sha, mainSha);
 }
 
 async function readWorkflow(api, workflow, mainSha) {
@@ -131,8 +135,8 @@ async function readWorkflow(api, workflow, mainSha) {
     state: 'failing',
     event: newest.event,
     changed,
-    // Only for a workflow that changed after it failed. Switching off a broken one does not repair it.
-    off: changed && await switchedOffSince(runsOf, newest),
+    // Without a change, the failure itself still stands.
+    skipped: changed && await skippedSince(api, runsOf, workflow.path, newest, mainSha),
     since: streak.at(-1).created_at,
     failedRuns: streak.length,
     // Without a passing run on the page, the failures may go back further.
@@ -206,7 +210,7 @@ export async function collect({ api, fetchLive, hasFile = existsSync }) {
 
 export function buildQueue({ sha, results, live, repairs, firstSeen = {}, now }) {
   const unknown = results.filter(item => item.state === 'unknown').length;
-  const queue = { sha, live, now, checked: results.length, unknown, open: [], watching: [], waiting: [], off: [], changed: [], byHand: [] };
+  const queue = { sha, live, now, checked: results.length, unknown, open: [], watching: [], waiting: [], skipped: [], changed: [], byHand: [] };
   for (const item of results) {
     // An outside check that failed before and still runs on the newest commit has not passed yet.
     if (item.state !== 'failing' && !(item.state === 'pending' && item.key in firstSeen)) continue;
@@ -215,7 +219,8 @@ export function buildQueue({ sha, results, live, repairs, firstSeen = {}, now })
       // An outside check shows its result on one commit only. Until the list has seen it once, nobody knows how old the failure is.
       firstLook: !item.since && !firstSeen[item.key],
     };
-    if (entry.off) queue.off.push(entry);
+    // A skipped run repairs nothing, so a check that main requires stays under "To fix".
+    if (entry.skipped) (entry.required ? queue.open : queue.skipped).push(entry);
     else if (entry.changed) queue.changed.push(entry);
     else if (entry.event === BY_HAND) queue.byHand.push(entry);
     else if (entry.required) queue.open.push(entry);
@@ -234,7 +239,7 @@ const day = iso => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
 const line = item => {
   const count = item.failedRuns ? `, ${item.atLeast ? 'at least ' : ''}${item.failedRuns} failed ${item.failedRuns === 1 ? 'run' : 'runs'}` : '';
   return `**${item.name}**${item.required ? ' (required for merging)' : ''}: ${item.firstLook ? 'failing now' : `failing since ${day(item.since)}`}${count}.`
-    + `${item.where ? ` Breaks at: ${item.where}.` : ''}${item.repairs.length ? ` Fix proposed in ${item.repairs.map(number => `#${number}`).join(', ')}.` : ''} [Newest result](${item.url}). Item: \`${item.key}\`.`;
+    + `${item.where ? ` Breaks at: ${item.where}.` : ''}${item.skipped ? ' It changed after that, and its newer run was skipped. The reason is not checked, so a repair is not proven.' : ''}${item.repairs.length ? ` Fix proposed in ${item.repairs.map(number => `#${number}`).join(', ')}.` : ''} [Newest result](${item.url}). Item: \`${item.key}\`.`;
 };
 
 export function renderIssue(queue) {
@@ -249,7 +254,7 @@ export function renderIssue(queue) {
     ...(queue.open.length ? queue.open.map((item, index) => `${index + 1}. ${line(item)}`) : ['Nothing.']),
     ...section('Failed once, waiting for the next timed run', queue.watching, item => `- ${line(item)}`),
     ...section('Never got a machine', queue.waiting, item => `- ${line(item)} GitHub had no free machine, so a code change does not help.`),
-    ...section('Switched off', queue.off, item => `- **${item.name}** does nothing until the owner switches it on. [Last result](${item.url})`),
+    ...section('Changed and then skipped, not proven fixed', queue.skipped, item => `- ${line(item)}`),
     ...section('Changed since it failed, not run again yet', queue.changed, item => `- **${item.name}**: [last result](${item.url})`),
     ...section('Started by hand only, failed last time', queue.byHand, item => `- **${item.name}**: [last result](${item.url})`),
     '',
