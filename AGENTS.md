@@ -25,6 +25,10 @@ Mission: keep the GLORIFIER codebase healthy, secure, tested, documented, and in
 - Use `CONTRIBUTING.md` for repository contribution conventions.
 - Claude Code also reads `CLAUDE.md`; OpenCode loads the shared instruction files through `opencode.json`.
 
+## Rust-first core infrastructure
+
+For new core infrastructure follow [the Rust-first engineering policy](docs/architecture/rust-first-core.md). Extend the existing `native/` Cargo workspace for new native core components and retain the existing SDK and other language boundaries. Exceptions need documented technical reasons, exact evidence and eligible independent review. This preference does not grant execution, publication or deployment authority; existing working implementations remain authoritative until independently verified incremental replacements are approved.
+
 ## Branch and delivery convention
 
 Create a task-specific branch from an up-to-date `main`, using a name such as `ai/<agent>/<short-task>`. Keep each pull request focused and reviewable. Do not share one branch between unrelated agents. Local coding agents may edit and test the checkout; pushing and opening a pull request remain subject to the user's authorization and repository policy.
