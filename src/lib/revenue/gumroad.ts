@@ -1,3 +1,4 @@
+import { getPostgresPool } from '../db/postgres';
 import { initializeRevenueLedger, getRevenueSummary, recordRevenueEvent, type RevenueEvent } from './engine';
 
 const SALES = 'https://api.gumroad.com/v2/sales';
@@ -10,32 +11,58 @@ const MAX_PAGES = 100;
 
 type Sale = Record<string, unknown>;
 
-/** What one sale means for the ledger. It keeps no buyer name, email or address. */
-function gumroadSaleEvents(sale: Sale): RevenueEvent[] {
-  if (sale.test === true || sale.price === 0) return [];
+/** The affiliate's share in cents. Gumroad sends it as text, such as "$5.70". */
+function affiliateShare(affiliate: unknown): number {
+  if (affiliate == null) return 0;
+  const [, dollars, cents = '0'] = /^\$(\d[\d,]*)(?:\.(\d\d))?$/.exec(String((affiliate as Sale).amount)) ?? [];
+  if (!dollars) throw new Error('A Gumroad sale has an affiliate share that needs a manual entry');
+  return Number(dollars.replaceAll(',', '')) * 100 + Number(cents);
+}
+
+/** What the ledger needs from one sale. It keeps no buyer or affiliate name, email or address. */
+function readSale(sale: Sale) {
   const { id, price, gumroad_fee: fee, created_at: createdAt } = sale;
   if (typeof id !== 'string' || !id.trim() || !Number.isSafeInteger(price) || (price as number) < 0
       || typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) {
     throw new Error('Gumroad returned a sale without a usable ID, price or time');
   }
+  if (sale.currency_symbol !== '$') throw new Error('A Gumroad sale is not in US dollars and needs a manual entry');
+  const share = affiliateShare(sale.affiliate);
   // The ledger never changes an entry, so a sale waits for a later read until its fee is there.
-  if (!Number.isSafeInteger(fee) || (fee as number) < 0 || (fee as number) > (price as number)) {
+  if (!Number.isSafeInteger(fee) || (fee as number) < 0 || (fee as number) + share > (price as number)) {
     throw new Error('Gumroad returned a sale without a usable fee');
   }
-  if (sale.currency_symbol !== '$') throw new Error('A Gumroad sale is not in US dollars and needs a manual entry');
-  const base = { provider: 'gumroad', providerTransactionId: id, userReference: GUMROAD_BALANCE, currency: 'USD', amountMinor: price as number };
-  const live = { environment: 'live', verified: true, evidence: 'gumroad-sales-api' };
-  const events: RevenueEvent[] = [{
-    ...base, eventId: `gumroad:sale:${id}`, status: 'paid', occurredAt: createdAt,
-    metadata: { ...live, feeMinor: fee },
-  }];
-  const disputed = sale.chargedback === true || sale.disputed === true;
-  if (disputed || sale.refunded === true || sale.partially_refunded === true) {
-    // One reversal per sale, so a refund that turns into a dispute is not subtracted twice. Gumroad
-    // doesn't say how much of a partial refund went back, so then none of the sale counts as income.
-    events.push({ ...base, eventId: `gumroad:reversal:${id}`, status: disputed ? 'disputed' : 'refunded', metadata: live });
-  }
-  return events;
+  // Gumroad gives the money back when the seller wins a dispute. It doesn't say how much of a partial
+  // refund went back, so then none of the sale counts as income.
+  const disputed = (sale.chargedback === true || sale.disputed === true) && sale.dispute_won !== true;
+  const refunded = sale.refunded === true || sale.partially_refunded === true;
+  let status: RevenueEvent['status'] = 'paid';
+  if (refunded) status = 'refunded';
+  if (disputed) status = 'disputed';
+  return { id, price: price as number, fee: fee as number, share, createdAt, status };
+}
+
+/** Adds what the ledger does not have yet about one sale, and says how many entries that took. */
+async function recordSale(sale: Sale): Promise<number> {
+  if (sale.test === true || sale.price === 0) return 0;
+  const { id, price, fee, share, createdAt, status } = readSale(sale);
+  // Every entry carries the time of the sale. Gumroad doesn't say when a refund happened, and the time of
+  // this read would take it off a month that the sale never belonged to.
+  const entry = (feeMinor: number) => ({
+    provider: 'gumroad', providerTransactionId: id, userReference: GUMROAD_BALANCE, currency: 'USD', amountMinor: price,
+    occurredAt: createdAt, metadata: { environment: 'live', verified: true, evidence: 'gumroad-sales-api', feeMinor },
+  });
+  const paid = await recordRevenueEvent({ ...entry(fee + share), eventId: `gumroad:sale:${id}`, status: 'paid' });
+  const { rows: [past] } = await getPostgresPool().query(`
+    SELECT COUNT(CASE WHEN status = 'paid' THEN 1 END) AS payments, COUNT(CASE WHEN status <> 'paid' THEN 1 END) AS debits
+      FROM revenue_ledger WHERE provider = 'gumroad' AND provider_transaction_id = $1`, [id]);
+  const [payments, debits] = [Number(past.payments), Number(past.debits)];
+  // Payments and debits take turns, so a refund that turns into a dispute is not subtracted twice.
+  const counts = payments > debits;
+  if (counts === (status === 'paid')) return Number(paid.inserted);
+  // On a refund Gumroad keeps its fee, and the affiliate gives the share back.
+  const change = await recordRevenueEvent({ ...entry(share), eventId: `gumroad:sale:${id}:change:${payments + debits}`, status });
+  return Number(paid.inserted) + Number(change.inserted);
 }
 
 async function readSales(token: string, after: string): Promise<Sale[]> {
@@ -67,7 +94,7 @@ export async function importGumroadSales() {
   const problems = new Set<string>();
   for (const sale of sales) {
     try {
-      for (const event of gumroadSaleEvents(sale)) if ((await recordRevenueEvent(event)).inserted) recorded += 1;
+      recorded += await recordSale(sale);
     } catch (error) {
       // One odd sale must not hide the others, but it must not go unnoticed either.
       problems.add(error instanceof Error ? error.message : 'A sale could not be recorded');

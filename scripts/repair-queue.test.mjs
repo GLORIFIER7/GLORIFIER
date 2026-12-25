@@ -81,6 +81,13 @@ test('looks past runs that comments start when they fill the whole page of one w
   assert.deepEqual(names((await check()).queue.open), ['review']);
 });
 
+test('looks past runs started by hand when they fill the whole page of one workflow', async () => {
+  const byHand = Array.from({ length: 40 }, () => result('failure', 12, 'workflow_dispatch'));
+  const { check } = github({ workflows: { 'deploy.yml': [...byHand, result('failure', 3)] } });
+  const { queue } = await check();
+  assert.deepEqual([names(queue.open), names(queue.byHand)], [['deploy'], []]);
+});
+
 test('counts the failures since the last pass and names the first one', async () => {
   const { check } = github({ workflows: { 'ci.yml': [result('failure', 9), result('failure', 8), result('cancelled', 7), result('failure', 6), result('success', 5), result('failure', 1)] } });
   const [item] = (await check()).queue.open;
@@ -170,17 +177,31 @@ test('opens one issue, updates it in place, comments only on new failures, then 
   assert.deepEqual(await step(), ['updated #7, open, 0 new', ['PATCH /issues/7']]);
 
   rows[1].runs.push(result('failure', 6));
-  assert.deepEqual(await step(), ['updated #7, open, 1 new', ['PATCH /issues/7', 'POST /issues/7/comments']]);
-  assert.match(writes[1].body.body, /\*\*b\*\*/);
-  assert.doesNotMatch(writes[1].body.body, /\*\*a\*\*/);
+  assert.deepEqual(await step(), ['updated #7, open, 1 new', ['POST /issues/7/comments', 'PATCH /issues/7']]);
+  assert.match(writes[0].body.body, /\*\*b\*\*/);
+  assert.doesNotMatch(writes[0].body.body, /\*\*a\*\*/);
 
   for (const row of rows) row.runs.push(result('success', 10));
   assert.deepEqual(await step(), ['updated #7, closed, 0 new', ['PATCH /issues/7']]);
   assert.equal(issues[0].state, 'closed');
 
   rows[0].runs.push(result('failure', 11));
-  assert.deepEqual(await step(), ['updated #7, open, 1 new', ['PATCH /issues/7', 'POST /issues/7/comments']]);
+  assert.deepEqual(await step(), ['updated #7, open, 1 new', ['POST /issues/7/comments', 'PATCH /issues/7']]);
   assert.equal(issues[0].state, 'open');
+});
+
+test('a new failure is announced on the next run when its comment could not be posted', async () => {
+  const { api, check, writes, rows } = github({ workflows: { 'a.yml': [result('failure', 5)], 'b.yml': [result('success', 1)] } });
+  await check();
+  rows[1].runs.push(result('failure', 6));
+  const noComments = async (path, options) => {
+    if (path.endsWith('/comments')) throw new Error('GitHub answered 502');
+    return api(path, options);
+  };
+  await assert.rejects(run({ api: noComments, fetchLive: async () => null, hasFile: () => true, now: NOW }), /502/);
+  writes.length = 0;
+  assert.equal((await check()).outcome, 'updated #7, open, 1 new');
+  assert.match(writes[0].body.body, /\*\*b\*\*/);
 });
 
 test('writes nothing when all is well and there is no list yet', async () => {

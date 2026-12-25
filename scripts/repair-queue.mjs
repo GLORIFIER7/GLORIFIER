@@ -93,8 +93,8 @@ async function readWorkflow(api, workflow, mainSha) {
     + `&exclude_pull_requests=true&per_page=${PAGE}${query}`);
   const recent = await runsOf('');
   let runs = recent.workflow_runs.filter(isEvidence);
-  // Runs started by comments can fill the page. Ask for each event before calling the result unknown.
-  if (!runs.length && recent.total_count > recent.workflow_runs.length) {
+  // Runs started by comments or by hand can fill the page. Then ask for the runs of each event.
+  if (!runs.some(run => run.event !== BY_HAND) && recent.total_count > recent.workflow_runs.length) {
     const pages = await Promise.all(EVENTS.map(event => runsOf(`&event=${event}`)));
     runs = pages.flatMap(page => page.workflow_runs).filter(isEvidence);
   }
@@ -251,14 +251,15 @@ export async function syncIssue({ api, queue, issue }) {
     return `opened #${made.number}`;
   }
   const before = readOpen(issue.body);
-  await api(`/issues/${issue.number}`, {
-    method: 'PATCH', body: { title: QUEUE_TITLE, body, state, ...(state === 'closed' ? { state_reason: 'completed' } : {}) },
-  });
   // Editing an issue tells nobody. A comment does, so there is one only when something new breaks.
+  // It goes first: the issue remembers what it lists, so a comment that fails is sent on the next run.
   const fresh = queue.open.filter(item => !(item.key in before));
   if (fresh.length) {
     await api(`/issues/${issue.number}/comments`, { method: 'POST', body: { body: ['New on the list:', '', ...fresh.map(item => `- ${line(item)}`)].join('\n') } });
   }
+  await api(`/issues/${issue.number}`, {
+    method: 'PATCH', body: { title: QUEUE_TITLE, body, state, ...(state === 'closed' ? { state_reason: 'completed' } : {}) },
+  });
   return `updated #${issue.number}, ${state}, ${fresh.length} new`;
 }
 

@@ -32,8 +32,9 @@ is only started by hand. A check that merging requires is always listed.
 
 - The import only reads from Gumroad. It stores no buyer name or email address and moves no money.
 - Gumroad pays the seller directly, so this income never becomes a balance that the app can pay out.
-- A refund, a partial refund or a dispute takes the whole sale off. A sale is recorded once its fee is
-  known.
+- A refund, a partial refund or a dispute takes the whole sale off, in the month of the sale. A dispute
+  that the seller wins puts it back. A sale is recorded once its fee is known.
+- The share of an affiliate is not income. It comes off together with Gumroad's fee.
 - `fundsItself` is `null` until the owner enters the cost. Unknown is not the same as covered.
 - The checkout for the Pro and Business plans is not part of this loop. What it still needs is in the
   [release gates](../CUSTOMER-COMMERCE-AND-AGENT-GOVERNANCE-RELEASE-GATES.md).
@@ -42,5 +43,5 @@ is only started by hand. A check that merging requires is always listed.
 
 | Name | What it is |
 |---|---|
-| `GUMROAD_ACCESS_TOKEN` | A Gumroad token that can only view sales (`view_sales`). Without it nothing is read. |
+| `GUMROAD_ACCESS_TOKEN` | A read-only Gumroad token. Without it nothing is read. |
 | `GLORIFIER_MONTHLY_COST_USD` | What the enterprise costs each month, in US dollars. It is shown only to the owner. |

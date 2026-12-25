@@ -960,6 +960,54 @@ test('a refund that becomes a dispute is subtracted once', async t => {
   assert.equal((await getRevenueSummary())[0].netMinor, -295);
 });
 
+test('a refund comes off the month of the sale, however late it is read', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token', GLORIFIER_MONTHLY_COST_USD: undefined });
+  postgresFixture(t);
+  const september = { created_at: '2026-09-05T10:00:00Z' };
+  const sale = gumroadSale('refunded-later', september);
+  gumroadPages(t, [[sale, gumroadSale('refunded-before-the-first-read', { ...september, refunded: true }), gumroadSale('october')]]);
+  await importGumroadSales();
+  assert.equal((await getRevenueSummary())[0].netMinor, 2 * 1605 - 295);
+  Object.assign(sale, { chargedback: true });
+  await importGumroadSales();
+  assert.equal((await getRevenueSummary())[0].netMinor, 1605 - 2 * 295);
+  assert.equal((await getFundingStatus(now)).netUsd, 16.05, 'October keeps what its own sale earned');
+});
+
+test('a won dispute gives the sale back, and a refund after it takes the sale off again', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
+  postgresFixture(t);
+  const sale = gumroadSale('sale', { chargedback: true, disputed: true });
+  const wonBefore = gumroadSale('won-before-the-first-read', { disputed: true, dispute_won: true });
+  gumroadPages(t, [[sale, wonBefore]]);
+  const readTwice = async () => {
+    const { recorded } = await importGumroadSales() as { recorded: number };
+    assert.deepEqual(await importGumroadSales(), { status: 'imported', sales: 2, recorded: 0 });
+    return [recorded, (await getRevenueSummary())[0].netMinor];
+  };
+  assert.deepEqual(await readTwice(), [3, 1605 - 295]);
+  Object.assign(sale, { chargedback: false, dispute_won: true });
+  assert.deepEqual(await readTwice(), [1, 2 * 1605]);
+  Object.assign(sale, { refunded: true });
+  assert.deepEqual(await readTwice(), [1, 1605 - 295]);
+});
+
+test('the share of an affiliate is not income, and a refund brings it back', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
+  postgresFixture(t);
+  const sale = gumroadSale('shared', { affiliate: { email: 'affiliate@example.invalid', amount: '$4.82' } });
+  const page = [sale];
+  gumroadPages(t, [page]);
+  await importGumroadSales();
+  assert.equal((await getRevenueSummary())[0].netMinor, 1900 - 295 - 482);
+  Object.assign(sale, { refunded: true });
+  await importGumroadSales();
+  assert.equal((await getRevenueSummary())[0].netMinor, -295);
+  page.push(gumroadSale('whole-dollars', { affiliate: { amount: '$5' } }), gumroadSale('odd', { affiliate: { amount: '5 EUR' } }));
+  await assert.rejects(importGumroadSales(), /^Error: A Gumroad sale has an affiliate share that needs a manual entry$/);
+  assert.equal((await getRevenueSummary())[0].netMinor, -295 + 1900 - 295 - 500);
+});
+
 test('one unusable Gumroad sale is reported and does not hide the others', async t => {
   useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
   postgresFixture(t);
