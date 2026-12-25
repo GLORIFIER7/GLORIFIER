@@ -100,9 +100,13 @@ async function changedSince(api, path, runSha, mainSha) {
  */
 async function skippedSince(api, runsOf, path, newest, mainSha) {
   const pages = await Promise.all(['push', 'schedule'].map(event => runsOf('skipped', event)));
-  const [last] = pages.flatMap(page => page.workflow_runs).filter(run => run.head_branch === 'main'
+  const later = pages.flatMap(page => page.workflow_runs).filter(run => run.head_branch === 'main'
     && run.head_repository?.full_name === REPOSITORY && newestFirst(run, newest) < 0).sort(newestFirst);
-  return Boolean(last) && !await changedSince(api, path, last.head_sha, mainSha);
+  // Not only the newest one: after a revert, an older run can be the one that used the file of today.
+  for (const sha of new Set(later.map(run => run.head_sha))) {
+    if (!await changedSince(api, path, sha, mainSha)) return true;
+  }
+  return false;
 }
 
 async function readWorkflow(api, workflow, mainSha) {

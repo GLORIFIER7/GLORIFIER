@@ -150,7 +150,7 @@ test('a skipped run proves neither a repair nor that the owner switched the work
   const failed = event => [result('failure', 14, event, { head_sha: OLD }), result('failure', 12, event, { head_sha: OLD })];
   const changed = name => ({ [`${name}@${OLD}`]: 'before', [`${name}@${LIVE}`]: 'between', [`${name}@${MAIN}`]: 'after' });
   const { check, issues } = github({
-    files: { ...changed('skipped.yml'), ...changed('ci.yml'), ...changed('waits.yml'), ...changed('between.yml') },
+    files: { ...changed('skipped.yml'), ...changed('ci.yml'), ...changed('waits.yml'), ...changed('between.yml'), ...changed('reverted.yml') },
     workflows: {
       // Runs started by comments fill the first page, so the skipped run is not on it.
       'skipped.yml': [...Array.from({ length: 40 }, () => result('skipped', 17, 'issue_comment')), result('skipped', 16, 'schedule'), ...failed('schedule')],
@@ -162,10 +162,12 @@ test('a skipped run proves neither a repair nor that the owner switched the work
       'waits.yml': [result('skipped', 17, 'issue_comment'), result('skipped', 11, 'schedule'), ...failed('schedule')],
       // The skipped run used a version that is not on main any more.
       'between.yml': [result('skipped', 16, 'schedule', { head_sha: LIVE }), ...failed('schedule')],
+      // Main went back to the version of an earlier skipped run.
+      'reverted.yml': [result('skipped', 16, 'schedule', { head_sha: LIVE }), result('skipped', 15, 'schedule'), ...failed('schedule')],
     },
   });
   const { queue } = await check();
-  assert.deepEqual(names(queue.skipped), ['skipped']);
+  assert.deepEqual(names(queue.skipped), ['skipped', 'reverted']);
   assert.deepEqual(names(queue.open), ['ci', 'hidden']);
   assert.deepEqual(names(queue.changed), ['waits', 'between']);
   const [{ body }] = issues;
