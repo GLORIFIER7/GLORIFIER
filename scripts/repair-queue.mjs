@@ -95,18 +95,16 @@ async function changedSince(api, path, runSha, mainSha) {
 }
 
 /**
- * Whether GitHub skipped an automatic run of the file that is on main now, after the newest result.
+ * Whether GitHub skipped an automatic run after the file last changed on main.
  * A skipped run ran nothing. It does not say why, so it proves neither a repair nor the owner's choice.
  */
-async function skippedSince(api, runsOf, path, newest, mainSha) {
-  const pages = await Promise.all(['push', 'schedule'].map(event => runsOf('skipped', event)));
-  const later = pages.flatMap(page => page.workflow_runs).filter(run => run.head_branch === 'main'
-    && run.head_repository?.full_name === REPOSITORY && newestFirst(run, newest) < 0).sort(newestFirst);
-  // Not only the newest one: after a revert, an older run can be the one that used the file of today.
-  for (const sha of new Set(later.map(run => run.head_sha))) {
-    if (!await changedSince(api, path, sha, mainSha)) return true;
-  }
-  return false;
+async function skippedSinceChange(api, runsOf, path, mainSha) {
+  const [[change], ...pages] = await Promise.all([
+    api(`/commits?sha=${mainSha}&path=${path}&per_page=1`), ...['push', 'schedule'].map(event => runsOf('skipped', event)),
+  ]);
+  const changedAt = Date.parse(change?.commit?.committer?.date);
+  return pages.flatMap(page => page.workflow_runs).some(run => run.head_branch === 'main'
+    && run.head_repository?.full_name === REPOSITORY && Date.parse(run.created_at) >= changedAt);
 }
 
 async function readWorkflow(api, workflow, mainSha) {
@@ -140,7 +138,7 @@ async function readWorkflow(api, workflow, mainSha) {
     event: newest.event,
     changed,
     // Without a change, the failure itself still stands.
-    skipped: changed && await skippedSince(api, runsOf, workflow.path, newest, mainSha),
+    skipped: changed && await skippedSinceChange(api, runsOf, workflow.path, mainSha),
     since: streak.at(-1).created_at,
     failedRuns: streak.length,
     // Without a passing run on the page, the failures may go back further.
