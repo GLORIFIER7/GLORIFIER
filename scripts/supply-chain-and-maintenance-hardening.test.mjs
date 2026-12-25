@@ -63,7 +63,8 @@ test('every mainnet public RPC denial explains the reason without revealing the 
   assert.equal(denials.length, 3);
   for (const line of denials) {
     assert.ok(line.includes('echo "::error::Dedicated/private mainnet RPC required."; exit 1;; esac'));
-    assert.doesNotMatch(line, /echo [^;]*\$SOLANA_RPC_URL/);
+    const [, afterCondition] = line.split(' in https://');
+    assert.doesNotMatch(afterCondition, /\$\{?SOLANA_RPC_URL\b/, 'no command of the denial may print or pass on the configured URL');
   }
 });
 
