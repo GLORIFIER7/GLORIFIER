@@ -3,6 +3,7 @@ name: Live AI Connectivity Matrix
 on:
   pull_request:
     paths:
+      - 'src/lib/ai/completion.ts'
       - 'scripts/live-ai-connectivity-matrix.mjs'
       - 'scripts/live-ai-connectivity-matrix.test.mjs'
       - 'scripts/verify-live-ai-probe-environment.mjs'

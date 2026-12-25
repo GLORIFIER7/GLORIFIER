@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
-import { getAvailablePayoutBalance, createPayoutRequest } from './payouts';
+import { initializePayoutRegistry, readPayoutBalance, withEarningsLock } from './payouts';
+import { initializeRevenueLedger } from './revenue/engine';
+import { revenueAccountReference } from './revenue/monetization';
 
 export const GLORIFIER_AUTONOMOUS_GROWTH_VERSION = 'GAG-1.0';
 
@@ -13,22 +15,18 @@ function numEnv(name: string, fallback: number) {
   const n = Number(process.env[name]);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
-function textEnv(name: string) {
-  return String(process.env[name] || '').trim();
-}
 
 export function getAutonomousGrowthPolicy() {
   return {
     version: GLORIFIER_AUTONOMOUS_GROWTH_VERSION,
-    objective: 'EARN → VERIFY → PAYOUT → REINVEST → GROW → MEASURE → IMPROVE → REPEAT',
+    objective: 'EARN → VERIFY → PLAN REINVESTMENT → MEASURE → IMPROVE → REPEAT',
     autonomousRoutineWork: true,
-    autoPayoutRequest: boolEnv('GLORIFIER_AUTO_PAYOUT_ENABLED', false),
+    autoPayoutRequest: false as const,
     autoReinvestmentPlanning: boolEnv('GLORIFIER_AUTO_REINVEST_ENABLED', true),
-    payoutMinUsd: numEnv('GLORIFIER_AUTO_PAYOUT_MIN_USD', 1),
     reinvestRatePct: Math.min(100, numEnv('GLORIFIER_AUTO_REINVEST_RATE_PCT', 20)),
     externalTransferExecution: false,
-    economicTruth: 'Only verified settled revenue can enter the payout/reinvestment calculation.',
-    authorityBoundary: 'AI CEO may route routine reversible work and create evidence-backed payout requests; provider-side irreversible fund movement remains provider-controlled.'
+    economicTruth: 'Only verified settled revenue can enter reinvestment planning.',
+    authorityBoundary: 'Growth is planning-only; automatic payout requests are unsupported. Separate manual owner proposals remain governance-gated.'
   };
 }
 
@@ -54,94 +52,75 @@ export async function initializeAutonomousGrowth() {
   `);
 }
 
-export async function runAutonomousGrowthCycle(userReference = String(process.env.PAYOUT_OWNER_USER_REFERENCE || 'anonymous')) {
-  await initializeAutonomousGrowth();
-  const safeReference = String(userReference || 'anonymous').trim().slice(0, 200);
+/**
+ * Record a reinvestment plan only. No configuration or caller option can
+ * request a payout; existing manual owner proposals are separate.
+ */
+export async function runAutonomousGrowthCycle() {
+  const account = revenueAccountReference();
   const policy = getAutonomousGrowthPolicy();
-  const balance = await getAvailablePayoutBalance(safeReference);
-  const db = getPostgresPool();
-  const actions: any[] = [];
+  await initializeRevenueLedger();
+  await initializePayoutRegistry();
+  await initializeAutonomousGrowth();
 
-  if (policy.autoPayoutRequest && balance.availableUsd >= policy.payoutMinUsd) {
-    const method = textEnv('GLORIFIER_AUTO_PAYOUT_METHOD').toLowerCase();
-    const destination = textEnv('GLORIFIER_AUTO_PAYOUT_DESTINATION');
-    if (method && destination) {
-      try {
-        const payout = await createPayoutRequest({
-          userReference: safeReference,
-          amountUsd: balance.availableUsd,
-          method,
-          destination,
-          actor: 'ai-ceo-autonomous'
-        });
-        actions.push({ type: 'payout_request', status: 'created', payout });
-      } catch (error: any) {
-        actions.push({ type: 'payout_request', status: 'blocked', reason: error?.message || 'automatic payout request failed' });
-      }
-    } else {
-      actions.push({ type: 'payout_request', status: 'awaiting-provider-config', reason: 'GLORIFIER_AUTO_PAYOUT_METHOD and GLORIFIER_AUTO_PAYOUT_DESTINATION are not configured.' });
-    }
-  }
-
-  if (policy.autoReinvestmentPlanning && balance.availableUsd > 0) {
-    const amountUsd = Math.round(balance.availableUsd * (policy.reinvestRatePct / 100) * 100) / 100;
-    if (amountUsd > 0) {
-      const recent = await db.query(
-        `SELECT id FROM glorifier_growth_actions
-         WHERE action_type='reinvestment_plan' AND user_reference=$1
-           AND created_at > NOW() - INTERVAL '1 hour'
-         LIMIT 1`,
-        [safeReference]
+  await withEarningsLock(account, async (client) => {
+    const balance = await readPayoutBalance(client, account);
+    const { rows: [earlier] } = await client.query(
+      `SELECT COALESCE(SUM(amount_minor) FILTER (WHERE action_type='reinvestment_plan'),0)::bigint AS set_aside_minor,
+              COALESCE(MAX((evidence->>'netEarnedMinor')::bigint) FILTER (WHERE action_type='reinvestment_plan'),0) AS net_earned_minor
+       FROM glorifier_growth_actions WHERE user_reference=$1`,
+      [account]
+    );
+    const recordPlan = async (amountMinor: number, evidence: Record<string, unknown>) => {
+      const id = `growth-${crypto.randomUUID()}`;
+      await client.query(
+        `INSERT INTO glorifier_growth_actions
+          (id,action_type,status,user_reference,amount_minor,currency,source_ref,evidence)
+         VALUES ($1,$2,$3,$4,$5,'USD','neon:verified-available-balance',$6::jsonb)`,
+        [id, 'reinvestment_plan', 'planned', account, amountMinor, JSON.stringify({ policyVersion: policy.version, ...evidence })]
       );
-      if (!recent.rowCount) {
-        const id = `growth-${crypto.randomUUID()}`;
-        await db.query(
-          `INSERT INTO glorifier_growth_actions
-            (id,action_type,status,user_reference,amount_minor,currency,source_ref,evidence)
-           VALUES ($1,'reinvestment_plan','planned',$2,$3,'USD',$4,$5::jsonb)`,
-          [
-            id,
-            safeReference,
-            Math.round(amountUsd * 100),
-            'neon:verified-available-balance',
-            JSON.stringify({
-              policyVersion: policy.version,
-              ratePct: policy.reinvestRatePct,
-              verifiedAvailableUsd: balance.availableUsd,
-              externalExecution: false
-            })
-          ]
-        );
-        actions.push({ type: 'reinvestment_plan', status: 'planned', amountUsd, id });
-      }
-    }
-  }
+    };
 
-  return {
-    generatedAt: new Date().toISOString(),
-    policy,
-    balance,
-    actions
-  };
+    const netEarnedMinor = balance.verifiedPaidMinor - balance.unknownPaidFeesMinor - balance.refundsMinor - balance.disputesMinor - balance.feesMinor;
+    const freeMinor = balance.availableMinor - Number(earlier.set_aside_minor);
+    // Only earnings above the level of the last plan are new: a payment that makes up for a refund
+    // was counted before. Money that was paid out is no longer there to reinvest.
+    const newMinor = Math.min(netEarnedMinor - Number(earlier.net_earned_minor), freeMinor);
+    const planMinor = policy.autoReinvestmentPlanning ? Math.max(0, Math.floor(newMinor * policy.reinvestRatePct / 100)) : 0;
+    if (planMinor > 0) await recordPlan(planMinor, { ratePct: policy.reinvestRatePct, netEarnedMinor });
+  });
 }
 
-export async function getAutonomousGrowthStatus(userReference = String(process.env.PAYOUT_OWNER_USER_REFERENCE || 'anonymous')) {
+export async function getAutonomousGrowthStatus(userReference: string) {
   await initializeAutonomousGrowth();
-  const result = await getPostgresPool().query(
-    `SELECT id,action_type,status,user_reference,amount_minor,currency,source_ref,external_reference,created_at,updated_at
-     FROM glorifier_growth_actions WHERE user_reference=$1 ORDER BY created_at DESC LIMIT 100`,
-    [String(userReference || 'anonymous').trim().slice(0, 200)]
-  );
-  return result.rows.map((x: any) => ({
-    id: x.id,
-    actionType: x.action_type,
-    status: x.status,
-    userReference: x.user_reference,
-    amountUsd: Number(x.amount_minor) / 100,
-    currency: x.currency,
-    sourceRef: x.source_ref,
-    externalReference: x.external_reference,
-    createdAt: x.created_at,
-    updatedAt: x.updated_at
-  }));
+  const db = getPostgresPool();
+  const [setAside, actions] = await Promise.all([
+    db.query(
+      `SELECT COALESCE(SUM(amount_minor),0)::bigint AS set_aside_minor
+       FROM glorifier_growth_actions WHERE user_reference=$1 AND action_type='reinvestment_plan'`,
+      [userReference]
+    ),
+    db.query(
+      `SELECT id,action_type,status,amount_minor,currency,external_reference,evidence,created_at,updated_at
+       FROM glorifier_growth_actions WHERE user_reference=$1 ORDER BY created_at DESC LIMIT 100`,
+      [userReference]
+    )
+  ]);
+  return {
+    policy: getAutonomousGrowthPolicy(),
+    setAsideUsd: Number(setAside.rows[0].set_aside_minor) / 100,
+    actions: actions.rows.map((x: any) => ({
+      id: x.id,
+      actionType: x.action_type,
+      status: x.action_type === 'payout_request' && ['requested','created','blocked'].includes(x.status)
+        ? 'reconciliation_required' : x.status,
+      recordedStatus: x.status,
+      reason: x.evidence?.reason,
+      amountUsd: Number(x.amount_minor) / 100,
+      currency: x.currency,
+      externalReference: x.external_reference,
+      createdAt: x.created_at,
+      updatedAt: x.updated_at
+    }))
+  };
 }

@@ -1,6 +1,7 @@
 import { stripTrailingSlashes } from '../linear-string.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { recordConnectionEvent, registerConnection, registerConnectionWithEventAtomically, withdrawConnectionAuthorizationOutsideGeneration } from '../connection-registry.ts';
+import { redactUrlCredentials } from '../credential-redaction.ts';
 
 export type ProviderAvailability = 'available' | 'unconfigured' | 'quota_exhausted' | 'rate_limited' | 'auth_failure' | 'capability_mismatch' | 'unreachable' | 'error';
 export interface DiscoveredProvider { id:string; name:string; kind:'native'|'openai-compatible'|'router'|'self-hosted'; endpoint:string; configured:boolean; authenticated:boolean; availability:ProviderAvailability; capabilities:string[]; models:string[]; latencyMs:number|null; lastCheckedAt:string|null; cooldownUntil:string|null; reason:string|null; authorization:'configured'|'pending'|'not-configured'; inferenceVerifiedAt?:string|null; }
@@ -118,30 +119,12 @@ function redactProviderDiagnostic(value: string): string {
   .replace(/((?:authorization\s*:\s*bearer\s+|bearer\s+))[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
  return safe.slice(0, 300);
 }
-/**
- * Replace the userinfo of any `scheme://user:pass@host` token, scanning each token once (no regex
- * backtracking). The last `@` before any query or fragment ends the userinfo, so a password that
- * contains `/` is still redacted; an `@` in a path only causes over-redaction.
- */
-function stripUrlCredentials(message: string): string {
- return message.split(/(\s+)/).map((token) => {
-  const separator = token.indexOf('://');
-  if (separator <= 0) return token;
-  const authorityStart = separator + 3;
-  const query = token.indexOf('?', authorityStart);
-  const fragment = token.indexOf('#', authorityStart);
-  const bound = Math.min(query === -1 ? token.length : query, fragment === -1 ? token.length : fragment);
-  const at = token.lastIndexOf('@', bound - 1);
-  if (at < authorityStart) return token;
-  return token.slice(0, authorityStart) + '[REDACTED]' + token.slice(at);
- }).join('');
-}
 /** Keep registry failures diagnosable without logging the database URL or any URL credentials. */
 function redactRegistryDiagnostic(error: unknown): string {
  let message = error instanceof Error ? error.message : String(error);
  const databaseUrl = process.env.DATABASE_URL?.trim();
  if (databaseUrl) message = message.split(databaseUrl).join('[REDACTED]');
- return redactProviderDiagnostic(stripUrlCredentials(message));
+ return redactProviderDiagnostic(redactUrlCredentials(message));
 }
 function providerConfigurationFingerprint(d: ProviderDefinition): string {
  const material = [endpointFor(d), d.keyEnv ? env(d.keyEnv) : '', env((d.id === 'huggingface' ? 'HF' : d.id.toUpperCase()) + '_AUTHORIZED'), env(d.workspaceIdEnv), env(d.modelEnv)];

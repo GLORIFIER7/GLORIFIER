@@ -75,13 +75,15 @@ export async function listBountyRevenueEvents(limit = 100) {
   return r.rows.map(mapRevenue);
 }
 
+/** Manual bounty claims are retained, but no source-bound settlement is established by this ledger. */
 export async function getBountyRevenueSummary() {
   await initializeBountyRevenueLedger();
   const r = await getPostgresPool().query(
     `SELECT currency,
-      COALESCE(SUM(amount) FILTER (WHERE status='pending'),0) AS pending,
-      COALESCE(SUM(amount) FILTER (WHERE status='confirmed' AND event_type IN ('reward-received','payout-recorded')),0) AS confirmed,
+      COALESCE(SUM(amount) FILTER (WHERE status IN ('pending','confirmed')),0) AS pending,
+      0 AS confirmed,
       COALESCE(SUM(amount) FILTER (WHERE status='cancelled'),0) AS cancelled,
+      0 AS returned,
       COUNT(*) AS event_count
      FROM bounty_revenue_ledger
      GROUP BY currency
@@ -92,7 +94,7 @@ export async function getBountyRevenueSummary() {
     pending: Number(x.pending),
     confirmed: Number(x.confirmed),
     cancelled: Number(x.cancelled),
-    netConfirmed: Number(x.confirmed) - Number(x.cancelled),
+    netConfirmed: Number(x.confirmed) - Number(x.returned),
     eventCount: Number(x.event_count)
   } satisfies BountyRevenueSummary));
 }
