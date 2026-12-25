@@ -15,7 +15,7 @@ const result = (conclusion, hour, event = 'push', extra = {}) => ({
 });
 
 /** A small GitHub: workflows with their runs, one list of issues, and a record of every write. */
-function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, issues = [], broken }) {
+function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, issues = [], pulls = [], broken }) {
   const writes = [];
   const rows = Object.entries(workflows).map(([file, runs], index) => ({
     id: index + 1, name: file.replace('.yml', ''), path: `.github/workflows/${file}`, state: 'active', runs,
@@ -40,6 +40,7 @@ function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, 
     if (url.pathname.endsWith('/check-runs')) return { check_runs: paged(checks.map(item => ({ status: 'completed', ...item }))) };
     if (url.pathname.startsWith('/compare/')) return { ahead_by: 133 };
     if (url.pathname === '/issues') return issues;
+    if (url.pathname === '/pulls' && url.searchParams.get('state') === 'open') return paged(pulls);
     if (url.pathname.startsWith('/contents/')) return { sha: files[`${url.pathname.split('/').at(-1)}@${url.searchParams.get('ref')}`] ?? 'same' };
     const job = /^\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
     if (job) return { jobs: paged(jobs[job[1]] ?? [{ name: 'build', conclusion: 'failure', steps: [{ name: 'Test', conclusion: 'failure' }] }]) };
@@ -201,7 +202,7 @@ test('an outside check that failed stays on the list while it runs on the newest
   assert.deepEqual((await check()).queue.open, []);
 });
 
-test('reads past the first 100 workflows, jobs, checks and statuses', async () => {
+test('reads past the first 100 workflows, jobs, checks, statuses and pull requests', async () => {
   const failed = result('failure', 5);
   const passing = Array.from({ length: 100 }, (_, index) => [`ok-${index}.yml`, [result('success', 1)]]);
   const ok = Array.from({ length: 100 }, (_, index) => ({ name: `ok ${index}`, context: `ok ${index}`, state: 'success', conclusion: 'success' }));
@@ -210,8 +211,10 @@ test('reads past the first 100 workflows, jobs, checks and statuses', async () =
     jobs: { [failed.id]: [...ok, { name: 'job 101', conclusion: 'failure', steps: [] }] },
     statuses: [...ok, { context: 'Status 101', state: 'failure' }],
     checks: [...ok, { name: 'Check 101', conclusion: 'failure', app: { slug: 'other' } }],
+    pulls: [...ok, { number: 101, body: 'Repair item: workflow:last.yml', head: { repo: { full_name: REPOSITORY } } }],
   });
   const { queue } = await check();
+  assert.deepEqual(queue.open[0].repairs, [101]);
   assert.deepEqual(names(queue.open), ['last', 'Status 101', 'Check 101']);
   assert.equal(queue.open[0].where, 'job 101');
 });
@@ -261,7 +264,7 @@ test('writes nothing when all is well and there is no list yet', async () => {
 });
 
 test('a failed read never writes, so it cannot close the list', async () => {
-  for (const broken of ['/actions/workflows', '/runs', '/check-runs', '/issues']) {
+  for (const broken of ['/actions/workflows', '/runs', '/check-runs', '/issues', '/pulls']) {
     const { check, writes } = github({ workflows: { 'ci.yml': [result('failure', 1)] }, broken });
     await assert.rejects(check(), /GitHub answered 500/);
     assert.deepEqual(writes, []);
@@ -269,6 +272,33 @@ test('a failed read never writes, so it cannot close the list', async () => {
   const { check, writes } = github({ workflows: { 'ci.yml': [result('failure', 1)] } });
   await assert.rejects(check({ hasFile: () => false }), /no workflow of this checkout/);
   assert.deepEqual(writes, []);
+});
+
+test('shows every open pull request that fixes an item, and leaves out forks', async () => {
+  const from = (number, repository, body) => ({ number, body, head: { repo: repository && { full_name: repository } } });
+  const { check, issues } = github({
+    workflows: { 'a.yml': [result('failure', 1)], 'b.yml': [result('failure', 2)], 'c.yml': [result('failure', 3)] },
+    statuses: [{ context: 'Deploy (production)', state: 'failure' }],
+    pulls: [
+      from(21, REPOSITORY, 'Before: it failed.\r\n\r\nRepair item: workflow:a.yml\r\nRepair item: check:Deploy (production)\r\n'),
+      from(22, 'someone/GLORIFIER', 'Repair item: workflow:b.yml'),
+      from(23, null, 'Repair item: workflow:b.yml'),
+      from(24, REPOSITORY, null),
+      from(26, REPOSITORY, 'Repair item: workflow:a.yml\nRepair item: workflow:a.yml'),
+      from(25, REPOSITORY, 'It has the same cause as Repair item: workflow:c.yml'),
+    ],
+  });
+  const { queue } = await check();
+  assert.deepEqual(queue.open.map(item => [item.name, item.repairs]), [['a', [21, 26]], ['b', []], ['c', []], ['Deploy (production)', [21]]]);
+  const lines = issues[0].body.split('\n').filter(text => /^\d+\. /.test(text));
+  assert.match(lines[0], /Fix proposed in #21, #26\..*Item: `workflow:a\.yml`\./);
+  assert.doesNotMatch(lines[1], /Fix proposed/);
+  assert.match(lines[3], /Item: `check:Deploy \(production\)`\./);
+});
+
+test('lists the workflow that asks an AI model when the model does not answer', async () => {
+  const { check } = github({ workflows: { 'summary.yml': [result('success', 1, 'issues'), result('failure', 2, 'issues')] } });
+  assert.deepEqual(names((await check()).queue.open), ['summary']);
 });
 
 test('never adopts an issue that someone else opened to look like the list', async () => {

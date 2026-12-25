@@ -20,7 +20,7 @@ const BOT = 'github-actions[bot]';
 const LIVE_BUILD_INFO = 'https://glorifier.pages.dev/api/build-info';
 
 const BY_HAND = 'workflow_dispatch';
-const EVENTS = Object.freeze(['push', 'schedule', 'workflow_run', BY_HAND]);
+const EVENTS = Object.freeze(['push', 'schedule', 'workflow_run', 'issues', BY_HAND]);
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
 // GitHub documents no filter for `startup_failure`. The newest finished runs show it.
 const RUN_FILTERS = ['success', 'failure', 'timed_out', 'completed'];
@@ -29,6 +29,8 @@ const REQUIRED = new Set(['ci', 'codeql', 'npm-security', 'dependency-review', '
   .map(name => `.github/workflows/${name}.yml`));
 const WORKFLOW_PATH = /^\.github\/workflows\/[\w.-]+\.ya?ml$/;
 const KEY = /^(?:workflow|check):[\w./ :()-]{1,140}$/;
+// The line in a pull request that says which item it fixes, for example "Repair item: workflow:ci.yml".
+const REPAIR_LINE = /^Repair item: ((?:workflow|check):[\w./ :()-]{1,140}?)\s*$/gm;
 const SHA = /^[a-f0-9]{40}$/;
 const PAGE = 30;
 const DAY = 86_400_000;
@@ -61,7 +63,8 @@ async function mapLimit(items, limit, work) {
 async function readAll(api, path, field) {
   const items = [];
   for (let page = 1; ; page += 1) {
-    const { [field]: rows } = await api(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+    const answer = await api(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+    const rows = field ? answer[field] : answer;
     items.push(...rows);
     if (rows.length < 100) return items;
   }
@@ -163,6 +166,22 @@ async function readLiveApi(api, fetchLive, sha) {
   }
 }
 
+/**
+ * Which open pull requests say that they fix an item. A fork is left out, or anyone could stop a repair.
+ * This only shows what is open now. It reserves nothing: two agents can start on one item before either
+ * opens a pull request. Then both numbers show.
+ */
+async function readRepairs(api) {
+  const pulls = await readAll(api, '/pulls?state=open');
+  const repairs = new Map();
+  for (const pull of pulls.filter(item => item.head?.repo?.full_name === REPOSITORY)) {
+    for (const [, key] of (pull.body ?? '').matchAll(REPAIR_LINE)) {
+      repairs.set(key, (repairs.get(key) ?? new Set()).add(pull.number));
+    }
+  }
+  return repairs;
+}
+
 export async function collect({ api, fetchLive, hasFile = existsSync }) {
   const workflows = await readAll(api, '/actions/workflows', 'workflows');
   // GitHub keeps listing workflows whose file is gone. Their last result can never change.
@@ -170,19 +189,21 @@ export async function collect({ api, fetchLive, hasFile = existsSync }) {
   if (!tracked.length) throw new Error('GitHub listed no workflow of this checkout');
   const { sha } = await api('/commits/main');
   if (!SHA.test(sha ?? '')) throw new Error('GitHub did not name the newest commit of main');
-  const [results, outside, live] = await Promise.all([
-    mapLimit(tracked, 6, item => readWorkflow(api, item, sha)), readOutsideChecks(api, sha), readLiveApi(api, fetchLive, sha),
+  const [results, outside, live, repairs] = await Promise.all([
+    mapLimit(tracked, 6, item => readWorkflow(api, item, sha)), readOutsideChecks(api, sha), readLiveApi(api, fetchLive, sha), readRepairs(api),
   ]);
-  return { sha, results: [...results, ...outside], live };
+  return { sha, results: [...results, ...outside], live, repairs };
 }
 
-export function buildQueue({ sha, results, live, firstSeen = {}, now }) {
+export function buildQueue({ sha, results, live, repairs, firstSeen = {}, now }) {
   const unknown = results.filter(item => item.state === 'unknown').length;
   const queue = { sha, live, now, checked: results.length, unknown, open: [], watching: [], waiting: [], changed: [], byHand: [] };
   for (const item of results) {
     // An outside check that failed before and still runs on the newest commit has not passed yet.
     if (item.state !== 'failing' && !(item.state === 'pending' && item.key in firstSeen)) continue;
-    const entry = { ...item, required: REQUIRED.has(item.path), since: item.since ?? firstSeen[item.key] ?? now };
+    const entry = {
+      ...item, required: REQUIRED.has(item.path), since: item.since ?? firstSeen[item.key] ?? now, repairs: [...(repairs.get(item.key) ?? [])],
+    };
     if (entry.changed) queue.changed.push(entry);
     else if (entry.event === BY_HAND) queue.byHand.push(entry);
     else if (entry.required) queue.open.push(entry);
@@ -201,7 +222,7 @@ const day = iso => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
 const line = item => {
   const count = item.failedRuns ? `, ${item.atLeast ? 'at least ' : ''}${item.failedRuns} failed ${item.failedRuns === 1 ? 'run' : 'runs'}` : '';
   return `**${item.name}**${item.required ? ' (required for merging)' : ''}: failing since ${day(item.since)}${count}.`
-    + `${item.where ? ` Breaks at: ${item.where}.` : ''} [Newest result](${item.url})`;
+    + `${item.where ? ` Breaks at: ${item.where}.` : ''}${item.repairs.length ? ` Fix proposed in ${item.repairs.map(number => `#${number}`).join(', ')}.` : ''} [Newest result](${item.url}). Item: \`${item.key}\`.`;
 };
 
 export function renderIssue(queue) {
@@ -229,6 +250,7 @@ export function renderIssue(queue) {
     '## How an item leaves this list',
     '',
     'Fix it in a pull request, get the review, merge, and let that workflow pass on main. Nobody ticks an item off.',
+    'A pull request says what it fixes with a line like `Repair item: workflow:ci.yml`. Its number then shows up next to that item.',
     'This list gives no permission to merge, deploy, spend or change access.',
     '',
     `Checked ${day(queue.now)} on ${queue.sha.slice(0, 7)}: ${queue.checked} workflows and outside checks.`

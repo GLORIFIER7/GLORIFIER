@@ -116,13 +116,21 @@ export async function importGumroadSales() {
   return { status: 'imported' as const, sales: sales.length, recorded };
 }
 
-/** This month's verified net income so far, in US dollars, against the running cost that the owner entered. */
+/**
+ * This month's verified net sales so far, in US dollars, against the running cost that the owner entered.
+ *
+ * A sale is not money received: Gumroad holds it until it pays the seller, and nothing here verifies that
+ * a payout arrived. So the received amount, and whether the enterprise funds itself, stay unknown.
+ */
 export async function getFundingStatus(now = new Date()) {
   const month = now.toISOString().slice(0, 7);
   // The upper limit keeps out an entry with a later date, which is not income yet.
   const usd = (await getRevenueSummary(`${month}-01T00:00:00Z`, now.toISOString())).find(row => row.currency === 'USD');
-  const netUsd = (usd?.knownNetLowerBoundMinor ?? 0) / 100;
+  const netSalesUsd = (usd?.knownNetLowerBoundMinor ?? 0) / 100;
   const entered = Number(process.env.GLORIFIER_MONTHLY_COST_USD?.trim() || Number.NaN);
   const costUsd = Number.isFinite(entered) && entered >= 0 ? entered : null;
-  return { month, netUsd, costUsd, fundsItself: costUsd === null ? null : netUsd >= costUsd };
+  const covered = costUsd === null ? null : netSalesUsd >= costUsd;
+  // A payment whose fee is unknown is left out of the sales. It could still cover the rest, so that is not a "no".
+  const salesCoverCost = covered === false && usd?.unknownPaidFeesMinor ? null : covered;
+  return { month, netSalesUsd, costUsd, salesCoverCost, receivedUsd: null, fundsItself: null };
 }

@@ -69,12 +69,12 @@ const buildFallbackIssueSummary = ({ issueNumber, serverUrl, repository }) => {
   ].join('\n');
 };
 
+const readAnswer = ({ inferenceOutcome, response }) =>
+  (inferenceOutcome === 'success' && typeof response === 'string' ? response.trim() : '');
+
 const buildIssueSummary = (input) => {
-  const summary = typeof input.response === 'string' ? input.response.trim() : '';
-  if (input.inferenceOutcome === 'success' && summary) {
-    return `${ISSUE_SUMMARY_HEADING}\n\n${summary}\n`;
-  }
-  return buildFallbackIssueSummary(input);
+  const summary = readAnswer(input);
+  return summary ? `${ISSUE_SUMMARY_HEADING}\n\n${summary}\n` : buildFallbackIssueSummary(input);
 };
 
 const publishIssueSummaryFromEnvironment = async () => {
@@ -83,19 +83,22 @@ const publishIssueSummaryFromEnvironment = async () => {
     throw new Error('GITHUB_STEP_SUMMARY is required to publish the issue summary.');
   }
 
-  const markdown = buildIssueSummary({
+  const input = {
     inferenceOutcome: process.env.INFERENCE_OUTCOME,
     response: process.env.INFERENCE_RESPONSE,
     issueNumber: process.env.ISSUE_NUMBER,
     serverUrl: process.env.GITHUB_SERVER_URL,
     repository: process.env.GITHUB_REPOSITORY,
-  });
-  await appendFile(summaryPath, markdown, { encoding: 'utf8' });
+  };
+  await appendFile(summaryPath, buildIssueSummary(input), { encoding: 'utf8' });
+  if (!readAnswer(input)) {
+    throw new Error('the AI model did not answer. The reason is in the log of the step "Run AI inference".');
+  }
 };
 
 if (require.main === module) {
   publishIssueSummaryFromEnvironment().catch((error) => {
-    console.error('Issue summary publication failed:', error instanceof Error ? error.message : 'unknown error');
+    console.error('::error::Issue summary failed:', error instanceof Error ? error.message : 'unknown error');
     process.exitCode = 1;
   });
 }
