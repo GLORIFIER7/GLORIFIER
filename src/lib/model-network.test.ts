@@ -1,5 +1,6 @@
 import { Pool } from 'pg';
-import { getModelNetworkPolicy, listModelNetworkIdentities } from './model-network';
+import { discoverGlobalProviders } from './ai/provider-discovery';
+import { getModelNetworkPolicy, listModelNetworkIdentities, runModelNetworkDiscovery } from './model-network';
 import { strict as assert } from 'node:assert';
 import { before, test } from 'node:test';
 
@@ -56,5 +57,56 @@ test('the AI web index reads only the model columns it maps', async () => {
     (Pool.prototype as any).query = originalQuery;
     if (previousUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = previousUrl;
+  }
+});
+
+test('storing a provider catalog of 1,200 models takes a few statements, not one per model', async () => {
+  const environment = { DATABASE_URL: 'postgresql://offline-fixture.invalid/glorifier', OPENROUTER_API_KEY: 'fixture-key', OPENROUTER_BASE_URL: '' };
+  const previous = Object.keys(environment).map(key => [key, process.env[key]] as const);
+  const originalFetch = globalThis.fetch;
+  const originalQuery = Pool.prototype.query;
+  const statements: string[] = [];
+  const rows: Array<Record<string, unknown>> = [];
+  Object.assign(process.env, environment);
+  // Nothing leaves the machine: both the provider catalog and the database are stubs.
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const { hostname } = new URL(input instanceof Request ? input.url : String(input));
+    return hostname === 'openrouter.ai'
+      ? Response.json({ data: Array.from({ length: 1200 }, (_, i) => ({ id: 'vendor/model-' + i })) })
+      : Response.json({ error: { message: 'offline fixture' } }, { status: 503 });
+  }) as typeof fetch;
+  (Pool.prototype as any).query = async function (sql: string, params: unknown[] = []) {
+    statements.push(sql);
+    if (/INSERT INTO/.test(sql) && String(params[0]).startsWith('[')) {
+      assert.ok(sql.includes('ORDER BY provider_id COLLATE "C", model COLLATE "C"'));
+      assert.ok(sql.includes('WHERE glorifier_model_network_nodes.observed_at < EXCLUDED.observed_at'));
+      const batch = JSON.parse(String(params[0]));
+      assert.ok(batch.length <= 500);
+      rows.push(...batch);
+      return { rows: [], rowCount: batch.length };
+    }
+    return { rows: [], rowCount: 0 };
+  };
+  try {
+    await discoverGlobalProviders('model-network-fixture', { persistConnections: false });
+    const result = await runModelNetworkDiscovery('model-network-fixture');
+    const discovered = result.nodes.filter(node => node.providerId === 'openrouter');
+    assert.equal(discovered.length, 1200);
+    assert.ok(statements.length < 10, `discovery sent ${statements.length} statements`);
+    assert.equal(rows.length, result.nodeCount);
+    assert.equal(result.acceptedNodeCount, result.nodeCount);
+    const node = discovered.find(entry => entry.model === 'vendor/model-1199')!;
+    assert.deepEqual(rows.find(row => row.id === node.id), {
+      id: node.id, provider_id: 'openrouter', provider_name: 'OpenRouter', model: 'vendor/model-1199',
+      capabilities: node.capabilities, state: node.state, observed_at: result.cycleAt, evidence_refs: node.evidenceRefs,
+      metadata: node.metadata, observation_hash: node.observationHash,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    (Pool.prototype as any).query = originalQuery;
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });

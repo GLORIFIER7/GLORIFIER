@@ -164,6 +164,10 @@ test('internal-service claiming and recovery remain requester-scoped with allowA
     source: 'internal-service',
   }, fake.factory as never);
 
+  assert.equal(await store.claimNext('glorifier-cloudflare-autopilot', 60_000, '1900-01-01T00:00:00.000Z', []), null);
+  await assert.rejects(() => store.claimNext('glorifier-cloudflare-autopilot', 60_000, '1900-01-01T00:00:00.000Z', ['']), /Invalid Worker/);
+  assert.equal(fake.statements.length, 0);
+
   const claimed = await store.claimNext('glorifier-cloudflare-autopilot', 60_000, '1900-01-01T00:00:00.000Z');
   const recovered = await store.recoverExpired('2999-01-01T00:00:00.000Z');
 
@@ -346,4 +350,26 @@ test('COORD-RESERVATION: an ambiguous commit cannot return a first-insert outcom
   const store = new WorkerAutopilotMissionStore(binding, { requester: 'owner-uid' }, fake.factory);
   await assert.rejects(store.createWithOutcome(mission as never), /connection lost during commit/);
   assert.ok(fake.statements.some(statement => statement.sql === 'ROLLBACK'));
+});
+
+test('Worker restricted claims bind IDs inside the locked candidate and retain requester scope', async () => {
+  for (const allowAll of [false, true]) {
+    const wanted = sampleMission({ requester: 'glorifier-internal-service', status: 'planning' });
+    const fake = fakeFactory((sql, values) => {
+      if (sql.includes('WITH candidate AS')) {
+        const parameter = allowAll ? 3 : 4;
+        assert.ok(sql.indexOf('AND id = ANY($' + parameter + '::text[])') < sql.indexOf('FOR UPDATE SKIP LOCKED'));
+        assert.match(sql, new RegExp('AND id = ANY\\(\\$' + parameter + '::text\\[\\]\\)'));
+        assert.deepEqual(values?.[parameter - 1], [wanted.id]);
+        if (!allowAll) assert.match(sql, /AND requester = \$3/);
+        return { rows: [{ payload: wanted }] };
+      }
+      return { rows: [] };
+    });
+    const store = new WorkerAutopilotMissionStore(binding, {
+      requester: allowAll ? 'owner-uid' : 'glorifier-internal-service', allowAll, source: allowAll ? 'owner' : 'internal-service',
+    }, fake.factory as never);
+    const claimed = await store.claimNext('scheduler', 60_000, '2026-11-15T10:00:00.000Z', [wanted.id]);
+    assert.equal(claimed?.id, wanted.id);
+  }
 });

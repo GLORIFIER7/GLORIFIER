@@ -1,13 +1,104 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { stripTypeScriptTypes } from 'node:module';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { normalizeBrokerPolicyContext } from '../src/lib/ai/broker-policy-context.mjs';
+import * as completion from '../src/lib/ai/completion.ts';
+import { isIndependentComputeFallbackAllowed, normalizeSavedModelPreference } from '../src/lib/ai/model-selection.ts';
+import { extractGreedyBracedText } from '../src/lib/linear-string.ts';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+
+/** Call the real AI routes of server.ts with scripted provider answers; nothing leaves the process. */
+function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () => {}) {
+  const server = read('../server.ts');
+  const section = (start, end) => {
+    const from = server.indexOf(start);
+    const to = server.indexOf(end, from);
+    assert.ok(from >= 0 && to > from, `server.ts must contain ${start}`);
+    return server.slice(from, to + end.length);
+  };
+  const source = [
+    ...[
+      'function apiError(',
+      'function unexpectedError(',
+      'function incompleteExecutionFields(',
+      'function settledExecutionDiagnostics(',
+      'function unavailableOrIncompleteLabel(',
+      'async function runModelExecution(',
+      'async function handlePatentAttorneyScientistRequest(',
+      'async function handleComplianceScientistRequest(',
+    ].map((start) => section(start, '\n}\n')),
+    section("app.post('/api/ai/patent-attorney-scientist'", ');\n'),
+    section("app.post('/api/ai/compliance-scientist'", ');\n'),
+    ...[
+      "app.get('/api/runtime-verification'",
+      "app.post('/api/ai/work-247-gpt/toggle'",
+      "app.post('/api/ai/work-247-gpt/trigger'",
+      "app.post('/api/ai/role'",
+      "app.post('/api/ai/broker-chat'",
+      "app.post('/api/ai/evaluate-offer'",
+      "app.post('/api/ai/audit-footprint'",
+      "app.post('/api/ai/generate-clawback'",
+      "app.post('/api/ai/collaborate-gpt-fix'",
+      "app.post('/api/ai/work-together-gpt'",
+      "app.post('/api/ai/collaborate'",
+      "app.post('/api/compute/task'",
+    ].map((start) => section(start, '\n});\n')),
+  ].join('\n');
+  const routes = new Map();
+  const register = (path, ...handlers) => routes.set(path, handlers.at(-1));
+  const errors = [];
+  runInNewContext(stripTypeScriptTypes(source), {
+    ...completion,
+    app: { get: register, post: register },
+    console: { error: (...entry) => errors.push(entry), warn() {} },
+    process: { env: {} },
+    extractGreedyBracedText,
+    isIndependentComputeFallbackAllowed,
+    normalizeBrokerPolicyContext,
+    normalizeSavedModelPreference,
+    requestsAiProbe: () => true,
+    requireAuthenticationForAiProbe: null,
+    reserveAiRequest,
+    gpt247State: { enabled: false, cyclesCompleted: 0 },
+    randomUUID,
+    aiOrchestrator: { collaborate: async (_messages, ids) => ids.map((id) => answers[id]).filter(Boolean) },
+    executeComputeTask: async () => answers.compute ?? { status: 'failed', error: 'no compute resource' },
+    executeThroughProviderRegistry: async ({ requiredProvider = 'openai' }) => {
+      onDispatch(requiredProvider);
+      const result = { errors: [], providerStatuses: {} };
+      const answer = answers[requiredProvider];
+      if (!answer) return { ...result, provider: 'none', executionOutcome: 'not-dispatched' };
+      const { incomplete, ...response } = { ...answer, provider: requiredProvider };
+      return {
+        ...result,
+        provider: requiredProvider,
+        ...(incomplete
+          ? { executionOutcome: 'incomplete', partialResponse: response }
+          : { executionOutcome: 'completed', response }),
+      };
+    },
+  }, { contextCodeGeneration: { strings: false, wasm: false } });
+
+  return async (path, body = {}) => {
+    const result = { status: 200, body: undefined };
+    const response = {
+      status(code) { result.status = code; return response; },
+      json(data) { result.body = JSON.parse(JSON.stringify(data)); return response; },
+    };
+    await routes.get(path)({ body, query: {} }, response);
+    assert.deepEqual(errors, [], path);
+    return result;
+  };
+}
 
 /** Run the real supervisor against a local backend and return its first cycle result. */
 async function firstSupervisorCycle(t, failingPaths, overrides = {}, extraEnv = {}) {
@@ -89,6 +180,153 @@ test('work-together backend requires separate provider responses and does not cl
   assert.match(route, /No agreement or verification is asserted unless both providers actually responded/);
   assert.match(route, /Provider Collaboration Output/);
   assert.doesNotMatch(route, /Joint Co-Authored Artifact/);
+});
+
+test('quota is reserved once per dispatch, after validation, and a refusal stops both providers', async () => {
+  let attempts = 0;
+  const dispatched = [];
+  const call = aiRoutes({}, async (_req, res) => {
+    attempts++;
+    res.status(402).json({ error: 'quota exhausted' });
+    return false;
+  }, (provider) => dispatched.push(provider));
+  for (const [path, body, status] of [
+    ['/api/ai/work-247-gpt/toggle', { enabled: true }, 501],
+    ['/api/ai/work-247-gpt/toggle', { enabled: false }, 200],
+    ['/api/ai/work-247-gpt/trigger', {}, 501],
+    ['/api/ai/role', { role: 'invalid' }, 400],
+    ['/api/ai/broker-chat', { message: '  ' }, 400],
+    ['/api/ai/collaborate', {}, 400],
+    ['/api/compute/task', { objective: '' }, 400],
+  ]) {
+    assert.equal((await call(path, body)).status, status, path);
+    assert.equal(attempts, 0, path);
+  }
+  for (const [path, body] of [
+    ['/api/ai/role', { role: 'compliance-scientist' }],
+    ['/api/ai/broker-chat', { message: 'hello' }],
+    ['/api/ai/collaborate', { messages: [{ role: 'user', content: 'hello' }] }],
+    ['/api/compute/task', { objective: 'test' }],
+    ['/api/ai/collaborate-gpt-fix', {}],
+    ['/api/ai/work-together-gpt', {}],
+  ]) {
+    const before = attempts;
+    assert.equal((await call(path, body)).status, 402, path);
+    assert.equal(attempts - before, 1, path);
+  }
+  assert.deepEqual(dispatched, []);
+  const ready = aiRoutes({}, async () => { attempts++; return true; }, (provider) => dispatched.push(provider));
+  const before = attempts;
+  await ready('/api/ai/work-together-gpt');
+  assert.equal(attempts - before, 1);
+  assert.deepEqual(dispatched.sort(), ['gemini', 'openai']);
+});
+
+test('AI answers report the requested model and the model the provider says answered', async () => {
+  // The answer text names a model too. Generated text must never become evidence.
+  const claims = JSON.stringify({ score: 90, modelUsed: 'claimed', servedModel: 'claimed', servedModelVerification: 'matches' });
+  const paths = [
+    '/api/ai/patent-attorney-scientist',
+    '/api/ai/compliance-scientist',
+    '/api/ai/broker-chat',
+    '/api/ai/evaluate-offer',
+    '/api/ai/audit-footprint',
+    '/api/ai/generate-clawback',
+  ];
+  for (const [servedModel, verification] of [['reported', 'differs'], ['asked', 'matches'], [undefined, 'unreported']]) {
+    const expected = ['openai', servedModel ?? null, verification];
+    for (const text of [claims, `Here is the answer: ${claims}`]) {
+      const call = aiRoutes({ openai: { model: 'asked', servedModel, text } });
+      for (const path of paths) {
+        const { status, body } = await call(path, { message: 'question', offer: {} });
+        assert.equal(status, 200, path);
+        assert.equal(body.modelUsed, 'asked', path);
+        assert.deepEqual([body.provider, body.servedModel, body.servedModelVerification], expected, path);
+      }
+    }
+    const { ai } = (await aiRoutes({ openai: { model: 'asked', servedModel, text: 'probe' } })('/api/runtime-verification')).body.checks;
+    assert.equal(ai.model, 'asked');
+    assert.deepEqual([ai.provider, ai.servedModel, ai.servedModelVerification], expected);
+  }
+});
+
+test('an answer that ended early still names the model the provider reported', async () => {
+  const call = aiRoutes({ openai: { model: 'asked', servedModel: 'reported', text: 'partial', incomplete: true } });
+  const { status, body } = await call('/api/ai/patent-attorney-scientist');
+  assert.equal(status, 503);
+  assert.equal(body.executionStatus, 'incomplete');
+  assert.deepEqual([body.modelUsed, body.servedModel, body.servedModelVerification], ['asked', 'reported', 'differs']);
+});
+
+test('a request that no model answered is not reported as a success', async () => {
+  const requests = [
+    ['/api/ai/collaborate', { messages: [], providerIds: ['openai'] }],
+    ['/api/compute/task', { objective: 'a task' }],
+  ];
+  const answer = { status: 'completed', text: 'answer' };
+  for (const [path, body] of requests) {
+    const silent = await aiRoutes({})(path, body);
+    assert.equal(silent.status, 503, path);
+    assert.ok(silent.body.error, path);
+    assert.equal((await aiRoutes({ openai: answer, compute: answer })(path, body)).status, 200, path);
+  }
+});
+
+test('every AI panel shows why the server refused, such as a used-up allowance or a missing sign-in', () => {
+  const panels = [
+    'AiBrokerConsole', 'AiCodeSentinelManagement', 'ComplianceScientistBot', 'MarketplaceOffers', 'PatentDisclosureDossier', 'WorkTogetherWithGptStudio',
+  ];
+  for (const panel of panels) {
+    const source = read(`../src/components/${panel}.tsx`);
+    assert.match(source, /if \(!res\.ok\) throw await refusal\(res\);/, panel);
+    assert.doesNotMatch(source, /throw new Error\(`HTTP \$\{res\.status\}`\)/, panel);
+  }
+});
+
+test('the sentinel panel says so when only one of the two providers answered', () => {
+  const panel = read('../src/components/AiCodeSentinelManagement.tsx');
+  for (const analysis of ['gptAnalysis', 'geminiAnalysis']) {
+    assert.match(panel, new RegExp(`\\{gptGeminiCollaborationResult\\.${analysis} \\|\\| 'No answer from this provider\\.'\\}`));
+  }
+});
+
+test('the role route never answers for a role that it does not have', async () => {
+  const call = aiRoutes({ openai: { model: 'asked', text: 'answer' } });
+  const answeredAs = async (role) => (await call('/api/ai/role', { role })).body.specialtyMode;
+  assert.equal(await answeredAs('compliance_scientist'), 'gdpr_erasure_dpia');
+  assert.equal(await answeredAs('patent-attorney-scientist'), 'general_prosecution');
+  assert.equal(await answeredAs(undefined), 'general_prosecution');
+  const { status, body } = await call('/api/ai/role', { role: 'data-scientist' });
+  assert.equal(status, 400);
+  assert.match(body.error, /\/api\/ai\/specialist-council/);
+});
+
+test('the role panel asks the specialist council for roles that it has', () => {
+  const panel = read('../src/components/AIRoleCommandCenter.tsx');
+  const council = read('../src/lib/ai/specialist-council.ts');
+  const roles = /^type Role = (.+);$/m.exec(panel)[1].split(' | ').map((role) => role.slice(1, -1));
+  for (const role of roles) assert.ok(council.includes(`['${role}',`), role);
+  assert.match(panel, /fetch\('\/api\/ai\/specialist-council'/);
+});
+
+test('collaboration labels never pass the requested model off as the one that answered', async () => {
+  const collaborate = async (answers) => {
+    const call = aiRoutes(answers);
+    const { collaboratingModels } = (await call('/api/ai/collaborate-gpt-fix')).body;
+    const { coAuthors, jointArtifact } = (await call('/api/ai/work-together-gpt')).body;
+    assert.deepEqual(coAuthors, collaboratingModels);
+    return { coAuthors, headings: jointArtifact.match(/^#### .*$/gm).map((heading) => heading.slice('#### '.length)) };
+  };
+  const labels = ['OpenAI (gpt-reported, requested gpt-asked)', 'Gemini (gemini-asked requested, served model not reported)'];
+  const openai = { model: 'gpt-asked', servedModel: 'gpt-reported', text: 'OpenAI analysis' };
+  assert.deepEqual(
+    await collaborate({ openai, gemini: { model: 'gemini-asked', text: 'Gemini analysis' } }),
+    { coAuthors: labels, headings: labels },
+  );
+  assert.deepEqual(
+    await collaborate({ openai: { ...openai, servedModel: 'gpt-asked' } }),
+    { coAuthors: ['OpenAI (gpt-asked)'], headings: ['OpenAI (gpt-asked)', 'Gemini provider unavailable'] },
+  );
 });
 
 test('the standing supervisor never logs provider output from a failed response', async () => {

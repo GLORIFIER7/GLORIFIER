@@ -6,7 +6,7 @@ import { selectGovernanceCouncilRoles } from './governance-council-roles';
 import { routeAgentCapability, createAgentTask, updateAgentTask, withAgentTaskHeartbeat } from './agent-runtime';
 import { withGovernanceTaskFailureRecovery } from './governance-task-failure';
 import { getGlorifierAiTrustStandard, evaluateGlorifierAiTrustConformance } from './ai/trust-standard';
-import { getWindsorSocialGatewayStatus, getWindsorSocialData } from './windsor-social-gateway';
+import { getWindsorSocialGatewayStatus, collectWindsorEvidence } from './windsor-social-gateway';
 import { buildComplianceAssessment } from './compliance-policy';
 import { getAssetsScientistPolicy, buildAssetAssessment } from './assets-scientist';
 import { getGlorifierCoherentSystemPolicy } from './gats-policy';
@@ -141,23 +141,14 @@ export async function runGovernanceCycle(input: {
     const trustGatePassed = trust.status === 'conformant-self-attestation' && trust.controls.every((c) => c.status === 'implemented');
 
     // 7. Evidence is explicit. References are recorded, never inferred. Windsor observations are source evidence only.
-    let windsorEvidence: unknown = null;
-    if (windsorEnabled && windsor?.configured) {
-      try {
-        const platforms = ['facebook','linkedin','tiktok'] as const;
-        const observations = [];
-        for (const platform of platforms) {
-          try { observations.push(await getWindsorSocialData(platform, ['date','source'], 'last_30d')); }
-          catch (error: any) { observations.push({ platform, status: 'unavailable', error: error?.message || String(error) }); }
-        }
-        windsorEvidence = { source: 'windsor.ai', observations, economicTruth: 'NOT VERIFIED; source observations are not revenue evidence' };
-      } catch (error: any) { windsorEvidence = { source: 'windsor.ai', status: 'error', error: error?.message || String(error) }; }
-    }
+    const windsorCollection = windsorEnabled && windsor?.configured ? await collectWindsorEvidence() : null;
+    const windsorEvidence = windsorCollection?.evidence ?? null;
+    const references = [...evidenceRefs, ...(windsorCollection?.references ?? [])];
     const evidenceId = `gev-${crypto.randomUUID()}`;
     const evidence = {
       id: evidenceId,
-      status: (evidenceRefs.length || windsorEvidence) ? 'recorded' as const : 'missing' as const,
-      references: [...evidenceRefs, ...(windsorEvidence ? ['windsor.ai:social-observations'] : [])],
+      status: references.length ? 'recorded' as const : 'missing' as const,
+      references,
       windsor: windsorEvidence
     };
 

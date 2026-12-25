@@ -47,19 +47,35 @@ test('explicit and automatic Gemini model preferences resolve deterministically'
   assert.deepEqual(resolveGeminiModelCandidates('', 'gemini-configured-model'), ['gemini-configured-model']);
   assert.deepEqual(resolveGeminiModelCandidates('   ', 'gemini-configured-model'), ['gemini-configured-model']);
   assert.deepEqual(resolveGeminiModelCandidates('AUTO', 'gemini-configured-model'), ['gemini-configured-model']);
-  assert.deepEqual(resolveGeminiModelCandidates(undefined, 'AUTO'), ['gemini-3.1-flash-lite']);
-  assert.deepEqual(resolveGeminiModelCandidates(undefined, '  auto  '), ['gemini-3.1-flash-lite']);
+  assert.deepEqual(resolveGeminiModelCandidates(undefined, 'AUTO'), []);
+  assert.deepEqual(resolveGeminiModelCandidates(undefined, '  auto  '), []);
 });
 
-test('Gemini provider registry exposes the concrete configured auto model', () => {
+test('Gemini provider fails closed for blank or auto configuration without dispatching inference', async (t) => {
   const previousModel = process.env.GEMINI_MODEL;
-  try {
-    process.env.GEMINI_MODEL = 'auto';
-    assert.deepEqual(new GeminiProvider().models(), ['gemini-3.1-flash-lite']);
-  } finally {
+  const previousKey = process.env.GEMINI_API_KEY;
+  t.after(() => {
     if (previousModel === undefined) delete process.env.GEMINI_MODEL;
     else process.env.GEMINI_MODEL = previousModel;
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  });
+  process.env.GEMINI_API_KEY = 'test-gemini-key';
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('unexpected dispatch without an explicit model');
+  });
+  const provider = new GeminiProvider();
+  for (const model of [undefined, '', '  ', 'auto', ' AUTO ']) {
+    if (model === undefined) delete process.env.GEMINI_MODEL;
+    else process.env.GEMINI_MODEL = model;
+    assert.deepEqual(provider.models(), []);
+    assert.equal(provider.status(), 'disconnected');
+    await assert.rejects(provider.generate({ messages: [{ role: 'user', content: 'Do not dispatch.' }], model: 'auto' }), /model is not configured/i);
   }
+  assert.equal(fetch.mock.callCount(), 0);
+  process.env.GEMINI_MODEL = 'gemini-explicit-configured-model';
+  assert.deepEqual(provider.models(), ['gemini-explicit-configured-model']);
+  assert.equal(provider.status(), 'connected');
 });
 
 test('Gemini abort signal is forwarded and prevents retry', async () => {

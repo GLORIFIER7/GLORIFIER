@@ -18,6 +18,7 @@ export const IntelligenceHub: React.FC = () => {
     setLoading(true); setError('');
     try {
       const response = await fetch(refresh ? '/api/intelligence/report?refresh=true' : '/api/intelligence/report', { cache: 'no-store' });
+      if (response.status === 401 || response.status === 403) throw new Error('Only the owner can generate an intelligence report. Stored reports stay public.');
       if (!response.ok) throw new Error('Intelligence service unavailable');
       setReport(await response.json());
     } catch (err) {

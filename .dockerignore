@@ -1,7 +1,8 @@
 # Version control and local tool state
 .git
-# Keep only the preflight workflow needed by the Firebase contract test.
+# Keep only the public funding metadata and preflight workflow needed by build-time contract tests.
 .github/*
+!.github/FUNDING.yml
 !.github/workflows/
 .github/workflows/*
 !.github/workflows/cloudflare-worker.yml

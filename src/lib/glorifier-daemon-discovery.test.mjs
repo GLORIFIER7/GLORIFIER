@@ -14,6 +14,10 @@ let providerFailure = false;
 let integrationFailure = false;
 let discoveryStageFailure = false;
 const failingStages = new Set();
+let stageFailureMessage = 'offline discovery fixture failure';
+let missionStore;
+const observations = [];
+const growthCalls = [];
 const stageCalls = { reconcileIntegrationControlPlane: 0, runAutonomousAuthenticationVerification: 0 };
 const modules = {
   './ai/provider-discovery': 'discoverGlobalProviders getGlobalProviderDiscoverySnapshot',
@@ -24,15 +28,18 @@ const modules = {
   './internet-discovery-fabric': 'runInternetDiscoveryFabricCycle',
   './model-network': 'runModelNetworkDiscovery',
   './ai-web-network': 'synchronizeAIWebNetwork',
+  './autonomous-growth': 'runAutonomousGrowthCycle',
   './autopilot-mission-control': 'getAutopilotMissionControlStatus getAutopilotMissionStore recoverAutopilotMissionsIfAvailable',
   './autopilot-observation-intake': 'createAutopilotObservationMission',
   './autopilot-orchestrator': 'getAutopilotOrchestrationStatus processNextAutopilotMission',
 };
 globalThis.__discoveryRegression = (name, args) => {
   calls.push(name);
+  if (name === 'runAutonomousGrowthCycle') growthCalls.push(args);
   if (failingStages.has(name) || (discoveryStageFailure && ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'].includes(name))) {
-    throw new Error('offline discovery fixture failure');
+    throw new Error(stageFailureMessage);
   }
+  if (name === 'createAutopilotObservationMission') observations.push(args[1]);
   if (Object.hasOwn(stageCalls, name)) stageCalls[name] += 1;
   if (name === 'reconcileIntegrationControlPlane' && integrationFailure) throw new Error('offline integration fixture failure');
   if (name === 'discoverGlobalProviders') {
@@ -57,7 +64,7 @@ globalThis.__discoveryRegression = (name, args) => {
   }
   if (name === 'getIntegrationControlSnapshot') throw new Error('background snapshot must not read the database');
   if (name === 'getIntegrationControlAvailability') return { available: false };
-  return name === 'getAutopilotMissionStore' ? undefined : {};
+  return name === 'getAutopilotMissionStore' ? missionStore : {};
 };
 const allowed = /\/src\/lib\/(?:glorifier-daemon|global-verification-fabric)\.ts$/;
 const hook = registerHooks({
@@ -74,7 +81,7 @@ const hook = registerHooks({
     return { format: 'module', source, shortCircuit: true };
   },
 });
-const { runGlorifierDaemonCycle } = await import('./glorifier-daemon.ts');
+const { runGlorifierDaemonCycle, startGlorifierDaemon, stopGlorifierDaemon } = await import('./glorifier-daemon.ts');
 const { getGlobalVerificationFabricSnapshot, runGlobalVerificationFabricNow, startGlobalVerificationFabric, stopGlobalVerificationFabric } = await import('./global-verification-fabric.ts');
 hook.deregister();
 
@@ -118,6 +125,50 @@ test('a degraded cycle names the failing components in its log line, without the
   assert.ok(cycle, 'a degraded cycle is logged as a warning');
   assert.deepEqual(cycle[1].failedComponents, ['global-verification']);
   assert.doesNotMatch(JSON.stringify(cycle), /offline integration fixture failure/);
+});
+
+test('a component failure is redacted before it is shortened, observed or reported', async () => {
+  const originalMessage = stageFailureMessage;
+  const password = 'leaked-password-'.repeat(20);
+  // The summary is cut inside the password, so redacting after the cut could no longer see its "@".
+  stageFailureMessage = `${'x'.repeat(1_880)} connect postgres://service:${password}@db.internal:5432/app; api_key=leaked-key`;
+  missionStore = {};
+  observations.length = 0;
+  failingStages.add('synchronizeAIWebNetwork');
+  try {
+    const result = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(observations.length, 1);
+    assert.ok(observations[0].summary.length <= 2_000);
+    assert.match(observations[0].summary, /connect postgres:\/\/\[REDACTED\]@db\.internal/);
+    assert.doesNotMatch(JSON.stringify([observations, result]), /leaked-/);
+    const component = result.components.find(c => c.name === 'ai-web-network-index');
+    assert.match(component.lastError, /@db\.internal:5432\/app; api_key=\[REDACTED\]$/);
+  } finally {
+    stageFailureMessage = originalMessage;
+    missionStore = undefined;
+    failingStages.clear();
+    await runGlorifierDaemonCycle('scheduled');
+  }
+});
+
+test('a fabric stage error is redacted before an authorized run returns it', async () => {
+  const originalMessage = stageFailureMessage;
+  stageFailureMessage = 'request failed, authorization: Bearer leaked-token';
+  failingStages.add('reconcileIntegrationControlPlane').add('discoverGlobalProviders');
+  try {
+    const { lastErrors } = await runGlobalVerificationFabricNow('authorized-request');
+    assert.deepEqual(lastErrors, [
+      'integration-control: request failed, authorization=[REDACTED]',
+      'provider-discovery: request failed, authorization=[REDACTED]',
+    ]);
+    // Redacting only the joined text would drop the second stage together with the first header.
+    const component = (await runGlorifierDaemonCycle('scheduled')).components.find(c => c.name === 'global-verification');
+    assert.match(component.lastError, /integration-control: .*provider-discovery: /);
+  } finally {
+    stageFailureMessage = originalMessage;
+    failingStages.clear();
+    await runGlorifierDaemonCycle('scheduled');
+  }
 });
 
 test('manual global verification still performs its own fresh pass', async () => {
@@ -330,4 +381,42 @@ test('a skipped cycle keeps a failed re-index stage visible until it succeeds ag
     if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
     else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
   }
+});
+
+// Keep this case last: it leaves the shared daemon module explicitly stopped.
+test('a stopped daemon stays reported as stopped until it is started again', async () => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  discoveryBarrier = { entered, release };
+  startGlorifierDaemon();
+  await entered.promise;
+  assert.equal(stopGlorifierDaemon().state, 'STOPPED');
+  release.resolve();
+  // This waits for the interrupted cycle. No timer is left, so neither its end nor a manual cycle
+  // may announce a running daemon or a next run.
+  const reported = snapshot => [snapshot.state, snapshot.ok, snapshot.nextRunAt, snapshot.autonomyReadiness.daemonActive];
+  assert.deepEqual(reported(await runGlorifierDaemonCycle('scheduled')), ['STOPPED', false, null, false]);
+  assert.deepEqual(reported(await runGlorifierDaemonCycle('authorized-request')), ['STOPPED', false, null, false]);
+
+  startGlorifierDaemon();
+  try {
+    const restarted = await runGlorifierDaemonCycle('scheduled');
+    assert.equal(restarted.state, 'RUNNING');
+    assert.ok(restarted.nextRunAt);
+  } finally {
+    stopGlorifierDaemon();
+  }
+});
+
+test('new scheduled growth planning is explicitly enabled and cannot request payout', async () => {
+  const previous = process.env.GLORIFIER_AUTO_REINVEST_ENABLED;
+  try {
+    delete process.env.GLORIFIER_AUTO_REINVEST_ENABLED;
+    growthCalls.length = 0;
+    await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(growthCalls, []);
+    process.env.GLORIFIER_AUTO_REINVEST_ENABLED = 'true';
+    await runGlorifierDaemonCycle('scheduled');
+    assert.deepEqual(growthCalls, [[]], 'planner receives no payout option');
+  } finally { if (previous === undefined) delete process.env.GLORIFIER_AUTO_REINVEST_ENABLED; else process.env.GLORIFIER_AUTO_REINVEST_ENABLED = previous; }
 });

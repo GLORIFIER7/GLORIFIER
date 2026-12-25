@@ -56,3 +56,7 @@ solana/resume-*.txt
 solana/resume-*.json
 
 solana/reconciliation-tx-history.json
+
+# Cargo output for native core workspace
+/native/target/
+/native/memory/rust/target/
