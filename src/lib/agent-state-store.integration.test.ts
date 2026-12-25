@@ -308,6 +308,14 @@ test('features work on a database where nothing has been used yet', async t => {
 // Only the timer clock is manual; real control writes/reads and cycle persistence run.
 test('PostgreSQL miner workers observe durable peer pause before the next scheduled observation', { timeout: 20_000 }, async t => {
   const url = new URL(process.env.AGENT_STATE_TEST_DATABASE_URL!);
+  // The validated loopback fixture may authenticate via PGUSER rather than
+  // a username in its URL. Bind the child to the already authenticated test
+  // role without forwarding the parent's provider or production environment.
+  if (!url.username) {
+    const { rows: [identity] } = await pool!.query('SELECT current_user AS fixture_user');
+    assert.ok(typeof identity?.fixture_user === 'string' && identity.fixture_user.length > 0, 'disposable fixture user required');
+    url.username = identity.fixture_user;
+  }
   url.searchParams.set('options', '-c search_path=' + schemaName);
   const program = `
     import { initializeAgentMinerState } from './src/lib/agent-miner-state.ts';
@@ -345,11 +353,20 @@ test('PostgreSQL miner workers observe durable peer pause before the next schedu
       try { await exited; } catch { child.kill('SIGKILL'); }
     });
     const read = async (message?: string) => {
-      const received = once(child, 'message', { signal: AbortSignal.timeout(5_000) });
-      if (message) child.send(message);
-      const [snapshot] = await received as [Snapshot];
-      assert.equal(snapshot.error, undefined);
-      return snapshot;
+      assert.equal(child.exitCode, null, 'fixture worker exited before sending a snapshot');
+      assert.equal(child.signalCode, null, 'fixture worker was terminated before sending a snapshot');
+      const completed = new AbortController();
+      const signal = AbortSignal.any([completed.signal, AbortSignal.timeout(5_000)]);
+      const received = once(child, 'message', { signal }) as Promise<[Snapshot]>;
+      const exited = once(child, 'exit', { signal }).then(([code]) => {
+        throw new Error(`Fixture worker exited before sending a snapshot (code ${code})`);
+      });
+      try {
+        if (message) child.send(message);
+        const [snapshot] = await Promise.race([received, exited]);
+        assert.equal(snapshot.error, undefined);
+        return snapshot;
+      } finally { completed.abort(); }
     };
     return { initial: await read(), read, pid: child.pid };
   };

@@ -494,7 +494,7 @@ void test('public provider reason codes remain useful without exposing private d
 });
 
 void test('authentication policy snapshots cannot modify later private or public policy', () => {
-  const expected = getAutonomousAuthenticationVerificationSnapshot().repairPolicy;
+  const expected = structuredClone(getAutonomousAuthenticationVerificationSnapshot().repairPolicy);
   const privateSnapshot = getAutonomousAuthenticationVerificationSnapshot();
   const publicSnapshot = getPublicAutonomousAuthenticationVerificationSnapshot();
   assert.deepEqual(Object.keys(publicSnapshot.authentication).sort(), ['error', 'initialization']);
