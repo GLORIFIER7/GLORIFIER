@@ -345,6 +345,23 @@ test('requires an explicit repository-only free mode and $0 paid-inference polic
   assert.equal(getRepositoryFreeContributorPolicy({ env: { ...env, GLORIFIER_MONTHLY_AI_BUDGET_USD: '1' }, configuredProviders: [], now: NOW }).authorized, false);
 });
 
+test('runtime documentation specifies one consistent free-only inference gate', () => {
+  const documentation = readFileSync(new URL('../../../AGENT_RUNTIME.md', import.meta.url), 'utf8');
+  const flags = {
+    GLORIFIER_REPOSITORY_AI_FREE_ONLY: 'true',
+    GLORIFIER_REPOSITORY_PUBLIC_CODE_EGRESS: 'true',
+    GLORIFIER_MONTHLY_AI_BUDGET_USD: '0',
+    GLORIFIER_PAID_INFERENCE_AUTHORIZED: 'false',
+    GLORIFIER_ALLOW_EXTERNAL_DATA_EGRESS: 'false'
+  };
+  for (const [flag, value] of Object.entries(flags)) {
+    const assignments = [...documentation.matchAll(new RegExp(flag + '=(true|false|[0-9]+)', 'g'))];
+    assert.deepEqual(assignments.map(match => match[1]), [value], flag);
+  }
+  assert.equal(getRepositoryFreeContributorPolicy({ env: flags, now: NOW }).authorized, true);
+  assert.doesNotMatch(documentation, /all three owner-controlled environment flags must be explicitly set to `true`/);
+});
+
 test('does not expose provider API keys or secrets in contributor status', () => {
   const env = {
     GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([
