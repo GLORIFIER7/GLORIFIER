@@ -28,14 +28,16 @@ and a workflow that is only started by hand. The first two are listed for a chec
 | A customer finds the product | `public/store/`, linked from the app, the project page, the README and the sitemap | https://glorifier.pages.dev/store/ |
 | The customer pays and gets it | Gumroad sells and delivers the GitHub Actions starter kit | The Gumroad dashboard |
 | The sale is recorded | `src/lib/revenue/gumroad.ts`, about every 30 minutes, once the owner sets `GUMROAD_ACCESS_TOKEN` | The `revenue_ledger` table |
-| Income is compared with cost | `getFundingStatus()`, once the owner sets `GLORIFIER_MONTHLY_COST_USD` | `funding` in the owner's `/api/payouts` answer |
+| Sales are compared with cost | `getFundingStatus()`, once the owner sets `GLORIFIER_MONTHLY_COST_USD` | `funding` in the owner's `/api/payouts` answer |
 
 - The import only reads from Gumroad. It stores no buyer name or email address and moves no money.
 - Gumroad pays the seller directly, so this income never becomes a balance that the app can pay out.
 - A refund, a partial refund or a dispute takes the whole sale off, in the month of the sale. A dispute
   that the seller wins puts it back. A sale is recorded once its fee is known.
 - The share of an affiliate is not income. It comes off together with Gumroad's fee.
-- `fundsItself` is `null` until the owner enters the cost. Unknown is not the same as covered.
+- `salesCoverCost` is `null` until the owner enters the cost. Unknown is not the same as covered.
+- A sale is not money received. Gumroad holds it until it pays the seller, and nothing here verifies a
+  payout yet, so `receivedUsd` and `fundsItself` stay `null`.
 - The checkout for the Pro and Business plans is not part of this loop. What it still needs is in the
   [release gates](../CUSTOMER-COMMERCE-AND-AGENT-GOVERNANCE-RELEASE-GATES.md).
 

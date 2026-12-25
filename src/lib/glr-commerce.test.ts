@@ -965,7 +965,7 @@ test('a sale with a later date does not count toward this month before it happen
   postgresFixture(t);
   gumroadPages(t, [[gumroadSale('next-month', { created_at: '2026-11-02T10:00:00Z' }), gumroadSale('later-this-month', { created_at: '2026-10-20T10:00:00Z' })]]);
   await importGumroadSales();
-  const status = async (day: string) => { const { netUsd, fundsItself } = await getFundingStatus(new Date(day)); return [netUsd, fundsItself]; };
+  const status = async (day: string) => { const { netSalesUsd, salesCoverCost } = await getFundingStatus(new Date(day)); return [netSalesUsd, salesCoverCost]; };
   assert.deepEqual(await status('2026-10-13T07:00:00Z'), [0, false]);
   assert.deepEqual(await status('2026-10-31T23:59:59Z'), [16.05, true]);
   assert.deepEqual(await status('2026-11-01T00:00:00Z'), [0, false]);
@@ -983,7 +983,7 @@ test('a refund comes off the month of the sale, however late it is read', async 
   Object.assign(sale, { chargedback: true });
   await importGumroadSales();
   assert.equal((await getRevenueSummary())[0].netMinor, 1605 - 2 * 295);
-  assert.equal((await getFundingStatus(now)).netUsd, 16.05, 'October keeps what its own sale earned');
+  assert.equal((await getFundingStatus(now)).netSalesUsd, 16.05, 'October keeps what its own sale earned');
 });
 
 test('a won dispute gives the sale back, and a refund after it takes the sale off again', async t => {
@@ -1077,20 +1077,20 @@ test('Gumroad is read only with a token, and a failed answer records nothing', a
   assert.deepEqual(database.rows('SELECT * FROM revenue_ledger'), []);
 });
 
-test('the enterprise funds itself only when this month\'s verified net income covers the entered cost', async t => {
+test('sales are compared with the entered cost, and never show that the money was received', async t => {
   useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token', GLORIFIER_MONTHLY_COST_USD: undefined });
   postgresFixture(t);
   gumroadPages(t, [[gumroadSale('october'), gumroadSale('september', { created_at: '2026-09-30T23:59:59Z' })]]);
   await importGumroadSales();
-  const october = { month: '2026-10', netUsd: 16.05 };
-  assert.deepEqual(await getFundingStatus(now), { ...october, costUsd: null, fundsItself: null });
+  const october = { month: '2026-10', netSalesUsd: 16.05, receivedUsd: null, fundsItself: null };
+  assert.deepEqual(await getFundingStatus(now), { ...october, costUsd: null, salesCoverCost: null });
   for (const [cost, expected] of [['16.05', true], ['16.06', false], ['0', true]] as const) {
     process.env.GLORIFIER_MONTHLY_COST_USD = cost;
-    assert.deepEqual(await getFundingStatus(now), { ...october, costUsd: Number(cost), fundsItself: expected });
+    assert.deepEqual(await getFundingStatus(now), { ...october, costUsd: Number(cost), salesCoverCost: expected });
   }
   for (const wrong of ['-1', 'twenty', ' ']) {
     process.env.GLORIFIER_MONTHLY_COST_USD = wrong;
-    assert.equal((await getFundingStatus(now)).fundsItself, null);
+    assert.equal((await getFundingStatus(now)).salesCoverCost, null);
   }
 });
 
