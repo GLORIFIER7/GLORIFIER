@@ -15,7 +15,7 @@ const result = (conclusion, hour, event = 'push', extra = {}) => ({
 });
 
 /** A small GitHub: workflows with their runs, one list of issues, and a record of every write. */
-function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, issues = [], broken }) {
+function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, issues = [], pulls = [], broken }) {
   const writes = [];
   const rows = Object.entries(workflows).map(([file, runs], index) => ({
     id: index + 1, name: file.replace('.yml', ''), path: `.github/workflows/${file}`, state: 'active', runs,
@@ -40,6 +40,7 @@ function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, 
     if (url.pathname.endsWith('/check-runs')) return { check_runs: paged(checks.map(item => ({ status: 'completed', ...item }))) };
     if (url.pathname.startsWith('/compare/')) return { ahead_by: 133 };
     if (url.pathname === '/issues') return issues;
+    if (url.pathname === '/pulls' && url.searchParams.get('state') === 'open') return pulls;
     if (url.pathname.startsWith('/contents/')) return { sha: files[`${url.pathname.split('/').at(-1)}@${url.searchParams.get('ref')}`] ?? 'same' };
     const job = /^\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
     if (job) return { jobs: paged(jobs[job[1]] ?? [{ name: 'build', conclusion: 'failure', steps: [{ name: 'Test', conclusion: 'failure' }] }]) };
@@ -261,7 +262,7 @@ test('writes nothing when all is well and there is no list yet', async () => {
 });
 
 test('a failed read never writes, so it cannot close the list', async () => {
-  for (const broken of ['/actions/workflows', '/runs', '/check-runs', '/issues']) {
+  for (const broken of ['/actions/workflows', '/runs', '/check-runs', '/issues', '/pulls']) {
     const { check, writes } = github({ workflows: { 'ci.yml': [result('failure', 1)] }, broken });
     await assert.rejects(check(), /GitHub answered 500/);
     assert.deepEqual(writes, []);
@@ -269,6 +270,32 @@ test('a failed read never writes, so it cannot close the list', async () => {
   const { check, writes } = github({ workflows: { 'ci.yml': [result('failure', 1)] } });
   await assert.rejects(check({ hasFile: () => false }), /no workflow of this checkout/);
   assert.deepEqual(writes, []);
+});
+
+test('shows which open pull request fixes an item, and a fork cannot claim one', async () => {
+  const from = (number, repository, body) => ({ number, body, head: { repo: repository && { full_name: repository } } });
+  const { check, issues } = github({
+    workflows: { 'a.yml': [result('failure', 1)], 'b.yml': [result('failure', 2)], 'c.yml': [result('failure', 3)] },
+    statuses: [{ context: 'Deploy (production)', state: 'failure' }],
+    pulls: [
+      from(21, REPOSITORY, 'Before: it failed.\r\n\r\nRepair item: workflow:a.yml\r\nRepair item: check:Deploy (production)\r\n'),
+      from(22, 'someone/GLORIFIER', 'Repair item: workflow:b.yml'),
+      from(23, null, 'Repair item: workflow:b.yml'),
+      from(24, REPOSITORY, null),
+      from(25, REPOSITORY, 'This is not the Repair item: workflow:c.yml, only a mention.'),
+    ],
+  });
+  const { queue } = await check();
+  assert.deepEqual(queue.open.map(item => [item.name, item.repair]), [['a', 21], ['b', undefined], ['c', undefined], ['Deploy (production)', 21]]);
+  const lines = issues[0].body.split('\n').filter(text => /^\d+\. /.test(text));
+  assert.match(lines[0], /Fix proposed in #21\..*Item: `workflow:a\.yml`\./);
+  assert.doesNotMatch(lines[1], /Fix proposed/);
+  assert.match(lines[3], /Item: `check:Deploy \(production\)`\./);
+});
+
+test('lists the workflow that asks an AI model when the model does not answer', async () => {
+  const { check } = github({ workflows: { 'summary.yml': [result('success', 1, 'issues'), result('failure', 2, 'issues')] } });
+  assert.deepEqual(names((await check()).queue.open), ['summary']);
 });
 
 test('never adopts an issue that someone else opened to look like the list', async () => {
