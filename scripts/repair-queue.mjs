@@ -29,6 +29,7 @@ const WORKFLOW_PATH = /^\.github\/workflows\/[\w.-]+\.ya?ml$/;
 const KEY = /^(?:workflow|check):[\w./ :()-]{1,140}$/;
 const SHA = /^[a-f0-9]{40}$/;
 const PAGE = 30;
+const DAY = 86_400_000;
 
 /** Names come from workflow files and outside services. Keep letters, digits and plain marks only. */
 export function plainText(value, max = 100) {
@@ -89,13 +90,14 @@ async function changedSince(api, path, runSha, mainSha) {
 }
 
 async function readWorkflow(api, workflow, mainSha) {
-  const runsOf = query => api(`/actions/workflows/${workflow.id}/runs?branch=main&status=completed`
-    + `&exclude_pull_requests=true&per_page=${PAGE}${query}`);
-  const recent = await runsOf('');
+  const runsOf = (status, event = '') => api(`/actions/workflows/${workflow.id}/runs?branch=main&status=${status}`
+    + `&exclude_pull_requests=true&per_page=${PAGE}${event && `&event=${event}`}`);
+  const recent = await runsOf('completed');
   let runs = recent.workflow_runs.filter(isEvidence);
-  // Runs started by comments or by hand can fill the page. Then ask for the runs of each event.
+  // Skipped runs and runs started by comments or by hand can fill the page. Then ask for each kind of result.
   if (!runs.some(run => run.event !== BY_HAND) && recent.total_count > recent.workflow_runs.length) {
-    const pages = await Promise.all(EVENTS.map(event => runsOf(`&event=${event}`)));
+    const kinds = EVENTS.flatMap(event => ['success', ...FAILED].map(conclusion => [conclusion, event]));
+    const pages = await mapLimit(kinds, 4, kind => runsOf(...kind));
     runs = pages.flatMap(page => page.workflow_runs).filter(isEvidence);
   }
   runs.sort(newestFirst);
@@ -130,13 +132,17 @@ async function readOutsideChecks(api, sha) {
   const [statuses, checks] = await Promise.all([
     readAll(api, `/commits/${sha}/status`, 'statuses'), readAll(api, `/commits/${sha}/check-runs`, 'check_runs'),
   ]);
-  const failing = [
-    ...statuses.filter(item => ['failure', 'error'].includes(item.state)).map(item => plainText(item.context)),
-    ...checks.filter(item => item.app?.slug !== 'github-actions' && FAILED.has(item.conclusion))
-      .map(item => plainText(item.name)),
-  ];
-  return [...new Set(failing)].map(name => ({
-    key: `check:${name}`.replace(/[^\w./ :()-]/g, '-').slice(0, 146), name, state: 'failing', outside: true,
+  const outside = checks.filter(item => item.app?.slug !== 'github-actions');
+  const names = {
+    pending: [...statuses.filter(item => item.state === 'pending').map(item => item.context),
+      ...outside.filter(item => item.status !== 'completed').map(item => item.name)],
+    failing: [...statuses.filter(item => ['failure', 'error'].includes(item.state)).map(item => item.context),
+      ...outside.filter(item => FAILED.has(item.conclusion)).map(item => item.name)],
+  };
+  // One entry for each name. A failure counts more than a check that is still running.
+  const states = new Map(['pending', 'failing'].flatMap(state => names[state].map(name => [plainText(name), state])));
+  return [...states].map(([name, state]) => ({
+    key: `check:${name}`.replace(/[^\w./ :()-]/g, '-').slice(0, 146), name, state, outside: true,
     url: `https://github.com/${REPOSITORY}/commit/${sha}`,
   }));
 }
@@ -168,16 +174,20 @@ export async function collect({ api, fetchLive, hasFile = existsSync }) {
 }
 
 export function buildQueue({ sha, results, live, firstSeen = {}, now }) {
-  const queue = { sha, live, now, checked: results.length, open: [], watching: [], waiting: [], changed: [], byHand: [] };
+  const unknown = results.filter(item => item.state === 'unknown').length;
+  const queue = { sha, live, now, checked: results.length, unknown, open: [], watching: [], waiting: [], changed: [], byHand: [] };
   for (const item of results) {
-    if (item.state !== 'failing') continue;
+    // An outside check that failed before and still runs on the newest commit has not passed yet.
+    if (item.state !== 'failing' && !(item.state === 'pending' && item.key in firstSeen)) continue;
     const entry = { ...item, required: REQUIRED.has(item.path), since: item.since ?? firstSeen[item.key] ?? now };
     if (entry.changed) queue.changed.push(entry);
     else if (entry.event === BY_HAND) queue.byHand.push(entry);
     else if (entry.required) queue.open.push(entry);
     else if (entry.neverStarted) queue.waiting.push(entry);
-    // A timed job that failed once often passes on its next turn. Twice in a row is a defect.
-    else if (entry.event === 'schedule' && entry.failedRuns === 1 && !entry.atLeast) queue.watching.push(entry);
+    // A timed job that failed once often passes on its next turn. Twice in a row is a defect, and a job
+    // whose next turn is far away does not wait for it.
+    else if (entry.event === 'schedule' && entry.failedRuns === 1 && !entry.atLeast
+      && Date.parse(now) - Date.parse(entry.since) < 2 * DAY) queue.watching.push(entry);
     else queue.open.push(entry);
   }
   queue.open.sort((a, b) => Number(b.required) - Number(a.required) || Date.parse(a.since) - Date.parse(b.since));
@@ -218,7 +228,8 @@ export function renderIssue(queue) {
     'Fix it in a pull request, get the review, merge, and let that workflow pass on main. Nobody ticks an item off.',
     'This list gives no permission to merge, deploy, spend or change access.',
     '',
-    `Checked ${day(queue.now)} on ${queue.sha.slice(0, 7)}: ${queue.checked} workflows and outside checks.`,
+    `Checked ${day(queue.now)} on ${queue.sha.slice(0, 7)}: ${queue.checked} workflows and outside checks.`
+      + (queue.unknown ? ` ${queue.unknown} of them have no result on main yet, so this list cannot say if they work.` : ''),
     `<!-- open:${JSON.stringify(Object.fromEntries(queue.open.map(item => [item.key, item.since])))} -->`,
     '',
   ].join('\n');

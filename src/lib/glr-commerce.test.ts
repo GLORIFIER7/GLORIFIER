@@ -1016,7 +1016,7 @@ test('the share of an affiliate is not income, and a refund brings it back', asy
   await importGumroadSales();
   assert.equal((await getRevenueSummary())[0].netMinor, -295);
   page.push(gumroadSale('whole-dollars', { affiliate: { amount: '$5' } }), gumroadSale('odd', { affiliate: { amount: '5 EUR' } }));
-  await assert.rejects(importGumroadSales(), /^Error: A Gumroad sale has an affiliate share that needs a manual entry$/);
+  await assert.rejects(importGumroadSales(), /^Error: A Gumroad sale is not counted, because its fee or affiliate share cannot be read$/);
   assert.equal((await getRevenueSummary())[0].netMinor, -295 + 1900 - 295 - 500);
 });
 
@@ -1025,11 +1025,26 @@ test('one unusable Gumroad sale is reported and does not hide the others', async
   postgresFixture(t);
   const late = gumroadSale('late-fee', { gumroad_fee: undefined });
   gumroadPages(t, [[gumroadSale('euro', { currency_symbol: '€' }), gumroadSale(''), gumroadSale('good'), late]]);
-  await assert.rejects(importGumroadSales(), /not in US dollars.*without a usable ID.*without a usable fee/s);
+  await assert.rejects(importGumroadSales(), /not in US dollars.*without a usable ID.*fee or affiliate share cannot be read/s);
   assert.equal((await getRevenueSummary())[0].netMinor, 1605);
   late.gumroad_fee = 295;
   await assert.rejects(importGumroadSales(), /manual entry; Gumroad returned a sale without a usable ID, price or time$/);
   assert.equal((await getRevenueSummary())[0].netMinor, 2 * 1605, 'a sale is recorded once its fee is known');
+});
+
+test('a refund comes off even when the fee can no longer be read, and a sale from tomorrow is refused', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
+  postgresFixture(t);
+  const sale = gumroadSale('sale');
+  const page = [sale];
+  gumroadPages(t, [page]);
+  await importGumroadSales();
+  Object.assign(sale, { refunded: true, gumroad_fee: null, affiliate: { amount: null } });
+  assert.deepEqual(await importGumroadSales(), { status: 'imported', sales: 1, recorded: 1 });
+  assert.equal((await getRevenueSummary())[0].netMinor, -295);
+  page.push(gumroadSale('future', { created_at: new Date(Date.now() + 2 * 86_400_000).toISOString() }));
+  await assert.rejects(importGumroadSales(), /without a usable ID, price or time/);
+  assert.equal((await getRevenueSummary())[0].netMinor, -295);
 });
 
 test('Gumroad is read only with a token, and a failed answer records nothing', async t => {

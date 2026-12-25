@@ -7,62 +7,70 @@ const SALES = 'https://api.gumroad.com/v2/sales';
 export const GUMROAD_BALANCE = 'gumroad: paid out by Gumroad';
 // Long enough for a late refund or dispute. Every read repeats this window; the ledger drops repeats.
 const WINDOW_DAYS = 180;
+const DAY = 86_400_000;
 const MAX_PAGES = 100;
 
 type Sale = Record<string, unknown>;
 
-/** The affiliate's share in cents. Gumroad sends it as text, such as "$5.70". */
-function affiliateShare(affiliate: unknown): number {
-  if (affiliate == null) return 0;
-  const [, dollars, cents = '0'] = /^\$(\d[\d,]*)(?:\.(\d\d))?$/.exec(String((affiliate as Sale).amount)) ?? [];
-  if (!dollars) throw new Error('A Gumroad sale has an affiliate share that needs a manual entry');
-  return Number(dollars.replaceAll(',', '')) * 100 + Number(cents);
+/** Gumroad's fee and the affiliate's share in cents, or null while one of them cannot be read. */
+function readCosts({ price, gumroad_fee: fee, affiliate }: Sale) {
+  let share = 0;
+  if (affiliate != null) {
+    // Gumroad sends the share as text, such as "$5.70".
+    const [, dollars, cents = '0'] = /^\$(\d[\d,]*)(?:\.(\d\d))?$/.exec(String((affiliate as Sale).amount)) ?? [];
+    if (!dollars) return null;
+    share = Number(dollars.replaceAll(',', '')) * 100 + Number(cents);
+  }
+  return Number.isSafeInteger(fee) && (fee as number) >= 0 && (fee as number) + share <= (price as number)
+    ? { fee: fee as number, share } : null;
 }
 
-/** What the ledger needs from one sale. It keeps no buyer or affiliate name, email or address. */
-function readSale(sale: Sale) {
-  const { id, price, gumroad_fee: fee, created_at: createdAt } = sale;
-  if (typeof id !== 'string' || !id.trim() || !Number.isSafeInteger(price) || (price as number) < 0
-      || typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) {
+/** Where the money of a sale is now. */
+function saleStatus(sale: Sale): RevenueEvent['status'] {
+  // Gumroad gives the money back when the seller wins a dispute.
+  if ((sale.chargedback === true || sale.disputed === true) && sale.dispute_won !== true) return 'disputed';
+  // Gumroad doesn't say how much of a partial refund went back, so then none of the sale counts as income.
+  return sale.refunded === true || sale.partially_refunded === true ? 'refunded' : 'paid';
+}
+
+/**
+ * Adds what the ledger does not have yet about one sale, and says how many entries that took. It keeps
+ * no buyer or affiliate name, email or address.
+ */
+async function recordSale(sale: Sale): Promise<number> {
+  const { id, price, created_at: createdAt } = sale;
+  if (sale.test === true || price === 0) return 0;
+  // A clock may differ a little. A sale from tomorrow or later has not happened.
+  const time = typeof createdAt === 'string' ? Date.parse(createdAt) : Number.NaN;
+  if (typeof id !== 'string' || !id.trim() || !Number.isSafeInteger(price) || (price as number) < 0 || !(time < Date.now() + DAY)) {
     throw new Error('Gumroad returned a sale without a usable ID, price or time');
   }
   if (sale.currency_symbol !== '$') throw new Error('A Gumroad sale is not in US dollars and needs a manual entry');
-  const share = affiliateShare(sale.affiliate);
-  // The ledger never changes an entry, so a sale waits for a later read until its fee is there.
-  if (!Number.isSafeInteger(fee) || (fee as number) < 0 || (fee as number) + share > (price as number)) {
-    throw new Error('Gumroad returned a sale without a usable fee');
-  }
-  // Gumroad gives the money back when the seller wins a dispute. It doesn't say how much of a partial
-  // refund went back, so then none of the sale counts as income.
-  const disputed = (sale.chargedback === true || sale.disputed === true) && sale.dispute_won !== true;
-  const refunded = sale.refunded === true || sale.partially_refunded === true;
-  let status: RevenueEvent['status'] = 'paid';
-  if (refunded) status = 'refunded';
-  if (disputed) status = 'disputed';
-  return { id, price: price as number, fee: fee as number, share, createdAt, status };
-}
 
-/** Adds what the ledger does not have yet about one sale, and says how many entries that took. */
-async function recordSale(sale: Sale): Promise<number> {
-  if (sale.test === true || sale.price === 0) return 0;
-  const { id, price, fee, share, createdAt, status } = readSale(sale);
   // Every entry carries the time of the sale. Gumroad doesn't say when a refund happened, and the time of
   // this read would take it off a month that the sale never belonged to.
   const entry = (feeMinor: number) => ({
-    provider: 'gumroad', providerTransactionId: id, userReference: GUMROAD_BALANCE, currency: 'USD', amountMinor: price,
-    occurredAt: createdAt, metadata: { environment: 'live', verified: true, evidence: 'gumroad-sales-api', feeMinor },
+    provider: 'gumroad', providerTransactionId: id, userReference: GUMROAD_BALANCE, currency: 'USD', amountMinor: price as number,
+    occurredAt: createdAt as string, metadata: { environment: 'live', verified: true, evidence: 'gumroad-sales-api', feeMinor },
   });
-  const paid = await recordRevenueEvent({ ...entry(fee + share), eventId: `gumroad:sale:${id}`, status: 'paid' });
+  const costs = readCosts(sale);
+  const paid = costs && await recordRevenueEvent({ ...entry(costs.fee + costs.share), eventId: `gumroad:sale:${id}`, status: 'paid' });
   const { rows: [past] } = await getPostgresPool().query(`
     SELECT COUNT(CASE WHEN status = 'paid' THEN 1 END) AS payments, COUNT(CASE WHEN status <> 'paid' THEN 1 END) AS debits
       FROM revenue_ledger WHERE provider = 'gumroad' AND provider_transaction_id = $1`, [id]);
   const [payments, debits] = [Number(past.payments), Number(past.debits)];
+  // The ledger never changes an entry, so a new sale waits for a later read until its costs are known.
+  if (!payments) throw new Error('A Gumroad sale is not counted, because its fee or affiliate share cannot be read');
+
   // Payments and debits take turns, so a refund that turns into a dispute is not subtracted twice.
-  const counts = payments > debits;
-  if (counts === (status === 'paid')) return Number(paid.inserted);
-  // On a refund Gumroad keeps its fee, and the affiliate gives the share back.
-  const change = await recordRevenueEvent({ ...entry(share), eventId: `gumroad:sale:${id}:change:${payments + debits}`, status });
-  return Number(paid.inserted) + Number(change.inserted);
+  const status = saleStatus(sale);
+  let recorded = Number(paid?.inserted ?? false);
+  if ((payments > debits) !== (status === 'paid')) {
+    // On a refund Gumroad keeps its fee, and the affiliate gives the share back.
+    const change = await recordRevenueEvent({ ...entry(costs?.share ?? 0), eventId: `gumroad:sale:${id}:change:${payments + debits}`, status });
+    recorded += Number(change.inserted);
+  }
+  return recorded;
 }
 
 async function readSales(token: string, after: string): Promise<Sale[]> {
@@ -87,7 +95,7 @@ async function readSales(token: string, after: string): Promise<Sale[]> {
 export async function importGumroadSales() {
   const token = process.env.GUMROAD_ACCESS_TOKEN?.trim();
   if (!token) return { status: 'not-enabled' as const };
-  const after = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const after = new Date(Date.now() - WINDOW_DAYS * DAY).toISOString().slice(0, 10);
   const sales = await readSales(token, after);
   await initializeRevenueLedger();
   let recorded = 0;

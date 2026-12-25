@@ -17,9 +17,9 @@ The list reads the last finished run of each workflow, because the last 50 runs 
 can miss a failure: runs started by review comments fill that window. It gives nobody permission to
 merge, deploy, spend or change access. Nobody ticks an item off by hand.
 
-Items stay out of "To fix" when a code change can't help yet: a timed job that failed once, a job that
-never got a machine, a workflow that changed after it failed and has not run since, and a workflow that
-is only started by hand. A check that merging requires is always listed.
+Items stay out of "To fix" when a code change can't help yet: a timed job that failed once in the last
+two days, a job that never got a machine, a workflow that changed after it failed and has not run since,
+and a workflow that is only started by hand. The first two are listed for a check that merging requires.
 
 ## Income
 

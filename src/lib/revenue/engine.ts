@@ -76,7 +76,7 @@ export async function recordRevenueEvent(event: RevenueEvent, db: Pool | PoolCli
   return { inserted: result.rowCount === 1, id: result.rows[0]?.id };
 }
 
-/** Every entry of the ledger, or only those from `since` up to and including `until`. */
+/** Totals of the entries that count (see `ACCOUNTED_LEDGER_ENTRY`), from `since` up to and including `until`. */
 export async function getRevenueSummary(since: string | null = null, until: string | null = null) {
   await initializeRevenueLedger();
   const result = await getPostgresPool().query(`
