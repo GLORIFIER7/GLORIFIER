@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { createMemoizedAsyncInitializer } from './connection-approval';
 import { registerConnection } from './connection-registry';
 
 export const WINDSOR_SOCIAL_CONNECTORS = { facebook: 'facebook', linkedin: 'linkedin_organic', tiktok: 'tiktok_organic' } as const;
 type SocialPlatform = keyof typeof WINDSOR_SOCIAL_CONNECTORS;
 
-export async function initializeWindsorSocialGateway() {
+const initializeSocialGatewayEvents = createMemoizedAsyncInitializer(async () => {
   const db = getPostgresPool();
   await db.query(`CREATE TABLE IF NOT EXISTS social_gateway_events (
     id TEXT PRIMARY KEY, platform TEXT NOT NULL, connector TEXT NOT NULL,
@@ -13,6 +14,10 @@ export async function initializeWindsorSocialGateway() {
     metadata JSONB NOT NULL DEFAULT '{}', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`);
   await db.query(`CREATE INDEX IF NOT EXISTS idx_social_gateway_events_platform ON social_gateway_events(platform, created_at DESC)`);
+});
+
+export async function initializeWindsorSocialGateway() {
+  await initializeSocialGatewayEvents();
   await registerConnection({
     id: 'conn-windsor-social', provider: 'windsor.ai', displayName: 'Windsor.ai Social Gateway',
     authType: 'api_key', status: process.env.WINDSOR_API_KEY ? 'authorized' : 'discovered',
@@ -33,7 +38,7 @@ export function getWindsorSocialGatewayStatus() {
 }
 
 function assertPlatform(value:string):SocialPlatform {
-  if (!(value in WINDSOR_SOCIAL_CONNECTORS)) throw new Error('Unsupported Windsor social platform');
+  if (!Object.hasOwn(WINDSOR_SOCIAL_CONNECTORS, value)) throw new Error('Unsupported Windsor social platform');
   return value as SocialPlatform;
 }
 
@@ -41,6 +46,7 @@ export async function getWindsorSocialData(platformInput:string, fields:string[]
   const platform=assertPlatform(platformInput);
   const apiKey=process.env.WINDSOR_API_KEY;
   if(!apiKey) throw new Error('WINDSOR_API_KEY is not configured');
+  await initializeSocialGatewayEvents(); // Before the request, so collected data is never lost to a missing table.
   const connector=WINDSOR_SOCIAL_CONNECTORS[platform];
   const url=new URL(`https://connectors.windsor.ai/${connector}`);
   url.searchParams.set('api_key',apiKey); url.searchParams.set('fields',fields.join(',')); url.searchParams.set('date_preset',datePreset);
@@ -52,6 +58,23 @@ export async function getWindsorSocialData(platformInput:string, fields:string[]
   return {platform,connector,datePreset,source:'windsor.ai',observedAt:new Date().toISOString(),data};
 }
 
+/** Collects one governance cycle's Windsor observations; a failed request is reported but is no evidence. */
+export async function collectWindsorEvidence() {
+  const observations = [];
+  let collected = false;
+  for (const platform of Object.keys(WINDSOR_SOCIAL_CONNECTORS) as SocialPlatform[]) {
+    try {
+      observations.push(await getWindsorSocialData(platform, ['date', 'source'], 'last_30d'));
+      collected = true;
+    } catch (error: any) {
+      observations.push({ platform, status: 'unavailable', error: error?.message || String(error) });
+    }
+  }
+  return {
+    evidence: { source: 'windsor.ai', observations, economicTruth: 'NOT VERIFIED; source observations are not revenue evidence' },
+    references: collected ? ['windsor.ai:social-observations'] : [],
+  };
+}
 
 export async function governValueAction(input: { objective: string; actionType?: string; evidenceRefs?: string[]; actor?: string }) {
   const { governRevenueAction } = await import('./revenue-control-plane');

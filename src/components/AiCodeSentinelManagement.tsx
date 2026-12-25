@@ -27,6 +27,7 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { CodeSentinelError, SentinelBotState, SentinelLogEntry, ErrorSeverity, ErrorLifecycleStatus } from '../types';
+import { refusal } from '../lib/refusal';
 
 interface AiCodeSentinelManagementProps {
   errors: CodeSentinelError[];
@@ -101,16 +102,18 @@ export const AiCodeSentinelManagement: React.FC<AiCodeSentinelManagementProps> =
           codeSnippet: error.patchDiff || ''
         })
       });
+      if (!res.ok) throw await refusal(res);
       const data = await res.json();
       setGptGeminiCollaborationResult(data);
       setIsFixModalOpen(true);
     } catch (e) {
       console.warn('GPT collaboration request failed:', e);
+      const reason = `No provider response was verified. The request failed: ${e instanceof Error ? e.message : e}`;
       setGptGeminiCollaborationResult({
         success: false,
         errorCode: error.code,
-        gptAnalysis: 'Collaboration unavailable. No provider response was verified.',
-        geminiAnalysis: 'Collaboration unavailable. No provider response was verified.',
+        gptAnalysis: reason,
+        geminiAnalysis: reason,
         collaborativeFixProposal: 'No fix proposal was generated because the collaboration backend did not return verified output.',
         patchDiff: '',
         collaboratingModels: []
@@ -572,7 +575,7 @@ export const AiCodeSentinelManagement: React.FC<AiCodeSentinelManagementProps> =
                   <Bot className="w-3.5 h-3.5" /> OpenAI GPT-4o Systems Proposal:
                 </div>
                 <div className="text-xs text-slate-300 bg-slate-950 p-3 rounded-lg border border-slate-800 leading-relaxed">
-                  {gptGeminiCollaborationResult.gptAnalysis}
+                  {gptGeminiCollaborationResult.gptAnalysis || 'No answer from this provider.'}
                 </div>
               </div>
 
@@ -581,7 +584,7 @@ export const AiCodeSentinelManagement: React.FC<AiCodeSentinelManagementProps> =
                   <Cpu className="w-3.5 h-3.5" /> Google Gemini 3.8 Flash Peer Review:
                 </div>
                 <div className="text-xs text-slate-300 bg-slate-950 p-3 rounded-lg border border-slate-800 leading-relaxed">
-                  {gptGeminiCollaborationResult.geminiAnalysis}
+                  {gptGeminiCollaborationResult.geminiAnalysis || 'No answer from this provider.'}
                 </div>
               </div>
 

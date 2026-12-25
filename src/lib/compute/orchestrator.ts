@@ -112,7 +112,9 @@ export async function executeComputeTask(task: ComputeTask): Promise<ComputeTask
         }
         errors.push(`${resource.name}: empty response`);
       } catch (error) {
-        errors.push(`${resource.name}: ${error instanceof Error ? error.message : String(error)}`);
+        // Provider failure bodies and credential-bearing addresses must not leave the execution boundary.
+        console.warn(`[Compute] ${resource.name} request failed`);
+        errors.push(`${resource.name}: request failed`);
       }
     }
     counters.failed += 1;

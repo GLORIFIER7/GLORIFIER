@@ -1,4 +1,5 @@
 import { Client } from 'pg';
+import { ACCOUNTED_LEDGER_ENTRY, DEBIT_MINOR, LEDGER_FEES_MINOR, UNKNOWN_PAID_FEES_MINOR } from './revenue/ledger-fees';
 
 export type AppStatePgClient = {
   connect(): Promise<unknown>;
@@ -107,15 +108,16 @@ async function readStateOnClient(
   const revenue = await client.query(
     `SELECT
        COALESCE(SUM(CASE WHEN status='paid' THEN amount_minor ELSE 0 END),0)::bigint AS paid_minor,
-       COALESCE(SUM(CASE WHEN status='refunded' THEN amount_minor ELSE 0 END),0)::bigint AS refunded_minor,
-       COALESCE(SUM(CASE WHEN status='disputed' THEN amount_minor ELSE 0 END),0)::bigint AS disputed_minor
-     FROM public.revenue_ledger WHERE user_reference=$1`,
+       COALESCE(SUM(CASE WHEN status='refunded' THEN ${DEBIT_MINOR} ELSE 0 END),0) AS refunded_minor,
+       COALESCE(SUM(CASE WHEN status='disputed' THEN ${DEBIT_MINOR} ELSE 0 END),0) AS disputed_minor,
+       ${LEDGER_FEES_MINOR} AS fees_minor, ${UNKNOWN_PAID_FEES_MINOR} AS unknown_paid_fees_minor
+     FROM public.revenue_ledger WHERE user_reference=$1 AND currency='USD' AND ${ACCOUNTED_LEDGER_ENTRY}`,
     [userReference],
   );
   const payouts = await client.query(
     `SELECT COALESCE(SUM(CASE WHEN status IN ('pending','processing','paid')
       THEN amount_minor ELSE 0 END),0)::bigint AS reserved_minor
-     FROM public.payout_requests WHERE user_reference=$1`,
+     FROM public.payout_requests WHERE user_reference=$1 AND currency='USD'`,
     [userReference],
   );
 
@@ -130,8 +132,9 @@ async function readStateOnClient(
   const paidMinor = Number(revenue.rows[0]?.paid_minor || 0);
   const refundedMinor = Number(revenue.rows[0]?.refunded_minor || 0);
   const disputedMinor = Number(revenue.rows[0]?.disputed_minor || 0);
+  const feesMinor = Number(revenue.rows[0]?.fees_minor || 0);
   const reservedMinor = Number(payouts.rows[0]?.reserved_minor || 0);
-  const ledgerBalanceUsd = Math.max(0, paidMinor - refundedMinor - disputedMinor - reservedMinor) / 100;
+  const ledgerBalanceUsd = Math.max(0, paidMinor - refundedMinor - disputedMinor - feesMinor - Number(revenue.rows[0]?.unknown_paid_fees_minor || 0) - reservedMinor) / 100;
   const pending = transactions.reduce(
     (total, transaction) => total + (transaction.status === 'accepted' ? Number(transaction.amountUsd || 0) : 0),
     0,

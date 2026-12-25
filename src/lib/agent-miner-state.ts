@@ -23,7 +23,7 @@ export async function initializeAgentMinerState() {
       evidence JSONB NOT NULL DEFAULT '[]'::jsonb
     );
     INSERT INTO agent_miner_state(id,status,mode,compute_authorized)
-    VALUES ('default','PAUSED','intelligence',FALSE)
+    VALUES ('default','PAUSED_BY_OWNER','intelligence',FALSE)
     ON CONFLICT (id) DO NOTHING;
   `);
 }
@@ -34,12 +34,14 @@ export async function loadAgentMinerState() {
   return r.rows[0] || null;
 }
 
-export async function persistAgentMinerState(status: string, mode: string, computeAuthorized: boolean) {
+/** A null status keeps the stored one. */
+export async function persistAgentMinerState(status: string | null, mode: string, computeAuthorized: boolean) {
   const db = getPostgresPool();
-  await db.query(
-    'UPDATE agent_miner_state SET status=$2, mode=$3, compute_authorized=$4, updated_at=NOW() WHERE id=$1',
+  const result = await db.query(
+    'UPDATE agent_miner_state SET status=COALESCE($2, status), mode=$3, compute_authorized=$4, updated_at=NOW() WHERE id=$1 RETURNING id',
     ['default', status, mode, computeAuthorized]
   );
+  if (result.rows.length !== 1 || result.rows[0]?.id !== 'default') throw new Error('Agent Miner control state was not persisted.');
 }
 
 export async function persistAgentMinerCycle(cycle: {

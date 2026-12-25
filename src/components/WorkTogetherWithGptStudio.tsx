@@ -29,6 +29,7 @@ import {
   Power
 } from 'lucide-react';
 import { MonetizationPolicy, DataFootprintSource } from '../types';
+import { refusal } from '../lib/refusal';
 
 export type CollaborationDomain = 
   | 'code_engineering'
@@ -248,9 +249,7 @@ ${session.geminiPeerReview}
         })
       });
 
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
+      if (!res.ok) throw await refusal(res);
 
       const data = await res.json();
       const newSession: CoWorkingSession = {
@@ -268,7 +267,7 @@ ${session.geminiPeerReview}
       setUserPrompt('');
     } catch (err) {
       console.warn('Backend co-working request failed:', err);
-      setApplySuccessNotice('Co-working backend unavailable. No synthetic session was generated.');
+      setApplySuccessNotice(`No synthetic session was generated. The co-working request failed: ${err instanceof Error ? err.message : err}`);
         } finally {
       setIsLoading(false);
     }

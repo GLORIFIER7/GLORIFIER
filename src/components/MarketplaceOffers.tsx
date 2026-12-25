@@ -16,6 +16,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { BuyerOffer, MonetizationPolicy } from '../types';
+import { refusal } from '../lib/refusal';
 
 type OfferAssessment = { score: number; verdict: 'RECOMMEND' | 'CAUTION' | 'REJECT'; reasoning: string };
 
@@ -80,7 +81,7 @@ export const MarketplaceOffers: React.FC<MarketplaceOffersProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ offer, userPolicy: policy })
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw await refusal(res);
       const data: unknown = await res.json();
       if (!isValidAssessment(data)) throw new Error('AI evaluation response was incomplete or invalid.');
       if (evaluationRequestIds.current[offer.id] !== requestId || currentEvaluationKeys.current[offer.id] !== evaluationKey) return;
