@@ -104,10 +104,11 @@ export async function importGumroadSales() {
   return { status: 'imported' as const, sales: sales.length, recorded };
 }
 
-/** This month's verified net income in US dollars against the running cost that the owner entered. */
+/** This month's verified net income so far, in US dollars, against the running cost that the owner entered. */
 export async function getFundingStatus(now = new Date()) {
   const month = now.toISOString().slice(0, 7);
-  const usd = (await getRevenueSummary(`${month}-01T00:00:00Z`)).find(row => row.currency === 'USD');
+  // The upper limit keeps out an entry with a later date, which is not income yet.
+  const usd = (await getRevenueSummary(`${month}-01T00:00:00Z`, now.toISOString())).find(row => row.currency === 'USD');
   const netUsd = (usd?.knownNetLowerBoundMinor ?? 0) / 100;
   const entered = Number(process.env.GLORIFIER_MONTHLY_COST_USD?.trim() || Number.NaN);
   const costUsd = Number.isFinite(entered) && entered >= 0 ? entered : null;

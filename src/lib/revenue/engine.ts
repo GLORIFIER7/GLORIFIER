@@ -76,7 +76,8 @@ export async function recordRevenueEvent(event: RevenueEvent, db: Pool | PoolCli
   return { inserted: result.rowCount === 1, id: result.rows[0]?.id };
 }
 
-export async function getRevenueSummary(since: string | null = null) {
+/** Every entry of the ledger, or only those from `since` up to and including `until`. */
+export async function getRevenueSummary(since: string | null = null, until: string | null = null) {
   await initializeRevenueLedger();
   const result = await getPostgresPool().query(`
     SELECT currency,
@@ -87,8 +88,9 @@ export async function getRevenueSummary(since: string | null = null) {
       ${UNKNOWN_PAID_FEES_MINOR} AS unknown_paid_fees_minor,
       COUNT(*)::bigint AS event_count
     FROM revenue_ledger WHERE ${ACCOUNTED_LEDGER_ENTRY} AND ($1::timestamptz IS NULL OR occurred_at >= $1)
+      AND ($2::timestamptz IS NULL OR occurred_at <= $2)
     GROUP BY currency ORDER BY currency
-  `, [since]);
+  `, [since, until]);
   return result.rows.map((row) => ({
     currency: row.currency,
     paidMinor: Number(row.paid_minor),

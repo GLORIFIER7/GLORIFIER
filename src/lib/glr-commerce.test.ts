@@ -960,6 +960,18 @@ test('a refund that becomes a dispute is subtracted once', async t => {
   assert.equal((await getRevenueSummary())[0].netMinor, -295);
 });
 
+test('a sale with a later date does not count toward this month before it happens', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token', GLORIFIER_MONTHLY_COST_USD: '16.05' });
+  postgresFixture(t);
+  gumroadPages(t, [[gumroadSale('next-month', { created_at: '2026-11-02T10:00:00Z' }), gumroadSale('later-this-month', { created_at: '2026-10-20T10:00:00Z' })]]);
+  await importGumroadSales();
+  const status = async (day: string) => { const { netUsd, fundsItself } = await getFundingStatus(new Date(day)); return [netUsd, fundsItself]; };
+  assert.deepEqual(await status('2026-10-13T07:00:00Z'), [0, false]);
+  assert.deepEqual(await status('2026-10-31T23:59:59Z'), [16.05, true]);
+  assert.deepEqual(await status('2026-11-01T00:00:00Z'), [0, false]);
+  assert.deepEqual(await status('2026-11-30T00:00:00Z'), [16.05, true]);
+});
+
 test('a refund comes off the month of the sale, however late it is read', async t => {
   useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token', GLORIFIER_MONTHLY_COST_USD: undefined });
   postgresFixture(t);
