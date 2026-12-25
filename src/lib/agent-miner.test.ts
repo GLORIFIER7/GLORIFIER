@@ -1,7 +1,9 @@
 import { getPassiveBackgroundIntervalMs } from './background-cadence';
 import { getAgentMinerSnapshot, runAgentMinerCycle, setAgentMinerRunning, setComputeWorkerAuthorization, startAgentMinerDaemon } from './agent-miner';
+import { initializeAgentMinerState } from './agent-miner-state';
+import { postgresFixture } from './db/postgres.fixture';
 import { strict as assert } from 'node:assert';
-import { after, test } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 
 // Unit test only: these calls persist miner state through DATABASE_URL, so clear it to
 // keep the test from writing compute authorization to a real database. Persistence reads
@@ -77,6 +79,9 @@ test('passive miner timer resolver does not turn invalid or overflowing duration
 });
 
 
+// Set by the next test, whose daemon stays configured for the rest of this file.
+let minerTick = () => {};
+
 test('the optional miner schedules the passive default without enabling a real timer', (t) => {
   const previousEnabled = process.env.AGENT_MINER_DAEMON;
   const previousInterval = process.env.AGENT_MINER_INTERVAL_MS;
@@ -87,10 +92,128 @@ test('the optional miner schedules the passive default without enabling a real t
     startAgentMinerDaemon();
     assert.equal(scheduler.mock.callCount(), 1);
     assert.equal(scheduler.mock.calls[0].arguments[1], 1_800_000);
+    minerTick = scheduler.mock.calls[0].arguments[0] as () => void;
   } finally {
     if (previousEnabled === undefined) delete process.env.AGENT_MINER_DAEMON;
     else process.env.AGENT_MINER_DAEMON = previousEnabled;
     if (previousInterval === undefined) delete process.env.AGENT_MINER_INTERVAL_MS;
     else process.env.AGENT_MINER_INTERVAL_MS = previousInterval;
   }
+});
+
+/** Provider health follows the configured credentials; a miner cycle calls no provider. */
+const noProviders = { OPENAI_API_KEY: undefined, GEMINI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, OPENROUTER_API_KEY: undefined };
+
+function useEnvironment(t: TestContext, values: Record<string, string | undefined>) {
+  const apply = (name: string, value: string | undefined) => {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  };
+  const previous = Object.keys(values).map((name) => [name, process.env[name]] as const);
+  for (const [name, value] of Object.entries(values)) apply(name, value);
+  t.after(() => { for (const [name, value] of previous) apply(name, value); });
+}
+
+test('the miner timer keeps checking without providers and recovers when one is available', (t) => {
+  useEnvironment(t, noProviders);
+  setAgentMinerRunning(true);
+  minerTick();
+  const degraded = getAgentMinerSnapshot();
+  assert.equal(degraded.status, 'DEGRADED');
+  minerTick();
+  assert.equal(getAgentMinerSnapshot().cyclesCompleted, degraded.cyclesCompleted + 1, 'a degraded miner is still checked');
+
+  process.env.ANTHROPIC_API_KEY = 'fixture-key';
+  minerTick();
+  assert.equal(getAgentMinerSnapshot().status, 'RUNNING');
+});
+
+test('an observation cycle never overrides a human pause', async (t) => {
+  useEnvironment(t, noProviders);
+  const paused = setAgentMinerRunning(false);
+  minerTick();
+  assert.equal(getAgentMinerSnapshot().cyclesCompleted, paused.cyclesCompleted, 'the timer skips a paused miner');
+  await runAgentMinerCycle();
+  assert.equal(getAgentMinerSnapshot().status, 'PAUSED', 'the GLORIFIER daemon also runs cycles; without providers');
+  process.env.ANTHROPIC_API_KEY = 'fixture-key';
+  await runAgentMinerCycle();
+  assert.equal(getAgentMinerSnapshot().status, 'PAUSED', 'with a provider');
+});
+
+let processes = 0;
+
+/** Server processes on one database: each start loads a new copy of the module. No real timer runs. */
+async function minerServer(t: TestContext) {
+  const database = postgresFixture(t);
+  await initializeAgentMinerState();
+  useEnvironment(t, { ...noProviders, ANTHROPIC_API_KEY: 'fixture-key', AGENT_MINER_DAEMON: 'true' });
+  t.mock.method(globalThis, 'setInterval', () => ({}));
+  const load = (): Promise<typeof import('./agent-miner')> => import(new URL(`./agent-miner.ts?process=${++processes}`, import.meta.url).href);
+  const start = async () => {
+    const miner = await load();
+    await miner.restoreAgentMinerState();
+    miner.startAgentMinerDaemon();
+    return miner;
+  };
+  return { database, load, start };
+}
+
+test('a restored miner is not reported as active before its timer runs', async (t) => {
+  const { database, load } = await minerServer(t);
+  for (const status of ['RUNNING', 'DEGRADED', 'PAUSED']) {
+    database.exec(`UPDATE agent_miner_state SET status='${status}'`);
+    assert.equal((await (await load()).restoreAgentMinerState()).status, 'PAUSED', status);
+  }
+});
+
+test('after a restart the miner runs again, unless the owner paused it', async (t) => {
+  const { start } = await minerServer(t);
+  const first = await start();
+  assert.equal(first.getAgentMinerSnapshot().status, 'RUNNING');
+  first.setAgentMinerRunning(false);
+
+  const second = await start();
+  assert.deepEqual([second.getAgentMinerSnapshot().status, second.getAgentMinerSnapshot().cyclesCompleted], ['PAUSED', 0]);
+  // The GLORIFIER daemon also runs cycles, and each of them saves the state again.
+  await second.runAgentMinerCycle();
+
+  const third = await start();
+  assert.equal(third.getAgentMinerSnapshot().status, 'PAUSED');
+  assert.equal(third.setAgentMinerRunning(true).status, 'RUNNING', 'the owner can resume it');
+  assert.equal((await start()).getAgentMinerSnapshot().status, 'RUNNING');
+});
+
+test('a restore after a slow database start keeps a running miner and the latest decision of the owner', async (t) => {
+  const { database, load, start } = await minerServer(t);
+  const startWithoutDatabase = async () => {
+    const miner = await load();
+    miner.startAgentMinerDaemon();
+    return miner;
+  };
+  const running = await startWithoutDatabase();
+  assert.equal((await running.restoreAgentMinerState()).status, 'RUNNING');
+  running.setAgentMinerRunning(false);
+
+  const paused = await startWithoutDatabase();
+  assert.equal((await paused.restoreAgentMinerState()).status, 'PAUSED', 'the stored pause of the owner is applied late');
+
+  database.rejects = () => true;
+  paused.setAgentMinerRunning(true);
+  database.rejects = () => false;
+  assert.equal((await paused.restoreAgentMinerState()).status, 'RUNNING', 'the decision in this process is newer');
+  await paused.runAgentMinerCycle();
+  assert.equal((await start()).getAgentMinerSnapshot().status, 'RUNNING', 'the next cycle saves it');
+});
+
+test('a rejected scheduled cycle cannot override a pause made before its rejection handler', async (t) => {
+  useEnvironment(t, noProviders);
+  setAgentMinerRunning(true);
+  const clock = t.mock.method(Date.prototype, 'toISOString', () => { throw new Error('fixture clock rejected'); });
+  minerTick(); // synchronous failure in async cycle: its rejection handler is queued
+  clock.mock.restore();
+  const paused = setAgentMinerRunning(false);
+  await Promise.resolve();
+  assert.equal(getAgentMinerSnapshot().status, 'PAUSED');
+  minerTick();
+  assert.equal(getAgentMinerSnapshot().cyclesCompleted, paused.cyclesCompleted, 'paused timer does not run another cycle');
 });

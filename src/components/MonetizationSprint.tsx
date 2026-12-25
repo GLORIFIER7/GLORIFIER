@@ -17,13 +17,14 @@ const stageLabels: Record<string, string> = {
   settlement_confirmed: 'Settlement confirmed', payout_ready: 'Payout ready', closed: 'Closed', blocked: 'Blocked',
 };
 
+const NO_PAYOUT_DATA = { balance: null, requests: [], growth: null };
+
 export const MonetizationSprint: React.FC<MonetizationSprintProps> = ({ onOpenWithdraw, userReference = 'anonymous' }) => {
   const [snapshot, setSnapshot] = useState<any>(null);
   const [controlPlane, setControlPlane] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<Channel>('gcash');
-  const [payoutRequests, setPayoutRequests] = useState<any[]>([]);
-  const [availableBalance, setAvailableBalance] = useState<any>(null);
+  const [{ balance, requests, growth }, setPayoutData] = useState<any>(NO_PAYOUT_DATA);
 
   const load = async () => {
     setLoading(true);
@@ -37,11 +38,11 @@ export const MonetizationSprint: React.FC<MonetizationSprintProps> = ({ onOpenWi
       if (!sprintResponse.ok || !sprintPayload.ok) throw new Error(sprintPayload.error || 'Sprint unavailable');
       setSnapshot(sprintPayload.sprint);
       if (revenueResponse.ok && revenuePayload.ok) setControlPlane(revenuePayload.snapshot);
-      if (payoutResponse.ok && payoutPayload.ok) setPayoutRequests(Array.isArray(payoutPayload.payouts) ? payoutPayload.payouts : []);
+      setPayoutData(payoutResponse.ok && payoutPayload.ok ? payoutPayload : NO_PAYOUT_DATA);
     } catch {
       setSnapshot(null);
       setControlPlane(null);
-      setPayoutRequests([]);
+      setPayoutData(NO_PAYOUT_DATA);
     } finally { setLoading(false); }
   };
 
@@ -53,7 +54,7 @@ export const MonetizationSprint: React.FC<MonetizationSprintProps> = ({ onOpenWi
   const opportunities = Array.isArray(snapshot?.opportunities) ? snapshot.opportunities : [];
   const counts = snapshot?.counts || {};
 
-  const hasPendingPayout = payoutRequests.some((p: any) => ['pending','processing'].includes(p.status));
+  const hasPendingPayout = requests.some((p: any) => ['pending','processing'].includes(p.status));
 
   const gates = useMemo(() => [
     { label: 'Verified evidence', done: opportunities.some((x: any) => ['revenue_verified','settlement_confirmed','payout_ready','closed'].includes(x.stage)) },
@@ -68,7 +69,7 @@ export const MonetizationSprint: React.FC<MonetizationSprintProps> = ({ onOpenWi
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 text-emerald-300 text-xs font-bold uppercase tracking-wider"><Zap className="w-4 h-4" /> 7-Day Monetization Sprint</div>
-            <div className="mb-4 rounded-lg border border-emerald-500/20 bg-slate-950/60 p-4"><div className="text-xs text-slate-500 uppercase">Neon Verified Available</div><div className="text-2xl font-semibold text-emerald-300">{availableBalance ? `${Number(availableBalance.availableUsd || 0).toFixed(2)}` : '—'}</div><div className="text-[11px] text-slate-500 mt-1">{availableBalance ? 'Paid revenue − refunds − disputes − pending/processing/paid payouts' : 'Waiting for authoritative ledger'}</div></div><h2 className="text-2xl font-bold text-white mt-1">AI Monetization Scientists → Verified Payout</h2>
+            <div className="mb-4 rounded-lg border border-emerald-500/20 bg-slate-950/60 p-4"><div className="text-xs text-slate-500 uppercase">Neon Verified Available</div><div className="text-2xl font-semibold text-emerald-300">{balance ? `$${balance.availableUsd.toFixed(2)}` : '—'}</div><div className="text-[11px] text-slate-500 mt-1">{balance ? 'Paid revenue − fees − refunds − disputes − pending/processing/paid payouts' : 'Waiting for authoritative ledger'}</div>{growth && <div className="text-[11px] text-slate-400 mt-1">Set aside for reinvestment so far: ${growth.setAsideUsd.toFixed(2)}. This is a plan; nothing was spent.</div>}</div><h2 className="text-2xl font-bold text-white mt-1">AI Monetization Scientists → Verified Payout</h2>
             <p className="text-sm text-slate-400 mt-1 max-w-2xl">Turn real demand into evidence-backed offers, verified revenue events, confirmed settlement, and an authorized payout request. The seven-day target is a work target, not a guaranteed payment date.</p>
           </div>
           <button onClick={load} className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-700 bg-slate-900 text-slate-200 text-xs font-semibold"><RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Refresh</button>

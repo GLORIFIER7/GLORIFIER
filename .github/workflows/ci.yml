@@ -100,6 +100,9 @@ jobs:
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund --ignore-scripts
 
+      - name: Credential-free brand and loopback HTTP regression tests
+        run: node --test scripts/brand-monitor-status.test.mjs scripts/compliance-scientist-http.integration.test.mjs
+
       - name: Linux host-agent contract tests
         run: npm run test:linux-host-agent-contract
       - name: Interoperability protocol-boundary tests
@@ -498,6 +501,19 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
+      commerce:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: glorifier_test
+        ports:
+          - '127.0.0.1:5418:5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres -d glorifier_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -532,6 +548,36 @@ jobs:
           LINUX_HOST_TEST_DATABASE_URL: postgresql://localhost:5432/glorifier_test
           PGUSER: postgres
 
+      # All databases below are new, empty fixtures on the isolated PostgreSQL 18 service.
+      # No production connection, provider credentials, or additional runner is used.
+      - name: Prepare isolated commerce and broker acceptance databases
+        run: |
+          node --input-type=module <<'JS'
+          import { Client } from 'pg';
+          const db = new Client({ connectionString: 'postgresql://postgres@127.0.0.1:5418/postgres' });
+          await db.connect();
+          try {
+            const version = Number((await db.query('SHOW server_version_num')).rows[0].server_version_num);
+            if (Math.floor(version / 10000) !== 18) throw new Error('PostgreSQL 18 fixture required');
+            for (const name of ['glr_candidate_test', 'glr_paypal_test', 'glorifier_payment_proof_test', 'glorifier_broker_test']) {
+              await db.query('CREATE DATABASE ' + name);
+            }
+          } finally { await db.end(); }
+          JS
+      - name: PostgreSQL quota, reversal, payment proof, broker and brand acceptance
+        run: |
+          node --import tsx/esm --test src/lib/revenue/ai-credits.postgres.integration.test.ts
+          node --import tsx/esm --test src/lib/revenue/paypal-reversal.postgres.integration.test.ts
+          node --import tsx/esm --test src/lib/payment-proof-hold.postgres.integration.test.ts
+          node --import tsx/esm --test src/lib/alpaca-broker.postgres.integration.test.ts
+          node --import tsx/esm --test src/lib/brand-monitor.postgres.integration.test.ts
+        env:
+          NODE_ENV: test
+          GLR_CANDIDATE_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5418/glr_candidate_test
+          PAYPAL_REVERSAL_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5418/glr_paypal_test
+          PAYMENT_PROOF_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5418/glorifier_payment_proof_test
+          ALPACA_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5418/glorifier_broker_test
+          BRAND_MONITOR_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5418/glorifier_test
 
   supabase-default-privileges-integration:
     name: Supabase default privilege integration

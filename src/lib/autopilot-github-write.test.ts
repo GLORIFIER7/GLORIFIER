@@ -193,6 +193,32 @@ test('Autopilot write adapter rejects secret paths, path traversal, main writes 
   );
 });
 
+test('Autopilot rejects dependency, lock, key and secret files even inside its source directories', () => {
+  for (const path of [
+    'scripts/lockfiles/a2a-tck-uv.lock',
+    'scripts/cloudflare-worker-required-secrets.json',
+    'scripts/setup-testnet-github-secrets.sh',
+    'scripts/tooling/package.json',
+    'scripts/tooling/Package-Lock.json',
+    'scripts/tooling/pnpm-lock.yaml',
+    'scripts/tooling/requirements-dev.txt',
+    'scripts/tooling/pyproject.toml',
+    'tests/fixtures/server.pem',
+    'tests/fixtures/service-account.json',
+    'src/lib/credentials.ts',
+  ]) assert.equal(isAllowedAutopilotWritePath(path), false, `${path} must be rejected`);
+
+  // Source files that only mention these topics are still repairable.
+  for (const path of [
+    'scripts/gitignore-generated-artifacts.test.mjs',
+    'src/lib/credential-redaction.ts',
+    'src/lib/secret-scan.ts',
+    'src/lib/lock.ts',
+    'src/lib/keyboard.ts',
+    'docs/requirements.md',
+  ]) assert.equal(isAllowedAutopilotWritePath(path), true, `${path} must stay repairable`);
+});
+
 test('Autopilot GitHub write adapter refuses missing write credentials', async () => {
   await assert.rejects(
     () => executeGithubWriteTool('github_create_branch', {

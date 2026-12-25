@@ -10,6 +10,9 @@ export class SpecialistCouncilInputError extends Error {
   }
 }
 
+/** Too few specialists answered. The text names the calls that failed, never what a provider said. */
+export class SpecialistCouncilIncompleteError extends Error {}
+
 export const MAX_SPECIALIST_COUNCIL_ROLES = 8;
 export const MAX_SPECIALIST_COUNCIL_CONCURRENCY = 4;
 export const MAX_SPECIALIST_COUNCIL_OBJECTIVE_CHARS = 24_000;
@@ -106,6 +109,8 @@ export interface SpecialistFinding {
   role: SpecialistRole;
   provider: AIProviderId;
   model: string;
+  /** As on AIResponse: absent when the provider reported none. */
+  servedModel?: string;
   output: string;
   evaluation?: AIResponse['evaluation'];
   latencyMs?: number;
@@ -218,7 +223,8 @@ function reconcile(objective: string, findings: SpecialistFinding[]) {
   };
 }
 
-export async function runSpecialistCouncil(request: CouncilRequest) {
+/** Reuse the council's input checks before reserving a customer's quota. */
+export function validateSpecialistCouncilInput(request: CouncilRequest) {
   if (typeof request.objective !== 'string' || !request.objective.trim()) {
     throw new SpecialistCouncilInputError('Specialist Council objective is required.');
   }
@@ -232,6 +238,11 @@ export async function runSpecialistCouncil(request: CouncilRequest) {
     throw new SpecialistCouncilInputError('Specialist Council temperature must be a finite number between 0 and 1.');
   }
 
+  return { objective, selected, temperature };
+}
+
+export async function runSpecialistCouncil(request: CouncilRequest) {
+  const { objective, selected, temperature } = validateSpecialistCouncilInput(request);
   const standingMission = request.standingMission === true;
   const explicitAssignments = request.providerSelections === undefined
     ? null
@@ -323,7 +334,7 @@ export async function runSpecialistCouncil(request: CouncilRequest) {
     const callDescription = explicitAssignments
       ? 'guarded provider/model calls'
       : 'specialist provider calls';
-    throw new Error(
+    throw new SpecialistCouncilIncompleteError(
       failurePrefix + ': ' + failedCalls.length +
       ' of ' + executionUnits.length + ' ' + callDescription + ' failed (' + failedUnits + ')' +
       failureDetail + '.',
@@ -339,6 +350,7 @@ export async function runSpecialistCouncil(request: CouncilRequest) {
       role: r.value.role,
       provider: r.value.response.provider,
       model: r.value.response.model,
+      ...(r.value.response.servedModel !== undefined ? { servedModel: r.value.response.servedModel } : {}),
       output: r.value.response.text.trim(),
       evaluation: r.value.response.evaluation,
       latencyMs: r.value.response.latencyMs

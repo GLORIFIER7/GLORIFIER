@@ -212,6 +212,7 @@ export async function executeModelCouncilProviders({
         value: {
           provider: providerId,
           model: response.model,
+          ...(response.servedModel === undefined ? {} : { servedModel: response.servedModel }),
           text: response.text.trim(),
           latencyMs: Number.isFinite(response.latencyMs) ? response.latencyMs : null,
         },

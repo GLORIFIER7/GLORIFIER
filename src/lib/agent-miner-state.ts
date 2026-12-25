@@ -34,10 +34,11 @@ export async function loadAgentMinerState() {
   return r.rows[0] || null;
 }
 
-export async function persistAgentMinerState(status: string, mode: string, computeAuthorized: boolean) {
+/** A null status keeps the stored one. */
+export async function persistAgentMinerState(status: string | null, mode: string, computeAuthorized: boolean) {
   const db = getPostgresPool();
   await db.query(
-    'UPDATE agent_miner_state SET status=$2, mode=$3, compute_authorized=$4, updated_at=NOW() WHERE id=$1',
+    'UPDATE agent_miner_state SET status=COALESCE($2, status), mode=$3, compute_authorized=$4, updated_at=NOW() WHERE id=$1',
     ['default', status, mode, computeAuthorized]
   );
 }

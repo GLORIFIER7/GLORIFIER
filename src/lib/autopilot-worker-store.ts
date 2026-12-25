@@ -363,8 +363,10 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
     });
   }
 
-  async claimNext(workerId: string, leaseMs: number, _now: string): Promise<AutopilotMission | null> {
+  async claimNext(workerId: string, leaseMs: number, _now: string, missionIds?: readonly string[]): Promise<AutopilotMission | null> {
     this.requireElevatedAccess('mission claiming');
+    // Never claim a mission the caller meant to exclude: this query has no mission ID filter.
+    if (missionIds) throw new Error('The Worker Autopilot store cannot restrict a claim to specific missions.');
     if (!Number.isSafeInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 30 * 60_000) {
       throw new Error('Autopilot mission lease must be between 30 seconds and 30 minutes.');
     }

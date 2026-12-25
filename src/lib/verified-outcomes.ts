@@ -45,23 +45,21 @@ export async function recordVerifiedOutcome(input:{
   const id=`outcome-${crypto.randomUUID()}`;
   const evidence=input.evidence||[];
   const economic=input.economicOutcome||{};
-  const qualifyingPaymentEvidence=evidence.some((e:any)=>Boolean(e.qualifiesForVerification) && Boolean(e.externalRef));
-  const status:OutcomeVerificationStatus=qualifyingPaymentEvidence?'verified':evidence.length?'evidence_backed':'not_verified';
+  const status:OutcomeVerificationStatus=evidence.length?'evidence_backed':'not_verified';
   const r=await getPostgresPool().query(`
     INSERT INTO glorifier_verified_outcomes
     (id,opportunity_ref,governance_event_id,observed_what,opportunity_what,action_what,authorized_by,authorization_at,evidence,economic_outcome,verification_status,verification_basis)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *
-  `,[id,input.opportunityRef,input.governanceEventId||null,JSON.stringify(input.observedWhat||{}),JSON.stringify(input.opportunityWhat||{}),JSON.stringify(input.actionWhat||{}),input.authorizedBy||null,input.authorizationAt||null,JSON.stringify(evidence),JSON.stringify(economic),status,JSON.stringify({qualifyingPaymentEvidence,rule:'Qualifying external evidence is required before an economic outcome is VERIFIED'})]);
+  `,[id,input.opportunityRef,input.governanceEventId||null,JSON.stringify(input.observedWhat||{}),JSON.stringify(input.opportunityWhat||{}),JSON.stringify(input.actionWhat||{}),input.authorizedBy||null,input.authorizationAt||null,JSON.stringify(evidence),JSON.stringify(economic),status,JSON.stringify({qualifyingPaymentEvidence:false,rule:'Provider receipt must be authoritatively bound to this specific outcome; a caller-supplied reference is not proof'})]);
   return mapOutcome(r.rows[0]);
 }
 
 export async function verifyOutcome(id:string,input:{evidence?:Array<Record<string,unknown>>;economicOutcome?:Record<string,unknown>;verificationBasis?:Record<string,unknown>;actor?:string}) {
-  await initializeVerifiedOutcomes();
-  const evidence=input.evidence||[];
-  if(!evidence.some((e:any)=>Boolean(e.qualifiesForVerification)&&Boolean(e.externalRef))) throw new Error('Outcome cannot be VERIFIED without qualifying evidence and an external reference');
-  const r=await getPostgresPool().query(`UPDATE glorifier_verified_outcomes SET evidence=$2,economic_outcome=$3,verification_status='verified',verification_basis=$4,updated_at=NOW() WHERE id=$1 RETURNING *`,[id,JSON.stringify(evidence),JSON.stringify(input.economicOutcome||{}),JSON.stringify(input.verificationBasis||{})]);
-  if(!r.rows[0]) throw new Error('Verified outcome not found');
-  return mapOutcome(r.rows[0]);
+  // No authoritative provider receipt contains a binding to this outcome. In
+  // particular, a paid reference could belong to another payer or be reversed.
+  void id;
+  void input;
+  throw new Error('Outcome cannot be VERIFIED without an authoritative transaction-bound revenue ledger receipt');
 }
 
 export async function disputeOutcome(id:string,reason:string,actor='human-owner') {
@@ -73,4 +71,4 @@ export async function disputeOutcome(id:string,reason:string,actor='human-owner'
 
 export async function getVerifiedOutcome(id:string){await initializeVerifiedOutcomes();const r=await getPostgresPool().query('SELECT * FROM glorifier_verified_outcomes WHERE id=$1',[id]);return r.rows[0]?mapOutcome(r.rows[0]):null;}
 export async function listVerifiedOutcomes(limit=100){await initializeVerifiedOutcomes();const r=await getPostgresPool().query('SELECT * FROM glorifier_verified_outcomes ORDER BY created_at DESC LIMIT $1',[Math.max(1,Math.min(500,limit))]);return r.rows.map(mapOutcome);}
-function mapOutcome(x:any){return {id:x.id,opportunityRef:x.opportunity_ref,governanceEventId:x.governance_event_id,observedWhat:x.observed_what,opportunityWhat:x.opportunity_what,actionWhat:x.action_what,authorizedBy:x.authorized_by,authorizationAt:x.authorization_at,evidence:x.evidence,economicOutcome:x.economic_outcome,verificationStatus:x.verification_status,verificationBasis:x.verification_basis,disputed:Boolean(x.disputed),createdAt:x.created_at,updatedAt:x.updated_at,economicTruth:{verified:x.verification_status==='verified',missingEvidenceIsNotZero:true,estimatesAreNotRevenue:true}};}
+function mapOutcome(x:any){return {id:x.id,opportunityRef:x.opportunity_ref,governanceEventId:x.governance_event_id,observedWhat:x.observed_what,opportunityWhat:x.opportunity_what,actionWhat:x.action_what,authorizedBy:x.authorized_by,authorizationAt:x.authorization_at,evidence:x.evidence,economicOutcome:x.economic_outcome,verificationStatus:x.verification_status==='verified'?'evidence_backed':x.verification_status,recordedVerificationStatus:x.verification_status,verificationBasis:x.verification_basis,disputed:Boolean(x.disputed),createdAt:x.created_at,updatedAt:x.updated_at,economicTruth:{verified:false,verificationHold:'Provider receipt is not authoritatively bound to this outcome',missingEvidenceIsNotZero:true,estimatesAreNotRevenue:true}};}

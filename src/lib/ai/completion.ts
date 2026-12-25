@@ -204,6 +204,16 @@ export function servedModelEvidence(requestedModel: string, servedModel: string 
 }
 
 /**
+ * The same evidence as a short label for people. The requested model stands alone only when the
+ * provider confirmed it, so it is never passed off as the model that answered.
+ */
+export const describeServedModel = (requestedModel: string, reported: unknown): string => {
+  const { servedModel, servedModelVerification } = servedModelEvidence(requestedModel, reportedServedModel(reported));
+  if (servedModelVerification === 'matches') return requestedModel;
+  return servedModel ? `${servedModel}, requested ${requestedModel}` : `${requestedModel} requested, served model not reported`;
+};
+
+/**
  * Raised instead of returning a response that is not proven complete. The partial text is
  * preserved on the error so callers can show or store it, but it can never be mistaken
  * for a finished answer. No caller may retry or re-dispatch inference because of it.

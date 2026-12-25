@@ -164,6 +164,13 @@ test('internal-service claiming and recovery remain requester-scoped with allowA
     source: 'internal-service',
   }, fake.factory as never);
 
+  // Ignoring the limit would claim a mission the caller did not ask for.
+  await assert.rejects(
+    () => store.claimNext('glorifier-cloudflare-autopilot', 60_000, '1900-01-01T00:00:00.000Z', ['mission-one']),
+    /cannot restrict a claim/,
+  );
+  assert.equal(fake.statements.length, 0);
+
   const claimed = await store.claimNext('glorifier-cloudflare-autopilot', 60_000, '1900-01-01T00:00:00.000Z');
   const recovered = await store.recoverExpired('2999-01-01T00:00:00.000Z');
 

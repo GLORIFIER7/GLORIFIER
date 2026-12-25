@@ -176,28 +176,55 @@ async function transitionWithRef(transactionId:string,from:string,to:string,even
   return getMarketplaceTransaction(transactionId);
 }
 
-export async function recordMarketplacePaymentEvidence(input:{transactionId:string;source:string;externalRef:string;amount?:number|null;currency?:string|null;payloadHash?:string|null;details?:Record<string,unknown>;qualifiesForVerification?:boolean;actor?:string}) {
+/**
+ * A submitted reference is an evidence claim, not a payment receipt. No authenticated
+ * provider currently binds a ledger capture to this marketplace transaction and its
+ * buyer and seller. Until that bridge exists, even a matching amount is not proof.
+ */
+export async function recordMarketplacePaymentEvidence(input:{transactionId:string;source:string;externalRef:string;amount?:number|null;currency?:string|null;payloadHash?:string|null;details?:Record<string,unknown>;actor?:string}) {
   await initializeMarketplaceTransactions();
-  if(!input.externalRef.trim()) throw new Error('Payment evidence requires externalRef');
-  const txr=await getPostgresPool().query('SELECT * FROM glorifier_marketplace_transactions WHERE id=$1',[input.transactionId]);
-  if(!txr.rows[0]) throw new Error('Marketplace transaction not found');
-  const tx=txr.rows[0];
-  const verified=input.qualifiesForVerification===true;
-  const evidenceStatus=verified?'verified':'evidence-backed';
-  const id=`mpev-${crypto.randomUUID()}`;
-  await getPostgresPool().query(
-    `INSERT INTO glorifier_marketplace_payment_evidence(id,transaction_id,source,external_ref,amount,currency,evidence_status,payload_hash,details)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-    [id,input.transactionId,input.source,input.externalRef,input.amount??null,input.currency||tx.currency,evidenceStatus,input.payloadHash||null,JSON.stringify(input.details||{})]
-  );
-  if(verified) {
-    await getPostgresPool().query(`UPDATE glorifier_marketplace_transactions SET status='verified',payment_ref=$2,evidence_status='verified',updated_at=NOW() WHERE id=$1`,[input.transactionId,input.externalRef]);
-    await event(input.transactionId,'payment-verified',tx.status,'verified',input.actor||'human-owner',{externalRef:input.externalRef,source:input.source});
-  } else {
-    await getPostgresPool().query(`UPDATE glorifier_marketplace_transactions SET status='paid',payment_ref=$2,evidence_status='evidence-backed',updated_at=NOW() WHERE id=$1`,[input.transactionId,input.externalRef]);
-    await event(input.transactionId,'payment-evidence-recorded',tx.status,'paid',input.actor||'human-owner',{externalRef:input.externalRef,source:input.source});
+  if(!input.externalRef.trim() || !input.source.trim()) throw new Error('Payment evidence requires source and externalRef');
+  const client = await getPostgresPool().connect();
+  try {
+    await client.query('BEGIN');
+    const txr=await client.query('SELECT * FROM glorifier_marketplace_transactions WHERE id=$1 FOR UPDATE',[input.transactionId]);
+    if(!txr.rows[0]) throw new Error('Marketplace transaction not found');
+    const tx=txr.rows[0];
+    if(!['invoiced','payment_pending'].includes(tx.status)) throw new Error(`Transaction cannot accept a payment claim from status ${tx.status}`);
+    const amount=tx.amount==null?null:Number(tx.amount);
+    if((amount!==null&&input.amount!=null&&Number(input.amount)!==amount)||(input.currency&&input.currency!==tx.currency)) {
+      throw new Error('Payment does not match the amount and currency of the transaction');
+    }
+    const existing=await client.query(
+      'SELECT id FROM glorifier_marketplace_payment_evidence WHERE transaction_id=$1 AND source=$2 AND external_ref=$3',
+      [input.transactionId,input.source,input.externalRef]);
+    if(!existing.rows[0]) {
+      await client.query(
+        `INSERT INTO glorifier_marketplace_payment_evidence(id,transaction_id,source,external_ref,amount,currency,evidence_status,payload_hash,details)
+         VALUES($1,$2,$3,$4,$5,$6,'evidence-backed',$7,$8)`,
+        [`mpev-${crypto.randomUUID()}`,input.transactionId,input.source,input.externalRef,input.amount??null,input.currency||tx.currency,input.payloadHash||null,JSON.stringify(input.details||{})]);
+      await client.query(
+        `INSERT INTO glorifier_marketplace_events(id,transaction_id,event_type,from_status,to_status,actor,details)
+         VALUES($1,$2,'payment-evidence-recorded',$3,'payment_pending',$4,$5)`,
+        [`mpe-${crypto.randomUUID()}`,input.transactionId,tx.status,input.actor||'human-owner',JSON.stringify({externalRef:input.externalRef,source:input.source,verification:'not-bound-to-provider-receipt'})]);
+    }
+    await client.query(
+      `UPDATE glorifier_marketplace_transactions SET status='payment_pending',evidence_status='evidence-backed',updated_at=NOW() WHERE id=$1`,[input.transactionId]);
+    await client.query('COMMIT');
+  } catch(error) {
+    try { await client.query('ROLLBACK'); } catch { client.release(true); throw error; }
+    client.release();
+    throw error;
   }
+  client.release();
   return getMarketplaceTransaction(input.transactionId);
+}
+
+// Historical rows may contain old unbound verification claims. Preserve the stored
+// state for audit, but do not present it as a current paid or verified payment.
+function marketplaceEvidenceView(row: Record<string, any>) {
+  if (!['paid','verified'].includes(row.status)) return row;
+  return { ...row, recorded_status: row.status, status: 'payment_pending', evidence_status: 'evidence-backed' };
 }
 
 export async function getMarketplaceTransaction(id:string) {
@@ -206,11 +233,11 @@ export async function getMarketplaceTransaction(id:string) {
   if(!tx.rows[0]) return null;
   const evidence=await getPostgresPool().query('SELECT * FROM glorifier_marketplace_payment_evidence WHERE transaction_id=$1 ORDER BY created_at DESC',[id]);
   const events=await getPostgresPool().query('SELECT * FROM glorifier_marketplace_events WHERE transaction_id=$1 ORDER BY created_at DESC',[id]);
-  return {transaction:tx.rows[0],paymentEvidence:evidence.rows,events:events.rows,economicTruth:{verifiedRevenue:tx.rows[0].status==='verified',paymentRequiresExternalReference:true,estimatedValueIsNotRevenue:true}};
+  return {transaction:marketplaceEvidenceView(tx.rows[0]),paymentEvidence:evidence.rows.map(row=>row.evidence_status==='verified'?{...row,recorded_evidence_status:row.evidence_status,evidence_status:'evidence-backed'}:row),events:events.rows,economicTruth:{verifiedRevenue:false,verificationHold:'Provider receipt is not authoritatively bound to this marketplace transaction',paymentRequiresExternalReference:true,estimatedValueIsNotRevenue:true}};
 }
 
 export async function listMarketplaceTransactions(status?:MarketplaceTransactionStatus) {
   await initializeMarketplaceTransactions();
   const r=await getPostgresPool().query(`SELECT * FROM glorifier_marketplace_transactions ${status?'WHERE status=$1':''} ORDER BY updated_at DESC`,status?[status]:[]);
-  return r.rows;
+  return r.rows.map(marketplaceEvidenceView);
 }

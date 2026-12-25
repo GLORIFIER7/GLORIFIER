@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { getPostgresPool } from './db/postgres';
 
 export type AssetClass = 'crypto' | 'fiat' | 'gaming' | 'stock' | 'bond' | 'etf' | 'other';
@@ -198,10 +199,10 @@ export async function ensureCoreAssetIntegrations() {
   return listAssetAccounts();
 }
 
-export async function registerAssetAccount(input: Omit<AssetAccountRecord, 'id'> & { id?: string }) {
-  await initializeAssetRegistry();
+export async function registerAssetAccount(input: Omit<AssetAccountRecord, 'id'> & { id?: string }, client?: PoolClient) {
+  if (!client) await initializeAssetRegistry();
   const id = input.id || `asset-account-${crypto.randomUUID()}`;
-  const r = await getPostgresPool().query(
+  const r = await (client ?? getPostgresPool()).query(
     `INSERT INTO asset_account_registry
       (id,provider,display_name,asset_class,status,account_ref,connection_id,custody,capabilities,scopes,priority,risk,requires_human_approval,last_verified_at,metadata)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
@@ -283,10 +284,10 @@ export async function recordAssetHolding(input: {
   evidenceRef?: string | null;
   verificationStatus?: 'not_verified' | 'verified';
   metadata?: Record<string, unknown>;
-}) {
-  await initializeAssetRegistry();
+}, client?: PoolClient) {
+  if (!client) await initializeAssetRegistry();
   const id = input.id || `holding-${crypto.randomUUID()}`;
-  const r = await getPostgresPool().query(
+  const r = await (client ?? getPostgresPool()).query(
     `INSERT INTO asset_holdings
       (id,asset_account_id,symbol,instrument_type,name,quantity,currency,cost_basis,market_price,market_value,valuation_time,verification_status,source,evidence_ref,metadata)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
@@ -344,10 +345,10 @@ export async function recordAssetEvidence(input: {
   observedAt?: string | null;
   payloadHash?: string | null;
   details?: Record<string, unknown>;
-}) {
-  await initializeAssetRegistry();
+}, client?: PoolClient) {
+  if (!client) await initializeAssetRegistry();
   const id = `ae-${crypto.randomUUID()}`;
-  const r = await getPostgresPool().query(
+  const r = await (client ?? getPostgresPool()).query(
     'INSERT INTO asset_evidence(id,asset_account_id,holding_id,evidence_type,source,source_ref,observed_at,payload_hash,details) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *',
     [id,input.assetAccountId||null,input.holdingId||null,input.evidenceType,input.source,input.sourceRef||null,
       input.observedAt||new Date().toISOString(),input.payloadHash||null,JSON.stringify(input.details||{})]

@@ -63,6 +63,8 @@ export type MonetizationOpportunity = {
   title: string;
   scientistId: string;
   stage: MonetizationStage;
+  recordedStage?: MonetizationStage;
+  verificationHold?: string;
   estimatedAmountUsd: number | null;
   buyerReference: string | null;
   deliverable: string | null;
@@ -196,6 +198,16 @@ function stageToLegacyStatus(stage: MonetizationStage): string {
   }
 }
 
+// These stages imply money received or ready for withdrawal. No authoritative
+// provider receipt currently binds an economic event to this exact opportunity.
+const monetaryStages = new Set<MonetizationStage>(['revenue_verified', 'settlement_confirmed', 'payout_ready', 'closed']);
+const monetaryEvidenceTypes = new Set(['payment', 'revenue', 'settlement']);
+const verificationHold = 'An authoritative provider receipt must bind the payment to this opportunity, buyer and earning account.';
+function evidenceView(opportunity: MonetizationOpportunity): MonetizationOpportunity {
+  if (!monetaryStages.has(opportunity.stage)) return opportunity;
+  return { ...opportunity, recordedStage: opportunity.stage, stage: 'accepted', verificationHold };
+}
+
 function mapOpportunity(row: any): MonetizationOpportunity {
   return {
     id: row.id,
@@ -219,13 +231,20 @@ function mapOpportunity(row: any): MonetizationOpportunity {
   };
 }
 
-export async function listMonetizationSprintOpportunities(limit = 100) {
+/** Anyone can read this list, so it leaves out who buys, how it was paid, and evidence that is not a public page. */
+export async function listMonetizationSprintOpportunities(limit = 100): Promise<MonetizationOpportunity[]> {
   await initializeMonetizationSprint();
   const result = await getPostgresPool().query(
     'SELECT * FROM monetization_opportunities ORDER BY updated_at DESC LIMIT $1',
     [Math.max(1, Math.min(500, limit))]
   );
-  return result.rows.map(mapOpportunity);
+  return result.rows.map(mapOpportunity).map(evidenceView).map((opportunity) => ({
+    ...opportunity,
+    buyerReference: null,
+    revenueEventRef: null,
+    settlementRef: null,
+    evidenceRefs: opportunity.evidenceRefs.filter((ref) => /^https?:\/\//.test(ref)),
+  }));
 }
 
 export async function createMonetizationOpportunity(input: {
@@ -262,6 +281,16 @@ export async function createMonetizationOpportunity(input: {
   return mapOpportunity(result.rows[0]);
 }
 
+/** The opportunity that already cites this source, in any stage, so one piece of work is tracked once. */
+export async function findMonetizationOpportunityByEvidence(evidenceRef: string) {
+  await initializeMonetizationSprint();
+  const result = await getPostgresPool().query(
+    'SELECT * FROM monetization_opportunities WHERE evidence_refs @> $1::jsonb ORDER BY created_at LIMIT 1',
+    [JSON.stringify([evidenceRef])]
+  );
+  return result.rows[0] ? evidenceView(mapOpportunity(result.rows[0])) : null;
+}
+
 export async function addMonetizationEvidence(input: {
   opportunityId: string;
   evidenceType: string;
@@ -275,7 +304,10 @@ export async function addMonetizationEvidence(input: {
   const sourceRef = String(input.sourceRef || '').trim();
   if (!sourceRef) throw new Error('sourceRef is required');
   const id = `mev-${crypto.randomUUID()}`;
-  const status = input.status || 'observed';
+  const evidenceType = String(input.evidenceType || 'source');
+  const proposedStatus = input.status || 'observed';
+  const status = monetaryEvidenceTypes.has(evidenceType.toLowerCase()) && proposedStatus === 'verified'
+    ? 'observed' : proposedStatus;
   await getPostgresPool().query(
     `INSERT INTO monetization_evidence (id,opportunity_id,evidence_type,source_ref,status,notes)
      VALUES ($1,$2,$3,$4,$5,$6)`,
@@ -323,6 +355,7 @@ export async function advanceMonetizationOpportunity(input: {
   if (!currentResult.rowCount) throw new Error('Opportunity not found');
   const current = mapOpportunity(currentResult.rows[0]);
   if (!allowed[current.stage]?.includes(input.stage)) throw new Error(`Invalid stage transition: ${current.stage} -> ${input.stage}`);
+  if (monetaryStages.has(input.stage)) throw new Error(verificationHold);
 
   const refs = Array.isArray(input.evidenceRefs) ? input.evidenceRefs.map(String).filter(Boolean).slice(0, 50) : current.evidenceRefs;
   const needsEvidence = ['qualified','buyer_targeted','deliverable_ready','offer_ready','accepted','revenue_verified','settlement_confirmed','payout_ready'].includes(input.stage);
@@ -330,32 +363,15 @@ export async function advanceMonetizationOpportunity(input: {
 
   if (input.stage === 'accepted' && !input.buyerReference && !current.buyerReference) throw new Error('Buyer reference is required for acceptance');
 
-  if (['accepted','revenue_verified','settlement_confirmed','payout_ready'].includes(input.stage)) {
+  if (input.stage === 'accepted') {
     const evidenceRows = await getPostgresPool().query(
       'SELECT evidence_type,status,source_ref FROM monetization_evidence WHERE opportunity_id=$1 AND status=\'verified\' ORDER BY created_at DESC',
       [input.opportunityId]
     );
-    if (!evidenceRows.rowCount) throw new Error('Verified evidence is required for this stage');
-    if (input.stage === 'accepted' && !evidenceRows.rows.some((x:any) => ['acceptance','contract','offer'].includes(String(x.evidence_type)))) {
+    if (!evidenceRows.rows.some((x:any) => ['acceptance','contract','offer'].includes(String(x.evidence_type)))) {
       throw new Error('Verified buyer acceptance or contract evidence is required');
     }
-    if (input.stage === 'revenue_verified') {
-      if (!input.revenueEventRef) throw new Error('Verified revenue event reference is required');
-      await getPostgresPool().query('SELECT 1 FROM revenue_ledger WHERE event_id=$1 AND status=\'paid\' LIMIT 1', [input.revenueEventRef]).then((r:any) => {
-        if (!r.rowCount) throw new Error('Revenue event reference is not a paid event in the authoritative revenue ledger');
-      });
-      if (!evidenceRows.rows.some((x:any) => ['payment','revenue','settlement'].includes(String(x.evidence_type)))) {
-        throw new Error('Verified payment/revenue evidence is required');
-      }
-    }
-    if (input.stage === 'settlement_confirmed') {
-      if (!input.settlementRef) throw new Error('Settlement reference is required');
-      if (!evidenceRows.rows.some((x:any) => ['settlement','payment'].includes(String(x.evidence_type)) && String(x.source_ref) === String(input.settlementRef))) {
-        throw new Error('Verified settlement evidence must match the settlement reference');
-      }
-    }
   }
-  if (input.stage === 'payout_ready' && !current.settlementRef && !input.settlementRef) throw new Error('Settlement confirmation is required before payout readiness');
 
   const governance = await governRevenueAction({
     machine: 'opportunity-engine',
@@ -384,21 +400,30 @@ export async function advanceMonetizationOpportunity(input: {
     [
       input.opportunityId, input.stage,
       input.buyerReference ?? null, input.deliverable ?? null, input.payoutRail ?? null,
-      input.revenueEventRef ?? null, input.settlementRef ?? null, JSON.stringify(refs),
+      input.revenueEventRef ?? null, input.settlementRef ?? null,
+      // Earlier evidence stays: discovery recognises work that is already tracked by its source.
+      JSON.stringify([...new Set([...current.evidenceRefs, ...refs])]),
       stageToLegacyStatus(input.stage)
     ]
   );
   return { opportunity: mapOpportunity(next.rows[0]), governance };
 }
 
-export async function getMonetizationSprintSnapshot() {
-  const opportunities = await listMonetizationSprintOpportunities(200);
-  const byStage = opportunities.reduce<Record<string, number>>((acc, x) => {
-    acc[x.stage] = (acc[x.stage] || 0) + 1;
-    return acc;
-  }, {});
+export async function getMonetizationSprintSnapshot(limit: number) {
+  const opportunities = await listMonetizationSprintOpportunities(limit);
+  // The list ends at the limit, but the totals count every opportunity.
+  const { rows: stages } = await getPostgresPool().query(
+    `SELECT stage, COUNT(*)::int AS count,
+            COALESCE(SUM(estimated_amount_minor) FILTER (WHERE status NOT IN ('lost','rejected','paid')),0)::bigint AS open_minor
+     FROM monetization_opportunities GROUP BY stage`
+  );
+  const byStage: Record<string, number> = {};
+  for (const row of stages) {
+    const stage = monetaryStages.has(row.stage) ? 'accepted' : row.stage;
+    byStage[stage] = (byStage[stage] || 0) + Number(row.count);
+  }
   const payoutReady = opportunities.filter(x => x.stage === 'payout_ready');
-  const estimatedPipelineUsd = opportunities.reduce((sum, x) => sum + (x.estimatedAmountUsd || 0), 0);
+  const estimatedPipelineUsd = stages.reduce((sum: number, x: any) => sum + Number(x.open_minor), 0) / 100;
   return {
     version: GLORIFIER_MONETIZATION_SPRINT_VERSION,
     target: '7-day monetization execution',
@@ -407,16 +432,16 @@ export async function getMonetizationSprintSnapshot() {
     opportunities,
     counts: byStage,
     estimatedPipelineUsd,
-    payoutReadyCount: payoutReady.length,
+    payoutReadyCount: byStage.payout_ready || 0,
     payoutReady,
     pricingModels: FRACTIONAL_PAY_PER_TOKEN_OUTCOME_POLICY,
     monetizationScientistRule: 'Scientists may propose fractional token pricing or outcome-based pricing, but rates, outcomes, acceptance, invoices, and settlement must be backed by external evidence and authorized by the human owner.',
     truthBoundary: {
       estimatedPipeline: 'NOT VERIFIED',
       acceptedOffer: 'NOT REVENUE',
-      verifiedRevenue: 'requires revenue event reference',
-      settlementConfirmed: 'requires external settlement reference',
-      payoutReady: 'requires verified revenue + settlement evidence',
+      verifiedRevenue: 'NOT VERIFIED: ' + verificationHold,
+      settlementConfirmed: 'NOT VERIFIED: ' + verificationHold,
+      payoutReady: 'UNAVAILABLE: ' + verificationHold,
     },
     payoutRails: {
       voucher: 'supported only when a real buyer/provider supplies a valid settlement mechanism',

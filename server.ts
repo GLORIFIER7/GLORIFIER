@@ -12,10 +12,10 @@ import { buildGLRAIServiceQuote, GLR_AI_SUMMARY_SERVICE } from './src/lib/glr-co
 import { verifyEthereumGLRTransfer } from './src/lib/glr-ethereum-verifier';
 import { verifyBnbGLRTransfer } from './src/lib/glr-bnb-verifier';
 import { verifySolanaGLRTransfer } from './src/lib/glr-solana-verifier';
-import { aiOrchestrator, runSpecialistCouncil, specialistRoles, isStandingMissionRequestAuthorized, SpecialistCouncilInputError } from './src/lib/ai';
+import { aiOrchestrator, runSpecialistCouncil, specialistRoles, isStandingMissionRequestAuthorized, SpecialistCouncilIncompleteError, SpecialistCouncilInputError } from './src/lib/ai';
 import { initializeRepositoryProviderBudget } from './src/lib/ai/repository-provider-budget';
 import { executeThroughProviderRegistry } from './src/lib/ai/registry';
-import { completionEvidence, executionCompletionDiagnostics, type AICompletion } from './src/lib/ai/completion';
+import { completionEvidence, describeServedModel, executionCompletionDiagnostics, servedModelEvidence, type AICompletion } from './src/lib/ai/completion';
 import { DEFAULT_MODEL_COUNCIL_TIMEOUT_MS, resolveModelCouncilParticipants } from './src/lib/ai/model-council-routing.mjs';
 import { executeModelCouncilRequest } from './src/lib/ai/model-council-execution.mjs';
 import { normalizeBrokerPolicyContext } from './src/lib/ai/broker-policy-context.mjs';
@@ -38,7 +38,7 @@ import { initializeAgentHarnessPersistence, getAgentHarnessPersistenceStatus } f
 import { initializeAgentStateFallbackWhenDatabaseMissing } from './src/lib/agent-persistence-bootstrap';
 import { initializeGLREconomicLayer, glrEconomicPolicy, createGLRPaymentIntent, authorizeGLRPaymentIntent, commitGLRPaymentIntent, recordGLRSettlementEvidence, getGLRPaymentIntent, listGLRPaymentIntents, getGLREconomicSnapshot } from './src/lib/glr-economic-layer';
 import { addBrandTerm, listBrandTerms, listBrandObservations, listBrandAlerts, recordBrandObservation, classifyBrandMatch } from './src/lib/brand-monitor';
-import { initializeConnectionRegistry, registerConnection, listConnections, getConnection, recordConnectionEvent, requestConnectionApproval, verifyConnection } from './src/lib/connection-registry';
+import { initializeConnectionRegistry, registerConnection, listConnections, getConnection, recordConnectionEvent, requestConnectionApproval, verifyConnection, type ConnectionRecord } from './src/lib/connection-registry';
 import { ensureGlobalProviderConnections, getGlobalCollaborationStatus, recordGlobalCollaboration } from './src/lib/global-collaboration';
 import { performGlobalGlorifierSync, getLatestGlobalSyncManifest } from './src/lib/global-sync';
 import { listRegisteredAgents, synchronizeRegisteredAgents } from './src/lib/agent-registry';
@@ -56,14 +56,18 @@ import { getAlpacaBrokerStatus, buildAlpacaAuthorizationUrl, handleAlpacaCallbac
 import { verifyBinanceReadOnlyConnection } from './src/lib/binance-readonly';
 import { initialize24x7OpportunityDiscovery, get24x7OpportunityDiscoveryStatus, run24x7OpportunityDiscoveryCycle, start24x7OpportunityDiscoveryDaemon } from './src/lib/24x7-opportunity-discovery';
 import { initializeGlorifierMediator, buildGlorifierMediatorSnapshot, getGlorifierMediatorPolicy } from './src/lib/glorifier-mediator';
-import { listMonetizationSprintOpportunities, FRACTIONAL_PAY_PER_TOKEN_OUTCOME_POLICY } from './src/lib/monetization-sprint';
+import { getMonetizationSprintSnapshot } from './src/lib/monetization-sprint';
 import { listGithubBountyOpportunities, discoverGithubBounties, getGithubBountyPipelinePolicy } from './src/lib/github-bounty-pipeline';
 import { listGlobalResolutionCases, runGlobalResolutionCycle, getGlobalResolutionPolicy } from './src/lib/global-resolution-engine';
 import { getGlobalCollaborationPolicy, runGlobalCollaborationCycle } from './src/lib/global-collaboration-orchestrator';
 import { getPostgresPool } from './src/lib/db/postgres';
 import { initializeAppState, readAppState, upsertState } from './src/lib/db/app-state';
 import { initializeVerifiedOutcomes, recordVerifiedOutcome } from './src/lib/verified-outcomes';
-import { initializeMonetizationTables, createCheckout, captureCheckout, getSubscription } from './src/lib/revenue/monetization';
+import { PaymentRefusedError } from './src/lib/payments/paypal';
+import { initializeMonetizationTables, createCheckout, captureCheckout, getSubscription, recordPayPalReversal } from './src/lib/revenue/monetization';
+import { validateSpecialistCouncilInput } from './src/lib/ai/specialist-council';
+import { aiRequestsLeft, reserveAiRequest } from './src/lib/revenue/ai-credits';
+import { getAutonomousGrowthStatus } from './src/lib/autonomous-growth';
 import { initializePayoutRegistry, createPayoutRequest, getAvailablePayoutBalance, listPayoutRequests } from './src/lib/payouts';
 import { LINUX_PHILOSOPHY_ARCHITECTURE } from './src/lib/governance/linux-philosophy';
 import { enrollLinuxHostAgent, authenticateLinuxHostAgent, recordLinuxHostAgentHeartbeat, createLinuxHostAgentTask, claimLinuxHostAgentTask, completeLinuxHostAgentTask, revokeLinuxHostAgent, listLinuxHostAgents, listLinuxHostAgentTasks } from './src/lib/linux-host-agent';
@@ -74,9 +78,10 @@ import { initializeGeasArchitectureScientist, runGeasArchitectureScan, getLatest
 import { getPermanentGlorifierStack, validatePermanentStack } from './src/lib/governance/permanent-stack';
 import { getGeasArchitectureManifest, validateGeasArchitectureManifest, evaluateAuthorityChain, attenuateAuthority, createTelemetryEnvelope, getGeasDegradedModeContracts, reconcileGeasArchitecture, persistGeasManifest, persistGeasAuthorityEnvelope, persistGeasTelemetryEnvelope, persistGeasReconciliation, persistGeasFinOpsRecord, initializeGeasReconciliation } from './src/lib/governance/geas-reconciliation';
 import { registerGeasPolicyPreview } from './src/lib/governance/geas-policy-preview-route';
-import { requireAuthentication, requireOwner, requireOwnerOrInternalService, authenticationStatus, isOwner, isInternalServiceRequest, type AuthenticatedRequest } from './src/lib/auth/backend-auth';
+import { requireAuthentication, requireOwner, requireOwnerOrInternalService, authenticationStatus, isOwner, isInternalServiceRequest, matchesSecret, type AuthenticatedRequest } from './src/lib/auth/backend-auth';
 import { createAuthenticatedPayerIntent } from './src/lib/auth/payer-identity';
 import { isA2AMachineRpcPath, shouldBypassApiAuthentication } from './src/lib/auth/protected-api-paths';
+import { publicStatusView } from './src/lib/auth/public-status-view';
 import { startAutonomousAuthenticationVerificationDaemon, getAutonomousAuthenticationVerificationSnapshot, runAutonomousAuthenticationVerification } from './src/lib/autonomous-auth-verification';
 import { startGlobalVerificationFabric, getGlobalVerificationFabricSnapshot, runGlobalVerificationFabricNow } from './src/lib/global-verification-fabric';
 import { reconcileIntegrationControlPlane, getIntegrationControlSnapshot } from './src/lib/integration-control-plane';
@@ -110,10 +115,8 @@ import {
 
 dotenv.config();
 
-void initializeMonetizationTables().catch((error) => console.warn('[Monetization] initialization deferred:', error?.message));
 void initializePayoutRegistry().catch((error) => console.warn('[Payouts] initialization deferred:', error?.message));
 void initializeCryptographicAssetVerification().catch((error) => console.warn('[CryptoAssetVerification] initialization deferred:', error?.message));
-void initializeAlpacaBrokerOAuth().catch((error) => console.warn('[AlpacaBrokerOAuth] initialization deferred:', error?.message));
 void initializeMobileDeviceRegistry().catch((error) => console.warn('[MobileDeviceRegistry] initialization deferred:', error?.message));
 void initializeGeasArchitectureScientist().catch((error) => console.warn('[GEASArchitectureScientist] initialization deferred:', error?.message));
 if (process.env.DATABASE_URL) {
@@ -221,6 +224,8 @@ const apiRateLimit = rateLimit({
 app.disable('x-powered-by');
 app.use(appWideRateLimit);
 app.use('/api', apiRateLimit);
+// PayPal signs the exact text of its messages, so the JSON parser below must not consume them.
+app.use('/api/webhooks/paypal', express.text({ type: 'application/json' }));
 // Install the same bounded parser and JSON-RPC error mapping used by HTTP contract tests.
 configureA2AJsonRpcBodyParsing(app);
 app.use(express.json({ limit: '10mb' }));
@@ -376,6 +381,12 @@ function apiError(res: Response, status: number, error: string, details?: unknow
   return res.status(status).json(payload);
 }
 
+/** For a failure whose text can name hosts, database users or code: only the log gets it. */
+function unexpectedError(res: Response, status: number, error: string, cause: unknown) {
+  console.error(`[API] ${error}:`, cause);
+  return apiError(res, status, error);
+}
+
 // Public integration/control registry. Secrets are never returned to clients.
 type DataTruthStatus = 'verified' | 'not-verified';
 type ConfigurationStatus = 'configured' | 'needs-configuration' | 'available' | 'optional';
@@ -399,6 +410,12 @@ function classifyIntegration(item: { status: string; detail: string; id: string 
 
 
 // Monetization and payout API contracts.
+/** The customer reads why the payment was refused, or only that something failed here. */
+const paymentError = (res: Response, fallback: string, error: unknown) => {
+  if (error instanceof PaymentRefusedError) return apiError(res, 400, error.message);
+  return unexpectedError(res, 503, fallback, error);
+};
+
 app.post('/api/monetization/checkout', requireAuthentication, async (req: Request, res: Response) => {
   try {
     const authenticatedUid = String((req as any).auth?.uid || '').trim();
@@ -409,9 +426,8 @@ app.post('/api/monetization/checkout', requireAuthentication, async (req: Reques
     const planId = String(req.body?.planId || '').trim();
     const result = await createCheckout(customerReference, planId);
     res.status(201).json({ ok: true, checkout: result });
-  } catch (error: any) {
-    const message = error?.message || 'Unable to create checkout';
-    res.status(400).json({ ok: false, error: message });
+  } catch (error) {
+    return paymentError(res, 'Unable to create checkout', error);
   }
 });
 
@@ -425,9 +441,19 @@ app.post('/api/monetization/capture', requireAuthentication, async (req: Request
     const orderId = String(req.body?.orderId || '').trim();
     const result = await captureCheckout(customerReference, orderId);
     res.json({ ok: true, subscription: result });
-  } catch (error: any) {
-    const message = error?.message || 'Unable to capture checkout';
-    res.status(400).json({ ok: false, error: message });
+  } catch (error) {
+    return paymentError(res, 'Unable to capture checkout', error);
+  }
+});
+
+// PayPal reports refunds and chargebacks here. Every refusal has the same answer: PayPal sends the
+// message again. Neither the response nor the logs include the incoming payload.
+app.post('/api/webhooks/paypal', async (req: Request, res: Response) => {
+  try {
+    res.json({ ok: true, ...await recordPayPalReversal(req.headers, String(req.body ?? '')) });
+  } catch {
+    console.warn('[PayPal] webhook not booked. Check verification and reconciliation status.');
+    return apiError(res, 503, 'The PayPal message was not booked');
   }
 });
 
@@ -438,7 +464,8 @@ app.get('/api/monetization/subscription', requireAuthentication, async (req: Req
     if (!authenticatedUid || customerReference !== authenticatedUid) {
       return res.status(403).json({ ok: false, error: 'Subscription status is limited to the authenticated owner account.' });
     }
-    res.json({ ok: true, subscription: await getSubscription(customerReference) });
+    const [subscription, aiRequests] = await Promise.all([getSubscription(customerReference), aiRequestsLeft(customerReference)]);
+    res.json({ ok: true, subscription, aiRequests });
   } catch (error: any) {
     res.status(503).json({ ok: false, error: 'Subscription lookup unavailable' });
   }
@@ -451,11 +478,12 @@ app.get('/api/payouts', requireOwner, async (req: Request, res: Response) => {
     if (!authenticatedUid || userReference !== authenticatedUid) {
       return res.status(403).json({ ok: false, error: 'Payout balance access is limited to the authenticated owner account.' });
     }
-    const [balance, requests] = await Promise.all([
+    const [balance, requests, growth] = await Promise.all([
       getAvailablePayoutBalance(userReference),
       listPayoutRequests(userReference),
+      getAutonomousGrowthStatus(userReference),
     ]);
-    res.json({ ok: true, balance, requests });
+    res.json({ ok: true, balance, requests, growth });
   } catch (error: any) {
     res.status(503).json({ ok: false, error: 'Payout data unavailable' });
   }
@@ -486,7 +514,10 @@ app.post('/api/payouts/request', requireOwner, async (req: Request, res: Respons
 app.post('/api/ai/finance-scientists', async (req: Request, res: Response) => {
   try {
     const objective = 'Analyze the supplied financial/asset information with evidence-first financial reasoning. Do not invent prices, earnings, ownership, or transactions. Data: ' + JSON.stringify(req.body?.assets ?? []);
-    const result = await runSpecialistCouncil({ objective, roles: ['finance-scientist'], standingMission: false, temperature: 0.2 });
+    const input = { objective, roles: ['finance-scientist'], standingMission: false, temperature: 0.2 };
+    validateSpecialistCouncilInput(input);
+    if (!await reserveAiRequest(req, res)) return;
+    const result = await runSpecialistCouncil(input);
     const findings = result.result?.findings || [];
     if (!findings.length) return res.status(503).json({ ok: false, error: 'No verified finance-scientist provider response was available.' });
     res.json({ ok: true, result });
@@ -532,17 +563,26 @@ app.get('/api/assets/canonical/all', async (_req: Request, res: Response) => {
     return apiError(res, 503, 'Canonical asset registry unavailable', error);
   }
 });
+
+// Everyone signed in may see which connections exist. Whose account is behind one, and how it is set up, is for the owner.
+const connectionView = (req: Request, connection: ConnectionRecord): ConnectionRecord => {
+  const auth = (req as AuthenticatedRequest).auth;
+  return (auth && isOwner(auth)) || isInternalServiceRequest(req) ? connection : { ...connection, accountRef: null, metadata: {} };
+};
+
 app.get('/api/connections', async (req: Request, res: Response) => {
-  try { res.json({ ok: true, connections: await listConnections(req.query.status as any) }); }
-  catch (error: any) { res.status(503).json({ error: 'Connection registry unavailable', details: error?.message }); }
+  try {
+    const connections = await listConnections(req.query.status as any);
+    res.json({ ok: true, connections: connections.map((connection) => connectionView(req, connection)) });
+  } catch (error) { return unexpectedError(res, 503, 'Connection registry unavailable', error); }
 });
 
 app.get('/api/connections/:id', async (req: Request, res: Response) => {
   try {
     const connection = await getConnection(String(req.params.id));
     if (!connection) return res.status(404).json({ error: 'Connection not found' });
-    res.json({ ok: true, connection });
-  } catch (error: any) { res.status(503).json({ error: 'Connection lookup failed', details: error?.message }); }
+    res.json({ ok: true, connection: connectionView(req, connection) });
+  } catch (error) { return unexpectedError(res, 503, 'Connection lookup failed', error); }
 });
 
 app.post('/api/connections', requireOwner, async (req: Request, res: Response) => {
@@ -594,15 +634,15 @@ app.get('/api/broker/alpaca/status', requireAuthentication, async (req: Request,
   catch (error) { return apiError(res, 503, 'Alpaca broker status unavailable', error); }
 });
 app.get('/api/broker/alpaca/connect', requireAuthentication, async (req: Request, res: Response) => {
-  try { const uid = String((req as any).auth?.uid || '').trim(); const env = req.query.env === 'paper' ? 'paper' : 'live'; return res.json({ ok: true, ...(await buildAlpacaAuthorizationUrl(uid, env)), provider: 'alpaca', permissions: { readOnly: true, trading: false, fundMovement: false } }); }
+  try { const uid = String((req as any).auth?.uid || '').trim(); const env = req.query.env; if (env !== 'paper' && env !== 'live') return apiError(res, 400, 'Explicit paper or live environment is required'); return res.json({ ok: true, ...(await buildAlpacaAuthorizationUrl(uid, env)), provider: 'alpaca', permissions: { readOnly: true, trading: false, fundMovement: false } }); }
   catch (error) { return apiError(res, 503, 'Alpaca OAuth is not configured', error); }
 });
 app.post('/api/broker/alpaca/verify', requireAuthentication, async (req: Request, res: Response) => {
-  try { const uid = String((req as any).auth?.uid || '').trim(); const env = req.body?.env === 'paper' ? 'paper' : 'live'; return res.status(201).json({ ok: true, provider: 'alpaca', verification: 'verified', readOnly: true, snapshot: await verifyAlpacaBrokerAccount(uid, env) }); }
+  try { const uid = String((req as any).auth?.uid || '').trim(); const env = req.body?.env; if (env !== 'paper' && env !== 'live') return apiError(res, 400, 'Explicit paper or live environment is required'); return res.status(201).json({ ok: true, provider: 'alpaca', verification: 'verified', readOnly: true, snapshot: await verifyAlpacaBrokerAccount(uid, env) }); }
   catch (error) { return apiError(res, 503, 'Alpaca account verification unavailable', error); }
 });
 app.post('/api/broker/alpaca/revoke', requireAuthentication, async (req: Request, res: Response) => {
-  try { const uid = String((req as any).auth?.uid || '').trim(); const env = req.body?.env === 'paper' ? 'paper' : 'live'; return res.json({ ok: true, ...(await revokeAlpacaBrokerConnection(uid, env)), readOnly: true }); }
+  try { const uid = String((req as any).auth?.uid || '').trim(); const env = req.body?.env; if (env !== 'paper' && env !== 'live') return apiError(res, 400, 'Explicit paper or live environment is required'); return res.json({ ok: true, ...(await revokeAlpacaBrokerConnection(uid, env)), readOnly: true }); }
   catch (error) { return apiError(res, 503, 'Alpaca connection revocation unavailable', error); }
 });
 app.get('/auth/broker/callback', async (req: Request, res: Response) => {
@@ -614,12 +654,12 @@ app.get('/auth/broker/callback', async (req: Request, res: Response) => {
 app.get('/api/collaboration/status', async (_req: Request, res: Response) => {
   try {
     res.json({ ok: true, providers: await getGlobalCollaborationStatus(), policy: { minimumScope: true, secretsExposed: null, humanApprovalForConsequentialActions: true, auditViaConnectionRegistry: true, secretScanStatus: 'NOT VERIFIED' } });
-  } catch (error: any) {
-    res.status(503).json({ error: 'Collaboration registry unavailable', details: error?.message });
+  } catch (error) {
+    apiError(res, 503, 'Collaboration registry unavailable', error);
   }
 });
 
-app.post('/api/collaboration/:provider/event', async (req: Request, res: Response) => {
+app.post('/api/collaboration/:provider/event', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const provider = String(req.params.provider);
     const action = String(req.body?.action || 'collaboration_requested');
@@ -633,10 +673,10 @@ app.post('/api/collaboration/:provider/event', async (req: Request, res: Respons
 // Brand web monitoring API. Public reads are safe; writes from scheduled scanners may require a shared secret.
 app.get('/api/brand-monitor/terms', async (_req: Request, res: Response) => {
   try { res.json(await listBrandTerms()); }
-  catch (error: any) { res.status(503).json({ error: 'Brand monitor database unavailable', details: error?.message }); }
+  catch (error) { apiError(res, 503, 'Brand monitor database unavailable', error); }
 });
 
-app.post('/api/brand-monitor/terms', async (req: Request, res: Response) => {
+app.post('/api/brand-monitor/terms', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const term = String(req.body?.term || '').trim();
     if (!term) return res.status(400).json({ error: 'term is required' });
@@ -649,41 +689,49 @@ app.post('/api/brand-monitor/terms', async (req: Request, res: Response) => {
 
 app.get('/api/brand-monitor/observations', async (_req: Request, res: Response) => {
   try { res.json(await listBrandObservations()); }
-  catch (error: any) { res.status(503).json({ error: 'Brand monitor database unavailable', details: error?.message }); }
+  catch (error) { apiError(res, 503, 'Brand monitor database unavailable', error); }
 });
 
 app.get('/api/brand-monitor/alerts', async (_req: Request, res: Response) => {
   try { res.json(await listBrandAlerts()); }
-  catch (error: any) { res.status(503).json({ error: 'Brand monitor database unavailable', details: error?.message }); }
+  catch (error) { apiError(res, 503, 'Brand monitor database unavailable', error); }
 });
 
-app.post('/api/brand-monitor/scan', async (req: Request, res: Response) => {
+/** The scheduled scan proves the secret that the owner gave it. Everyone else must be the owner or the internal service. */
+const requireBrandScanOrOwner = (req: Request, res: Response, next: express.NextFunction) => {
+  if (matchesSecret(req.get('x-brand-monitor-secret'), process.env.BRAND_MONITOR_WEBHOOK_SECRET)) return next();
+  return requireOwnerOrInternalService(req, res, next);
+};
+
+app.post('/api/brand-monitor/scan', requireBrandScanOrOwner, async (req: Request, res: Response) => {
   try {
-    const expected = process.env.BRAND_MONITOR_WEBHOOK_SECRET;
-    if (expected && req.get('x-brand-monitor-secret') !== expected) {
-      return res.status(401).json({ error: 'Invalid brand monitor secret' });
+    const observations = req.body?.observations;
+    if (!Array.isArray(observations) || observations.length > 500) return apiError(res, 400, 'An observations array of at most 500 entries is required');
+    const safeText = (value: unknown, max: number) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
+    const prepared = [];
+    for (const input of observations) {
+      if (!input || !safeText(input.termId, 128) || !safeText(input.sourceUrl, 2048) || !safeText(input.matchedText, 4096)) return apiError(res, 400, 'Invalid brand observation');
+      let url: URL;
+      try { url = new URL(input.sourceUrl); } catch { return apiError(res, 400, 'Invalid brand observation URL'); }
+      if (url.protocol !== 'https:' || url.username || url.password) return apiError(res, 400, 'Invalid brand observation URL');
+      if (input.context !== undefined && (typeof input.context !== 'string' || input.context.length > 8192)) return apiError(res, 400, 'Invalid brand observation context');
+      for (const field of ['sourceType', 'sourceName']) if (input[field] !== undefined && !safeText(input[field], 256)) return apiError(res, 400, 'Invalid brand observation source');
+      const observedAt = input.observedAt ?? new Date().toISOString();
+      if (typeof observedAt !== 'string' || !Number.isFinite(Date.parse(observedAt))) return apiError(res, 400, 'Invalid brand observation timestamp');
+      const confidence = input.confidence ?? 0.5;
+      if (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) return apiError(res, 400, 'Invalid brand observation confidence');
+      prepared.push({ termId: input.termId, sourceUrl: url.href, matchedText: input.matchedText, sourceType: input.sourceType ?? 'public_web', sourceName: input.sourceName ?? 'Public Web', observedAt, context: input.context ?? '', confidence });
     }
-    const observations = Array.isArray(req.body?.observations) ? req.body.observations : [];
+    const terms = new Map((prepared.length ? await listBrandTerms() : []).filter(term => term.status === 'monitored').map(term => [term.id, term.term]));
+    if (prepared.some(input => !terms.has(input.termId))) return apiError(res, 400, 'Unknown or unmonitored brand term');
     let recorded = 0;
-    for (const input of observations.slice(0, 500)) {
-      if (!input?.termId || !input?.sourceUrl || !input?.matchedText) continue;
-      const classification = input.classification || classifyBrandMatch(String(input.matchedText), String(input.matchedText), String(input.sourceUrl));
-      await recordBrandObservation({
-        termId: String(input.termId),
-        sourceType: String(input.sourceType || 'public_web'),
-        sourceUrl: String(input.sourceUrl),
-        sourceName: String(input.sourceName || 'Public Web'),
-        observedAt: String(input.observedAt || new Date().toISOString()),
-        matchedText: String(input.matchedText),
-        context: String(input.context || ''),
-        classification,
-        confidence: Number(input.confidence ?? 0.5)
-      });
-      recorded += 1;
+    for (const input of prepared) {
+      const classification = classifyBrandMatch(terms.get(input.termId)!, input.matchedText, input.sourceUrl);
+      if (await recordBrandObservation({ ...input, classification })) recorded += 1;
     }
-    res.json({ ok: true, source: req.body?.source || 'unknown', received: observations.length, recorded, timestamp: new Date().toISOString() });
-  } catch (error: any) {
-    res.status(500).json({ error: 'Brand monitor scan failed', details: error?.message });
+    res.json({ ok: true, status: 'observations_ingested', cleanScanVerified: false, received: observations.length, recorded, timestamp: new Date().toISOString() });
+  } catch (error) {
+    return unexpectedError(res, 500, 'Brand monitor scan failed', error);
   }
 });
 
@@ -870,7 +918,7 @@ async function runModelExecution({
   userPrompt,
   temperature = 0.4,
   jsonMode = false
-}: ModelExecutionParams): Promise<{ text: string; modelUsed: string; provider: string; executionStatus: 'success' | 'unavailable' | 'incomplete'; dispatchOutcome: 'not-dispatched' | 'unconfirmed' | 'incomplete' | 'completed'; providerStatus: Record<string, 'connected' | 'unavailable' | 'error'>; providerErrors: string[]; computeError?: string; partialText?: string; completion?: AICompletion }> {
+}: ModelExecutionParams): Promise<{ text: string; modelUsed: string; servedModel?: string; provider: string; executionStatus: 'success' | 'unavailable' | 'incomplete'; dispatchOutcome: 'not-dispatched' | 'unconfirmed' | 'incomplete' | 'completed'; providerStatus: Record<string, 'connected' | 'unavailable' | 'error'>; providerErrors: string[]; computeError?: string; partialText?: string; completion?: AICompletion }> {
   const chosenModel = normalizeSavedModelPreference(model);
 
   // AI CEO -> Provider Registry -> authenticated providers.
@@ -909,6 +957,7 @@ async function runModelExecution({
       partialText: registryResult.partialResponse.text,
       completion: registryResult.completion,
       modelUsed: registryResult.partialResponse.model,
+      ...(registryResult.partialResponse.servedModel !== undefined ? { servedModel: registryResult.partialResponse.servedModel } : {}),
       provider: registryResult.partialResponse.provider,
       executionStatus: 'incomplete',
       dispatchOutcome: 'incomplete',
@@ -922,6 +971,7 @@ async function runModelExecution({
     return {
       text: registryResult.response.text,
       modelUsed: registryResult.response.model,
+      ...(registryResult.response.servedModel !== undefined ? { servedModel: registryResult.response.servedModel } : {}),
       provider: registryResult.response.provider,
       executionStatus: 'success',
       dispatchOutcome: 'completed',
@@ -1033,10 +1083,20 @@ app.get('/api/health/ready', async (_req: Request, res: Response) => {
 // Read-only runtime verification for the production audit.
 // This endpoint verifies infrastructure state without exposing user-scoped data.
 // AI availability is reported separately and only gates the result when probeAi=true.
-app.get('/api/runtime-verification', async (req: Request, res: Response) => {
+// Public status is read-only. Only the owner or internal service may run live provider probes.
+const requestsAiProbe = (req: Request): boolean => String(req.query.probeAi || '').toLowerCase() === 'true';
+const requireAuthenticationForAiProbe = (req: Request, res: Response, next: express.NextFunction) =>
+  requestsAiProbe(req) ? requireOwnerOrInternalService(req, res, next) : next();
+
+app.get('/api/runtime-verification', requireAuthenticationForAiProbe, async (req: Request, res: Response) => {
   const startedAt = Date.now();
   const checks: Record<string, any> = {};
-  const probeAi = String(req.query.probeAi || '').toLowerCase() === 'true';
+  const probeAi = requestsAiProbe(req);
+  // Anyone can read the response, so it says which check failed and only the log says why.
+  const failedCheck = (name: string, cause: unknown) => {
+    console.warn(`[RuntimeVerification] ${name} failed:`, cause instanceof Error ? cause.message : cause);
+    return { ok: false, error: `${name} failed` };
+  };
 
   if (!process.env.DATABASE_URL) {
     checks.database = { ok: false, error: 'DATABASE_URL is not configured' };
@@ -1047,7 +1107,7 @@ app.get('/api/runtime-verification', async (req: Request, res: Response) => {
       await pool.query('SELECT 1');
       checks.database = { ok: true, latencyMs: Date.now() - dbStarted, source: 'neon-postgresql' };
     } catch (error) {
-      checks.database = { ok: false, error: error instanceof Error ? error.message : String(error) };
+      checks.database = failedCheck('Database probe', error);
     }
   }
 
@@ -1056,14 +1116,14 @@ app.get('/api/runtime-verification', async (req: Request, res: Response) => {
       await initializeAppState();
       checks.appState = { ok: true, tablesInitialized: true };
     } catch (error) {
-      checks.appState = { ok: false, error: error instanceof Error ? error.message : String(error) };
+      checks.appState = failedCheck('App state initialization', error);
     }
 
     try {
       await initializeVerifiedOutcomes();
       checks.evidence = { ok: true, verificationStoreInitialized: true };
     } catch (error) {
-      checks.evidence = { ok: false, error: error instanceof Error ? error.message : String(error) };
+      checks.evidence = failedCheck('Verification store initialization', error);
     }
 
     checks.persistence = {
@@ -1090,18 +1150,19 @@ app.get('/api/runtime-verification', async (req: Request, res: Response) => {
         executed: Boolean(probe.text),
         provider: probe.provider,
         model: probe.modelUsed,
+        ...servedModelEvidence(probe.modelUsed, probe.servedModel),
         response: probe.text ? probe.text.slice(0, 200) : null,
         providerErrors: probe.providerErrors || []
       };
     } catch (error) {
-      checks.ai = { ok: false, executed: false, error: error instanceof Error ? error.message : String(error) };
+      checks.ai = { ...failedCheck('AI probe', error), executed: false };
     }
   } else {
     checks.ai = {
       ok: null,
       executed: false,
       status: 'not-probed',
-      note: 'Pass probeAi=true to execute a real provider/compute probe; no synthetic response is used.'
+      note: 'Pass probeAi=true with a verified identity to execute a real provider/compute probe; no synthetic response is used.'
     };
   }
 
@@ -1301,8 +1362,8 @@ app.get('/api/ai/registry', (req: Request, res: Response) => {
   try {
     const providers = aiOrchestrator.registry();
     res.json({ providers });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to list providers' });
+  } catch (err) {
+    apiError(res, 500, 'Failed to list providers', err);
   }
 });
 
@@ -1313,10 +1374,12 @@ app.post('/api/ai/collaborate', async (req: Request, res: Response) => {
     if (!messages || !Array.isArray(messages)) {
       return res.status(400).json({ error: 'messages array is required' });
     }
+    if (!await reserveAiRequest(req, res)) return;
     const responses = await aiOrchestrator.collaborate(messages, providerIds);
+    if (!responses.length) return res.status(503).json({ responses, error: 'No AI provider answered.' });
     res.json({ responses });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Collaboration execution failed' });
+  } catch (err) {
+    return unexpectedError(res, 500, 'Collaboration execution failed', err);
   }
 });
 
@@ -1364,6 +1427,7 @@ Format response with formal USPTO caption, status of claims, amendments (if any)
       systemInstruction += `\n\n[Drawing Cross-Reference: FIG. ${figureNumber} is currently under inspection by the user.]`;
     }
 
+    if (!await reserveAiRequest(req, res)) return;
     const execution = await runModelExecution({
       model: chosenModel,
       systemPrompt: systemInstruction,
@@ -1381,6 +1445,7 @@ Format response with formal USPTO caption, status of claims, amendments (if any)
         content: null,
         provider: execution.provider || null,
         modelUsed: execution.modelUsed || null,
+        ...servedModelEvidence(execution.modelUsed, execution.servedModel),
         ...incompleteExecutionFields(execution)
       });
     }
@@ -1390,15 +1455,12 @@ Format response with formal USPTO caption, status of claims, amendments (if any)
       content,
       modelUsed: execution.modelUsed,
       provider: execution.provider,
+      ...servedModelEvidence(execution.modelUsed, execution.servedModel),
       specialtyMode: specialtyMode || 'general_prosecution',
       timestamp: new Date().toISOString()
     });
-  } catch (err: any) {
-    console.error('Patent Attorney Scientist error:', err);
-    res.status(500).json({
-      error: 'Patent Attorney Scientist execution failed',
-      details: err.message
-    });
+  } catch (err) {
+    return unexpectedError(res, 500, 'Patent Attorney Scientist execution failed', err);
   }
 }
 
@@ -1438,6 +1500,7 @@ async function handleComplianceScientistRequest(req: Request, res: Response) {
       contextualUserPrompt += `\nUser-supplied data-category description (not independently verified): ${dataCategory}`;
     }
 
+    if (!await reserveAiRequest(req, res)) return;
     const execution = await runModelExecution({
       model: chosenModel,
       systemPrompt: systemInstruction,
@@ -1459,27 +1522,25 @@ async function handleComplianceScientistRequest(req: Request, res: Response) {
       content,
       modelUsed: execution.modelUsed,
       provider: execution.provider,
+      ...servedModelEvidence(execution.modelUsed, execution.servedModel),
       specialtyMode: specialtyMode || 'gdpr_erasure_dpia',
       timestamp: new Date().toISOString()
     });
-  } catch (err: any) {
-    console.error('Compliance Scientist error:', err);
-    res.status(500).json({
-      error: 'Compliance Scientist execution failed',
-      details: err.message
-    });
+  } catch (err) {
+    return unexpectedError(res, 500, 'Compliance Scientist execution failed', err);
   }
 }
 
 app.post('/api/ai/compliance-scientist', handleComplianceScientistRequest);
 
-// Generalized role dispatcher
+// Generalized role dispatcher. Without a role the patent assistant answers, but never for another role.
 app.post('/api/ai/role', async (req: Request, res: Response) => {
-  const { role } = req.body;
-  if (role === 'compliance_scientist' || role === 'compliance-scientist') {
-    return handleComplianceScientistRequest(req, res);
-  }
-  return handlePatentAttorneyScientistRequest(req, res);
+  const role = String(req.body?.role ?? 'patent-attorney-scientist').replaceAll('_', '-');
+  if (role === 'compliance-scientist') return handleComplianceScientistRequest(req, res);
+  if (role === 'patent-attorney-scientist') return handlePatentAttorneyScientistRequest(req, res);
+  return res.status(400).json({
+    error: 'Unknown role. This route has compliance-scientist and patent-attorney-scientist; /api/ai/specialist-council has the other specialists.',
+  });
 });
 
 // 2. AI Broker Chat endpoint
@@ -1508,6 +1569,7 @@ Provider identity, execution, terms, data retention, and training policy are NOT
       JSON.stringify(chosenModel),
     ].join('\n');
 
+    if (!await reserveAiRequest(req, res)) return;
     const execution = await runModelExecution({
       model: chosenModel,
       systemPrompt,
@@ -1525,6 +1587,7 @@ Provider identity, execution, terms, data retention, and training policy are NOT
       reply: replyText,
       modelUsed: execution.modelUsed,
       provider: execution.provider,
+      ...servedModelEvidence(execution.modelUsed, execution.servedModel),
       executionStatus: execution.executionStatus,
       providerStatus: execution.providerStatus,
       providerErrors: execution.providerErrors,
@@ -1564,6 +1627,7 @@ Return a valid JSON object with:
 
     const systemPrompt = `You are DataSovereign AI running on ${chosenModel}. Evaluate commercial data acquisition contracts objectively with rigorous economic and differential privacy rigor. Always respond in valid JSON format only.`;
 
+    if (!await reserveAiRequest(req, res)) return;
     const execution = await runModelExecution({
       model: chosenModel,
       systemPrompt,
@@ -1575,13 +1639,13 @@ Return a valid JSON object with:
     if (execution.text) {
       try {
         const parsed = JSON.parse(execution.text);
-        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider });
+        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
       } catch {
         // Try extracting JSON block if wrapped
         const jsonMatch = extractGreedyBracedText(execution.text);
         if (jsonMatch) {
           const parsed = JSON.parse(jsonMatch);
-          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider });
+          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
         }
       }
     }
@@ -1597,9 +1661,8 @@ Return a valid JSON object with:
       modelUsed: chosenModel,
       provider: 'GPT Valuation Engine'
     }); */
-  } catch (err: any) {
-    console.error('Offer evaluation error:', err);
-    res.status(500).json({ error: 'Evaluation failed', details: err.message });
+  } catch (err) {
+    return unexpectedError(res, 500, 'Evaluation failed', err);
   }
 });
 
@@ -1623,6 +1686,7 @@ Format as JSON with keys:
 
     const systemPrompt = `You are a Principal Privacy Engineer and Autonomous Data Broker using ${chosenModel}. Provide quantitative privacy audits and sanitization parameters in strict JSON format.`;
 
+    if (!await reserveAiRequest(req, res)) return;
     const execution = await runModelExecution({
       model: chosenModel,
       systemPrompt,
@@ -1634,12 +1698,12 @@ Format as JSON with keys:
     if (execution.text) {
       try {
         const parsed = JSON.parse(execution.text);
-        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider });
+        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
       } catch {
         const match = extractGreedyBracedText(execution.text);
         if (match) {
           const parsed = JSON.parse(match);
-          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider });
+          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
         }
       }
     }
@@ -1678,6 +1742,7 @@ Return JSON with { documentTitle: string, legalNotice: string }`;
 
     const systemPrompt = `You are a Senior Privacy Attorney & Sovereign Data Agent using ${chosenModel}. Draft formal statutory notices with unyielding legal authority. Return strictly in JSON format.`;
 
+    if (!await reserveAiRequest(req, res)) return;
     const execution = await runModelExecution({
       model: chosenModel,
       systemPrompt,
@@ -1689,12 +1754,12 @@ Return JSON with { documentTitle: string, legalNotice: string }`;
     if (execution.text) {
       try {
         const parsed = JSON.parse(execution.text);
-        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider });
+        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
       } catch {
         const match = extractGreedyBracedText(execution.text);
         if (match) {
           const parsed = JSON.parse(match);
-          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider });
+          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
         }
       }
     }
@@ -1737,6 +1802,7 @@ Code Context:
 ${codeSnippet || '// No code snippet provided'}`;
 
     // Concurrently execute GPT and Gemini for mutual peer-review
+    if (!await reserveAiRequest(req, res)) return;
     const [gptPromise, geminiPromise] = [
       runModelExecution({
         preferredProvider: 'openai',
@@ -1779,20 +1845,16 @@ ${codeSnippet || '// No code snippet provided'}`;
       collaborativeFixProposal: 'Provider analysis only. No executable patch was generated or safety-tested.',
       patchDiff: unifiedPatch,
       collaboratingModels: [
-        ...(gptText && gptRes.status === 'fulfilled' ? [`OpenAI (${gptRes.value.modelUsed})`] : []),
-        ...(geminiText && geminiRes.status === 'fulfilled' ? [`Gemini (${geminiRes.value.modelUsed})`] : [])
+        ...(gptText && gptRes.status === 'fulfilled' ? [`OpenAI (${describeServedModel(gptRes.value.modelUsed, gptRes.value.servedModel)})`] : []),
+        ...(geminiText && geminiRes.status === 'fulfilled' ? [`Gemini (${describeServedModel(geminiRes.value.modelUsed, geminiRes.value.servedModel)})`] : [])
       ],
       verifiedSafe: false,
       safetyStatus: 'NOT VERIFIED — provider analysis is not a patch safety test',
       providerCompletion: { openai: settledExecutionDiagnostics(gptRes), gemini: settledExecutionDiagnostics(geminiRes) },
       timestamp: new Date().toISOString()
     });
-  } catch (err: any) {
-    console.error('Collaborative code fix error:', err);
-    res.status(500).json({
-      error: 'Collaborative code fix failed',
-      details: err.message
-    });
+  } catch (err) {
+    return unexpectedError(res, 500, 'Collaborative code fix failed', err);
   }
 });
 
@@ -1850,6 +1912,7 @@ Your responsibility:
 ${codeOrContext ? `\nCode / System Context:\n\`\`\`\n${codeOrContext}\n\`\`\`` : ''}
 ${conversationHistory.length > 0 ? `\nPrior Session Notes:\n${JSON.stringify(conversationHistory.slice(-3))}` : ''}`;
 
+    if (!await reserveAiRequest(req, res)) return;
     const [gptRes, geminiRes] = await Promise.allSettled([
       runModelExecution({
         preferredProvider: 'openai',
@@ -1879,15 +1942,15 @@ ${conversationHistory.length > 0 ? `\nPrior Session Notes:\n${JSON.stringify(con
     }
 
     const gptLabel = gptText && gptRes.status === 'fulfilled'
-      ? `OpenAI (${gptRes.value.modelUsed})`
+      ? `OpenAI (${describeServedModel(gptRes.value.modelUsed, gptRes.value.servedModel)})`
       : unavailableOrIncompleteLabel('OpenAI', gptRes);
     const geminiLabel = geminiText && geminiRes.status === 'fulfilled'
-      ? `Gemini (${geminiRes.value.modelUsed})`
+      ? `Gemini (${describeServedModel(geminiRes.value.modelUsed, geminiRes.value.servedModel)})`
       : unavailableOrIncompleteLabel('Gemini', geminiRes);
     const jointArtifact = `### Provider Collaboration Output
 **Task:** ${userGoal}
 **Domain:** ${chosenDomain}
-**Provider evidence:** Only the required provider responses returned by this request are included. Each contributor is labelled with its actual returned model. No agreement or verification is asserted unless both providers actually responded.
+**Provider evidence:** Only the required provider responses returned by this request are included. Each contributor is labelled with its actual returned model when the provider reported one; otherwise the label names the requested model and says so. No agreement or verification is asserted unless both providers actually responded.
 
 #### ${gptLabel}
 ${gptText || 'No verified OpenAI-provider response was available.'}
@@ -1905,20 +1968,16 @@ ${geminiText || 'No verified Gemini-provider response was available.'}`;
       geminiPeerReview: geminiText,
       jointArtifact,
       coAuthors: [
-        ...(gptText && gptRes.status === 'fulfilled' ? [`OpenAI (${gptRes.value.modelUsed})`] : []),
-        ...(geminiText && geminiRes.status === 'fulfilled' ? [`Gemini (${geminiRes.value.modelUsed})`] : [])
+        ...(gptText ? [gptLabel] : []),
+        ...(geminiText ? [geminiLabel] : [])
       ],
       consensusScore: null,
       consensusStatus: 'NOT MEASURED — provider agreement has not been independently tested',
       providerCompletion: { openai: settledExecutionDiagnostics(gptRes), gemini: settledExecutionDiagnostics(geminiRes) },
       timestamp: new Date().toISOString()
     });
-  } catch (err: any) {
-    console.error('Work together with GPT error:', err);
-    res.status(500).json({
-      error: 'Work together with GPT failed',
-      details: err.message
-    });
+  } catch (err) {
+    return unexpectedError(res, 500, 'Work together with GPT failed', err);
   }
 });
 
@@ -1982,18 +2041,14 @@ app.post('/api/ai/work-247-gpt/toggle', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/ai/work-247-gpt/trigger', async (req: Request, res: Response) => {
-  try {
-    return res.status(501).json({
-      success: false,
-      status: 'NOT VERIFIED',
-      error: 'No real background co-working executor is configured for this endpoint.',
-      cyclesCompleted: gpt247State.cyclesCompleted,
-      deliverable: null
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
+app.post('/api/ai/work-247-gpt/trigger', (_req: Request, res: Response) => {
+  return res.status(501).json({
+    success: false,
+    status: 'NOT VERIFIED',
+    error: 'No real background co-working executor is configured for this endpoint.',
+    cyclesCompleted: gpt247State.cyclesCompleted,
+    deliverable: null
+  });
 });
 
 // =========================================================================
@@ -2009,7 +2064,7 @@ let serverSentinelLogs: Array<{
   model: string;
 }> = [];
 
-app.post('/api/sentinel/crud', async (req: Request, res: Response) => {
+app.post('/api/sentinel/crud', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const { action, errorId, errorData, patchDiff, assignedBot } = req.body;
 
@@ -2095,7 +2150,7 @@ app.post('/api/sentinel/crud', async (req: Request, res: Response) => {
 
 // Independent Compute Layer: self-hosted GPU / external worker / CPU orchestration
 app.get('/api/compute', (_req: Request, res: Response) => {
-  res.json(getComputeSnapshot());
+  res.json(publicStatusView(getComputeSnapshot()));
 });
 
 app.post('/api/compute/task', async (req: Request, res: Response) => {
@@ -2104,6 +2159,7 @@ app.post('/api/compute/task', async (req: Request, res: Response) => {
     if (typeof objective !== 'string' || !objective.trim()) {
       return res.status(400).json({ error: 'objective is required' });
     }
+    if (!await reserveAiRequest(req, res)) return;
     const result = await executeComputeTask({
       id: `compute-${Date.now()}-${randomUUID()}`,
       objective: objective.trim(),
@@ -2111,9 +2167,9 @@ app.post('/api/compute/task', async (req: Request, res: Response) => {
       preferredModel: typeof preferredModel === 'string' && preferredModel.trim() ? preferredModel.trim() : undefined,
       priority: typeof priority === 'number' ? priority : 0
     });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Compute task failed' });
+    res.status(result.status === 'completed' ? 200 : 503).json(result);
+  } catch (err) {
+    return unexpectedError(res, 500, 'Compute task failed', err);
   }
 });
 
@@ -2138,22 +2194,22 @@ app.post('/api/ai/specialist-council', aiCouncilRateLimit, async (req: Request, 
     if (!isStandingMissionRequestAuthorized(standingMissionRequested, ownerOrInternalService)) {
       return res.status(403).json({ error: 'Standing mission requests require owner authorization.' });
     }
-    const result = await runSpecialistCouncil({
+    const input = {
       objective: objective.trim(),
       roles: Array.isArray(roles) ? roles : undefined,
       providerIds: Array.isArray(providerIds) ? providerIds : undefined,
       temperature: typeof temperature === 'number' ? temperature : undefined,
       standingMission: standingMissionRequested
-    });
+    };
+    validateSpecialistCouncilInput(input);
+    if (!await reserveAiRequest(req, res)) return;
+    const result = await runSpecialistCouncil(input);
     res.json(result);
   } catch (err: any) {
     if (err instanceof SpecialistCouncilInputError) {
       return res.status(400).json({ error: err.message });
     }
-    console.error('Specialist council execution error:', err);
-    return res.status(500).json({
-      error: err?.message || 'Failed to convene specialist council'
-    });
+    return unexpectedError(res, 500, err instanceof SpecialistCouncilIncompleteError ? err.message : 'Failed to convene specialist council', err);
   }
 });
 
@@ -2243,18 +2299,27 @@ async function refreshIntelligenceReport() {
   return intelligenceRefreshPromise;
 }
 
-app.get('/api/intelligence/report', async (req: Request, res: Response) => {
+// The stored report is public. Generating one runs provider inference and replaces the report for
+// everyone, so like the POST below it needs the owner.
+app.get('/api/intelligence/report', async (req: Request, res: Response, next: express.NextFunction) => {
+  if (req.query.refresh === 'true') return next();
   try {
-    const refresh = req.query.refresh === 'true';
-    const report = refresh ? await refreshIntelligenceReport() : await getLatestIntelligenceReport() || await refreshIntelligenceReport();
-    res.json(report);
-  } catch (err: any) {
+    const report = await getLatestIntelligenceReport();
+    return report ? res.json(report) : next();
+  } catch (err) {
+    console.error('[Intelligence] report lookup failed:', err);
+    return apiError(res, 500, 'Intelligence report unavailable', err);
+  }
+}, requireOwnerOrInternalService, async (_req: Request, res: Response) => {
+  try {
+    return res.json(await refreshIntelligenceReport());
+  } catch (err) {
     console.error('[Intelligence] report generation failed:', err);
-    res.status(500).json({ error: 'Intelligence report generation failed', details: err?.message || String(err) });
+    return apiError(res, 500, 'Intelligence report generation failed', err);
   }
 });
 
-app.post('/api/intelligence/report', async (req: Request, res: Response) => {
+app.post('/api/intelligence/report', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const configuredKey = process.env.INTELLIGENCE_INGEST_KEY;
     if (configuredKey && req.header('x-glorifier-intelligence-key') !== configuredKey) {
@@ -2625,6 +2690,7 @@ app.post('/api/glr-commerce/ai-summary', requireAuthentication, async (req: Requ
       output: execution.text,
       provider: execution.provider,
       model: execution.modelUsed,
+      ...servedModelEvidence(execution.modelUsed, execution.servedModel),
       cached: false,
       paymentIntentId: intent.id,
       settlement: { status: intent.status, truthStatus: intent.truthStatus, transactionRef: intent.settlementTxRef }
@@ -3023,10 +3089,13 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
     if (!connection) return res.status(404).json({ ok: false, error: 'Requested connection not found' });
     approvalRequired = connection.requiresHumanApproval || ['high','critical'].includes(connection.risk);
     if (connection.status !== 'authorized') {
-      return res.status(409).json({ ok: false, error: 'Connection is not authorized', connection });
+      return res.status(409).json({ ok: false, error: 'Connection is not authorized', connection: connectionView(req, connection) });
     }
   }
 
+  // Approval-only records do not dispatch. Refuse an unfunded immediate task before
+  // persisting it, so a quota denial cannot leave executable work in the queue.
+  if (!approvalRequired && !await reserveAiRequest(req, res)) return;
   let task;
   try {
     task = await createAgentTask({ capability, objective, input, requester, connectionId: connectionId ? String(connectionId) : undefined, approvalRequired });
@@ -3084,10 +3153,9 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
       systemInstruction: 'You are an autonomous AI specialist in the GLORIFIER A2A network. Produce high-fidelity, verified, evidence-backed artifacts.'
     }));
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error('[AgentTask] Inference failed:', message);
+    console.error('[AgentTask] Inference failed:', error instanceof Error ? error.message : String(error));
     try {
-      const failedTask = await requireAgentTaskUpdate(task.id, { status: 'failed', error: message });
+      const failedTask = await requireAgentTaskUpdate(task.id, { status: 'failed', error: 'Provider inference failed.' });
       return res.status(500).json({
         ok: false,
         task: failedTask,
@@ -3205,14 +3273,13 @@ app.get('/api/sync/global', async (_req: Request, res: Response) => {
   try {
     let manifest = getLatestGlobalSyncManifest();
     if (!manifest) {
-      manifest = await performGlobalGlorifierSync({
-        runSynthesisModel: runIntelligenceModel
-      });
+      // Anyone can read this, so no model is handed over that could start inference.
+      manifest = await performGlobalGlorifierSync();
     }
     res.json({ ok: true, manifest });
-  } catch (error: any) {
+  } catch (error) {
     console.error('[GlobalSync] retrieval error:', error);
-    res.status(500).json({ ok: false, error: 'Failed to retrieve global sync manifest', details: error?.message });
+    apiError(res, 500, 'Failed to retrieve global sync manifest', error);
   }
 });
 
@@ -3238,8 +3305,8 @@ app.get('/api/agents/registry', async (_req: Request, res: Response) => {
   try {
     const agents = await listRegisteredAgents();
     res.json({ ok: true, agents });
-  } catch (error: any) {
-    res.status(500).json({ ok: false, error: 'Failed to list registered agents', details: error?.message });
+  } catch (error) {
+    return unexpectedError(res, 500, 'Failed to list registered agents', error);
   }
 });
 
@@ -3333,7 +3400,11 @@ app.get('/api/business-model', (_req: Request, res: Response) => {
   catch (error) { return apiError(res, 503, 'Business model unavailable', error); }
 });
 
-app.get('/api/work-units/summary', async (req: Request, res: Response) => {
+/** The platform totals are public. The totals of one tenant belong to the owner. */
+const requireOwnerForTenant = (req: Request, res: Response, next: express.NextFunction) =>
+  req.query.tenantId ? requireOwnerOrInternalService(req, res, next) : next();
+
+app.get('/api/work-units/summary', requireOwnerForTenant, async (req: Request, res: Response) => {
   try {
     const tenantId = req.query.tenantId ? String(req.query.tenantId) : undefined;
     return res.json({ ok: true, summary: await getWorkUnitSummary(tenantId) });
@@ -3433,7 +3504,8 @@ app.get('/api/business-intelligence/advisory', geasRateLimit, requireOwnerOrInte
 
 app.get('/api/business-intelligence/report', async (_req: Request, res: Response) => {
   try {
-    const report = await getLatestIntelligenceReport() || await refreshIntelligenceReport();
+    // This read is public, so it shows the stored report and never runs inference to create one.
+    const report = await getLatestIntelligenceReport();
     const evidence = report?.evidence || [];
     const sourceCount = report?.sourceCount || 0;
     const evidenceCount = evidence.length;
@@ -3451,7 +3523,7 @@ app.get('/api/business-intelligence/report', async (_req: Request, res: Response
       { id:'revenue', title:'Verified revenue', status:'not-verified', summary:'This intelligence endpoint does not reconcile the authoritative revenue ledger; no revenue result is asserted.', metrics:[{label:'Source',value:'Ledger check required'},{label:'Rule',value:'Verified evidence'}], actions:['Use the revenue ledger and qualifying settlement evidence.'] },
       { id:'opportunities', title:'Opportunity intelligence', status:(report?.themes || []).length > 0 ? 'advisory-only' : 'not-available', summary:'Synthesized themes are advisory signals only; no opportunity value, customer acceptance, or earned revenue is verified here.', metrics:[{label:'Themes',value:String(report?.themes?.length || 0)},{label:'Execution',value:'Human authorization'}], actions:['Qualify opportunities before consequential action.'] }
     ];
-    return res.json({ ok:true, generatedAt:report?.generatedAt || null, sourceStatuses:report?.sourceStatuses || [], executiveSummary:report?.executiveSummary || 'No intelligence report is currently available.', insights, evidence, analyses:report?.analyses || [], economicTruth:'Estimated opportunity value is NOT VERIFIED REVENUE.' });
+    return res.json({ ok:true, generatedAt:report?.generatedAt || null, sourceStatuses:report?.sourceStatuses || [], executiveSummary:report?.executiveSummary || 'No intelligence report is currently available. The owner can generate one in the Intelligence Hub.', insights, evidence, analyses:report?.analyses || [], economicTruth:'Estimated opportunity value is NOT VERIFIED REVENUE.' });
   } catch (error) { return apiError(res,503,'Business intelligence report unavailable',error); }
 });
 
@@ -3482,8 +3554,8 @@ app.get('/api/crypto-fiat-assets', (_req: Request, res: Response) => {
 
 app.get('/api/monetization/sprint', async (req: Request, res: Response) => {
   try {
-    const opportunities = await listMonetizationSprintOpportunities(Number(req.query.limit || 100));
-    return res.json({ok:true, version:'GMS-1.1', opportunities, pricingPolicies:FRACTIONAL_PAY_PER_TOKEN_OUTCOME_POLICY, economicTruth:'Estimated opportunity value is NOT VERIFIED REVENUE.'});
+    const sprint = await getMonetizationSprintSnapshot(Number(req.query.limit || 100));
+    return res.json({ok:true, version:sprint.version, sprint, opportunities:sprint.opportunities, pricingPolicies:sprint.pricingModels, economicTruth:'Estimated opportunity value is NOT VERIFIED REVENUE.'});
   } catch (error) { return apiError(res,503,'Monetization sprint unavailable',error); }
 });
 
@@ -3494,13 +3566,13 @@ app.get('/api/global-collaboration/status', async (_req: Request, res: Response)
 
 app.get('/api/global-collaboration/policy', (_req: Request, res: Response) => res.json({ok:true,policy:getGlobalCollaborationPolicy()}));
 
-app.post('/api/global-collaboration/run', async (req: Request, res: Response) => {
+app.post('/api/global-collaboration/run', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try { return res.json({ok:true,result:await runGlobalCollaborationCycle(String(req.body?.actor || 'human-owner-command-center'),Number(req.body?.limit || 100))}); }
   catch (error) { return apiError(res,503,'Global collaboration cycle unavailable',error); }
 });
 
 app.get('/api/opportunities/24x7/status', async (_req: Request, res: Response) => {
-  try { return res.json({ok:true,...await get24x7OpportunityDiscoveryStatus()}); }
+  try { return res.json({ok:true,...publicStatusView(await get24x7OpportunityDiscoveryStatus())}); }
   catch (error) { return apiError(res,503,'24/7 discovery status unavailable',error); }
 });
 
@@ -3514,7 +3586,7 @@ app.get('/api/opportunities/github-bounties', async (req: Request, res: Response
   catch (error) { return apiError(res,503,'GitHub bounty registry unavailable',error); }
 });
 
-app.post('/api/opportunities/github-bounties/discover', async (req: Request, res: Response) => {
+app.post('/api/opportunities/github-bounties/discover', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try { return res.json({ok:true,opportunities:await discoverGithubBounties(Number(req.body?.limit || 30)),policy:getGithubBountyPipelinePolicy()}); }
   catch (error) { return apiError(res,503,'GitHub bounty discovery unavailable',error); }
 });
@@ -3524,7 +3596,7 @@ app.get('/api/global-resolution/cases', async (req: Request, res: Response) => {
   catch (error) { return apiError(res,503,'Global resolution cases unavailable',error); }
 });
 
-app.post('/api/global-resolution/run', async (req: Request, res: Response) => {
+app.post('/api/global-resolution/run', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try { return res.json({ok:true,result:await runGlobalResolutionCycle(String(req.body?.actor || 'human-owner'),Number(req.body?.limit || 100))}); }
   catch (error) { return apiError(res,503,'Global resolution cycle unavailable',error); }
 });
@@ -3565,7 +3637,8 @@ app.get('/api/assets/verification/crypto/policy', (_req: Request, res: Response)
   res.json({ ok: true, policy: getCryptographicAssetVerificationPolicy() });
 });
 
-app.post('/api/assets/verification/crypto/challenge', (req: Request, res: Response) => {
+// A proof is stored as ownership evidence for the asset account, so only the owner may submit one.
+app.post('/api/assets/verification/crypto/challenge', requireOwnerOrInternalService, (req: Request, res: Response) => {
   issueAssetCryptographicChallenge({
     assetAccountId: typeof req.body?.assetAccountId === 'string' ? req.body.assetAccountId : undefined,
     ttlSeconds: typeof req.body?.ttlSeconds === 'number' ? req.body.ttlSeconds : undefined
@@ -3573,14 +3646,14 @@ app.post('/api/assets/verification/crypto/challenge', (req: Request, res: Respon
     .catch(error => res.status(503).json({ ok: false, error: error?.message || 'Challenge issuance failed.' }));
 });
 
-app.post('/api/assets/verification/crypto/proof', (req: Request, res: Response) => {
+app.post('/api/assets/verification/crypto/proof', requireOwnerOrInternalService, (req: Request, res: Response) => {
   verifyAssetCryptographicProof(req.body || {}).then(result => {
     res.status(result.ok ? 200 : 400).json(result);
   }).catch(error => res.status(503).json({ ok: false, error: error?.message || 'Cryptographic verification failed.' }));
 });
 ;
 
-app.get('/api/assets/verification', requireAuthentication, async (req: Request, res: Response) => {
+app.get('/api/assets/verification', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const assetAccountId = String(req.query.assetAccountId || '').trim() || undefined;
     const holdingId = String(req.query.holdingId || '').trim() || undefined;
@@ -3595,7 +3668,7 @@ app.get('/api/assets/verification/internet-coverage', (_req: Request, res: Respo
   return res.json({ ok: true, coverage: getInternetAssetVerificationCoverage() });
 });
 
-app.get('/api/assets/verification/internet-sweep', requireAuthentication, async (_req: Request, res: Response) => {
+app.get('/api/assets/verification/internet-sweep', requireOwnerOrInternalService, async (_req: Request, res: Response) => {
   try {
     return res.json(await runInternetAssetVerificationSweep());
   } catch (error) {
@@ -3603,7 +3676,7 @@ app.get('/api/assets/verification/internet-sweep', requireAuthentication, async 
   }
 });
 
-app.get('/api/assets/verification/attestation', requireAuthentication, async (req: Request, res: Response) => {
+app.get('/api/assets/verification/attestation', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const assetAccountId = String(req.query.assetAccountId || '').trim() || undefined;
     const holdingId = String(req.query.holdingId || '').trim() || undefined;
@@ -3664,7 +3737,7 @@ app.get('/api/auth/session', async (req: Request, res: Response) => {
 });
 
 app.get('/api/control-plane/integrations', (_req: Request, res: Response) => {
-  getIntegrationControlSnapshot().then(snapshot => res.json({ ok: true, snapshot })).catch(error => apiError(res, 503, 'Integration control plane unavailable', error));
+  getIntegrationControlSnapshot().then(snapshot => res.json({ ok: true, snapshot: publicStatusView(snapshot) })).catch(error => apiError(res, 503, 'Integration control plane unavailable', error));
 });
 
 app.post('/api/control-plane/integrations/reconcile', requireOwner, async (req: Request, res: Response) => {
@@ -3677,7 +3750,7 @@ app.post('/api/control-plane/integrations/reconcile', requireOwner, async (req: 
 });
 
 app.get('/api/providers/discovery', (_req: Request, res: Response) => {
-  return res.json({ ok: true, fabric: getGlobalProviderDiscoveryPolicy(), providers: getGlobalProviderDiscoverySnapshot() });
+  return res.json({ ok: true, fabric: getGlobalProviderDiscoveryPolicy(), providers: publicStatusView(getGlobalProviderDiscoverySnapshot()) });
 });
 
 app.post('/api/providers/discovery/refresh', requireOwnerOrInternalService, async (req: Request, res: Response) => {
@@ -3768,7 +3841,7 @@ app.get('/api/governance/evidence-graph', (_req: Request, res: Response) => {
   return res.json({ ok:true, graph:getEvidenceGraph() });
 });
 
-app.post('/api/governance/evidence-graph/nodes', requireAuthentication, async (req: Request, res: Response) => {
+app.post('/api/governance/evidence-graph/nodes', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const node=addEvidenceNode(req.body?.type, req.body?.payload || {}, req.body?.ref ? String(req.body.ref) : undefined);
     const actorId = String((req as any).auth?.uid || 'authenticated-actor');
@@ -3777,7 +3850,7 @@ app.post('/api/governance/evidence-graph/nodes', requireAuthentication, async (r
   } catch(error) { return apiError(res,400,'Unable to add evidence node',error); }
 });
 
-app.post('/api/governance/evidence-graph/edges', requireAuthentication, async (req: Request, res: Response) => {
+app.post('/api/governance/evidence-graph/edges', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const edge=linkEvidence(String(req.body?.from || ''),String(req.body?.to || ''),String(req.body?.relation || 'supports'));
     const actorId = String((req as any).auth?.uid || 'authenticated-actor');
@@ -3807,7 +3880,7 @@ app.get('/api/governance/provenance/verify', requireAuthentication, async (_req:
   }
 });
 
-app.post('/api/governance/provenance/events', requireAuthentication, async (req: Request, res: Response) => {
+app.post('/api/governance/provenance/events', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const type = String(req.body?.type || '').trim();
     const actorId = String(req.body?.actorId || (req as any).auth?.uid || 'authenticated-actor').trim();
@@ -3966,7 +4039,7 @@ app.post('/api/governance/geas/reconciliation/authority', requireOwner, async (r
   } catch (error) { return apiError(res, 503, 'GEAS authority store unavailable', error); }
 });
 
-app.post('/api/governance/geas/reconciliation/telemetry', requireAuthentication, async (req: Request, res: Response) => {
+app.post('/api/governance/geas/reconciliation/telemetry', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const envelope = createTelemetryEnvelope(req.body);
     await persistGeasTelemetryEnvelope(envelope);
@@ -4042,7 +4115,7 @@ app.get('/api/app-state', async (req: Request, res: Response) => {
     const state = await readAppState(String(auth.uid));
     res.json({ ok: true, state, identity: { uid: String(auth.uid) } });
   } catch (error) {
-    apiError(res, 500, error instanceof Error ? error.message : 'Unable to read app state');
+    return unexpectedError(res, 500, 'Unable to read app state', error);
   }
 });
 
@@ -4053,11 +4126,11 @@ app.put('/api/app-state', async (req: Request, res: Response) => {
     const state = await upsertState(String(auth.uid), req.body?.state || {});
     res.json({ ok: true, state, identity: { uid: String(auth.uid) } });
   } catch (error) {
-    apiError(res, 500, error instanceof Error ? error.message : 'Unable to persist app state');
+    return unexpectedError(res, 500, 'Unable to persist app state', error);
   }
 });
 
-app.post('/api/evidence/outcomes', async (req: Request, res: Response) => {
+app.post('/api/evidence/outcomes', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const body = req.body || {};
     const outcome = await recordVerifiedOutcome({
@@ -4159,7 +4232,7 @@ app.delete('/api/mobile/device/me', async (req: Request, res: Response) => {
 
 // 24x7 Agent Miner: public status, authenticated controls, and evidence-first cycles.
 app.get('/api/ai-web-network/status', async (_req: Request, res: Response) => {
-  try { return res.json({ ok: true, policy: getAIWebNetworkPolicy(), network: await getAIWebNetworkSnapshot(250) }); }
+  try { return res.json({ ok: true, policy: getAIWebNetworkPolicy(), network: publicStatusView(await getAIWebNetworkSnapshot(250)) }); }
   catch (error) { return apiError(res, 503, 'AI Web Network unavailable', error); }
 });
 
@@ -4178,7 +4251,7 @@ app.post('/api/ai-web-network/cycle', geasRateLimit, requireOwnerOrInternalServi
 });
 
 app.get('/api/model-network/status', async (_req: Request, res: Response) => {
-  try { return res.json({ ok: true, policy: getModelNetworkPolicy(), nodes: await getModelNetworkSnapshot(200) }); }
+  try { return res.json({ ok: true, policy: getModelNetworkPolicy(), nodes: publicStatusView(await getModelNetworkSnapshot(200)) }); }
   catch (error) { return apiError(res, 503, 'Model Network unavailable', error); }
 });
 
@@ -4188,7 +4261,7 @@ app.post('/api/model-network/discover', geasRateLimit, requireOwnerOrInternalSer
 });
 
 app.get('/api/internet-discovery/status', async (_req: Request, res: Response) => {
-  try { return res.json({ ok: true, policy: getInternetDiscoveryFabricPolicy(), ...(await getInternetDiscoveryFabricStatus(100)) }); }
+  try { return res.json(publicStatusView({ ok: true, policy: getInternetDiscoveryFabricPolicy(), ...(await getInternetDiscoveryFabricStatus(100)) })); }
   catch (error) { return apiError(res, 503, 'Internet Discovery Fabric unavailable', error); }
 });
 
@@ -4198,7 +4271,7 @@ app.post('/api/internet-discovery/run', requireOwnerOrInternalService, async (_r
 });
 
 app.get('/api/system/daemon', (_req: Request, res: Response) => {
-  return res.json(getGlorifierDaemonSnapshot());
+  return res.json(publicStatusView(getGlorifierDaemonSnapshot()));
 });
 
 app.post('/api/system/daemon/run', requireOwnerOrInternalService, async (_req: Request, res: Response) => {
@@ -4211,7 +4284,7 @@ app.post('/api/system/daemon/stop', requireOwner, (_req: Request, res: Response)
 });
 
 app.get('/api/global-verification/status', (_req: Request, res: Response) => {
-  return res.json(getGlobalVerificationFabricSnapshot());
+  return res.json(publicStatusView(getGlobalVerificationFabricSnapshot()));
 });
 
 app.post('/api/global-verification/run', requireOwnerOrInternalService, async (_req: Request, res: Response) => {
@@ -4224,7 +4297,7 @@ app.post('/api/global-verification/run', requireOwnerOrInternalService, async (_
 });
 
 app.get('/api/autonomous-verification/status', (_req: Request, res: Response) => {
-  return res.json(getAutonomousAuthenticationVerificationSnapshot());
+  return res.json(publicStatusView(getAutonomousAuthenticationVerificationSnapshot()));
 });
 
 app.post('/api/autonomous-verification/run', requireOwnerOrInternalService, async (_req: Request, res: Response) => {
@@ -4399,6 +4472,8 @@ async function initializeBackend(): Promise<void> {
     ['Autopilot mission persistence', initializeAutopilotMissionControl],
     ['agent harness session persistence', initializeAgentHarnessPersistence],
     ['revenue ledger', initializeRevenueLedger],
+    ['plans and credits', initializeMonetizationTables],
+    ['Alpaca broker connection', initializeAlpacaBrokerOAuth],
     ['economic operating system', initializeEconomicOperatingSystem],
     ['business model', initializeBusinessModel],
     ['internet discovery fabric', initializeInternetDiscoveryFabric],
@@ -4441,8 +4516,9 @@ async function startServer() {
     });
   }
 
-  const httpServer = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Personal Data Monetization Server running on http://0.0.0.0:${PORT}`);
+  const listenHost = process.env.GLORIFIER_LOOPBACK_ONLY === 'true' ? '127.0.0.1' : '0.0.0.0';
+  const httpServer = app.listen(PORT, listenHost, () => {
+    console.log(`Personal Data Monetization Server running on http://${listenHost}:${PORT}`);
   });
 
   // Drain active HTTP requests on container/platform termination. A bounded timeout

@@ -40,6 +40,9 @@ export const pricingPlans = [
   { id:'enterprise', name:'GLORIFIER Enterprise', billing:'contract+usage', includedWorkUnits:null, features:['enterprise governance','custom integrations','data products','dedicated controls'] }
 ] as const;
 
+/** AI requests that can be reserved without a paid plan in 30 days. */
+export const FREE_AI_REQUESTS = pricingPlans[0].includedWorkUnits;
+
 export function getBusinessModel() {
   return {
     version:GLORIFIER_BUSINESS_MODEL_VERSION,

@@ -199,6 +199,38 @@ test('Monetization Manager sends the allowlisted broker policy context without f
 });
 
 
+test('the plan screen states the free limit that the server counts, and promises no renewal', async () => {
+  const manager = await readSource('src/components/MonetizationManager.tsx');
+  assert.match(manager, /\{FREE_AI_REQUESTS\} AI requests per 30 days\./);
+  assert.match(manager, /does not renew by itself/);
+  assert.match(manager, /reserve one credit before sending an AI request/);
+  assert.doesNotMatch(manager, /one AI request that gets an answer/);
+  assert.doesNotMatch(manager, /renews\/expires/);
+});
+
+test('the server repeats the creation of tables that nothing else creates until its database answers', async () => {
+  const server = await readSource('server.ts');
+  const repeated = /const initializers: [\s\S]*?\n {2}\];/.exec(server)?.[0] ?? '';
+  for (const name of ['initializeMonetizationTables', 'initializeAlpacaBrokerOAuth']) assert.ok(repeated.includes(name), name);
+});
+
+test('the sprint panel shows the sprint, balance, requests and reinvestment plan that the server sends', async () => {
+  const server = await readSource('server.ts');
+  assert.match(server, /getAutonomousGrowthStatus\(userReference\),\s*\]\);\s*res\.json\(\{ ok: true, balance, requests, growth \}\);/);
+  assert.match(server, /const sprint = await getMonetizationSprintSnapshot\(.*\);\s*return res\.json\(\{ok:true, version:sprint\.version, sprint,/);
+  const panel = await readSource('src/components/MonetizationSprint.tsx');
+  assert.match(panel, /setSnapshot\(sprintPayload\.sprint\)/);
+  for (const field of ['balance.availableUsd', 'requests.some', 'growth.setAsideUsd']) assert.ok(panel.includes(field), field);
+  assert.doesNotMatch(panel, /payoutPayload\.payouts/);
+});
+
+test('chat panels show the model the provider reported and mark a merely requested one as such', async () => {
+  for (const panel of ['AiBrokerConsole', 'ComplianceScientistBot', 'PatentDisclosureDossier']) {
+    const source = await readSource(`src/components/${panel}.tsx`);
+    assert.match(source, /modelUsed: data\.servedModel \|\| \(data\.modelUsed \? `\$\{data\.modelUsed\} requested, served model not reported` : '/, panel);
+  }
+});
+
 test('broker epsilon is constrained to the UI-supported range', () => {
   assert.equal(normalizeBrokerPolicyContext({ globalEpsilon: 0.1 }).globalEpsilon, 0.1);
   assert.equal(normalizeBrokerPolicyContext({ globalEpsilon: 1.0 }).globalEpsilon, 1.0);

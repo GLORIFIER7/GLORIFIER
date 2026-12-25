@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
 import { getPostgresPool } from './db/postgres';
 import { governRevenueAction } from './revenue-control-plane';
+import { ACCOUNTED_LEDGER_ENTRY } from './revenue/ledger-fees';
+import { getVerifiedRevenueUsd, initializeRevenueLedger } from './revenue/engine';
 
 export const GLORIFIER_ECONOMIC_OS_VERSION = 'GEOS-1.0';
 
@@ -100,9 +103,9 @@ async function logEconomicEvent(input: {
   objectType: CommercialObject; objectId: string; eventType: string; status: CommercialStatus | string;
   amount?: number | null; currency?: string | null; evidenceStatus?: EconomicEvidenceStatus;
   externalRef?: string | null; governanceEventId?: string | null; source?: string | null; metadata?: Record<string, unknown>;
-}) {
+}, db: Pool | PoolClient = getPostgresPool()) {
   const id = `econ-${crypto.randomUUID()}`;
-  const r = await getPostgresPool().query(
+  const r = await db.query(
     `INSERT INTO glorifier_economic_events
       (id,object_type,object_id,event_type,status,amount,currency,evidence_status,external_ref,governance_event_id,source,metadata)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
@@ -313,6 +316,16 @@ export async function recordCustomerRoiEvidence(input: {
   return r.rows[0];
 }
 
+/** Only an open invoice can be paid, and only by its exact amount and currency. */
+async function assertPaysInvoice(db: Pool | PoolClient, invoiceId: string, amount: number, currency: string) {
+  const { rows: [invoice] } = await db.query('SELECT status,amount,currency FROM glorifier_invoices WHERE id=$1 FOR UPDATE', [invoiceId]);
+  if (!invoice) throw new Error('Invoice not found');
+  if (['paid','cancelled'].includes(invoice.status)) throw new Error(`Invoice is already ${invoice.status}`);
+  if (Number(invoice.amount) !== amount || String(invoice.currency).toUpperCase() !== currency) {
+    throw new Error('Payment does not match the amount and currency of the invoice');
+  }
+}
+
 export async function recordPaymentEvidence(input: {
   invoiceId?: string | null; contractId?: string | null; customerRef?: string | null;
   amount: number; currency?: string; externalRef: string; source: string;
@@ -321,51 +334,56 @@ export async function recordPaymentEvidence(input: {
 }) {
   await initializeEconomicOperatingSystem();
   const amount = Number(input.amount);
+  const currency = String(input.currency || 'USD').toUpperCase();
   const externalRef = String(input.externalRef || '').trim();
   if (!(amount > 0)) throw new Error('payment amount must be greater than zero');
   if (!externalRef) throw new Error('externalRef is required to verify payment');
+  if (input.invoiceId) await assertPaysInvoice(getPostgresPool(), input.invoiceId, amount, currency);
   const governance = await governRevenueAction({
     machine: 'saas',
     actionType: 'collect',
     objective: `Record payment evidence ${externalRef}`,
     evidenceRefs: [input.evidenceRef || externalRef],
-    amount, currency: input.currency || 'USD', actor: input.actor || 'human-owner'
+    amount, currency, actor: input.actor || 'human-owner'
   });
   if (governance.status === 'blocked') {
     return { verified:false, status:'blocked', governance, economicTruth:'Payment cannot become verified revenue without qualifying evidence.' };
   }
   const paymentId = `payment-${crypto.randomUUID()}`;
-  const p = await getPostgresPool().query(
-    `INSERT INTO glorifier_payment_evidence
-      (id,invoice_id,contract_id,customer_ref,amount,currency,external_ref,source,evidence_status,payload_hash,details)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,'verified',$9,$10) RETURNING *`,
-    [paymentId,input.invoiceId || null,input.contractId || null,input.customerRef || null,amount,input.currency || 'USD',
-      externalRef,input.source,input.payloadHash || null,JSON.stringify(input.details || {})]
-  );
-  const event = await logEconomicEvent({
-    objectType:'payment',objectId:paymentId,eventType:'payment-verified',status:'paid',amount,currency:input.currency,
-    evidenceStatus:'verified',externalRef,governanceEventId:governance.id,source:input.source
-  });
-  const revenueId = `revenue-${crypto.randomUUID()}`;
-  await getPostgresPool().query(
-    `INSERT INTO glorifier_verified_revenue
-      (id,economic_event_id,amount,currency,source,external_ref,evidence_ref,observed_at,verification_method,metadata)
-     VALUES($1,$2,$3,$4,$5,$6,$7,NOW(),'external-reference-plus-evidence',$8)`,
-    [revenueId,event.id,amount,input.currency || 'USD',input.source,externalRef,input.evidenceRef || null,JSON.stringify(input.details || {})]
-  );
-  if (input.invoiceId) {
-    await getPostgresPool().query(
-      `UPDATE glorifier_invoices SET status='paid',paid_at=NOW(),evidence_status='verified' WHERE id=$1`,
-      [input.invoiceId]
+  // Governance review is not independent payment verification. Preserve evidence
+  // without marking an invoice paid or adding a verified revenue record.
+  const client = await getPostgresPool().connect();
+  try {
+    await client.query('BEGIN');
+    if (input.invoiceId) await assertPaysInvoice(client, input.invoiceId, amount, currency);
+    const p = await client.query(
+      `INSERT INTO glorifier_payment_evidence
+        (id,invoice_id,contract_id,customer_ref,amount,currency,external_ref,source,evidence_status,payload_hash,details)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,'not_verified',$9,$10) RETURNING *`,
+      [paymentId,input.invoiceId || null,input.contractId || null,input.customerRef || null,amount,currency,
+        externalRef,input.source,input.payloadHash || null,JSON.stringify(input.details || {})]
     );
+    const event = await logEconomicEvent({
+      objectType:'payment',objectId:paymentId,eventType:'payment-evidence-recorded',status:'observed',amount,currency,
+      evidenceStatus:'not_verified',externalRef,governanceEventId:governance.id,source:input.source
+    }, client);
+    await client.query('COMMIT');
+    return { verified:false, status:'not_verified', payment:p.rows[0], economicEvent:event, governance,
+      revenueTruth:'UNVERIFIED: provider receipt must bind to this invoice and customer' };
+
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch {}
+    throw error;
+  } finally {
+    client.release();
   }
-  return { verified:true, status:'verified', payment:p.rows[0], economicEvent:event, revenueId, governance, revenueTruth:'VERIFIED' };
 }
 
 export async function listEconomicOperatingSnapshot() {
   await initializeEconomicOperatingSystem();
+  await initializeRevenueLedger();
   const db = getPostgresPool();
-  const [pricing,gwu,customers,dataProducts,agents,contracts,invoices,payments,revenue,events,roi] = await Promise.all([
+  const [pricing,gwu,customers,dataProducts,agents,contracts,invoices,payments,verifiedRevenueUsd,events,roi] = await Promise.all([
     db.query('SELECT * FROM glorifier_pricing_catalog ORDER BY created_at DESC LIMIT 500'),
     db.query('SELECT COALESCE(SUM(quantity),0) quantity, COUNT(*)::int events FROM glorifier_gwu_meter_events'),
     db.query('SELECT COUNT(DISTINCT tenant_id)::int customers FROM glorifier_customer_lifecycle WHERE stage IN (\'active\',\'expansion\',\'renewal\')'),
@@ -373,8 +391,8 @@ export async function listEconomicOperatingSnapshot() {
     db.query('SELECT COUNT(*)::int count FROM glorifier_agent_products'),
     db.query('SELECT COUNT(*)::int count FROM glorifier_commercial_contracts'),
     db.query('SELECT COUNT(*)::int count FROM glorifier_invoices'),
-    db.query('SELECT COUNT(*)::int count FROM glorifier_payment_evidence WHERE evidence_status=\'verified\''),
-    db.query('SELECT COALESCE(SUM(amount),0) amount, COALESCE(SUM(CASE WHEN currency=\'USD\' THEN amount ELSE 0 END),0) usd FROM glorifier_verified_revenue'),
+    db.query(`SELECT COUNT(*)::int count FROM revenue_ledger WHERE status='paid' AND ${ACCOUNTED_LEDGER_ENTRY}`),
+    getVerifiedRevenueUsd(),
     db.query('SELECT event_type,COUNT(*)::int count FROM glorifier_economic_events GROUP BY event_type ORDER BY count DESC'),
     db.query('SELECT COUNT(*)::int count FROM glorifier_economic_events WHERE object_type=\'roi\'')
   ]);
@@ -388,9 +406,9 @@ export async function listEconomicOperatingSnapshot() {
       invoices:Number(invoices.rows[0].count), verifiedPayments:Number(payments.rows[0].count),
       roiEvidence:Number(roi.rows[0].count)
     },
-    verifiedRevenue:{amount:Number(revenue.rows[0].amount),usd:Number(revenue.rows[0].usd),label:'VERIFIED'},
+    verifiedRevenue:{amount:verifiedRevenueUsd,currency:'USD',usd:verifiedRevenueUsd,label:'VERIFIED'},
     recentEventTypes:events.rows,
     pricing:pricing.rows.map((x:any)=>({...x,amount:x.amount==null?null:Number(x.amount),evidenceStatus:x.evidence_status})),
-    truth: 'Only glorifier_verified_revenue counts as VERIFIED revenue. Prices, usage, contracts, invoices, pipeline, ROI and market value remain separate evidence states.'
+    truth: 'Only the revenue ledger counts as VERIFIED revenue. Prices, usage, contracts, invoices, pipeline, ROI and market value remain separate evidence states.'
   };
 }

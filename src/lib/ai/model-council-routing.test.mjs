@@ -437,6 +437,35 @@ test('model council synthesis is pinned to the first successful provider and exa
   assert.equal(result.body.unifiedConsensus, result.body.synthesis.output);
 });
 
+test('model council names the model the provider reported, never the requested one in its place', async () => {
+  const result = await executeModelCouncilRequest({
+    participants: [
+      { providerId: 'openai', modelId: 'gpt-4o' },
+      { providerId: 'anthropic', modelId: 'claude-opus-5' },
+    ],
+    messages: [{ role: 'user', content: 'Review the system.' }],
+    topic: 'Review the system.',
+    generate: async (providerId, modelId) => ({
+      provider: providerId,
+      model: modelId,
+      ...(providerId === 'openai' ? { servedModel: 'gpt-4o-2024-08-06' } : {}),
+      text: 'Independent output.',
+    }),
+  });
+  const evidence = ({ model, servedModel, servedModelVerification }) => ({ model, servedModel, servedModelVerification });
+  const rerouted = { model: 'gpt-4o', servedModel: 'gpt-4o-2024-08-06', servedModelVerification: 'differs' };
+  assert.deepEqual(result.body.participants.map(evidence), [
+    rerouted,
+    { model: 'claude-opus-5', servedModel: null, servedModelVerification: 'unreported' },
+  ]);
+  assert.deepEqual(evidence(result.body.synthesis), rerouted);
+  // Both council panels show `name` as the author of the output.
+  assert.deepEqual(result.body.participants.map(({ name }) => name), [
+    'gpt-4o-2024-08-06, requested gpt-4o',
+    'claude-opus-5 requested, served model not reported',
+  ]);
+});
+
 test('model council execution returns a non-synthetic 503 when every selected provider fails', async () => {
   const result = await executeModelCouncilRequest({
     participants: [{ providerId: 'gemini', modelId: 'gemini-3.1-flash-lite' }],

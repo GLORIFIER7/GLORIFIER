@@ -9,7 +9,8 @@ import {
   normalizeRepositoryProviderId,
   normalizeRepositoryProviderEndpoint,
   isSafeRepositoryContributionInput,
-  isRepositoryMissionPublicContentApproved
+  isRepositoryMissionPublicContentApproved,
+  listRepositoryApprovedMissionIds
 } from './repository-contributor-policy.mjs';
 
 const NOW = '2026-11-16T15:00:00.000Z';
@@ -485,6 +486,22 @@ test('only exact owner-approved public mission IDs authorize mission-content egr
   }, 'mission-public-1'), false);
 });
 
+
+test('the approved mission IDs are listed only when the whole setting is valid', () => {
+  const list = (value) => listRepositoryApprovedMissionIds({
+    GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON: value,
+  });
+  assert.deepEqual(list('["mission-1","mission-2"]'), ['mission-1', 'mission-2']);
+  const hundred = Array.from({ length: 100 }, (_, index) => `mission-${index}`);
+  assert.deepEqual(list(JSON.stringify(hundred)), hundred);
+  for (const invalid of [
+    undefined, '', '[]', 'null', 'mission-1', '["mission-1"', '{"mission-1":true}',
+    '["mission-1",2]', '["mission-1","*"]', '["mission-1",""]',
+    JSON.stringify([...hundred, 'mission-100']),
+    JSON.stringify(['a'.repeat(128), ' '.repeat(8_000)]),
+  ]) assert.deepEqual(list(invalid), [], String(invalid).slice(0, 40));
+  assert.deepEqual(listRepositoryApprovedMissionIds(undefined), []);
+});
 
 test('requires the exact attested model ID to be present in the configured provider catalog', () => {
   const valid = attestation('gemini', 'vendor-free-tier', {

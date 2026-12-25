@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
-import { recordRevenueEvent, initializeRevenueLedger } from './revenue/engine';
 
 export type BountyStage =
   | 'DISCOVERED' | 'FUNDING_UNVERIFIED' | 'FUNDING_VERIFIED'
@@ -72,11 +71,13 @@ export async function discoverGithubBounties(limit = 30) {
       (id,source_url,repository,issue_number,title,advertised_amount,currency,funding_status,eligibility_status,stage,canonical_source,acceptance_criteria,evidence)
       VALUES($1,$2,$3,$4,$5,$6,$7,'unverified','unknown','FUNDING_UNVERIFIED',$8,$9::jsonb,$10::jsonb)
       ON CONFLICT(source_url) DO UPDATE SET title=EXCLUDED.title, advertised_amount=EXCLUDED.advertised_amount,
-      currency=EXCLUDED.currency, acceptance_criteria=EXCLUDED.acceptance_criteria, evidence=EXCLUDED.evidence
+      currency=EXCLUDED.currency, acceptance_criteria=EXCLUDED.acceptance_criteria,
+      -- Later entries are the evidence of its stages and its payment, which the issue text cannot replace.
+      evidence=CASE WHEN jsonb_array_length(github_bounty_opportunities.evidence) > 1 THEN github_bounty_opportunities.evidence ELSE EXCLUDED.evidence END
       RETURNING *
     `, [id,sourceUrl,repository,Number(issue.number),String(issue.title || '').slice(0,500),
       parsed.amount,parsed.currency,sourceUrl,JSON.stringify(acceptance(body)),JSON.stringify(evidence)]);
-    rows.push(result.rows[0]);
+    rows.push(bountyEvidenceView(result.rows[0]));
   }
   return rows;
 }
@@ -87,7 +88,14 @@ export async function listGithubBountyOpportunities(stage?: BountyStage, limit =
   const r = stage
     ? await getPostgresPool().query('SELECT * FROM github_bounty_opportunities WHERE stage=$1 ORDER BY discovered_at DESC LIMIT $2',[stage,n])
     : await getPostgresPool().query('SELECT * FROM github_bounty_opportunities ORDER BY discovered_at DESC LIMIT $1',[n]);
-  return r.rows;
+  return r.rows.map(bountyEvidenceView);
+}
+
+/** Preserve a legacy settlement for audit but withhold its unbound verification claim. */
+function bountyEvidenceView(row: Record<string, any>) {
+  return row.stage === 'SETTLED'
+    ? { ...row, recorded_stage: row.stage, stage: 'PAYMENT_PENDING', economicTruth: 'NOT_VERIFIED' }
+    : row;
 }
 
 export async function advanceGithubBountyStage(input: { id: string; stage: BountyStage; actor: string; evidenceRefs: string[] }) {
@@ -100,8 +108,9 @@ export async function advanceGithubBountyStage(input: { id: string; stage: Bount
     CLAIMED:['IN_PROGRESS','REJECTED','EXPIRED'],
     IN_PROGRESS:['PR_SUBMITTED','REJECTED'],
     PR_SUBMITTED:['ACCEPTED','REJECTED'],
-    ACCEPTED:['PAYMENT_PENDING','SETTLED'],
-    PAYMENT_PENDING:['SETTLED','REJECTED'],
+    // No provider-bound receipt verifier exists yet, so settlement is unavailable.
+    ACCEPTED:['PAYMENT_PENDING'],
+    PAYMENT_PENDING:['REJECTED'],
     SETTLED:[], REJECTED:[], EXPIRED:[]
   };
   const db = getPostgresPool();
@@ -112,40 +121,51 @@ export async function advanceGithubBountyStage(input: { id: string; stage: Bount
   if ((input.stage === 'FUNDING_VERIFIED' || input.stage === 'ELIGIBILITY_VERIFIED') && !input.evidenceRefs.length) {
     throw new Error('Canonical evidence is required for verification.');
   }
-  await db.query('UPDATE github_bounty_opportunities SET stage=$2,last_verified_at=NOW(),funding_status=CASE WHEN $2=\'FUNDING_VERIFIED\' THEN \'verified\' ELSE funding_status END WHERE id=$1',[input.id,input.stage]);
+  const evidence = input.evidenceRefs.length ? [{ type:'stage', stage:input.stage, actor:input.actor, refs:input.evidenceRefs }] : [];
+  const updated = await db.query(`UPDATE github_bounty_opportunities SET stage=$2,last_verified_at=NOW(),evidence=evidence || $3::jsonb,
+      funding_status=CASE WHEN $2='FUNDING_VERIFIED' THEN 'verified' ELSE funding_status END,
+      eligibility_status=CASE WHEN $2='ELIGIBILITY_VERIFIED' THEN 'verified' ELSE eligibility_status END
+    WHERE id=$1 AND stage=$4 RETURNING id`,[input.id,input.stage,JSON.stringify(evidence),from]);
+  if (!updated.rows[0]) throw new Error('Bounty stage changed in the meantime; nothing was saved.');
   return { id:input.id, previousStage:from, stage:input.stage, actor:input.actor, evidenceRefs:input.evidenceRefs, updatedAt:new Date().toISOString() };
 }
 
+/**
+ * Historical API name retained for compatibility. A caller-submitted payment reference
+ * is a claim, not an authoritative receipt. Never book revenue or advance settlement here.
+ */
 export async function recordVerifiedBountyPayout(input: { id:string; userReference:string; amount:number; currency:string; paymentReference:string; evidenceUrl:string; actor:string }) {
-  await initializeGithubBountyPipeline();
-  if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error('Verified payout amount must be positive.');
-  if (!input.userReference || !input.paymentReference || !input.evidenceUrl) throw new Error('User reference, canonical payment reference and evidence URL are required.');
-  await initializeRevenueLedger();
-  const db = getPostgresPool();
-  const r = await db.query('SELECT * FROM github_bounty_opportunities WHERE id=$1',[input.id]);
-  if (!r.rows[0] || !['ACCEPTED','PAYMENT_PENDING'].includes(r.rows[0].stage)) throw new Error('Payout requires accepted work.');
+  if (!Number.isFinite(input.amount) || input.amount <= 0 || !Number.isSafeInteger(Math.round(input.amount * 100))) throw new Error('Claimed payout amount must be positive and bounded.');
+  if (!input.userReference.trim() || !input.paymentReference.trim() || !input.evidenceUrl.trim()) throw new Error('User reference, payment reference and evidence URL are required.');
   const currency=input.currency.toUpperCase();
-  const eventId='github-bounty-settlement-'+input.id+'-'+crypto.createHash('sha256').update(input.paymentReference+'|'+input.evidenceUrl).digest('hex').slice(0,24);
-  const ledger=await recordRevenueEvent({
-    eventId,
-    provider:'github-bounty-settlement',
-    providerTransactionId:input.paymentReference,
-    customerReference:r.rows[0].repository+'#'+r.rows[0].issue_number,
-    userReference:input.userReference,
-    currency,
-    amountMinor:Math.round(input.amount*100),
-    status:'paid',
-    metadata:{ opportunityId:input.id, sourceUrl:r.rows[0].source_url, acceptanceStage:r.rows[0].stage, settlementEvidenceUrl:input.evidenceUrl, evidenceClass:'canonical-payment-evidence' }
-  });
-  await db.query('UPDATE github_bounty_opportunities SET stage=\'SETTLED\',last_verified_at=NOW(),evidence=evidence || $2::jsonb WHERE id=$1',[input.id,JSON.stringify([{type:'settlement',paymentReference:input.paymentReference,evidenceUrl:input.evidenceUrl,ledgerEventId:eventId}])]);
-  return { status:'SETTLED', economicTruth:'VERIFIED_REVENUE', amount:input.amount, currency, paymentReference:input.paymentReference, evidenceUrl:input.evidenceUrl, actor:input.actor, revenueLedgerEventId:eventId, ledgerInserted:ledger.inserted, settledAt:new Date().toISOString() };
+  if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Currency must be an ISO 4217 uppercase code');
+  await initializeGithubBountyPipeline();
+  const client = await getPostgresPool().connect();
+  try {
+    await client.query('BEGIN');
+    const r = await client.query('SELECT * FROM github_bounty_opportunities WHERE id=$1 FOR UPDATE',[input.id]);
+    if (!r.rows[0] || !['ACCEPTED','PAYMENT_PENDING'].includes(r.rows[0].stage)) throw new Error('Payout requires accepted work.');
+    const claim={type:'settlement-claim', paymentReference:input.paymentReference, evidenceUrl:input.evidenceUrl,
+      userReference:input.userReference, amount:input.amount, currency, actor:input.actor, verification:'not-provider-bound'};
+    const evidence=Array.isArray(r.rows[0].evidence)?r.rows[0].evidence:[];
+    const duplicate=evidence.some((entry: Record<string, unknown>) => Object.entries(claim).every(([key,value])=>entry[key]===value));
+    if (!duplicate) await client.query('UPDATE github_bounty_opportunities SET evidence=evidence || $2::jsonb WHERE id=$1',[input.id,JSON.stringify([claim])]);
+    await client.query('COMMIT');
+    return { status:r.rows[0].stage as BountyStage, economicTruth:'NOT_VERIFIED', verificationHold:'An authoritative receipt must bind the payout to this bounty and earner',
+      amount:input.amount,currency,paymentReference:input.paymentReference,evidenceUrl:input.evidenceUrl,actor:input.actor,revenueLedgerEventId:null,ledgerInserted:false };
+  } catch(error) {
+    try { await client.query('ROLLBACK'); } catch {}
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export function getGithubBountyPipelinePolicy() {
   return {
     pipeline:'DISCOVER → VERIFY FUNDING → VERIFY ELIGIBILITY → CLAIM → SOLVE → PR/REPORT → ACCEPTANCE → VERIFY PAYOUT → SETTLE',
     antiFabricationRule:'Advertised rewards, estimates, labels, mirrors, wallet balances and promises are never verified revenue.',
-    payoutRule:'Only canonical payment evidence after acceptance can become VERIFIED_REVENUE.',
+    payoutRule:'Caller payout claims are held as NOT_VERIFIED; authoritative receipt binding is required before settlement.',
     securityRule:'Security bounty work is restricted to explicitly authorized, in-scope targets and program rules.',
     externalExecution:'No automatic claims, external PRs, payment acceptance or irreversible actions without authorization.',
     humanAuthority:true

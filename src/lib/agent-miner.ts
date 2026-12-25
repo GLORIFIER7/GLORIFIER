@@ -44,12 +44,28 @@ let mode: MinerMode = 'intelligence';
 let lastCycle: MinerCycle | null = null;
 let cyclesCompleted = 0;
 let computeAuthorized = false;
+/** The last Start or Pause of the owner. Undefined until the owner decides or the state is restored. */
+let pausedByOwner: boolean | undefined;
+
+/** Stored instead of PAUSED for a pause by the owner, because a restart resumes every other paused miner. */
+const OWNER_PAUSE = 'PAUSED_BY_OWNER';
+
+function saveState() {
+  // While the stored status is unknown it is kept, because it can be a pause by the owner.
+  const stored = pausedByOwner === undefined ? null : pausedByOwner ? OWNER_PAUSE : status;
+  void persistAgentMinerState(stored, mode, computeAuthorized).catch(() => undefined);
+}
 
 export async function restoreAgentMinerState() {
   try {
     const saved = await loadAgentMinerState();
     if (!saved) return getAgentMinerSnapshot();
-    status = saved.status === 'RUNNING' ? 'PAUSED' : saved.status as MinerStatus;
+    // A decision that the owner made in this process is newer than the stored one.
+    pausedByOwner ??= saved.status === OWNER_PAUSE;
+    if (saved.status === 'STOPPED') status = 'STOPPED';
+    // Without its timer a miner is not active: startAgentMinerDaemon alone resumes it. If the
+    // database was not ready at the start, the timer already runs and only a pause changes that.
+    else if (pausedByOwner || !daemonTimer) status = 'PAUSED';
     mode = saved.mode as MinerMode;
     computeAuthorized = Boolean(saved.compute_authorized);
     const worker = providers.find((p) => p.id === 'compute-worker');
@@ -87,13 +103,14 @@ export function getAgentMinerSnapshot() {
 
 export function setAgentMinerRunning(running: boolean, requestedMode?: MinerMode) {
   if (requestedMode) mode = requestedMode;
+  pausedByOwner = !running;
   if (running && !daemonTimer) {
     status = 'PAUSED';
-    void persistAgentMinerState(status, mode, computeAuthorized).catch(() => undefined);
+    saveState();
     return { ...getAgentMinerSnapshot(), actionError: 'The background daemon is not configured or running; Agent Miner cannot be marked RUNNING.' };
   }
   status = running ? 'RUNNING' : 'PAUSED';
-  void persistAgentMinerState(status, mode, computeAuthorized).catch(() => undefined);
+  saveState();
   return getAgentMinerSnapshot();
 }
 
@@ -106,7 +123,7 @@ export function setComputeWorkerAuthorization(enabled: boolean) {
   }
   if (enabled && mode === 'intelligence') mode = 'authorized-compute';
   if (!enabled && mode === 'authorized-compute') mode = 'intelligence';
-  void persistAgentMinerState(status, mode, computeAuthorized).catch(() => undefined);
+  saveState();
   return getAgentMinerSnapshot();
 }
 
@@ -143,23 +160,32 @@ export async function runAgentMinerCycle(): Promise<MinerCycle> {
 
   lastCycle = cycle;
   cyclesCompleted += 1;
-  if (!healthyProviders.length) status = 'DEGRADED';
+  // A cycle reports provider health only; a human pause or stop stays in force.
+  if (status === 'RUNNING' || status === 'DEGRADED') status = healthyProviders.length ? 'RUNNING' : 'DEGRADED';
   void persistAgentMinerCycle(cycle).catch(() => undefined);
-  void persistAgentMinerState(status, mode, computeAuthorized).catch(() => undefined);
+  saveState();
   return cycle;
 }
 
 let daemonTimer: ReturnType<typeof setInterval> | null = null;
 
+function markCycleFailure() {
+  // A rejected in-flight cycle does not undo a more recent human pause.
+  if (!pausedByOwner && (status === 'RUNNING' || status === 'DEGRADED')) status = 'DEGRADED';
+}
+
 export function startAgentMinerDaemon() {
   if (process.env.AGENT_MINER_DAEMON !== 'true' || daemonTimer) return;
   if (status === 'STOPPED') return;
-  status = 'RUNNING';
   const intervalMs = getPassiveBackgroundIntervalMs(process.env.AGENT_MINER_INTERVAL_MS);
-  void runAgentMinerCycle().catch(() => { status = 'DEGRADED'; });
+  // The timer also starts for a miner that the owner paused, so that the owner can resume it.
+  if (!pausedByOwner) {
+    status = 'RUNNING';
+    void runAgentMinerCycle().catch(markCycleFailure);
+  }
   daemonTimer = setInterval(() => {
-    if (status !== 'RUNNING') return;
-    void runAgentMinerCycle().catch(() => { status = 'DEGRADED'; });
+    if (pausedByOwner || status === 'PAUSED' || status === 'STOPPED') return;
+    void runAgentMinerCycle().catch(markCycleFailure);
   }, intervalMs);
 }
 

@@ -159,6 +159,29 @@ test("Gemini uses its native generateContent contract and exact attested endpoin
   assert.equal(JSON.stringify(result).includes("test-gemini-secret"), false);
 });
 
+test("the evidence keeps the attested model and the model that answered apart", async () => {
+  const geminiAttestation = {
+    ...attestation, providerId: "gemini", mode: "vendor-free-tier", modelFree: true, modelId: "attested-model",
+    evidenceUrl: "https://ai.google.dev/gemini-api/docs/rate-limits",
+    endpointUrl: "https://generativelanguage.googleapis.com/v1beta",
+  };
+  const verify = (providerId, owner, env, catalog, reply) => verifySelectedLiveAiProvider(providerId, {
+    ALLOW_FREE_INFERENCE: "true", GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([owner]), ...env,
+  }, { now, fetchImpl: async (_url, init) => new Response(JSON.stringify(init.method === "GET" ? catalog : reply), { status: 200 }) });
+  const gemini = (report) => verify("gemini", geminiAttestation, { GEMINI_API_KEY: "test-key" },
+    { models: [{ name: "models/attested-model" }] },
+    { candidates: [{ content: { parts: [{ text: "GLORIFIER_RUNTIME_PROBE_OK" }] } }], ...report });
+  const openai = (report) => verify("openai", attestation, { OPENAI_API_KEY: "test-key" },
+    { data: [{ id: "gpt-4o" }] },
+    { choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" } }], ...report });
+  const models = (result) => [result.status, result.modelId, result.servedModel, result.servedModelVerification];
+
+  assert.deepEqual(models(await gemini({ modelVersion: "another-model" })), ["VERIFIED", "attested-model", "another-model", "differs"]);
+  assert.deepEqual(models(await gemini({ modelVersion: "models/attested-model" })), ["VERIFIED", "attested-model", "models/attested-model", "matches"]);
+  assert.deepEqual(models(await gemini({})), ["VERIFIED", "attested-model", null, "unreported"]);
+  assert.deepEqual(models(await openai({ model: "gpt-4o-2024-08-06" })), ["VERIFIED", "gpt-4o", "gpt-4o-2024-08-06", "differs"]);
+});
+
 test("Anthropic model catalogue preserves its query string and uses the Messages API", async () => {
   const anthropicAttestation = {
     ...attestation,

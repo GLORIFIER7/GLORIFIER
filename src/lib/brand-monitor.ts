@@ -68,21 +68,57 @@ export async function addBrandTerm(input: Partial<BrandTerm> & { term: string })
   const x=r.rows[0]; return {id:x.id,term:x.term,termType:x.term_type,status:x.status,jurisdictions:x.jurisdictions||[],ownershipEvidence:x.ownership_evidence||[],notes:x.notes};
 }
 
+const BRAND_CLASSIFICATIONS = new Set<BrandObservationClassification>([
+  'owned_or_authorized', 'likely_unrelated', 'possible_confusion_or_infringement', 'needs_review',
+]);
+
+/** Serialize the exact deduplication identity across cooperating writers without
+ * migrating or deleting historical duplicate evidence. Observation and alert
+ * commit together, including on retries after a failed insert.
+ */
 export async function recordBrandObservation(input: Omit<BrandObservation,'id'|'evidenceHash'|'reviewStatus'>) {
+  if (!BRAND_CLASSIFICATIONS.has(input.classification)) throw new Error('Invalid brand observation classification');
   await initializeBrandMonitorTables();
-  const evidenceHash = crypto.createHash('sha256').update(JSON.stringify({
-    termId:input.termId, sourceUrl:input.sourceUrl, observedAt:input.observedAt, matchedText:input.matchedText, context:input.context
-  })).digest('hex');
-  const id = `obs-${crypto.randomUUID()}`;
-  const r = await getPostgresPool().query(`INSERT INTO brand_observations
-    (id,term_id,source_type,source_url,source_name,observed_at,matched_text,context,classification,confidence,evidence_hash,review_status)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'new') RETURNING *`,
-    [id,input.termId,input.sourceType,input.sourceUrl,input.sourceName,input.observedAt,input.matchedText,input.context,input.classification,input.confidence,evidenceHash]);
-  if (input.classification==='possible_confusion_or_infringement') {
-    await getPostgresPool().query(`INSERT INTO brand_alerts(id,observation_id,severity,reason) VALUES($1,$2,'high',$3)`,
-      [`alert-${crypto.randomUUID()}`,id,'Possible brand confusion or infringement requires human/legal review.']);
+  const deduplicationKey = JSON.stringify([input.termId, input.sourceUrl, input.matchedText]);
+  // A hash collision merely serializes different findings; equality remains the
+  // exact tuple comparison. Scope the advisory lock to this application feature.
+  const lockKey = crypto.createHash('sha256').update('brand-observation-v1:').update(deduplicationKey).digest().readBigInt64BE(0).toString();
+  const db = await getPostgresPool().connect();
+  let discard = false;
+  try {
+    await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+    await db.query("SET LOCAL lock_timeout = '5s'");
+    await db.query('SELECT pg_advisory_xact_lock($1::bigint)', [lockKey]);
+    // Must be a separate statement AFTER acquiring the lock so READ COMMITTED
+    // observes the preceding writer's committed record.
+    const known = await db.query('SELECT id FROM brand_observations WHERE term_id=$1 AND source_url=$2 AND matched_text=$3 LIMIT 1',
+      [input.termId,input.sourceUrl,input.matchedText]);
+    if (known.rows.length) {
+      await db.query('COMMIT');
+      return null;
+    }
+    const evidenceHash = crypto.createHash('sha256').update(JSON.stringify({
+      termId:input.termId, sourceUrl:input.sourceUrl, observedAt:input.observedAt, matchedText:input.matchedText, context:input.context
+    })).digest('hex');
+    const id = `obs-${crypto.randomUUID()}`;
+    const r = await db.query(`INSERT INTO brand_observations
+      (id,term_id,source_type,source_url,source_name,observed_at,matched_text,context,classification,confidence,evidence_hash,review_status)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'new') RETURNING *`,
+      [id,input.termId,input.sourceType,input.sourceUrl,input.sourceName,input.observedAt,input.matchedText,input.context,input.classification,input.confidence,evidenceHash]);
+    if (r.rowCount !== 1 || !r.rows[0]) throw new Error('Brand observation was not stored');
+    if (input.classification==='possible_confusion_or_infringement') {
+      const alert = await db.query(`INSERT INTO brand_alerts(id,observation_id,severity,reason) VALUES($1,$2,'high',$3) RETURNING id`,
+        [`alert-${crypto.randomUUID()}`,id,'Possible brand confusion or infringement requires human/legal review.']);
+      if (alert.rowCount !== 1) throw new Error('Brand alert was not stored');
+    }
+    await db.query('COMMIT');
+    return r.rows[0];
+  } catch (error) {
+    try { await db.query('ROLLBACK'); } catch { discard = true; }
+    throw error;
+  } finally {
+    db.release(discard);
   }
-  return r.rows[0];
 }
 
 export async function listBrandObservations(limit=100): Promise<BrandObservation[]> {
@@ -102,7 +138,8 @@ export async function listBrandAlerts(limit=100) {
 export function classifyBrandMatch(term:string, matchedText:string, sourceUrl:string): BrandObservationClassification {
   const lower=matchedText.toLowerCase();
   if (lower === term.toLowerCase()) return 'needs_review';
-  if (/official|authorized|partner|owned by glorifier/i.test(lower)) return 'owned_or_authorized';
+  // A page's self-description cannot prove official status, authorization or ownership.
+  if (/official|authorized|partner|owned by glorifier/i.test(lower)) return 'needs_review';
   if (/github\.com\/glorifier7/i.test(sourceUrl) || /glorifier/i.test(sourceUrl)) return 'needs_review';
   return 'likely_unrelated';
 }
