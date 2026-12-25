@@ -111,9 +111,9 @@ export async function run24x7OpportunityDiscoveryCycle(actor = 'ai-ceo-autonomou
     const failures: string[] = []; let failuresInARow = 0;
     try {
       const findings = await fetchSource(source);
+      findingsObserved += findings.length;
       for (const finding of findings) {
         if (failuresInARow === MAX_FAILURES_IN_A_ROW) break;
-        findingsObserved++;
         const failuresBefore = failures.length;
         try {
           const fingerprint = crypto.createHash('sha256').update(finding.sourceId + '|' + finding.url + '|' + finding.title).digest('hex');

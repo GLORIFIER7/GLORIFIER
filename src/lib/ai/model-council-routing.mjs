@@ -1,3 +1,5 @@
+import { reportedServedModel } from './completion.ts';
+
 export const MAX_MODEL_COUNCIL_PROVIDERS = 8;
 export const DEFAULT_MODEL_COUNCIL_TIMEOUT_MS = 30_000;
 
@@ -207,12 +209,13 @@ export async function executeModelCouncilProviders({
       if (!isValidModelCouncilResponse(response, providerId, modelId)) {
         throw new Error('Provider response did not match the requested provider/model contract.');
       }
+      const servedModel = reportedServedModel(response.servedModel);
       return {
         status: 'fulfilled',
         value: {
           provider: providerId,
           model: response.model,
-          ...(response.servedModel === undefined ? {} : { servedModel: response.servedModel }),
+          ...(servedModel === undefined ? {} : { servedModel }),
           text: response.text.trim(),
           latencyMs: Number.isFinite(response.latencyMs) ? response.latencyMs : null,
         },

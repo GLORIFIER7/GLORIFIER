@@ -168,7 +168,7 @@ export const MonetizationManager: React.FC<MonetizationManagerProps> = ({ policy
           </div>
         </div>
         <p className="mt-3 text-xs text-slate-400">We reserve one credit before sending an AI request. If the connection fails, the credit stays reserved until we can verify the outcome. A payment covers 30 days and does not renew by itself. Paying again before the plan ends adds 30 days and the new credits to what is left.</p>
-        {subscription && <div className="mt-4 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3 text-sm text-emerald-200">Server-reported subscription record: {subscription.plan_id} · {subscription.status}{subscription.expires_at ? ' · paid until ' + new Date(subscription.expires_at).toLocaleDateString() : ''}</div>}
+        {subscription && <div className="mt-4 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3 text-sm text-emerald-200">Server-reported subscription record: {subscription.plan_id} · {subscription.status}{subscription.status === 'reconciliation_required' ? ' · payment environment unverified; no entitlement implied' : subscription.expires_at ? ' · paid until ' + new Date(subscription.expires_at).toLocaleDateString() : ''}</div>}
         {aiRequests && <div className="mt-3 text-sm text-slate-300">AI requests left: {aiRequests.plan} from your plan, {aiRequests.free} free</div>}
         {paymentMessage && <div className="mt-4 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-sm text-amber-200">{paymentMessage}</div>}
       </div>

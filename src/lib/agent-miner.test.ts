@@ -2,6 +2,7 @@ import { getPassiveBackgroundIntervalMs } from './background-cadence';
 import { getAgentMinerSnapshot, runAgentMinerCycle, setAgentMinerRunning, setComputeWorkerAuthorization, startAgentMinerDaemon } from './agent-miner';
 import { initializeAgentMinerState } from './agent-miner-state';
 import { postgresFixture } from './db/postgres.fixture';
+import { getPostgresPool } from './db/postgres';
 import { strict as assert } from 'node:assert';
 import { after, test, type TestContext } from 'node:test';
 
@@ -24,8 +25,8 @@ test('without a daemon timer the cadence is reported as not configured', () => {
   assert.doesNotMatch(snapshot.cadence, /24x7/i, 'no continuous-operation claim without a timer');
 });
 
-test('the miner cannot be marked RUNNING without a daemon timer', () => {
-  const result = setAgentMinerRunning(true, 'intelligence');
+test('the miner cannot be marked RUNNING without a daemon timer', async () => {
+  const result = await setAgentMinerRunning(true, 'intelligence');
   assert.equal(result.status, 'PAUSED');
   const actionError = 'actionError' in result ? result.actionError : undefined;
   assert.match(String(actionError), /daemon is not configured or running/);
@@ -54,14 +55,15 @@ test('a cycle completes without claiming work, proof-of-work or revenue', async 
   assert.equal(getAgentMinerSnapshot().cyclesCompleted, before + 1);
 });
 
-test('revoking compute authorization disables the compute worker', () => {
-  const granted = setComputeWorkerAuthorization(true);
+test('revoking compute authorization disables the compute worker', async (t) => {
+  postgresFixture(t); await initializeAgentMinerState();
+  const granted = await setComputeWorkerAuthorization(true);
   const grantedWorker = granted.providers.find(p => p.id === 'compute-worker');
   assert.ok(grantedWorker, 'compute-worker provider must exist');
   assert.equal(grantedWorker.enabled, true, 'granting authorization enables the worker');
   assert.equal(granted.mode, 'authorized-compute');
 
-  const revoked = setComputeWorkerAuthorization(false);
+  const revoked = await setComputeWorkerAuthorization(false);
   const worker = revoked.providers.find(p => p.id === 'compute-worker');
   assert.ok(worker, 'compute-worker provider must exist');
   assert.equal(worker.enabled, false, 'revoking authorization disables the worker');
@@ -114,9 +116,10 @@ function useEnvironment(t: TestContext, values: Record<string, string | undefine
   t.after(() => { for (const [name, value] of previous) apply(name, value); });
 }
 
-test('the miner timer keeps checking without providers and recovers when one is available', (t) => {
+test('the miner timer keeps checking without providers and recovers when one is available', async (t) => {
+  postgresFixture(t); await initializeAgentMinerState();
   useEnvironment(t, noProviders);
-  setAgentMinerRunning(true);
+  await setAgentMinerRunning(true);
   minerTick();
   const degraded = getAgentMinerSnapshot();
   assert.equal(degraded.status, 'DEGRADED');
@@ -129,8 +132,9 @@ test('the miner timer keeps checking without providers and recovers when one is 
 });
 
 test('an observation cycle never overrides a human pause', async (t) => {
+  postgresFixture(t); await initializeAgentMinerState();
   useEnvironment(t, noProviders);
-  const paused = setAgentMinerRunning(false);
+  const paused = await setAgentMinerRunning(false);
   minerTick();
   assert.equal(getAgentMinerSnapshot().cyclesCompleted, paused.cyclesCompleted, 'the timer skips a paused miner');
   await runAgentMinerCycle();
@@ -167,10 +171,11 @@ test('a restored miner is not reported as active before its timer runs', async (
 });
 
 test('after a restart the miner runs again, unless the owner paused it', async (t) => {
-  const { start } = await minerServer(t);
+  const { start, database } = await minerServer(t);
+  database.exec("UPDATE agent_miner_state SET status='RUNNING'");
   const first = await start();
   assert.equal(first.getAgentMinerSnapshot().status, 'RUNNING');
-  first.setAgentMinerRunning(false);
+  await first.setAgentMinerRunning(false);
 
   const second = await start();
   assert.deepEqual([second.getAgentMinerSnapshot().status, second.getAgentMinerSnapshot().cyclesCompleted], ['PAUSED', 0]);
@@ -179,7 +184,7 @@ test('after a restart the miner runs again, unless the owner paused it', async (
 
   const third = await start();
   assert.equal(third.getAgentMinerSnapshot().status, 'PAUSED');
-  assert.equal(third.setAgentMinerRunning(true).status, 'RUNNING', 'the owner can resume it');
+  assert.equal((await third.setAgentMinerRunning(true)).status, 'RUNNING', 'the owner can resume it');
   assert.equal((await start()).getAgentMinerSnapshot().status, 'RUNNING');
 });
 
@@ -190,30 +195,79 @@ test('a restore after a slow database start keeps a running miner and the latest
     miner.startAgentMinerDaemon();
     return miner;
   };
+  database.exec("UPDATE agent_miner_state SET status='RUNNING'");
   const running = await startWithoutDatabase();
+  assert.equal(running.getAgentMinerSnapshot().status, 'PAUSED', 'unknown stored state is not permission');
   assert.equal((await running.restoreAgentMinerState()).status, 'RUNNING');
-  running.setAgentMinerRunning(false);
+  await running.setAgentMinerRunning(false);
 
   const paused = await startWithoutDatabase();
   assert.equal((await paused.restoreAgentMinerState()).status, 'PAUSED', 'the stored pause of the owner is applied late');
 
   database.rejects = () => true;
-  paused.setAgentMinerRunning(true);
+  await assert.rejects(paused.setAgentMinerRunning(true), /not persisted/);
   database.rejects = () => false;
-  assert.equal((await paused.restoreAgentMinerState()).status, 'RUNNING', 'the decision in this process is newer');
+  assert.equal((await paused.restoreAgentMinerState()).status, 'PAUSED', 'failed start remains paused');
   await paused.runAgentMinerCycle();
-  assert.equal((await start()).getAgentMinerSnapshot().status, 'RUNNING', 'the next cycle saves it');
+  assert.equal((await start()).getAgentMinerSnapshot().status, 'PAUSED', 'a cycle cannot overwrite stored pause');
+  assert.equal((await paused.setAgentMinerRunning(true)).status, 'RUNNING');
+  assert.equal((await start()).getAgentMinerSnapshot().status, 'RUNNING');
 });
 
 test('a rejected scheduled cycle cannot override a pause made before its rejection handler', async (t) => {
+  postgresFixture(t); await initializeAgentMinerState();
   useEnvironment(t, noProviders);
-  setAgentMinerRunning(true);
+  await setAgentMinerRunning(true);
   const clock = t.mock.method(Date.prototype, 'toISOString', () => { throw new Error('fixture clock rejected'); });
   minerTick(); // synchronous failure in async cycle: its rejection handler is queued
   clock.mock.restore();
-  const paused = setAgentMinerRunning(false);
+  const pause = setAgentMinerRunning(false);
   await Promise.resolve();
+  const paused = await pause;
   assert.equal(getAgentMinerSnapshot().status, 'PAUSED');
   minerTick();
   assert.equal(getAgentMinerSnapshot().cyclesCompleted, paused.cyclesCompleted, 'paused timer does not run another cycle');
+});
+
+test('legacy PAUSED and a failed durable pause never become a successful automatic restart', async (t) => {
+  const { database, start } = await minerServer(t);
+  database.exec("UPDATE agent_miner_state SET status='PAUSED'");
+  const miner = await start();
+  assert.equal(miner.getAgentMinerSnapshot().status, 'PAUSED');
+  assert.equal(miner.getAgentMinerSnapshot().cyclesCompleted, 0);
+  await miner.setAgentMinerRunning(true);
+  database.rejects = sql => sql.startsWith('UPDATE agent_miner_state');
+  await assert.rejects(miner.setAgentMinerRunning(false), /not persisted/);
+  assert.equal(miner.getAgentMinerSnapshot().status, 'PAUSED', 'in-memory pause takes effect even if the API cannot confirm durability');
+});
+
+test('concurrent owner controls serialize, and a pause waits for its durable write', async (t) => {
+  const { database, start } = await minerServer(t);
+  const miner = await start();
+  const query = getPostgresPool().query as (...args: any[]) => Promise<any>;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let entered!: () => void;
+  const inWrite = new Promise<void>(resolve => { entered = resolve; });
+  const written: string[] = [];
+  t.mock.method(getPostgresPool(), 'query', async (sql: string, values: unknown[]) => {
+    if (sql.startsWith('UPDATE agent_miner_state')) {
+      written.push(String(values[1]));
+      if (written.length === 1) { entered(); await gate; }
+    }
+    return query(sql, values);
+  });
+  const running = miner.setAgentMinerRunning(true);
+  await inWrite;
+  let pauseConfirmed = false;
+  const pause = miner.setAgentMinerRunning(false).then(result => { pauseConfirmed = true; return result; });
+  await Promise.resolve();
+  assert.equal(pauseConfirmed, false);
+  assert.deepEqual(written, ['RUNNING']);
+  release();
+  await running;
+  assert.equal((await pause).status, 'PAUSED');
+  assert.deepEqual(written, ['RUNNING', 'PAUSED_BY_OWNER']);
+  assert.deepEqual(database.rows('SELECT status FROM agent_miner_state'), [{ status: 'PAUSED_BY_OWNER' }]);
+  assert.equal((await start()).getAgentMinerSnapshot().status, 'PAUSED');
 });

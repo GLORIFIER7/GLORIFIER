@@ -487,6 +487,35 @@ test('only exact owner-approved public mission IDs authorize mission-content egr
 });
 
 
+test('invalid mission ID inputs are refused before accessing the approval setting', () => {
+  let accesses = 0;
+  const env = {
+    get GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON() {
+      accesses += 1;
+      return JSON.stringify(['mission-public-1', 'a'.repeat(128)]);
+    },
+  };
+  for (const invalid of [
+    undefined, null, 42, true, [], ['mission-public-1'], Object('mission-public-1'),
+    { toString: () => 'mission-public-1' }, '', '*', ' mission-public-1', 'mission-public-1/',
+    'a'.repeat(129),
+  ]) assert.equal(isRepositoryMissionPublicContentApproved(env, invalid), false);
+  assert.equal(accesses, 0, 'invalid mission IDs must be rejected before parsing approvals');
+  assert.equal(isRepositoryMissionPublicContentApproved(env, 'mission-public-1'), true);
+  assert.equal(isRepositoryMissionPublicContentApproved(env, 'a'.repeat(128)), true);
+  assert.equal(accesses, 2);
+});
+
+test('non-object approval environments cannot authorize public mission content', () => {
+  const env = Object.assign(() => {}, {
+    GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON: '["mission-public-1"]',
+  });
+  for (const invalid of [undefined, null, false, 42, 'mission-public-1', env]) {
+    assert.deepEqual(listRepositoryApprovedMissionIds(invalid), []);
+    assert.equal(isRepositoryMissionPublicContentApproved(invalid, 'mission-public-1'), false);
+  }
+});
+
 test('the approved mission IDs are listed only when the whole setting is valid', () => {
   const list = (value) => listRepositoryApprovedMissionIds({
     GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON: value,

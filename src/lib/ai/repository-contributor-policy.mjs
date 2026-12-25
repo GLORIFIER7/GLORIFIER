@@ -444,23 +444,29 @@ export function isSafeRepositoryContributionInput(value) {
   return !secretPatterns.some((pattern) => pattern.test(text));
 }
 
+function isValidRepositoryMissionId(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id);
+}
+
 /**
  * A broad public-code egress setting is not enough to approve arbitrary
  * mission text. Owners must explicitly enumerate mission IDs whose complete
  * objective and public repository context may be sent to external providers.
  */
 export function isRepositoryMissionPublicContentApproved(env, missionId) {
+  if (!isValidRepositoryMissionId(missionId)) return false;
   return listRepositoryApprovedMissionIds(env).includes(missionId);
 }
 
 /** The approved mission IDs, or none when the setting is missing or any part of it is invalid. */
 export function listRepositoryApprovedMissionIds(env) {
-  const raw = env?.GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON;
+  if (!env || typeof env !== 'object') return [];
+  const raw = env.GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON;
   if (typeof raw !== 'string' || raw.length > 8_000) return [];
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) && parsed.length <= 100 &&
-      parsed.every((id) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id))
+      parsed.every(isValidRepositoryMissionId)
       ? parsed
       : [];
   } catch {

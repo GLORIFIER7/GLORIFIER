@@ -37,7 +37,7 @@ import { initializeAutopilotMissionControl, getAutopilotMissionControlStatus, ge
 import { initializeAgentHarnessPersistence, getAgentHarnessPersistenceStatus } from './src/lib/ai/agent-harness';
 import { initializeAgentStateFallbackWhenDatabaseMissing } from './src/lib/agent-persistence-bootstrap';
 import { initializeGLREconomicLayer, glrEconomicPolicy, createGLRPaymentIntent, authorizeGLRPaymentIntent, commitGLRPaymentIntent, recordGLRSettlementEvidence, getGLRPaymentIntent, listGLRPaymentIntents, getGLREconomicSnapshot } from './src/lib/glr-economic-layer';
-import { addBrandTerm, listBrandTerms, listBrandObservations, listBrandAlerts, recordBrandObservation, classifyBrandMatch } from './src/lib/brand-monitor';
+import { addBrandTerm, listBrandTerms, listBrandObservations, listBrandAlerts, recordBrandObservation, classifyBrandMatch, isBrandObservationTimestamp } from './src/lib/brand-monitor';
 import { initializeConnectionRegistry, registerConnection, listConnections, getConnection, recordConnectionEvent, requestConnectionApproval, verifyConnection, type ConnectionRecord } from './src/lib/connection-registry';
 import { ensureGlobalProviderConnections, getGlobalCollaborationStatus, recordGlobalCollaboration } from './src/lib/global-collaboration';
 import { performGlobalGlorifierSync, getLatestGlobalSyncManifest } from './src/lib/global-sync';
@@ -82,7 +82,7 @@ import { requireAuthentication, requireOwner, requireOwnerOrInternalService, aut
 import { createAuthenticatedPayerIntent } from './src/lib/auth/payer-identity';
 import { isA2AMachineRpcPath, shouldBypassApiAuthentication } from './src/lib/auth/protected-api-paths';
 import { publicStatusView } from './src/lib/auth/public-status-view';
-import { startAutonomousAuthenticationVerificationDaemon, getAutonomousAuthenticationVerificationSnapshot, runAutonomousAuthenticationVerification } from './src/lib/autonomous-auth-verification';
+import { startAutonomousAuthenticationVerificationDaemon, getAutonomousAuthenticationVerificationSnapshot, getPublicAutonomousAuthenticationVerificationSnapshot, runAutonomousAuthenticationVerification } from './src/lib/autonomous-auth-verification';
 import { startGlobalVerificationFabric, getGlobalVerificationFabricSnapshot, runGlobalVerificationFabricNow } from './src/lib/global-verification-fabric';
 import { reconcileIntegrationControlPlane, getIntegrationControlSnapshot } from './src/lib/integration-control-plane';
 import { getGlorifierIdentity } from './src/lib/identity/glorifier-identity';
@@ -716,8 +716,8 @@ app.post('/api/brand-monitor/scan', requireBrandScanOrOwner, async (req: Request
       if (url.protocol !== 'https:' || url.username || url.password) return apiError(res, 400, 'Invalid brand observation URL');
       if (input.context !== undefined && (typeof input.context !== 'string' || input.context.length > 8192)) return apiError(res, 400, 'Invalid brand observation context');
       for (const field of ['sourceType', 'sourceName']) if (input[field] !== undefined && !safeText(input[field], 256)) return apiError(res, 400, 'Invalid brand observation source');
-      const observedAt = input.observedAt ?? new Date().toISOString();
-      if (typeof observedAt !== 'string' || !Number.isFinite(Date.parse(observedAt))) return apiError(res, 400, 'Invalid brand observation timestamp');
+      const observedAt = input.observedAt === undefined ? new Date().toISOString() : input.observedAt;
+      if (!isBrandObservationTimestamp(observedAt)) return apiError(res, 400, 'Invalid brand observation timestamp');
       const confidence = input.confidence ?? 0.5;
       if (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) return apiError(res, 400, 'Invalid brand observation confidence');
       prepared.push({ termId: input.termId, sourceUrl: url.href, matchedText: input.matchedText, sourceType: input.sourceType ?? 'public_web', sourceName: input.sourceName ?? 'Public Web', observedAt, context: input.context ?? '', confidence });
@@ -4297,7 +4297,7 @@ app.post('/api/global-verification/run', requireOwnerOrInternalService, async (_
 });
 
 app.get('/api/autonomous-verification/status', (_req: Request, res: Response) => {
-  return res.json(publicStatusView(getAutonomousAuthenticationVerificationSnapshot()));
+  return res.json(getPublicAutonomousAuthenticationVerificationSnapshot());
 });
 
 app.post('/api/autonomous-verification/run', requireOwnerOrInternalService, async (_req: Request, res: Response) => {
@@ -4313,11 +4313,11 @@ app.get('/api/agent-miner/status', (_req: Request, res: Response) => {
   return res.json(getAgentMinerSnapshot());
 });
 
-app.post('/api/agent-miner/control', requireOwner, (req: Request, res: Response) => {
+app.post('/api/agent-miner/control', requireOwner, async (req: Request, res: Response) => {
   try {
     const running = Boolean(req.body?.running);
     const mode = req.body?.mode === 'authorized-compute' ? 'authorized-compute' : 'intelligence';
-    const miner = setAgentMinerRunning(running, mode);
+    const miner = await setAgentMinerRunning(running, mode);
     if ('actionError' in miner && miner.actionError) {
       return res.status(503).json({ ok: false, error: miner.actionError, miner });
     }
@@ -4325,10 +4325,10 @@ app.post('/api/agent-miner/control', requireOwner, (req: Request, res: Response)
   } catch (error) { return apiError(res, 400, 'Unable to change Agent Miner state', error); }
 });
 
-app.post('/api/agent-miner/compute-authorization', requireOwner, (req: Request, res: Response) => {
+app.post('/api/agent-miner/compute-authorization', requireOwner, async (req: Request, res: Response) => {
   try {
     const enabled = Boolean(req.body?.enabled);
-    return res.json({ ok: true, miner: setComputeWorkerAuthorization(enabled) });
+    return res.json({ ok: true, miner: await setComputeWorkerAuthorization(enabled) });
   } catch (error) { return apiError(res, 400, 'Unable to change compute authorization', error); }
 });
 

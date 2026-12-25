@@ -387,8 +387,8 @@ export const IntegrationControl: React.FC = () => {
             ) : bountyRevenue.map((item: any) => (
               <div key={item.currency} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
                 <div className="text-[10px] uppercase text-slate-500">{item.currency}</div>
-                <div className="text-xl font-bold text-emerald-300 mt-1">{item.netConfirmed.toLocaleString()}</div>
-                <div className="text-[10px] text-slate-500 mt-1">Verified net withheld · {item.eventCount} ledger events</div>
+                <div className="text-xl font-bold text-amber-300 mt-1">Not verified</div>
+                <div className="text-[10px] text-slate-500 mt-1">Unverified claims · {item.eventCount} ledger events</div>
               </div>
             ))}
           </div>

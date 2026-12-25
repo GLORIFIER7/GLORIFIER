@@ -11,7 +11,12 @@ export class SpecialistCouncilInputError extends Error {
 }
 
 /** Too few specialists answered. The text names the calls that failed, never what a provider said. */
-export class SpecialistCouncilIncompleteError extends Error {}
+export class SpecialistCouncilIncompleteError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'SpecialistCouncilIncompleteError';
+  }
+}
 
 export const MAX_SPECIALIST_COUNCIL_ROLES = 8;
 export const MAX_SPECIALIST_COUNCIL_CONCURRENCY = 4;

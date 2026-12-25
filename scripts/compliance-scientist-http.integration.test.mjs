@@ -227,6 +227,12 @@ test('compliance endpoint enforces authentication and fails closed over HTTP whe
     assert.equal(invalid.status, 400);
     const invalidEntry = await fetch(`${baseUrl}${scan}`, { method:'POST', headers:{'content-type':'application/json','x-brand-monitor-secret':brandScanSecret}, body:JSON.stringify({observations:[{termId:'x',sourceUrl:'http://not-allowed.example',matchedText:'GLORIFIER'}]}) });
     assert.equal(invalidEntry.status, 400);
+    for (const observedAt of [null, '2024-01-01', '2023-02-29T12:00:00Z', '2024-01-01T24:00:00Z', '2024-01-01T00:00:00+16:00', '2024-01-01T00:00:00-00:00']) {
+      const invalidTimestamp = await fetch(`${baseUrl}${scan}`, { method:'POST', headers:{'content-type':'application/json','x-brand-monitor-secret':brandScanSecret},
+        body:JSON.stringify({observations:[{termId:'x',sourceUrl:'https://example.invalid/',matchedText:'GLORIFIER',observedAt}]}) });
+      assert.equal(invalidTimestamp.status, 400);
+      assert.equal((await invalidTimestamp.json()).error, 'Invalid brand observation timestamp');
+    }
   });
 
   const unauthenticated = await fetch(`${baseUrl}/api/ai/compliance-scientist`, {

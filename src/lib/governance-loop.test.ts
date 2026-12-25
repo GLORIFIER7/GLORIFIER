@@ -81,9 +81,16 @@ test('Windsor observations count as evidence only when a platform returned data'
   });
   // Like a fresh PostgreSQL database: a table has to be created before a row can be stored.
   const tables = new Set<string>();
+  let schemaAttempts = 0;
+  let createdIndexes = 0;
   t.mock.method(getPostgresPool(), 'query', async (sql: string) => {
     const created = /CREATE TABLE IF NOT EXISTS (\w+)/.exec(sql)?.[1];
-    if (created) tables.add(created);
+    if (created) {
+      schemaAttempts++;
+      if (schemaAttempts === 1) throw new Error('fixture initialization failed');
+      tables.add(created);
+    }
+    if (sql.startsWith('CREATE INDEX')) createdIndexes++;
     const target = /INSERT INTO (\w+)/.exec(sql)?.[1];
     if (target && !tables.has(target)) throw new Error(`relation "${target}" does not exist`);
     return { rows: [], rowCount: 0 };
@@ -101,6 +108,8 @@ test('Windsor observations count as evidence only when a platform returned data'
   const collected = await collectWindsorEvidence();
   assert.deepEqual(collected.references, ['windsor.ai:social-observations']);
   assert.deepEqual(collected.evidence.observations.map((observation) => 'status' in observation), [true, true, false]);
+  assert.equal(schemaAttempts, 2, 'one failed initialization is retried; successful initialization is shared');
+  assert.equal(createdIndexes, 1);
 });
 
 test('Every routed capability yields a Specialist Council selection the council accepts', async () => {

@@ -365,14 +365,19 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
 
   async claimNext(workerId: string, leaseMs: number, _now: string, missionIds?: readonly string[]): Promise<AutopilotMission | null> {
     this.requireElevatedAccess('mission claiming');
-    // Never claim a mission the caller meant to exclude: this query has no mission ID filter.
-    if (missionIds) throw new Error('The Worker Autopilot store cannot restrict a claim to specific missions.');
     if (!Number.isSafeInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 30 * 60_000) {
       throw new Error('Autopilot mission lease must be between 30 seconds and 30 minutes.');
     }
     const requesterClause = this.allowAll ? '' : 'AND requester = $3';
     const missionRequesterClause = this.allowAll ? '' : 'AND mission.requester = $3';
-    const values = this.allowAll ? [workerId, leaseMs] : [workerId, leaseMs, this.requester];
+    // The predicate must be evaluated in the locked candidate query, not after a claim.
+    if (missionIds !== undefined && (!Array.isArray(missionIds) || missionIds.length > 100 ||
+        missionIds.some(id => typeof id !== 'string' || id.length < 1 || id.length > 128))) {
+      throw new Error('Invalid Worker Autopilot mission ID filter.');
+    }
+    if (missionIds?.length === 0) return null;
+    const values: unknown[] = this.allowAll ? [workerId, leaseMs] : [workerId, leaseMs, this.requester];
+    const missionIdsClause = missionIds === undefined ? '' : `AND id = ANY($${values.push([...missionIds])}::text[])`;
     return this.withTransaction(async client => {
       const result = await client.query(
         `WITH candidate AS (
@@ -382,6 +387,7 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
              AND (next_run_at IS NULL OR next_run_at <= statement_timestamp())
              AND (lease_expires_at IS NULL OR lease_expires_at <= statement_timestamp())
              ${requesterClause}
+             ${missionIdsClause}
            ORDER BY COALESCE(next_run_at, created_at), created_at
            FOR UPDATE SKIP LOCKED
            LIMIT 1

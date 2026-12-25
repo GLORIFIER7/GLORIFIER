@@ -128,8 +128,8 @@ A payment covers 30 days and does not renew by itself. Paying again in the same 
 
 In every cycle the system daemon looks at the earnings of the payout account (`PAYOUT_OWNER_USER_REFERENCE`, otherwise `GLORIFIER_OWNER_UID`) and sets 20% of what is new aside as a reinvestment plan. New is what the account has earned after refunds, disputes and fees beyond the amount at the last plan, so no dollar is counted twice. The plan is a record that the owner reads through `GET /api/payouts`. The server does not spend it.
 
-- `GLORIFIER_AUTO_REINVEST_RATE_PCT` changes the share. `GLORIFIER_AUTO_REINVEST_ENABLED=false` stops the plans.
-- `GLORIFIER_AUTO_PAYOUT_ENABLED=true` also requests a payout of the rest, at most once a day. It is off by default, because every request starts an AI review. It needs `GLORIFIER_AUTO_PAYOUT_METHOD` and `GLORIFIER_AUTO_PAYOUT_DESTINATION`, and `GLORIFIER_AUTO_PAYOUT_MIN_USD` sets the smallest amount (1 by default). A request moves no money.
+- Scheduled growth cycles are planning-only. `GLORIFIER_AUTO_REINVEST_ENABLED=false` stops these plans; `GLORIFIER_AUTO_REINVEST_RATE_PCT` changes the share. Neither setting authorizes spending.
+- Keep `GLORIFIER_AUTO_PAYOUT_ENABLED=false` (default). Even when enabled it does not authorize scheduled payout requests. A separately authorized explicit owner-account attempt requires `GLORIFIER_AUTO_PAYOUT_METHOD`, `GLORIFIER_AUTO_PAYOUT_DESTINATION`, and known available net funds of at least `GLORIFIER_AUTO_PAYOUT_MIN_USD` (default 1). Failed or ambiguous attempts stay on reconciliation hold; no automatic retry or transfer. The ledger-only fallback `glorifier-platform` when no earner/owner identity is configured has no payout authority and requires separate ownership reconciliation.
 
 ## Execution
 

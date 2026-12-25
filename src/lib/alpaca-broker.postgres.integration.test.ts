@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { getPostgresPool } from './db/postgres';
+import { listAssetAccounts, listAssetHoldings } from './asset-registry';
+import { buildGlorifierSummaryReport } from './economic-report';
 import {
   buildAlpacaAuthorizationUrl, getAlpacaBrokerStatus, handleAlpacaCallback,
   initializeAlpacaBrokerOAuth, revokeAlpacaBrokerConnection, verifyAlpacaBrokerAccount,
@@ -51,11 +53,11 @@ test('real PostgreSQL fences duplicate OAuth callbacks and revocation during exc
       assert.equal(request.hostname, 'api.alpaca.markets');
       tokenCalls++;
       if (pauseExchange) { exchangeEntered(); await exchangeGate; }
-      return Response.json({ access_token: 'mock-token' });
+      return Response.json({ access_token: 'mock-token', scope:'account:read trading' });
     }
     assert.ok(['api.alpaca.markets', 'paper-api.alpaca.markets'].includes(request.hostname));
     assert.ok(['/v2/account', '/v2/positions', '/v2/account/activities', '/v2/account/portfolio/history'].includes(request.pathname));
-    return Response.json(request.pathname === '/v2/account' ? { id: accountRef } : []);
+    return Response.json(request.pathname === '/v2/account' ? { id: accountRef } : request.pathname === '/v2/positions' ? [{symbol:'FIX', qty:'2', market_value:'30'}] : []);
   });
 
   await initializeAlpacaBrokerOAuth();
@@ -82,6 +84,7 @@ test('real PostgreSQL fences duplicate OAuth callbacks and revocation during exc
     assert.equal(revoked.upstreamRevocationVerified, false);
   } finally { resumeExchange(); }
   await revokedResult;
+  assert.deepEqual((await pool.query('SELECT provider,user_id,env,stage FROM broker_oauth_failure_audit')).rows,[{provider:'alpaca',user_id:user,env:'live',stage:'state_recheck'}]);
   assert.deepEqual(await getAlpacaBrokerStatus(user).then(rows => rows.map(row => [row.environment, row.revoked])), [['paper', false]]);
   assert.deepEqual(await getAlpacaBrokerStatus(other).then(rows => rows.map(row => [row.environment, row.revoked])), [['live', false]]);
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM broker_oauth_states')).rows[0].n, 0);
@@ -93,7 +96,27 @@ test('real PostgreSQL fences duplicate OAuth callbacks and revocation during exc
   await handleAlpacaCallback('mock-code', await state(user, 'live'));
   const live = (await getAlpacaBrokerStatus(user)).find(row => row.environment === 'live');
   assert.ok(live && !live.revoked, 'a fresh state after revocation can reconnect');
+  const legacyId = 'asset-account-alpaca-' + accountRef;
+  await pool.query(
+    "INSERT INTO asset_account_registry(id,provider,display_name,asset_class,status,account_ref,connection_id,custody) SELECT $1,provider,display_name,asset_class,status,account_ref,connection_id,custody FROM asset_account_registry WHERE connection_id=$2",
+    [legacyId,live.connectionId]
+  );
+  await pool.query("INSERT INTO asset_holdings(id,asset_account_id,symbol,instrument_type,market_value,verification_status,source,currency) VALUES($1,$2,'FIX','stock',30,'verified','alpaca-oauth','USD')", ['legacy-holding',legacyId]);
+  await verifyAlpacaBrokerAccount(user,'live');
+  assert.equal((await pool.query('SELECT status FROM asset_account_registry WHERE id=$1',[legacyId])).rows[0].status,'revoked');
+  assert.equal((await pool.query("SELECT verification_status FROM asset_holdings WHERE id='legacy-holding'")).rows[0].verification_status,'not_verified');
+  assert.equal((await listAssetAccounts()).length,3);
+  assert.equal((await listAssetHoldings()).length,3);
+  const report = await buildGlorifierSummaryReport();
+  assert.equal(report.assets.accountCount,3);
+  assert.equal(report.assets.holdingCount,3);
+  assert.equal(report.assets.marketValueByCurrency.USD,90);
+  const connection = (await pool.query('SELECT scopes,metadata FROM connection_registry WHERE id=$1',[live.connectionId])).rows[0];
+  assert.deepEqual(connection.scopes,['read-only']);
+  assert.deepEqual(connection.metadata.providerGrantedScopes,['account:read','trading']);
+  await pool.query("UPDATE broker_token_vault SET revoked_at=NOW() WHERE user_id=$1 AND env='live'",[user]);
   await revokeAlpacaBrokerConnection(user, 'live');
+  assert.equal((await buildGlorifierSummaryReport()).assets.marketValueByCurrency.USD,60);
   assert.deepEqual((await getAlpacaBrokerStatus(user)).map(row => [row.environment,row.revoked]).sort(), [['live',true],['paper',false]]);
   assert.equal((await getAlpacaBrokerStatus(other))[0].revoked,false);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM asset_account_registry WHERE status='authorized'")).rows[0].n,2);

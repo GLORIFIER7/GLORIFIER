@@ -6,9 +6,21 @@ const TERM_LIMIT = 50;
 const OBSERVATION_LIMIT = 500;
 const TIMEOUT_MS = 15000;
 
-async function githubSearch(url, githubToken, fetcher) {
+function validatedIngestionOrigin(base) {
+  let target;
+  try { target = new URL(base); } catch { /* Fail without exposing the value. */ }
+  if (!target || target.protocol !== 'https:' || target.username || target.password
+      || target.pathname !== '/' || target.search || target.hash
+      || !/^https:\/\/[^/@?#\\\s]+\/?$/i.test(base)) {
+    throw new Error('Brand monitor is NOT OBSERVABLE: scan target must be an HTTPS origin without credentials, path, query or fragment.');
+  }
+  return target.origin;
+}
+
+async function githubSearch(url, fetcher) {
+  // This is a PUBLIC scan. Do not attach even an available workflow token:
+  // authenticated issue/repository searches may expose private findings.
   const headers = { accept: 'application/vnd.github+json' };
-  if (githubToken) headers.authorization = 'Bearer ' + githubToken;
   const r = await fetcher(url, { headers, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!r.ok) throw new Error(`GitHub search unavailable (HTTP ${r.status})`);
   const data = await r.json();
@@ -20,7 +32,9 @@ async function githubSearch(url, githubToken, fetcher) {
   for (const item of data.items) {
     let location;
     try { location = new URL(item?.html_url); } catch { throw new Error('GitHub search returned malformed result URL'); }
-    if (location.protocol !== 'https:' || location.hostname !== 'github.com' || location.port || location.username || location.password) {
+    if ((item.private !== undefined && item.private !== false) || (item.visibility !== undefined && item.visibility !== 'public')
+        || item.repository?.private === true || (item.repository?.visibility !== undefined && item.repository.visibility !== 'public')
+        || location.protocol !== 'https:' || location.hostname !== 'github.com' || location.port || location.username || location.password) {
       throw new Error('GitHub search returned unexpected result URL');
     }
   }
@@ -37,7 +51,7 @@ export async function runBrandMonitor({ env = process.env, fetcher = fetch } = {
   if (typeof secret !== 'string' || !secret.trim()) {
     throw new Error('Brand monitor is NOT OBSERVABLE: BRAND_MONITOR_WEBHOOK_SECRET is not configured; no scan was attempted.');
   }
-  const root = base.replace(/\/$/, '');
+  const root = validatedIngestionOrigin(base);
   const termsResponse = await fetcher(root + '/api/brand-monitor/terms', {
     redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
   });
@@ -47,7 +61,7 @@ export async function runBrandMonitor({ env = process.env, fetcher = fetch } = {
   }
   const terms = await termsResponse.json();
   if (!Array.isArray(terms) || terms.some(term => !term || typeof term.id !== 'string' || !term.id.trim()
-      || typeof term.term !== 'string' || !term.term.trim() || !['monitored', 'archived'].includes(term.status))) {
+      || typeof term.term !== 'string' || !term.term.trim() || /["\\\x00-\x1f\x7f]/.test(term.term) || !['monitored', 'archived'].includes(term.status))) {
     throw new Error('Brand monitor is NOT OBSERVABLE: malformed brand terms');
   }
   const monitored = terms.filter(term => term.status === 'monitored');
@@ -59,12 +73,12 @@ export async function runBrandMonitor({ env = process.env, fetcher = fetch } = {
   for (const term of monitored) {
     const q = encodeURIComponent(`"${term.term}"`);
     try {
-      const issues = await githubSearch(`https://api.github.com/search/issues?q=is:issue+${q}&per_page=${RESULT_LIMIT}`, env.GITHUB_TOKEN, fetcher);
+      const issues = await githubSearch(`https://api.github.com/search/issues?q=is:issue+is:public+${q}&per_page=${RESULT_LIMIT}`, fetcher);
       for (const item of issues) observations.push({
         termId: term.id, sourceType: 'github_public', sourceUrl: item.html_url, sourceName: 'GitHub public search',
         observedAt: new Date().toISOString(), matchedText: term.term, context: String(item.title || '').slice(0, 500), confidence: 0.65
       });
-      const repos = await githubSearch(`https://api.github.com/search/repositories?q=${q}&per_page=${RESULT_LIMIT}`, env.GITHUB_TOKEN, fetcher);
+      const repos = await githubSearch(`https://api.github.com/search/repositories?q=is:public+${q}&per_page=${RESULT_LIMIT}`, fetcher);
       for (const item of repos) observations.push({
         termId: term.id, sourceType: 'github_public', sourceUrl: item.html_url, sourceName: 'GitHub public repositories',
         observedAt: new Date().toISOString(), matchedText: term.term, context: (String(item.full_name || '') + ' ' + String(item.description || '')).slice(0, 500), confidence: 0.6
@@ -89,7 +103,7 @@ export async function runBrandMonitor({ env = process.env, fetcher = fetch } = {
   });
   if (!response.ok) throw new Error(`Brand monitor is NOT OBSERVABLE: scan ingestion failed (HTTP ${response.status})`);
   const result = await response.json();
-  if (result?.ok !== true || result.received !== observations.length || !Number.isSafeInteger(result.recorded)
+  if (result?.ok !== true || result.status !== 'observations_ingested' || result.cleanScanVerified !== false || result.received !== observations.length || !Number.isSafeInteger(result.recorded)
       || result.recorded < 0 || result.recorded > observations.length) {
     throw new Error('Brand monitor is NOT OBSERVABLE: scan ingestion receipt was missing or inconsistent');
   }

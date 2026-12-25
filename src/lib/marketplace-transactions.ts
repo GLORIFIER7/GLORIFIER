@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import { createMemoizedAsyncInitializer } from './connection-approval';
 import { getPostgresPool } from './db/postgres';
 import { governRevenueAction } from './revenue-control-plane';
 
@@ -17,8 +19,27 @@ export type MarketplaceTransactionStatus =
   | 'disputed'
   | 'cancelled';
 
-export async function initializeMarketplaceTransactions() {
-  const db = getPostgresPool();
+const marketplaceInitializers = new WeakMap<Pool, () => Promise<void>>();
+
+// Check catalog state before DDL. A second worker starting against an already
+// initialized database must not take schema locks beside normal transactions.
+async function marketplaceSchemaReady(db: PoolClient): Promise<boolean> {
+  const result = await db.query(`
+    SELECT COUNT(*)::int AS count FROM pg_class c
+     JOIN pg_namespace n ON n.oid=c.relnamespace
+     WHERE n.nspname=current_schema()
+       AND ((c.relkind='r' AND c.relname IN (
+         'glorifier_marketplace_parties','glorifier_marketplace_transactions',
+         'glorifier_marketplace_payment_evidence','glorifier_marketplace_events'))
+         OR (c.relkind='i' AND c.relname IN (
+         'idx_marketplace_parties_type','idx_marketplace_transactions_status',
+         'idx_marketplace_payment_evidence_tx')
+         AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=c.oid AND i.indisvalid)))
+  `);
+  return Number(result.rows[0]?.count) === 7;
+}
+
+async function createMarketplaceSchema(db: PoolClient): Promise<void> {
   await db.query(`
     CREATE TABLE IF NOT EXISTS glorifier_marketplace_parties (
       id TEXT PRIMARY KEY,
@@ -80,6 +101,35 @@ export async function initializeMarketplaceTransactions() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
+}
+
+/** Each pool shares a retryable startup barrier; cooperating cold starts serialize by
+ * transaction-scoped advisory lock. No successful warm operation can re-enter DDL. */
+export function initializeMarketplaceTransactions(db: Pool = getPostgresPool()): Promise<void> {
+  let initialize = marketplaceInitializers.get(db);
+  if (!initialize) {
+    initialize = createMemoizedAsyncInitializer(async () => {
+      const client = await db.connect();
+      let discard = false;
+      try {
+        await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+        await client.query("SET LOCAL lock_timeout = '5s'");
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['glorifier:marketplace-schema:v1']);
+        if (!(await marketplaceSchemaReady(client))) {
+          await createMarketplaceSchema(client);
+          if (!(await marketplaceSchemaReady(client))) throw new Error('Marketplace schema is incomplete');
+        }
+        await client.query('COMMIT');
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch { discard = true; }
+        throw error;
+      } finally {
+        client.release(discard);
+      }
+    });
+    marketplaceInitializers.set(db, initialize);
+  }
+  return initialize();
 }
 
 async function event(transactionId:string,eventType:string,fromStatus:string|null,toStatus:string,actor:string,details:Record<string,unknown>={}) {
@@ -203,10 +253,14 @@ export async function recordMarketplacePaymentEvidence(input:{transactionId:stri
         `INSERT INTO glorifier_marketplace_payment_evidence(id,transaction_id,source,external_ref,amount,currency,evidence_status,payload_hash,details)
          VALUES($1,$2,$3,$4,$5,$6,'evidence-backed',$7,$8)`,
         [`mpev-${crypto.randomUUID()}`,input.transactionId,input.source,input.externalRef,input.amount??null,input.currency||tx.currency,input.payloadHash||null,JSON.stringify(input.details||{})]);
+    }
+    // A pre-upgrade partial write can have evidence without the status transition.
+    // Preserve the audit event on recovery, but do not duplicate an already-pending claim.
+    if (!existing.rows[0] || tx.status !== 'payment_pending') {
       await client.query(
         `INSERT INTO glorifier_marketplace_events(id,transaction_id,event_type,from_status,to_status,actor,details)
          VALUES($1,$2,'payment-evidence-recorded',$3,'payment_pending',$4,$5)`,
-        [`mpe-${crypto.randomUUID()}`,input.transactionId,tx.status,input.actor||'human-owner',JSON.stringify({externalRef:input.externalRef,source:input.source,verification:'not-bound-to-provider-receipt'})]);
+        [`mpe-${crypto.randomUUID()}`,input.transactionId,tx.status,input.actor||'human-owner',JSON.stringify({externalRef:input.externalRef,source:input.source,verification:'not-bound-to-provider-receipt',existingEvidence: Boolean(existing.rows[0])})]);
     }
     await client.query(
       `UPDATE glorifier_marketplace_transactions SET status='payment_pending',evidence_status='evidence-backed',updated_at=NOW() WHERE id=$1`,[input.transactionId]);
@@ -238,6 +292,9 @@ export async function getMarketplaceTransaction(id:string) {
 
 export async function listMarketplaceTransactions(status?:MarketplaceTransactionStatus) {
   await initializeMarketplaceTransactions();
-  const r=await getPostgresPool().query(`SELECT * FROM glorifier_marketplace_transactions ${status?'WHERE status=$1':''} ORDER BY updated_at DESC`,status?[status]:[]);
+  // Match the public effective status, not the legacy stored claim.
+  if (status === 'paid' || status === 'verified') return [];
+  const where = status === 'payment_pending' ? "WHERE status IN ('payment_pending','paid','verified')" : status ? 'WHERE status=$1' : '';
+  const r=await getPostgresPool().query(`SELECT * FROM glorifier_marketplace_transactions ${where} ORDER BY updated_at DESC`,status && status !== 'payment_pending' ? [status] : []);
   return r.rows.map(marketplaceEvidenceView);
 }

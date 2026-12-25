@@ -5,6 +5,7 @@ import {
 } from './alpaca-broker-oauth';
 import { getTrustedAlpacaAuthorizationUrl } from './alpaca-oauth-url';
 import { postgresFixture } from './db/postgres.fixture';
+import { listAssetAccounts, listAssetHoldings } from './asset-registry';
 
 test('accepts the official Alpaca HTTPS authorization endpoint', () => {
   assert.equal(
@@ -158,4 +159,51 @@ test('callback and disconnect registry failures roll back local authorization as
   assert.equal(database.rows('SELECT status FROM connection_registry')[0].status,'authorized');
   assert.equal(database.rows('SELECT status FROM asset_account_registry')[0].status,'authorized');
   assert.equal((await getAlpacaBrokerStatus('user-1'))[0].revoked,false);
+});
+
+test('broker legacy account, already-revoked vault and reported grant evidence reconcile without cross-scope authority', async t => {
+  const previous = process.env;
+  process.env = {...previous, ALPACA_OAUTH_CLIENT_ID:'fixture', ALPACA_OAUTH_CLIENT_SECRET:'fixture', GLORIFIER_BROKER_TOKEN_ENCRYPTION_KEY:'0'.repeat(64)};
+  t.after(() => { process.env = previous; });
+  const db = postgresFixture(t);
+  let fail = true;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const path = new URL(input).pathname;
+    if (path === '/oauth/token') {
+      if (fail) throw new Error('fixture private upstream error text');
+      return Response.json({ access_token:'fixture', scope:'account:read trading' });
+    }
+    return Response.json(path === '/v2/account' ? {id:'same-account'} : path === '/v2/positions' ? [{symbol:'FIX',qty:'2',market_value:'30'}] : []);
+  });
+  await initializeAlpacaBrokerOAuth();
+  const state = async (env: 'paper' | 'live') => new URL((await buildAlpacaAuthorizationUrl('mock-user',env)).authorizationUrl).searchParams.get('state')!;
+  const failed = await state('live');
+  await assert.rejects(handleAlpacaCallback('fixture-code',failed), /fixture private upstream error/);
+  assert.deepEqual(db.rows('SELECT provider,user_id,env,stage FROM broker_oauth_failure_audit'), [{provider:'alpaca',user_id:'mock-user',env:'live',stage:'token_exchange'}]);
+  assert.ok(!JSON.stringify(db.rows('SELECT * FROM broker_oauth_failure_audit')).includes('fixture private'));
+  assert.equal(db.rows('SELECT * FROM connection_registry').length,0);
+  await assert.rejects(handleAlpacaCallback('fixture-code',failed),/invalid or expired/);
+  assert.equal(db.rows('SELECT * FROM broker_oauth_failure_audit').length,1);
+  fail=false;
+  await handleAlpacaCallback('fixture-code',await state('live'));
+  await handleAlpacaCallback('fixture-code',await state('paper'));
+  const liveId = db.rows("SELECT connection_id FROM broker_token_vault WHERE env='live'")[0].connection_id;
+  // Emulate a pre-upgrade global account ID with holdings still attached to its exact live connection.
+  db.exec("INSERT INTO asset_account_registry(id,provider,display_name,asset_class,status,account_ref,connection_id,custody) SELECT 'asset-account-alpaca-same-account',provider,display_name,asset_class,status,account_ref,connection_id,custody FROM asset_account_registry WHERE connection_id='" + liveId + "'");
+  db.exec("INSERT INTO asset_holdings(id,asset_account_id,symbol,instrument_type,market_value,verification_status,source) VALUES('legacy-holding','asset-account-alpaca-same-account','FIX','stock',30,'verified','alpaca-oauth')");
+  await verifyAlpacaBrokerAccount('mock-user','live');
+  assert.equal(db.rows("SELECT status FROM asset_account_registry WHERE id='asset-account-alpaca-same-account'")[0].status,'revoked');
+  assert.equal(db.rows("SELECT verification_status FROM asset_holdings WHERE id='legacy-holding'")[0].verification_status,'not_verified');
+  assert.equal((await listAssetAccounts()).length,2);
+  assert.equal((await listAssetHoldings()).length,2);
+  const connection = db.rows("SELECT scopes,metadata FROM connection_registry WHERE id='" + liveId + "'")[0];
+  assert.deepEqual(JSON.parse(String(connection.scopes)), ['read-only']);
+  assert.deepEqual(JSON.parse(String(connection.metadata)).providerGrantedScopes, ['account:read','trading']);
+  // Legacy partial disconnect: only the vault row was revoked by an older version.
+  db.exec("UPDATE broker_token_vault SET revoked_at=NOW() WHERE env='live'");
+  await revokeAlpacaBrokerConnection('mock-user','live');
+  assert.equal((await listAssetAccounts()).length,1);
+  assert.equal((await listAssetHoldings()).length,1);
+  assert.equal(db.rows("SELECT status FROM connection_registry WHERE id='" + liveId + "'")[0].status,'revoked');
+  assert.equal(db.rows("SELECT status FROM connection_registry WHERE id<>'" + liveId + "'")[0].status,'authorized');
 });

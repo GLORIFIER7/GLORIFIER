@@ -1,10 +1,23 @@
 const WITHHELD = 'Details withheld from this public status; an authorized run returns them.';
 
-/** Entries read "stage: message"; keep the stage. An entry in any other form is withheld whole. */
+// Stages are fixed application labels, never arbitrary upstream/configured source IDs.
+const PUBLIC_STAGES = new Set([
+  'integration-control', 'provider-discovery', 'authentication-verification',
+  'global-verification', 'agent-miner-observation', 'internet-discovery-world-graph',
+  'model-network-discovery', 'ai-web-network-index', 'reinvestment-plan',
+  'autopilot-mission-recovery', 'autopilot-governed-orchestration', 'autopilot-observation-intake',
+  'github-issues', 'github-bounties', 'github-ai-safety', 'github-accessibility',
+  'huggingface-models', 'huggingface-datasets',
+]);
+const PUBLIC_REASON_CODES = new Set(['rate_limited', 'not_configured', 'unconfigured', 'unavailable', 'offline',
+  'timeout', 'disabled', 'unauthorized', 'forbidden', 'quota_exceeded']);
+
+/** Preserve only an explicitly public stage label, never an arbitrary prefix. */
 const stageOf = (entry: unknown): string => {
-  const text = String(entry);
-  const end = text.indexOf(': ');
-  return end === -1 ? WITHHELD : text.slice(0, end);
+  if (typeof entry !== 'string') return WITHHELD;
+  const end = entry.indexOf(': ');
+  const stage = end === -1 ? '' : entry.slice(0, end);
+  return PUBLIC_STAGES.has(stage) ? stage : WITHHELD;
 };
 
 /**
@@ -16,11 +29,12 @@ const stageOf = (entry: unknown): string => {
  */
 export function publicStatusView<T>(snapshot: T): T {
   return JSON.parse(JSON.stringify(snapshot, function (this: Record<string, unknown>, key, value: unknown) {
-    if ((key === 'error' || key === 'lastError') && typeof value === 'string') return WITHHELD;
+    if (key === 'stack' || key === 'stackTrace' || key === 'stack_trace') return undefined;
+    if ((key === 'error' || key === 'lastError') && value != null) return WITHHELD;
     if ((key === 'errors' || key === 'lastErrors') && Array.isArray(value)) return value.map(stageOf);
     if (typeof this.endpoint === 'string') {
       if (key === 'endpoint') return undefined;
-      if (key === 'reason' && typeof value === 'string' && !/^\w+$/.test(value)) return WITHHELD;
+      if (key === 'reason' && typeof value === 'string' && !PUBLIC_REASON_CODES.has(value)) return WITHHELD;
     }
     return value;
   })) as T;

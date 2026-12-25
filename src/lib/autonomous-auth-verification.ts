@@ -133,19 +133,7 @@ export function stopAutonomousAuthenticationVerificationDaemon() {
   return getAutonomousAuthenticationVerificationSnapshot();
 }
 
-export function getAutonomousAuthenticationVerificationSnapshot(): AutonomousVerificationSnapshot {
-  return {
-    running,
-    cycleCount,
-    lastRunAt,
-    nextRunAt,
-    authentication: {
-      ...authenticationStatus(),
-      initialization: authInitialization,
-      error: authError
-    },
-    binance: lastBinance,
-    repairPolicy: {
+const repairPolicy = {
       automatic: [
         'retry Firebase Admin initialization when configuration is available',
         'retry signed Binance read-only authentication',
@@ -158,6 +146,45 @@ export function getAutonomousAuthenticationVerificationSnapshot(): AutonomousVer
         'approve account ownership or OAuth authorization',
         'execute financial transactions or move funds'
       ]
-    }
+    };
+
+export function getAutonomousAuthenticationVerificationSnapshot(): AutonomousVerificationSnapshot {
+  return {
+    running,
+    cycleCount,
+    lastRunAt,
+    nextRunAt,
+    authentication: {
+      ...authenticationStatus(),
+      initialization: authInitialization,
+      error: authError
+    },
+    binance: lastBinance,
+    repairPolicy,
+  };
+}
+
+/** Explicit public projection: status diagnostics never contain exception text or stacks. */
+export function getPublicAutonomousAuthenticationVerificationSnapshot(): AutonomousVerificationSnapshot {
+  return {
+    running,
+    cycleCount,
+    lastRunAt,
+    nextRunAt,
+    authentication: {
+      ...authenticationStatus(),
+      initialization: authInitialization,
+      error: authInitialization === 'failed' ? 'Authentication verification failed.' : null,
+    },
+    binance: {
+      authentication: lastBinance.authentication,
+      safeForReadOnly: lastBinance.safeForReadOnly,
+      evidenceRecorded: lastBinance.evidenceRecorded,
+      evidenceId: null,
+      errorCode: lastBinance.errorCode,
+      error: lastBinance.authentication === 'failed' ? 'Read-only verification failed.' : null,
+      checkedAt: lastBinance.checkedAt,
+    },
+    repairPolicy,
   };
 }

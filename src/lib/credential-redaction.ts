@@ -26,6 +26,7 @@ export function redactUrlCredentials(text: string): string {
  */
 export function redactCredentials(text: string): string {
   return redactUrlCredentials(text)
+    .replace(/-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?(?:-----END PGP PRIVATE KEY BLOCK-----|$)/g, REDACTED)
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REDACTED)
     // An unquoted header value runs to the end of its line, including folded continuation lines.
     .replace(/(authorization|cookie)(?:\\*["'])?\s*[:=]\s*(?:\[REDACTED\]|"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)/gi, `$1=${REDACTED}`)

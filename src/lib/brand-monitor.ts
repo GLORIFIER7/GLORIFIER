@@ -68,6 +68,29 @@ export async function addBrandTerm(input: Partial<BrandTerm> & { term: string })
   const x=r.rows[0]; return {id:x.id,term:x.term,termType:x.term_type,status:x.status,jurisdictions:x.jurisdictions||[],ownershipEvidence:x.ownership_evidence||[],notes:x.notes};
 }
 
+/** PostgreSQL-compatible RFC 3339 subset: a real calendar date, known
+ * explicit offset, whole seconds 00–59, and at most microsecond precision.
+ * Reject loose Date.parse forms rather than normalize invalid evidence.
+ */
+export function isBrandObservationTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 32) return false;
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})$/i.exec(value);
+  if (!parts || parts[0] !== value) return false;
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, , offset] = parts;
+  const [year, month, day, hour, minute, second] = [yearText, monthText, dayText, hourText, minuteText, secondText].map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > (daysInMonth[month-1] ?? 0)
+      || hour > 23 || minute > 59 || second > 59 || offset === '-00:00') return false;
+  if (offset.toUpperCase() !== 'Z') {
+    const [offsetHour, offsetMinute] = offset.slice(1).split(':').map(Number);
+    // PostgreSQL rejects time zone displacement beyond 15:59. Reject before
+    // any write instead of converting an otherwise syntactic offset in SQL.
+    if (offsetHour > 15 || offsetMinute > 59) return false;
+  }
+  return Number.isFinite(Date.parse(value));
+}
+
 const BRAND_CLASSIFICATIONS = new Set<BrandObservationClassification>([
   'owned_or_authorized', 'likely_unrelated', 'possible_confusion_or_infringement', 'needs_review',
 ]);
@@ -78,6 +101,7 @@ const BRAND_CLASSIFICATIONS = new Set<BrandObservationClassification>([
  */
 export async function recordBrandObservation(input: Omit<BrandObservation,'id'|'evidenceHash'|'reviewStatus'>) {
   if (!BRAND_CLASSIFICATIONS.has(input.classification)) throw new Error('Invalid brand observation classification');
+  if (!isBrandObservationTimestamp(input.observedAt)) throw new Error('Invalid brand observation timestamp');
   await initializeBrandMonitorTables();
   const deduplicationKey = JSON.stringify([input.termId, input.sourceUrl, input.matchedText]);
   // A hash collision merely serializes different findings; equality remains the
@@ -91,9 +115,25 @@ export async function recordBrandObservation(input: Omit<BrandObservation,'id'|'
     await db.query('SELECT pg_advisory_xact_lock($1::bigint)', [lockKey]);
     // Must be a separate statement AFTER acquiring the lock so READ COMMITTED
     // observes the preceding writer's committed record.
-    const known = await db.query('SELECT id FROM brand_observations WHERE term_id=$1 AND source_url=$2 AND matched_text=$3 LIMIT 1',
-      [input.termId,input.sourceUrl,input.matchedText]);
-    if (known.rows.length) {
+    const known = await db.query(`SELECT o.id, o.classification, o.review_status,
+      EXISTS(SELECT 1 FROM brand_alerts a JOIN brand_observations existing ON existing.id=a.observation_id
+        WHERE existing.term_id=$1 AND existing.source_url=$2 AND existing.matched_text=$3) AS has_alert
+      FROM brand_observations o WHERE o.term_id=$1 AND o.source_url=$2 AND o.matched_text=$3
+      ORDER BY (o.classification='possible_confusion_or_infringement' AND o.review_status='new') DESC, o.created_at, o.id
+      LIMIT 1`, [input.termId,input.sourceUrl,input.matchedText]);
+    const existing = known.rows[0];
+    if (existing) {
+      // Recover legacy rows created by the former non-atomic writer. The stored
+      // classification and unreviewed state, not a new scan's assertion, are
+      // authoritative for whether an alert is missing. A prior alert anywhere
+      // in the exact duplicate group (even acknowledged) prevents re-alerting.
+      if (existing.classification === 'possible_confusion_or_infringement'
+          && existing.review_status === 'new' && !existing.has_alert) {
+        const repaired = await db.query(`INSERT INTO brand_alerts(id,observation_id,severity,reason)
+          VALUES($1,$2,'high',$3) RETURNING id`,
+          [`alert-${crypto.randomUUID()}`, existing.id, 'Possible brand confusion or infringement requires human/legal review.']);
+        if (repaired.rowCount !== 1) throw new Error('Legacy brand alert was not stored');
+      }
       await db.query('COMMIT');
       return null;
     }

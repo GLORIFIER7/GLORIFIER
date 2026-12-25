@@ -206,6 +206,10 @@ test('Autopilot rejects dependency, lock, key and secret files even inside its s
     'tests/fixtures/server.pem',
     'tests/fixtures/service-account.json',
     'src/lib/credentials.ts',
+    'src/.npmrc', 'scripts/.pypirc', 'src/.config/model.ts',
+    'src/config/npmrc', 'src/config/settings.yaml', 'scripts/tooling/config.ini',
+    'scripts/tooling/toolchain.toml', 'src/config/service.json',
+    'scripts/tooling/Cargo.toml', 'scripts/tooling/requirements.txt',
   ]) assert.equal(isAllowedAutopilotWritePath(path), false, `${path} must be rejected`);
 
   // Source files that only mention these topics are still repairable.

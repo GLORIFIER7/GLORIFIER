@@ -99,7 +99,7 @@ test('observation intake redacts every credential shape an error message commonl
   const githubToken = 'ghp_' + 'A'.repeat(36);
   const secrets = ['json secret', 'single quoted', 'basic-value', 'digest-value', 'prefixed-key', 'aws-secret',
     'escaped', 'json tail', 'arrow-value', 'spaced-key', 'url-pass', 'cache-pass', 'ref-pass', 'ref-token',
-    'session-value', 'pem-body', githubToken];
+    'session-value', 'pem-body', 'synthetic-pgp-payload', githubToken];
   const summary = [
     'Provider call failed with HTTP 401: {"password": "json secret", "retryable": false}',
     "client_secret='single quoted' was rejected",
@@ -111,6 +111,7 @@ test('observation intake redacts every credential shape an error message commonl
     'connect postgres://service:url-pass@db.internal:5432/app?sslmode=require,redis://:cache-pass@cache.internal:6379',
     `git clone failed for ${githubToken}`,
     '-----BEGIN PRIVATE KEY-----\npem-body\n-----END PRIVATE KEY-----',
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----\r\nVersion: fixture\r\n\r\nsynthetic-pgp-payload\r\n-----END PGP PRIVATE KEY BLOCK-----',
     'Set-Cookie: sid=session-value; HttpOnly',
   ].join('\n');
   const result = await createAutopilotObservationMission(store, {
@@ -158,4 +159,10 @@ test('DeepSource replay-safe queue deduplicates the same credential incident acr
   const rotated = await observe('10003', '1', 'epoch-2');
   assert.equal(rotated.duplicate, false);
   assert.equal(store.records.size, 2);
+});
+
+test('OpenPGP private-key armor is removed through a missing end marker without exposing payload', () => {
+  const sample = 'failure: -----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: fixture\n\nsynthetic-truncated-pgp-payload';
+  assert.equal(redactCredentials(sample), 'failure: [REDACTED]');
+  assert.equal(redactCredentials(redactCredentials(sample)), redactCredentials(sample));
 });

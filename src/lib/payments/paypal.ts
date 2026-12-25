@@ -87,6 +87,11 @@ export async function capturePayPalOrder(orderId: string) {
   });
   if (response.ok) return response.json();
 
+  // A throttled or unavailable provider is an indeterminate payment outcome,
+  // not a buyer refusal. Keep local checkout pending; never retry it here.
+  if (response.status === 429 || response.status >= 500) {
+    throw new Error(`PayPal capture unavailable: HTTP ${response.status}; outcome requires reconciliation`);
+  }
   // The buyer may already have paid in an earlier attempt whose result was never saved here.
   // PayPal refuses a second capture, and the order itself still shows the first one.
   const failure = await response.json().catch(() => null) as { details?: Array<{ issue?: string }> } | null;

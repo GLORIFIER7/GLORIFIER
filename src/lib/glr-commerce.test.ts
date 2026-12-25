@@ -15,6 +15,7 @@ import { createCommercialInvoice, listEconomicOperatingSnapshot, recordPaymentEv
 import { createMarketplaceTransaction, recordMarketplacePaymentEvidence, registerMarketplaceParty } from './marketplace-transactions';
 import { createMonetizationOpportunity, getMonetizationSprintSnapshot, listMonetizationSprintOpportunities } from './monetization-sprint';
 import { PaymentRefusedError } from './payments/paypal';
+import { refusal } from './refusal';
 import { getAvailablePayoutBalance, initializePayoutRegistry, reservePayout } from './payouts';
 import { buildRevenueControlPlaneSnapshot, listRevenueGovernanceEvents } from './revenue-control-plane';
 import { aiRequestsLeft, reserveAiRequest } from './revenue/ai-credits';
@@ -25,6 +26,39 @@ import { recordVerifiedOutcome, verifyOutcome } from './verified-outcomes';
 import test, { type TestContext } from 'node:test';
 
 const now = new Date('2026-10-13T07:00:00.000Z');
+
+test('public ledger reads await the shared cold-start schema barrier', async t => {
+  const fixture = postgresFixture(t);
+  const statements: string[] = [];
+  fixture.rejects = (sql) => { statements.push(sql); return false; };
+  const [summary, events] = await Promise.all([getRevenueSummary(), listRevenueEvents()]);
+  assert.deepEqual(summary, []);
+  assert.deepEqual(events, []);
+  const init = statements.findIndex(s => s.includes('CREATE TABLE IF NOT EXISTS revenue_ledger'));
+  assert.ok(init >= 0);
+  assert.equal(statements.filter(s => s.includes('CREATE TABLE IF NOT EXISTS revenue_ledger')).length, 1);
+  assert.ok(statements.findIndex(s => s.includes('FROM revenue_ledger')) > init);
+});
+
+test('PostgreSQL fixture preserves affected rows, JSON types and additive migrations', async t => {
+  const database = postgresFixture(t);
+  const db = getPostgresPool();
+  await db.query('CREATE TABLE IF NOT EXISTS fixture_migration(id TEXT PRIMARY KEY)');
+  await db.query("INSERT INTO fixture_migration(id) VALUES('existing')");
+  await db.query('ALTER TABLE fixture_migration ADD COLUMN IF NOT EXISTS details JSONB, ADD COLUMN IF NOT EXISTS label TEXT;');
+  assert.equal((await db.query("UPDATE fixture_migration SET details=$1,label=$2 WHERE id='existing'", ['[]','kept'])).rowCount, 1);
+  assert.equal((await db.query("UPDATE fixture_migration SET label='absent' WHERE id='unknown'")).rowCount, 0);
+  assert.deepEqual(database.rows('SELECT id,label FROM fixture_migration'), [{id:'existing',label:'kept'}]);
+  const types = await db.query("SELECT jsonb_typeof('[]') AS array_type, jsonb_typeof('null') AS null_type, jsonb_typeof('{}') AS object_type");
+  assert.deepEqual(types.rows[0], {array_type:'array',null_type:'null',object_type:'object'});
+  await assert.rejects(db.query('ALTER TABLE fixture_migration ALTER COLUMN label SET NOT NULL;'), /cannot apply missing PostgreSQL column constraint/);
+});
+
+test('refusal preserves a standard Problem Details reason', async () => {
+  assert.equal((await refusal(Response.json({title:'Too Many Requests',detail:'Free quota is exhausted'}, {status:429}))).message, 'Free quota is exhausted');
+  assert.equal((await refusal(Response.json({error:'Primary refusal',detail:'Other detail'}, {status:400}))).message, 'Primary refusal');
+  assert.match((await refusal(new Response(null,{status:503}))).message, /HTTP 503/);
+});
 
 test('GLR decimal division is exact and rejects invalid divisors', () => {
   assert.equal(divideDecimal('0.05', '0.01', 9), '5');
@@ -263,7 +297,7 @@ function checkoutFixture(t: TestContext, environment: Record<string, string | un
   });
 
   const paypal = {
-    captured: false, declined: false, captureStatus: 'COMPLETED', hosts: new Set<string>(), requestIds: [] as string[],
+    captured: false, declined: false, unavailableStatus: 0, captureStatus: 'COMPLETED', hosts: new Set<string>(), requestIds: [] as string[],
     orderId: ORDER, units: 1, captures: 1, amount: '9.99' as unknown, plan: 'pro',
   };
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
@@ -279,6 +313,8 @@ function checkoutFixture(t: TestContext, environment: Record<string, string | un
       assert.ok(requestId && requestId.length <= 108);
       paypal.requestIds.push(requestId);
       if (paypal.declined) return refuse('INSTRUMENT_DECLINED');
+      // Include stale already-captured details: gateway errors must not trigger an automatic lookup.
+      if (paypal.unavailableStatus) return Response.json({ details: [{ issue: 'ORDER_ALREADY_CAPTURED' }] }, { status: paypal.unavailableStatus });
       if (paypal.captured) return refuse('ORDER_ALREADY_CAPTURED');
       paypal.captured = true;
     } else assert.equal(url.pathname, `/v2/checkout/orders/${ORDER}`);
@@ -422,6 +458,18 @@ test('a customer can read why a payment was refused, and a failure of this serve
   await assert.rejects(captureCheckout(CUSTOMER, ORDER), (error) => !(error instanceof PaymentRefusedError));
 });
 
+test('PayPal capture 429 and 5xx leave checkout pending and require reconciliation, not refusal or retry', async (t) => {
+  const { paypal, database } = checkoutFixture(t);
+  for (const status of [429, 500, 502, 503]) {
+    paypal.unavailableStatus = status;
+    const previous = paypal.requestIds.length;
+    await assert.rejects(captureCheckout(CUSTOMER, ORDER), error => error instanceof Error &&
+      !(error instanceof PaymentRefusedError) && /outcome requires reconciliation/.test(error.message));
+    assert.equal(paypal.requestIds.length, previous + 1, 'one capture request per entry');
+    assert.deepEqual(database.saved, { status:'pending', credits:0, ledger:[] });
+  }
+});
+
 test('a PayPal sandbox payment activates the plan but is never revenue', async (t) => {
   const { paypal, database } = checkoutFixture(t, { PAYPAL_ENV: undefined });
   const result = await captureCheckout(CUSTOMER, ORDER);
@@ -460,7 +508,7 @@ test('an abandoned new checkout does not hide the active plan, and an elapsed pl
   database.exec(`CREATE TABLE subscriptions (customer_reference TEXT, plan_id TEXT, status TEXT, currency TEXT, provider_environment TEXT,
     amount_minor INTEGER, started_at TEXT, expires_at TEXT, created_at TEXT)`);
   const add = database.prepare("INSERT INTO subscriptions VALUES (?, ?, ?, 'USD', 'sandbox', 999, NULL, ?, ?)");
-  useEnvironment(t, { DATABASE_URL: 'postgresql://test:test@127.0.0.1:1/test', PAYPAL_ENV: 'sandbox' });
+  useEnvironment(t, { DATABASE_URL: 'postgresql://test:test@127.0.0.1:1/test', PAYPAL_ENV: 'sandbox', NODE_ENV: 'test' });
   t.mock.method(getPostgresPool(), 'query', async (sql: string, values: string[]) => (
     { rows: database.prepare(sql).all({ $1: values[0], $2: values[1] }) }
   ));
@@ -476,6 +524,16 @@ test('an abandoned new checkout does not hide the active plan, and an elapsed pl
   assert.equal((await getSubscription('new-customer')).status, 'pending');
   add.run(CUSTOMER, 'business', 'active', '2026-12-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
   assert.equal((await getSubscription(CUSTOMER)).plan_id, 'business', 'an older checkout that was paid last holds the latest day');
+  database.prepare("INSERT INTO subscriptions VALUES (?, 'pro', 'active', 'USD', NULL, 999, NULL, ?, ?)").run('legacy-customer','2027-01-01T00:00:00.000Z','2026-10-01T00:00:00.000Z');
+  const legacy = await getSubscription('legacy-customer');
+  assert.deepEqual([legacy.status, legacy.recorded_status, legacy.provider_environment], ['reconciliation_required','active',null]);
+  process.env.PAYPAL_ENV = 'live';
+  assert.equal((await getSubscription('legacy-customer')).status, 'reconciliation_required');
+  assert.equal(await getSubscription(CUSTOMER), null, 'no sandbox record treated as live');
+  process.env.PAYPAL_ENV = 'sandbox';
+  process.env.NODE_ENV = 'production';
+  assert.equal((await getSubscription('legacy-customer')).status, 'reconciliation_required');
+  assert.equal(await getSubscription(CUSTOMER), null, 'production sandbox does not display an active plan');
 });
 
 test('buying again adds to the days and credits that are left, and an elapsed plan starts anew', async (t) => {
@@ -885,15 +943,15 @@ test('the public payment and governance lists name no payer, transaction, reques
   }
 });
 
-test('the public opportunity list names its public sources, but no buyer, payment, settlement or contract', async (t) => {
+test('the public opportunity list withholds references whose public visibility is not verified', async (t) => {
   const database = postgresFixture(t);
   const source = 'https://github.com/example/project/issues/1';
   await createMonetizationOpportunity({
-    title: 'Audit', scientistId: 'data-scientist', buyerReference: 'buyer-uid', evidenceRefs: [source, 'contract-1'],
+    title: 'Audit', scientistId: 'data-scientist', buyerReference: 'buyer-uid', evidenceRefs: [source, 'contract-1', 'https://user:synthetic-password@internal.example/receipt?token=synthetic-token'],
   });
   database.exec("UPDATE monetization_opportunities SET revenue_event_ref='paypal:capture:1', settlement_ref='settlement-1'");
   const [listed] = await listMonetizationSprintOpportunities();
-  assert.deepEqual([listed.title, listed.stage, listed.evidenceRefs], ['Audit', 'observed', [source]]);
+  assert.deepEqual([listed.title, listed.stage, listed.evidenceRefs], ['Audit', 'observed', []]);
   assert.deepEqual([listed.buyerReference, listed.revenueEventRef, listed.settlementRef], [null, null, null]);
 });
 
@@ -905,12 +963,18 @@ test('the sprint totals count every opportunity, not only the listed ones, and t
   database.exec("UPDATE monetization_opportunities SET stage='blocked', status='rejected' WHERE title='Report'");
   const sprint = await getMonetizationSprintSnapshot(1);
   assert.equal(sprint.opportunities.length, 1);
+  assert.equal((await getMonetizationSprintSnapshot(Number.NaN)).opportunities.length, 3);
+  assert.equal((await getMonetizationSprintSnapshot(1.9)).opportunities.length, 1);
   assert.deepEqual([sprint.counts, sprint.estimatedPipelineUsd], [{ observed: 2, blocked: 1 }, 200]);
 });
 
 /** An empty database, with every specialist review answered offline and counted. */
 async function reviewedDatabase(t: TestContext) {
-  await initializeAgentRuntimePersistence();
+  const inheritedDatabaseUrl = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  try { await initializeAgentRuntimePersistence(); } finally {
+    if (inheritedDatabaseUrl !== undefined) process.env.DATABASE_URL = inheritedDatabaseUrl;
+  }
   const database = postgresFixture(t);
   const council = t.mock.method(aiOrchestrator, 'generateWithAttribution', async () => ({
     response: { provider: 'fixture', model: 'fixture', text: 'Reviewed.' }, providerId: 'fixture', modelId: 'fixture',
@@ -930,6 +994,12 @@ test('invoice evidence cannot become a verified payment without an authoritative
   const before = reviews();
   await assert.rejects(pay({ amount: 1 }), /does not match/);
   await assert.rejects(pay({ currency: 'EUR' }), /does not match/);
+  await assert.rejects(pay({ currency: ' ' }), /ISO 4217/);
+  for (const status of ['paid','cancelled','closed','voided','unknown']) {
+    database.exec(`UPDATE glorifier_invoices SET status='${status}'`);
+    await assert.rejects(pay(), /Invoice is not open/);
+  }
+  database.exec("UPDATE glorifier_invoices SET status='draft',currency='USD '");
   await assert.rejects(pay({ invoiceId: 'invoice-unknown' }), /not found/);
   assert.equal(reviews(), before, 'a payment that cannot be recorded asks for no review');
 
@@ -938,7 +1008,7 @@ test('invoice evidence cannot become a verified payment without an authoritative
   database.rejects = () => false;
   assert.deepEqual(recorded(), [0, 0]);
 
-  assert.equal((await pay()).verified, false);
+  assert.equal((await pay({currency:' usd '})).verified, false);
   assert.equal((await pay({ externalRef: 'PAYMENT-2' })).verified, false);
   assert.deepEqual(recorded(), [2, 0]);
   assert.deepEqual(database.rows('SELECT status, evidence_status FROM glorifier_invoices'), [{ status: 'draft', evidence_status: 'not_verified' }]);
@@ -1014,6 +1084,8 @@ async function growthFixture(t: TestContext, settings: Record<string, string> = 
     GLORIFIER_AUTO_REINVEST_RATE_PCT: undefined,
     GLORIFIER_AUTO_PAYOUT_ENABLED: undefined,
     GLORIFIER_AUTO_PAYOUT_MIN_USD: undefined,
+    GLORIFIER_AUTO_PAYOUT_METHOD: undefined,
+    GLORIFIER_AUTO_PAYOUT_DESTINATION: undefined,
     ...settings,
   });
   await initializeRevenueLedger();
@@ -1080,27 +1152,27 @@ test('an automatic payout request leaves the money that is set aside, and is tri
   };
 
   await book(10_000);
-  await runAutonomousGrowthCycle();
+  await runAutonomousGrowthCycle({allowPayoutRequest:true});
   assert.deepEqual(requested(), [8_000]);
 
   await book(10_000);
   const before = reviews();
-  await runAutonomousGrowthCycle();
+  await runAutonomousGrowthCycle({allowPayoutRequest:true});
   assert.deepEqual(requested(), [8_000]);
   assert.equal(reviews(), before, 'every attempt asks the AI council for a review');
 
   database.daysLater = 2;
   database.rejects = (sql) => sql.includes('INSERT INTO payout_requests');
-  await runAutonomousGrowthCycle();
+  await runAutonomousGrowthCycle({allowPayoutRequest:true});
   database.rejects = () => false;
-  assert.deepEqual(await latest(), ['payout_request', 'blocked', 'connection lost']);
-  await runAutonomousGrowthCycle();
+  assert.deepEqual(await latest(), ['payout_request', 'reconciliation_required', 'connection lost']);
+  await runAutonomousGrowthCycle({allowPayoutRequest:true});
   assert.deepEqual(requested(), [8_000], 'a refused request is not repeated on the same day');
 
   database.daysLater = 4;
-  await runAutonomousGrowthCycle();
-  assert.deepEqual(requested(), [8_000, 8_000]);
-  assert.deepEqual(await latest(), ['payout_request', 'created', undefined]);
+  await runAutonomousGrowthCycle({allowPayoutRequest:true});
+  assert.deepEqual(requested(), [8_000], 'an unresolved attempt is not retried when a day elapses');
+  assert.deepEqual(await latest(), ['payout_request', 'reconciliation_required', 'connection lost']);
 });
 
 test('an automatic payout is requested as soon as the smallest amount is there, to the cent', async (t) => {
@@ -1114,9 +1186,58 @@ test('an automatic payout is requested as soon as the smallest amount is there, 
   });
   const requested = () => database.rows('SELECT amount_minor FROM payout_requests');
   await book(109);
-  await runAutonomousGrowthCycle();
+  await runAutonomousGrowthCycle({allowPayoutRequest:true});
   assert.deepEqual(requested(), []);
   await book(1);
-  await runAutonomousGrowthCycle();
+  await runAutonomousGrowthCycle({allowPayoutRequest:true});
   assert.deepEqual(requested(), [{ amount_minor: 110 }]);
+});
+
+
+test('unknown fees cannot raise the reinvestment watermark or consume known balance as new earnings', async (t) => {
+  postgresFixture(t);
+  const book = await growthFixture(t);
+  await book(10000);
+  await runAutonomousGrowthCycle();
+  assert.equal((await getAutonomousGrowthStatus('owner-uid')).setAsideUsd, 20);
+  await recordRevenueEvent({eventId:'fixture-unknown-fee-growth',provider:'fixture',providerTransactionId:'unknown-fee',
+    userReference:'owner-uid',currency:'USD',amountMinor:10000,status:'paid',metadata:{environment:'live',verified:true}});
+  await runAutonomousGrowthCycle();
+  assert.equal((await getAutonomousGrowthStatus('owner-uid')).setAsideUsd,20);
+  await book(1000);
+  await runAutonomousGrowthCycle();
+  assert.equal((await getAutonomousGrowthStatus('owner-uid')).setAsideUsd,22);
+});
+
+
+test('missing payout configuration does not consume an attempt and merely enabling it does not dispatch', async t => {
+  const database = postgresFixture(t);
+  const book = await growthFixture(t, { GLORIFIER_AUTO_PAYOUT_ENABLED:'true', GLORIFIER_AUTO_REINVEST_ENABLED:'false' });
+  await book(10000);
+  await runAutonomousGrowthCycle({allowPayoutRequest:true});
+  assert.deepEqual(database.rows('SELECT id FROM glorifier_growth_actions'),[]);
+  process.env.GLORIFIER_AUTO_PAYOUT_METHOD = 'bank';
+  process.env.GLORIFIER_AUTO_PAYOUT_DESTINATION = 'fixture';
+  await runAutonomousGrowthCycle();
+  assert.deepEqual(database.rows('SELECT id FROM glorifier_growth_actions'),[]);
+});
+
+test('lost payout audit acknowledgement is durable and refuses later duplicate attempts', async t => {
+  const { database } = await reviewedDatabase(t);
+  const book = await growthFixture(t, { GLORIFIER_AUTO_PAYOUT_ENABLED:'true', GLORIFIER_AUTO_PAYOUT_METHOD:'bank',
+    GLORIFIER_AUTO_PAYOUT_DESTINATION:'fixture', GLORIFIER_AUTO_REINVEST_ENABLED:'false' });
+  await book(10000);
+  database.rejects = sql => sql.includes('UPDATE glorifier_growth_actions');
+  await assert.rejects(runAutonomousGrowthCycle({allowPayoutRequest:true}), /connection lost/);
+  database.rejects = () => false;
+  assert.equal(database.rows('SELECT amount_minor FROM payout_requests').length,1);
+  assert.equal(database.rows('SELECT status FROM glorifier_growth_actions')[0].status,'requested');
+  const held = (await getAutonomousGrowthStatus('owner-uid')).actions[0];
+  assert.equal(held.status,'reconciliation_required');
+  assert.equal(held.recordedStatus,'requested');
+  await book(1000);
+  database.daysLater=4;
+  await runAutonomousGrowthCycle({allowPayoutRequest:true});
+  assert.equal(database.rows('SELECT amount_minor FROM payout_requests').length,1);
+  assert.equal(database.rows('SELECT status FROM glorifier_growth_actions').length,1);
 });

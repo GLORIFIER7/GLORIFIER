@@ -220,11 +220,16 @@ export async function registerAssetAccount(input: Omit<AssetAccountRecord, 'id'>
   return mapAsset(r.rows[0]);
 }
 
+// Historical revoked brokerage rows remain directly retrievable, but are not current inventory.
+export const CURRENT_ASSET_ACCOUNT_PREDICATE = "NOT (provider='alpaca' AND status='revoked')";
+export const CURRENT_ASSET_HOLDING_PREDICATE =
+  "asset_account_id IN (SELECT id FROM asset_account_registry WHERE " + CURRENT_ASSET_ACCOUNT_PREDICATE + ")";
+
 export async function listAssetAccounts(assetClass?: AssetClass) {
   await initializeAssetRegistry();
   const r = assetClass
-    ? await getPostgresPool().query('SELECT * FROM asset_account_registry WHERE asset_class=$1 ORDER BY priority DESC, provider, display_name',[assetClass])
-    : await getPostgresPool().query('SELECT * FROM asset_account_registry ORDER BY priority DESC, asset_class, provider, display_name');
+    ? await getPostgresPool().query('SELECT * FROM asset_account_registry WHERE asset_class=$1 AND ' + CURRENT_ASSET_ACCOUNT_PREDICATE + ' ORDER BY priority DESC, provider, display_name',[assetClass])
+    : await getPostgresPool().query('SELECT * FROM asset_account_registry WHERE ' + CURRENT_ASSET_ACCOUNT_PREDICATE + ' ORDER BY priority DESC, asset_class, provider, display_name');
   return r.rows.map(mapAsset);
 }
 
@@ -309,8 +314,8 @@ export async function recordAssetHolding(input: {
 export async function listAssetHoldings(assetAccountId?: string) {
   await initializeAssetRegistry();
   const r = assetAccountId
-    ? await getPostgresPool().query('SELECT * FROM asset_holdings WHERE asset_account_id=$1 ORDER BY symbol',[assetAccountId])
-    : await getPostgresPool().query('SELECT * FROM asset_holdings ORDER BY asset_account_id, symbol');
+    ? await getPostgresPool().query('SELECT * FROM asset_holdings WHERE asset_account_id=$1 AND ' + CURRENT_ASSET_HOLDING_PREDICATE + ' ORDER BY symbol',[assetAccountId])
+    : await getPostgresPool().query('SELECT * FROM asset_holdings WHERE ' + CURRENT_ASSET_HOLDING_PREDICATE + ' ORDER BY asset_account_id, symbol');
   return r.rows.map((row: any) => ({ ...row, verification_status: row.verification_status || 'not_verified', calculated: true, verified: row.verification_status === 'verified' }));
 }
 

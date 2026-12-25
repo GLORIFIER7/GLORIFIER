@@ -12,6 +12,8 @@ import {
   validateModelCouncilProviderIds,
 } from './model-council-routing.mjs';
 
+import { describeServedModel, servedModelEvidence } from './completion.ts';
+
 const knownProviders = ['openai', 'gemini', 'anthropic', 'meta', 'nvidia', 'mistral', 'deepseek', 'qwen', 'groq'];
 
 test('provider selection requires at least one known provider', () => {
@@ -57,6 +59,35 @@ test('council executes exactly the selected providers and reports actual identit
     'openai-actual-model', 'anthropic-actual-model', 'gemini-actual-model',
   ]);
   assert.deepEqual(result.failures, []);
+});
+
+test('model evidence labels normalize requested IDs and withhold malformed requested IDs', () => {
+  assert.equal(describeServedModel('  models/gemini-2.5-flash  ', 'gemini-2.5-flash'), 'models/gemini-2.5-flash');
+  assert.equal(describeServedModel('  requested-model  ', '  served-model  '), 'served-model, requested requested-model');
+  assert.equal(describeServedModel('  requested-model  ', undefined), 'requested-model requested, served model not reported');
+  for (const invalid of [undefined, null, { model: 'secret' }, '', 'a\u0000b', 'a\u001bb', 'a\ud800b', 'x'.repeat(513)]) {
+    assert.equal(describeServedModel(invalid, 'served-model'), 'served-model, requested model unavailable');
+    assert.equal(describeServedModel(invalid, undefined), 'requested model unavailable, served model not reported');
+    assert.deepEqual(servedModelEvidence(invalid, 'served-model'), { servedModel: 'served-model', servedModelVerification: 'differs' });
+  }
+});
+
+test('council normalizes optional served model reports before returning participant evidence', async () => {
+  for (const [reported, expected] of [
+    ['  models/provider-confirmed  ', 'models/provider-confirmed'],
+    [undefined, undefined], [null, undefined], [7, undefined], [{ id: 'secret' }, undefined],
+    ['  ', undefined], ['a\u0000b', undefined], ['a\ud800b', undefined], ['x'.repeat(513), undefined],
+  ]) {
+    const result = await executeModelCouncilProviders({
+      participants: [{ providerId: 'gemini', modelId: 'requested-model' }],
+      messages: [{ role: 'user', content: 'Review model attribution.' }],
+      generate: async () => ({ provider: 'gemini', model: 'requested-model', text: 'A complete response.', servedModel: reported }),
+    });
+    const [participant] = result.participants;
+    assert.equal(participant.model, 'requested-model');
+    assert.equal(participant.servedModel, expected);
+    assert.equal(Object.hasOwn(participant, 'servedModel'), expected !== undefined);
+  }
 });
 
 test('failed providers are reported without substituting an unselected provider', async () => {

@@ -201,10 +201,11 @@ function stageToLegacyStatus(stage: MonetizationStage): string {
 // These stages imply money received or ready for withdrawal. No authoritative
 // provider receipt currently binds an economic event to this exact opportunity.
 const monetaryStages = new Set<MonetizationStage>(['revenue_verified', 'settlement_confirmed', 'payout_ready', 'closed']);
+const isMonetaryStage = (stage: unknown): boolean => typeof stage === 'string' && monetaryStages.has(stage.trim().toLowerCase() as MonetizationStage);
 const monetaryEvidenceTypes = new Set(['payment', 'revenue', 'settlement']);
 const verificationHold = 'An authoritative provider receipt must bind the payment to this opportunity, buyer and earning account.';
 function evidenceView(opportunity: MonetizationOpportunity): MonetizationOpportunity {
-  if (!monetaryStages.has(opportunity.stage)) return opportunity;
+  if (!isMonetaryStage(opportunity.stage)) return opportunity;
   return { ...opportunity, recordedStage: opportunity.stage, stage: 'accepted', verificationHold };
 }
 
@@ -236,14 +237,17 @@ export async function listMonetizationSprintOpportunities(limit = 100): Promise<
   await initializeMonetizationSprint();
   const result = await getPostgresPool().query(
     'SELECT * FROM monetization_opportunities ORDER BY updated_at DESC LIMIT $1',
-    [Math.max(1, Math.min(500, limit))]
+    [Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.floor(limit))) : 100]
   );
   return result.rows.map(mapOpportunity).map(evidenceView).map((opportunity) => ({
     ...opportunity,
     buyerReference: null,
     revenueEventRef: null,
     settlementRef: null,
-    evidenceRefs: opportunity.evidenceRefs.filter((ref) => /^https?:\/\//.test(ref)),
+    // URL syntax does not establish public visibility (private repos, signed URLs,
+    // credentials and internal addresses are possible). Until provenance is
+    // explicitly classified and verified, the public list must not expose refs.
+    evidenceRefs: [],
   }));
 }
 
@@ -355,7 +359,7 @@ export async function advanceMonetizationOpportunity(input: {
   if (!currentResult.rowCount) throw new Error('Opportunity not found');
   const current = mapOpportunity(currentResult.rows[0]);
   if (!allowed[current.stage]?.includes(input.stage)) throw new Error(`Invalid stage transition: ${current.stage} -> ${input.stage}`);
-  if (monetaryStages.has(input.stage)) throw new Error(verificationHold);
+  if (isMonetaryStage(input.stage)) throw new Error(verificationHold);
 
   const refs = Array.isArray(input.evidenceRefs) ? input.evidenceRefs.map(String).filter(Boolean).slice(0, 50) : current.evidenceRefs;
   const needsEvidence = ['qualified','buyer_targeted','deliverable_ready','offer_ready','accepted','revenue_verified','settlement_confirmed','payout_ready'].includes(input.stage);
@@ -419,7 +423,7 @@ export async function getMonetizationSprintSnapshot(limit: number) {
   );
   const byStage: Record<string, number> = {};
   for (const row of stages) {
-    const stage = monetaryStages.has(row.stage) ? 'accepted' : row.stage;
+    const stage = isMonetaryStage(row.stage) ? 'accepted' : row.stage;
     byStage[stage] = (byStage[stage] || 0) + Number(row.count);
   }
   const payoutReady = opportunities.filter(x => x.stage === 'payout_ready');

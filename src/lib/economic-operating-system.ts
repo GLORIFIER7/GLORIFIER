@@ -320,8 +320,8 @@ export async function recordCustomerRoiEvidence(input: {
 async function assertPaysInvoice(db: Pool | PoolClient, invoiceId: string, amount: number, currency: string) {
   const { rows: [invoice] } = await db.query('SELECT status,amount,currency FROM glorifier_invoices WHERE id=$1 FOR UPDATE', [invoiceId]);
   if (!invoice) throw new Error('Invoice not found');
-  if (['paid','cancelled'].includes(invoice.status)) throw new Error(`Invoice is already ${invoice.status}`);
-  if (Number(invoice.amount) !== amount || String(invoice.currency).toUpperCase() !== currency) {
+  if (!['draft','issued','open','pending','overdue'].includes(invoice.status)) throw new Error('Invoice is not open for payment evidence');
+  if (Number(invoice.amount) !== amount || String(invoice.currency).trim().toUpperCase() !== currency) {
     throw new Error('Payment does not match the amount and currency of the invoice');
   }
 }
@@ -334,7 +334,8 @@ export async function recordPaymentEvidence(input: {
 }) {
   await initializeEconomicOperatingSystem();
   const amount = Number(input.amount);
-  const currency = String(input.currency || 'USD').toUpperCase();
+  const currency = String(input.currency ?? 'USD').trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Payment currency must be an ISO 4217 uppercase code');
   const externalRef = String(input.externalRef || '').trim();
   if (!(amount > 0)) throw new Error('payment amount must be greater than zero');
   if (!externalRef) throw new Error('externalRef is required to verify payment');

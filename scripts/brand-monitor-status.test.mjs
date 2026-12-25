@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getBrandTermsUnavailableMessage } from './brand-monitor-status.mjs';
 
-test('classifies missing terms endpoint as not observable rather than crashing the workflow', () => {
+test('classifies missing terms endpoint as not observable', () => {
   const message = getBrandTermsUnavailableMessage(404, false, 'https://example.invalid');
   assert.match(message, /NOT OBSERVABLE/);
   assert.match(message, /HTTP 404/);
@@ -21,7 +21,7 @@ test('does not hide server errors or authentication failures when a secret is co
 
 import { runBrandMonitor } from './brand-monitor.mjs';
 
-const env = { BRAND_MONITOR_BASE_URL: 'https://example.invalid', BRAND_MONITOR_WEBHOOK_SECRET: 'fixture' };
+const env = { BRAND_MONITOR_BASE_URL: 'https://example.invalid', BRAND_MONITOR_WEBHOOK_SECRET: 'fixture', GITHUB_TOKEN: 'fixture-must-never-be-used' };
 const terms = [{ id: 'term-1', term: 'GLORIFIER', status: 'monitored' }];
 function fixture({ termsResponse = Response.json(terms), issueResponse, repoResponse, scanResponse } = {}) {
   const calls = [];
@@ -34,8 +34,9 @@ function fixture({ termsResponse = Response.json(terms), issueResponse, repoResp
     if (url.pathname === '/api/brand-monitor/terms') return termsResponse;
     if (url.pathname === '/search/issues') return issueResponse || result(url.pathname);
     if (url.pathname === '/search/repositories') return repoResponse || result(url.pathname);
-    scan = { path: url.pathname, secret: options.headers['x-brand-monitor-secret'], body: JSON.parse(options.body) };
-    return scanResponse || Response.json({ ok: true, received: scan.body.observations.length, recorded: scan.body.observations.length });
+    scan = { path: url.pathname, method: options.method, redirect: options.redirect, origin:url.origin,
+      secret: options.headers['x-brand-monitor-secret'], body: JSON.parse(options.body) };
+    return scanResponse || Response.json({ ok: true, status:'observations_ingested', cleanScanVerified:false, received: scan.body.observations.length, recorded: scan.body.observations.length });
   };
   return { calls, fetcher, scan: () => scan };
 }
@@ -45,12 +46,21 @@ test('searches issues in the form GitHub requires and submits bounded coverage w
   const searches = [];
   const result = await runBrandMonitor({ env, fetcher: async (input, options) => {
     const url = new URL(input);
-    if (url.host === 'api.github.com') searches.push(`${url.pathname} ${url.searchParams.get('q')}`);
+    if (url.host === 'api.github.com') {
+      searches.push(`${url.pathname} ${url.searchParams.get('q')}`);
+      assert.equal(new Headers(options.headers).has('authorization'), false);
+      assert.equal(new Headers(options.headers).has('x-brand-monitor-secret'), false);
+      assert.equal(options.redirect, 'error');
+    } else if (url.pathname.endsWith('/terms')) {
+      assert.equal(new Headers(options.headers).has('authorization'), false);
+      assert.equal(new Headers(options.headers).has('x-brand-monitor-secret'), false);
+    }
     return f.fetcher(input, options);
   } });
-  assert.deepEqual(searches, ['/search/issues is:issue "GLORIFIER"', '/search/repositories "GLORIFIER"']);
+  assert.deepEqual(searches, ['/search/issues is:issue is:public "GLORIFIER"', '/search/repositories is:public "GLORIFIER"']);
   const scan = f.scan();
-  assert.deepEqual([scan.path, scan.secret], ['/api/brand-monitor/scan', 'fixture']);
+  assert.deepEqual([scan.path, scan.secret, scan.method, scan.redirect, scan.origin],
+    ['/api/brand-monitor/scan', 'fixture', 'POST', 'error', 'https://example.invalid']);
   assert.deepEqual(scan.body.observations.map(finding => finding.sourceUrl), ['https://github.com/search/issues', 'https://github.com/search/repositories']);
   assert.equal(scan.body.coverage.status, 'bounded_search_completed');
   assert.equal(scan.body.coverage.successfulSearches, 2);
@@ -93,8 +103,10 @@ test('bounded observed zero findings is explicit, not universal clearance', asyn
 });
 
 test('scan refusal or mismatched receipt cannot establish healthy ingestion', async () => {
-  for (const response of [new Response('', { status: 403 }), Response.json({ok:true, received: 1, recorded: 1}),
-    Response.json({ok:true, received: 2, recorded: 3})]) {
+  for (const response of [new Response('', { status: 403 }), Response.json({ok:true,status:'observations_ingested',cleanScanVerified:false, received: 1, recorded: 1}),
+    Response.json({ok:true,status:'observations_ingested',cleanScanVerified:false, received: 2, recorded: 3}),
+    Response.json({ok:true,status:'observations_ingested',cleanScanVerified:true, received: 2, recorded:2}),
+    Response.json({ok:true,received:2,recorded:2})]) {
     const f = fixture({scanResponse:response});
     await assert.rejects(runBrandMonitor({env, fetcher:f.fetcher}), /NOT OBSERVABLE/);
   }
@@ -104,4 +116,43 @@ test('missing scheduled scan secret stops before all network activity', async ()
   const f = fixture();
   await assert.rejects(runBrandMonitor({env:{BRAND_MONITOR_BASE_URL:env.BRAND_MONITOR_BASE_URL},fetcher:f.fetcher}), /NOT OBSERVABLE/);
   assert.deepEqual(f.calls,[]);
+});
+
+test('insecure or non-origin ingestion target is rejected before any fetch or secret transmission', async () => {
+  for (const base of ['http://example.invalid', 'https://fixture:secret@example.invalid', 'https://example.invalid/prefix',
+    'https://example.invalid/?x=1', 'https://example.invalid/#fragment', 'https://example.invalid/../',
+    'https://example.invalid\\path', 'https:/example.invalid', 'example.invalid', 'file:///tmp']) {
+    const f = fixture();
+    await assert.rejects(runBrandMonitor({env:{...env,BRAND_MONITOR_BASE_URL:base},fetcher:f.fetcher}), /HTTPS origin/);
+    assert.deepEqual(f.calls,[]);
+  }
+});
+
+test('explicitly private or nonpublic provider result never reaches ingestion', async () => {
+  for(const item of [{private:true}, {visibility:'private'}, {visibility:'internal'}, {repository:{private:true}}]) {
+    const f=fixture({repoResponse:Response.json({incomplete_results:false,total_count:1,
+      items:[{html_url:'https://github.com/fixture/private',...item}]})});
+    await assert.rejects(runBrandMonitor({env,fetcher:f.fetcher}),/NOT OBSERVABLE/);
+    assert.equal(f.scan(),undefined);
+  }
+});
+
+test('bounded full page is accepted, short and oversized pages fail closed', async () => {
+  const items = Array.from({length:10}, (_, n) => ({html_url:`https://github.com/fixture/repo-${n}`}));
+  const page = (rows, total) => Response.json({incomplete_results:false,total_count:total,items:rows});
+  const valid=fixture({repoResponse:page(items,100)});
+  const result=await runBrandMonitor({env,fetcher:valid.fetcher});
+  assert.equal(result.received,11);
+  assert.equal(result.universalClearance,false);
+  for (const response of [page(items.slice(0,9),100),page(items.concat(items[0]),100),page(items,5)]) {
+    const invalid=fixture({repoResponse:response});
+    await assert.rejects(runBrandMonitor({env,fetcher:invalid.fetcher}),/NOT OBSERVABLE/);
+    assert.equal(invalid.scan(),undefined);
+  }
+});
+
+test('quoted term cannot inject arbitrary GitHub search qualifiers', async () => {
+  const f=fixture({termsResponse:Response.json([{id:'bad',term:'term" is:private "',status:'monitored'}])});
+  await assert.rejects(runBrandMonitor({env,fetcher:f.fetcher}),/malformed brand terms/);
+  assert.deepEqual(f.calls,['/api/brand-monitor/terms']);
 });

@@ -337,10 +337,13 @@ export async function recordPayPalReversal(headers: IncomingHttpHeaders, message
 
 export async function getSubscription(customerReference: string) {
   const result = await getPostgresPool().query(
-    `SELECT plan_id, CASE WHEN status='active' AND expires_at <= NOW() THEN 'expired' ELSE status END AS status,
-            currency, amount_minor, started_at, expires_at
-     FROM subscriptions WHERE customer_reference=$1 AND provider_environment=$2
-     ORDER BY CASE WHEN status='active' AND expires_at > NOW() THEN expires_at END DESC NULLS LAST, created_at DESC LIMIT 1`,
+    `SELECT plan_id, CASE WHEN provider_environment IS NULL THEN 'reconciliation_required'
+            WHEN status='active' AND expires_at <= NOW() THEN 'expired' ELSE status END AS status,
+            currency, amount_minor, started_at, expires_at, provider_environment,
+            CASE WHEN provider_environment IS NULL THEN status ELSE NULL END AS recorded_status
+     FROM subscriptions WHERE customer_reference=$1 AND (provider_environment=$2 OR provider_environment IS NULL)
+     ORDER BY CASE WHEN provider_environment IS NULL THEN 1 ELSE 0 END,
+       CASE WHEN status='active' AND expires_at > NOW() THEN expires_at END DESC NULLS LAST, created_at DESC LIMIT 1`,
     [customerReference, process.env.NODE_ENV === 'production' && paypalEnvironment() !== 'live' ? null : paypalEnvironment()],
   );
   return result.rows[0] ?? null;

@@ -77,6 +77,7 @@ export async function recordRevenueEvent(event: RevenueEvent, db: Pool | PoolCli
 }
 
 export async function getRevenueSummary() {
+  await initializeRevenueLedger();
   const result = await getPostgresPool().query(`
     SELECT currency,
       COALESCE(SUM(CASE WHEN status = 'paid' THEN amount_minor ELSE 0 END), 0)::bigint AS paid_minor,
@@ -114,6 +115,7 @@ export async function getVerifiedRevenueUsd(): Promise<number> {
  * transaction and the metadata; the entry number finds the full record in the ledger.
  */
 export async function listRevenueEvents(limit = 100) {
+  await initializeRevenueLedger();
   const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
   const result = await getPostgresPool().query(
     `SELECT id, provider, currency, amount_minor, status, occurred_at, received_at

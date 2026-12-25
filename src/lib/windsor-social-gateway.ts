@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { createMemoizedAsyncInitializer } from './connection-approval';
 import { registerConnection } from './connection-registry';
 
 export const WINDSOR_SOCIAL_CONNECTORS = { facebook: 'facebook', linkedin: 'linkedin_organic', tiktok: 'tiktok_organic' } as const;
 type SocialPlatform = keyof typeof WINDSOR_SOCIAL_CONNECTORS;
 
-async function initializeSocialGatewayEvents() {
+const initializeSocialGatewayEvents = createMemoizedAsyncInitializer(async () => {
   const db = getPostgresPool();
   await db.query(`CREATE TABLE IF NOT EXISTS social_gateway_events (
     id TEXT PRIMARY KEY, platform TEXT NOT NULL, connector TEXT NOT NULL,
@@ -13,7 +14,7 @@ async function initializeSocialGatewayEvents() {
     metadata JSONB NOT NULL DEFAULT '{}', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`);
   await db.query(`CREATE INDEX IF NOT EXISTS idx_social_gateway_events_platform ON social_gateway_events(platform, created_at DESC)`);
-}
+});
 
 export async function initializeWindsorSocialGateway() {
   await initializeSocialGatewayEvents();
@@ -37,7 +38,7 @@ export function getWindsorSocialGatewayStatus() {
 }
 
 function assertPlatform(value:string):SocialPlatform {
-  if (!(value in WINDSOR_SOCIAL_CONNECTORS)) throw new Error('Unsupported Windsor social platform');
+  if (!Object.hasOwn(WINDSOR_SOCIAL_CONNECTORS, value)) throw new Error('Unsupported Windsor social platform');
   return value as SocialPlatform;
 }
 
@@ -61,7 +62,7 @@ export async function getWindsorSocialData(platformInput:string, fields:string[]
 export async function collectWindsorEvidence() {
   const observations = [];
   let collected = false;
-  for (const platform of ['facebook', 'linkedin', 'tiktok'] as const) {
+  for (const platform of Object.keys(WINDSOR_SOCIAL_CONNECTORS) as SocialPlatform[]) {
     try {
       observations.push(await getWindsorSocialData(platform, ['date', 'source'], 'last_30d'));
       collected = true;

@@ -98,6 +98,14 @@ export async function initializeAlpacaBrokerOAuth() {
     );
     ALTER TABLE broker_oauth_states ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
     CREATE INDEX IF NOT EXISTS idx_broker_oauth_states_expiry ON broker_oauth_states(expires_at);
+    CREATE TABLE IF NOT EXISTS broker_oauth_failure_audit (
+      id TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      env TEXT NOT NULL,
+      stage TEXT NOT NULL,
+      observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
 
     CREATE TABLE IF NOT EXISTS broker_token_vault (
       id TEXT PRIMARY KEY,
@@ -205,14 +213,14 @@ async function saveToken(userId: string, env: BrokerEnv, token: { access_token: 
        refresh_ciphertext=EXCLUDED.refresh_ciphertext, refresh_iv=EXCLUDED.refresh_iv, refresh_tag=EXCLUDED.refresh_tag,
        scope=EXCLUDED.scope, expires_at=EXCLUDED.expires_at, revoked_at=NULL, updated_at=NOW()
      RETURNING id`,
-    [id,userId,connectionId || null,env,access.ciphertext,access.iv,access.tag,refresh?.ciphertext || null,refresh?.iv || null,refresh?.tag || null,token.scope || null,expiresAt]
+    [id,userId,connectionId || null,env,access.ciphertext,access.iv,access.tag,refresh?.ciphertext || null,refresh?.iv || null,refresh?.tag || null,reportedProviderScopes(token.scope)?.join(' ') ?? null,expiresAt]
   );
   return result.rows[0].id as string;
 }
 
 async function getToken(userId: string, env: BrokerEnv) {
   const r = await getPostgresPool().query(
-    'SELECT * FROM broker_token_vault WHERE provider=$1 AND user_id=$2 AND env=$3 AND revoked_at IS NULL',
+    'SELECT id,connection_id,account_ref,access_ciphertext,access_iv,access_tag,expires_at FROM broker_token_vault WHERE provider=$1 AND user_id=$2 AND env=$3 AND revoked_at IS NULL',
     ['alpaca',userId,env]
   );
   if (!r.rows[0]) return null;
@@ -239,16 +247,20 @@ export async function handleAlpacaCallback(code: string, state: string) {
   const row = claimed.rows[0] as {user_id:string; env:BrokerEnv; redirect_uri:string} | undefined;
   if (!row) throw new Error('OAuth state is invalid or expired');
   validateScope(row.user_id, row.env);
+  let failureStage = 'token_exchange';
   try {
     const token = await exchangeCode(code, row.redirect_uri);
     if (!token.access_token) throw new Error('Alpaca did not return an access token');
+    failureStage = 'state_recheck';
     const currentState = await getPostgresPool().query(
       "SELECT state_hash FROM broker_oauth_states WHERE state_hash=$1 AND provider='alpaca' AND claimed_at IS NOT NULL AND expires_at>NOW()", [stateHash],
     );
     if (!currentState.rows[0]) throw new Error('OAuth state was revoked, expired or superseded');
+    failureStage = 'verification_read';
     const snapshot = await readVerificationSnapshot(row.env, token.access_token);
     const accountRef = String(snapshot.account?.id || '').trim();
     if (!accountRef) throw new Error('Alpaca account response did not contain an account id');
+    failureStage = 'local_commit';
     return await withBrokerScope(row.user_id, row.env, async db => {
       const consumed = await db.query(
         "DELETE FROM broker_oauth_states WHERE state_hash=$1 AND provider='alpaca' AND user_id=$2 AND env=$3 AND claimed_at IS NOT NULL AND expires_at>NOW() RETURNING state_hash",
@@ -269,20 +281,48 @@ export async function handleAlpacaCallback(code: string, state: string) {
         accountRef,
         lastVerifiedAt: new Date().toISOString(),
         requiresHumanApproval: true,
-        metadata: { environment: row.env, tradingEnabled: false, fundMovementEnabled: false, tokenVault: 'encrypted' }
+        metadata: { environment: row.env, tradingEnabled: false, fundMovementEnabled: false, tokenVault: 'encrypted', providerGrantedScopes: reportedProviderScopes(token.scope) }
       }, db);
       const vaultId = await saveToken(row.user_id, row.env, token, connection.id, db);
       await db.query('UPDATE broker_token_vault SET account_ref=$2,updated_at=NOW() WHERE id=$1', [vaultId,accountRef]);
-      await db.query("UPDATE asset_account_registry SET status='revoked',updated_at=NOW() WHERE connection_id=$1", [connection.id]);
       await persistVerificationSnapshot(row.user_id, row.env, connection.id, accountRef, snapshot, db);
       await recordConnectionEvent(connection.id,'verified','oauth-callback',{accountRef,environment:row.env,readOnly:true},db);
       return { userId: row.user_id, env: row.env, connectionId: connection.id };
     });
   } catch (error) {
     // A failed callback cannot retry an exchanged/claimed state or publish stale authorization.
-    await getPostgresPool().query("DELETE FROM broker_oauth_states WHERE state_hash=$1 AND provider='alpaca'", [stateHash]).catch(() => undefined);
+    try { await withBrokerScope(row.user_id, row.env, async db => {
+      await db.query("DELETE FROM broker_oauth_states WHERE state_hash=$1 AND provider='alpaca' AND user_id=$2 AND env=$3", [stateHash,row.user_id,row.env]);
+      // Bound to the already-claimed durable state, not to untrusted callback parameters.
+      // Record a fixed stage only: no code, state, token, exchange body or exception text.
+      await db.query(
+        "INSERT INTO broker_oauth_failure_audit(id,provider,user_id,env,stage) VALUES($1,'alpaca',$2,$3,$4)",
+        ['broker-failure-' + crypto.randomUUID(),row.user_id,row.env,failureStage]
+      );
+    }); } catch {
+      // Claimed state remains unusable if database failure prevents cleanup/audit.
+      throw new Error('Broker authorization failed; failure audit could not be persisted');
+    }
     throw error;
   }
+}
+
+function reportedProviderScopes(scope: unknown): string[] | null {
+  if (typeof scope !== 'string' || !scope || scope.length > 2048) return null;
+  const tokens = scope.split(' ');
+  // Preserve bounded, syntactically valid provider-reported scopes separately from allowed actions.
+  // Missing/malformed reports remain unknown rather than being described as a read-only grant.
+  if (tokens.some(token => !/^[\x21\x23-\x5b\x5d-\x7e]{1,128}$/.test(token))) return null;
+  return [...new Set(tokens)];
+}
+
+async function retireBrokerAccounts(db: PoolClient, connectionId: string, exceptId?: string) {
+  const predicate = exceptId ? "connection_id=$1 AND provider='alpaca' AND id<>$2" : "connection_id=$1 AND provider='alpaca'";
+  const values = exceptId ? [connectionId,exceptId] : [connectionId];
+  await db.query(
+    "UPDATE asset_holdings SET verification_status='not_verified',updated_at=NOW() WHERE asset_account_id IN (SELECT id FROM asset_account_registry WHERE " + predicate + ")", values
+  );
+  await db.query("UPDATE asset_account_registry SET status='revoked',updated_at=NOW() WHERE " + predicate, values);
 }
 
 async function readVerificationSnapshot(env: BrokerEnv, token: string) {
@@ -297,6 +337,9 @@ async function readVerificationSnapshot(env: BrokerEnv, token: string) {
 
 async function persistVerificationSnapshot(userId: string, env: BrokerEnv, connectionId: string, accountRef: string, snapshot: Awaited<ReturnType<typeof readVerificationSnapshot>>, db: PoolClient) {
   const {account, positions, activities, portfolioHistory} = snapshot;
+  const scopedId = 'asset-account-alpaca-' + crypto.createHash('sha256').update(JSON.stringify([userId, env, accountRef])).digest('hex');
+  // Retire only obsolete rows tied to the same exact connection; never assign an ambiguous legacy row to another scope.
+  await retireBrokerAccounts(db, connectionId, scopedId);
   const evidenceIds: string[] = [];
   const baseDetails = { provider: 'alpaca', accountRef, environment: env, readOnly: true, observedAt: new Date().toISOString() };
   const evidence = await recordAssetEvidence({
@@ -308,7 +351,7 @@ async function persistVerificationSnapshot(userId: string, env: BrokerEnv, conne
   evidenceIds.push(String(evidence.id));
 
   const assetAccount = await registerAssetAccount({
-    id: 'asset-account-alpaca-' + crypto.createHash('sha256').update(JSON.stringify([userId, env, accountRef])).digest('hex'),
+    id: scopedId,
     provider: 'alpaca',
     displayName: 'Alpaca Brokerage — ' + (env === 'live' ? 'Live' : 'Paper'),
     assetClass: 'stock',
@@ -376,13 +419,13 @@ export async function verifyAlpacaBrokerAccount(userId: string, env: BrokerEnv) 
 
 export async function getAlpacaBrokerStatus(userId: string) {
   const r = await getPostgresPool().query(
-    `SELECT id,provider,user_id,connection_id,account_ref,env,scope,expires_at,revoked_at,created_at,updated_at
+    `SELECT id,provider,user_id,connection_id,account_ref,env,scope AS provider_scope,expires_at,revoked_at,created_at,updated_at
        FROM broker_token_vault WHERE provider='alpaca' AND user_id=$1 ORDER BY updated_at DESC`,
     [userId]
   );
   return r.rows.map((row: any) => ({
     id: row.id, provider: row.provider, connectionId: row.connection_id, accountRef: row.account_ref,
-    environment: row.env, scope: row.scope, expiresAt: row.expires_at, revoked: Boolean(row.revoked_at),
+    environment: row.env, scope: reportedProviderScopes(row.provider_scope)?.join(' ') ?? null, expiresAt: row.expires_at, revoked: Boolean(row.revoked_at),
     readOnly: true, tradingEnabled: false, fundMovementEnabled: false
   }));
 }
@@ -395,12 +438,12 @@ export async function revokeAlpacaBrokerConnection(userId: string, env: BrokerEn
   return withBrokerScope(userId, env, async db => {
     await db.query("DELETE FROM broker_oauth_states WHERE provider='alpaca' AND user_id=$1 AND env=$2", [userId,env]);
     const token = await db.query(
-      "UPDATE broker_token_vault SET revoked_at=NOW(),updated_at=NOW() WHERE provider='alpaca' AND user_id=$1 AND env=$2 AND revoked_at IS NULL RETURNING connection_id",
+      "UPDATE broker_token_vault SET revoked_at=COALESCE(revoked_at,NOW()),updated_at=NOW() WHERE provider='alpaca' AND user_id=$1 AND env=$2 RETURNING connection_id",
       [userId,env]
     );
     const connectionId = token.rows[0]?.connection_id;
     if (connectionId) {
-      await db.query("UPDATE asset_account_registry SET status='revoked',updated_at=NOW() WHERE connection_id=$1", [connectionId]);
+      await retireBrokerAccounts(db, connectionId);
       await db.query("UPDATE connection_registry SET status='revoked',updated_at=NOW() WHERE id=$1", [connectionId]);
       await recordConnectionEvent(connectionId,'revoked','account-holder',{environment:env,localOnly:true},db);
     }

@@ -47,25 +47,53 @@ let computeAuthorized = false;
 /** The last Start or Pause of the owner. Undefined until the owner decides or the state is restored. */
 let pausedByOwner: boolean | undefined;
 
-/** Stored instead of PAUSED for a pause by the owner, because a restart resumes every other paused miner. */
+/** Explicit owner pause. Legacy PAUSED is also treated as a pause, never automatically resumed. */
 const OWNER_PAUSE = 'PAUSED_BY_OWNER';
 
-function saveState() {
-  // While the stored status is unknown it is kept, because it can be a pause by the owner.
+// Only explicit control requests persist control state. Background health
+// cycles cannot overwrite a pause recorded by another process.
+let pendingControlWrite = Promise.resolve();
+let controlRevision = 0;
+let pendingControls = 0;
+
+async function saveControlState() {
+  const revision = ++controlRevision;
   const stored = pausedByOwner === undefined ? null : pausedByOwner ? OWNER_PAUSE : status;
-  void persistAgentMinerState(stored, mode, computeAuthorized).catch(() => undefined);
+  const savedMode = mode, savedAuthorization = computeAuthorized;
+  pendingControls++;
+  const write = pendingControlWrite.then(() => persistAgentMinerState(stored, savedMode, savedAuthorization));
+  pendingControlWrite = write.catch(() => undefined);
+  try {
+    await write;
+  } catch {
+    // This process stops immediately. A failed pause is not reported durable:
+    // the owner must retry rather than assume restart will honor an unsaved marker.
+    if (revision === controlRevision) {
+      pausedByOwner = true;
+      status = 'PAUSED';
+      computeAuthorized = false;
+      const worker = providers.find(p => p.id === 'compute-worker');
+      if (worker) { worker.enabled = false; worker.healthy = false; }
+    }
+    throw new Error('Agent Miner control state was not persisted; operation not confirmed.');
+  } finally {
+    pendingControls--;
+  }
 }
 
 export async function restoreAgentMinerState() {
   try {
     const saved = await loadAgentMinerState();
     if (!saved) return getAgentMinerSnapshot();
-    // A decision that the owner made in this process is newer than the stored one.
-    pausedByOwner ??= saved.status === OWNER_PAUSE;
+    // Ignore a late read after a control decision in this process. Legacy PAUSED,
+    // missing/unknown statuses and a failed restore never authorize automatic resume.
+    if (controlRevision > 0) return getAgentMinerSnapshot();
+    pausedByOwner = !['RUNNING', 'DEGRADED'].includes(saved.status);
     if (saved.status === 'STOPPED') status = 'STOPPED';
     // Without its timer a miner is not active: startAgentMinerDaemon alone resumes it. If the
     // database was not ready at the start, the timer already runs and only a pause changes that.
     else if (pausedByOwner || !daemonTimer) status = 'PAUSED';
+    else status = 'RUNNING';
     mode = saved.mode as MinerMode;
     computeAuthorized = Boolean(saved.compute_authorized);
     const worker = providers.find((p) => p.id === 'compute-worker');
@@ -73,6 +101,8 @@ export async function restoreAgentMinerState() {
   } catch (error) {
     // Fail closed in memory, then propagate the persistence failure so the
     // backend readiness gate cannot mistake an unsuccessful state restore for success.
+    pausedByOwner = true;
+    status = 'PAUSED';
     computeAuthorized = false;
     const worker = providers.find((p) => p.id === 'compute-worker');
     if (worker) worker.enabled = false;
@@ -101,20 +131,20 @@ export function getAgentMinerSnapshot() {
   };
 }
 
-export function setAgentMinerRunning(running: boolean, requestedMode?: MinerMode) {
+export async function setAgentMinerRunning(running: boolean, requestedMode?: MinerMode) {
   if (requestedMode) mode = requestedMode;
   pausedByOwner = !running;
   if (running && !daemonTimer) {
     status = 'PAUSED';
-    saveState();
+    pausedByOwner = true;
     return { ...getAgentMinerSnapshot(), actionError: 'The background daemon is not configured or running; Agent Miner cannot be marked RUNNING.' };
   }
   status = running ? 'RUNNING' : 'PAUSED';
-  saveState();
+  await saveControlState();
   return getAgentMinerSnapshot();
 }
 
-export function setComputeWorkerAuthorization(enabled: boolean) {
+export async function setComputeWorkerAuthorization(enabled: boolean) {
   const worker = providers.find((p) => p.id === 'compute-worker');
   if (worker) {
     worker.enabled = enabled;
@@ -123,7 +153,7 @@ export function setComputeWorkerAuthorization(enabled: boolean) {
   }
   if (enabled && mode === 'intelligence') mode = 'authorized-compute';
   if (!enabled && mode === 'authorized-compute') mode = 'intelligence';
-  saveState();
+  await saveControlState();
   return getAgentMinerSnapshot();
 }
 
@@ -163,7 +193,6 @@ export async function runAgentMinerCycle(): Promise<MinerCycle> {
   // A cycle reports provider health only; a human pause or stop stays in force.
   if (status === 'RUNNING' || status === 'DEGRADED') status = healthyProviders.length ? 'RUNNING' : 'DEGRADED';
   void persistAgentMinerCycle(cycle).catch(() => undefined);
-  saveState();
   return cycle;
 }
 
@@ -179,12 +208,12 @@ export function startAgentMinerDaemon() {
   if (status === 'STOPPED') return;
   const intervalMs = getPassiveBackgroundIntervalMs(process.env.AGENT_MINER_INTERVAL_MS);
   // The timer also starts for a miner that the owner paused, so that the owner can resume it.
-  if (!pausedByOwner) {
+  if (pausedByOwner === false && pendingControls === 0) {
     status = 'RUNNING';
     void runAgentMinerCycle().catch(markCycleFailure);
   }
   daemonTimer = setInterval(() => {
-    if (pausedByOwner || status === 'PAUSED' || status === 'STOPPED') return;
+    if (pausedByOwner !== false || pendingControls > 0 || status === 'PAUSED' || status === 'STOPPED') return;
     void runAgentMinerCycle().catch(markCycleFailure);
   }, intervalMs);
 }

@@ -85,7 +85,11 @@ export async function discoverGithubBounties(limit = 30) {
 export async function listGithubBountyOpportunities(stage?: BountyStage, limit = 100) {
   await initializeGithubBountyPipeline();
   const n = Math.min(Math.max(Number(limit) || 100, 1), 500);
-  const r = stage
+  // Filter the effective public stage, not the superseded stored settlement label.
+  if (stage === 'SETTLED') return [];
+  const r = stage === 'PAYMENT_PENDING'
+    ? await getPostgresPool().query("SELECT * FROM github_bounty_opportunities WHERE stage IN ('PAYMENT_PENDING','SETTLED') ORDER BY discovered_at DESC LIMIT $1",[n])
+    : stage
     ? await getPostgresPool().query('SELECT * FROM github_bounty_opportunities WHERE stage=$1 ORDER BY discovered_at DESC LIMIT $2',[stage,n])
     : await getPostgresPool().query('SELECT * FROM github_bounty_opportunities ORDER BY discovered_at DESC LIMIT $1',[n]);
   return r.rows.map(bountyEvidenceView);

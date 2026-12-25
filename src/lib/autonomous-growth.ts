@@ -65,6 +65,13 @@ export async function initializeAutonomousGrowth() {
 export async function runAutonomousGrowthCycle(options: { allowPayoutRequest?: boolean } = {}) {
   const account = revenueAccountReference();
   const policy = getAutonomousGrowthPolicy();
+  // Scheduled cycles are planning-only. An explicitly requested owner-account
+  // attempt must have complete destination configuration before auditing it.
+  const owner = textEnv('GLORIFIER_OWNER_UID');
+  const method = textEnv('GLORIFIER_AUTO_PAYOUT_METHOD').toLowerCase();
+  const destination = textEnv('GLORIFIER_AUTO_PAYOUT_DESTINATION');
+  const payoutConfigured = options.allowPayoutRequest === true && policy.autoPayoutRequest &&
+    owner !== '' && account === owner && method !== '' && destination !== '';
   await initializeRevenueLedger();
   await initializePayoutRegistry();
   await initializeAutonomousGrowth();
@@ -74,7 +81,8 @@ export async function runAutonomousGrowthCycle(options: { allowPayoutRequest?: b
     const { rows: [earlier] } = await client.query(
       `SELECT COALESCE(SUM(amount_minor) FILTER (WHERE action_type='reinvestment_plan'),0)::bigint AS set_aside_minor,
               COALESCE(MAX((evidence->>'netEarnedMinor')::bigint),0) AS net_earned_minor,
-              COUNT(*) FILTER (WHERE action_type='payout_request' AND created_at > NOW() - INTERVAL '1 day') AS payouts_today
+              COUNT(*) FILTER (WHERE action_type='payout_request' AND created_at > NOW() - INTERVAL '1 day') AS payouts_today,
+              COUNT(*) FILTER (WHERE action_type='payout_request' AND status IN ('requested','reconciliation_required','blocked')) AS unresolved_payouts
        FROM glorifier_growth_actions WHERE user_reference=$1`,
       [account]
     );
@@ -89,7 +97,7 @@ export async function runAutonomousGrowthCycle(options: { allowPayoutRequest?: b
       return { id, amountMinor };
     };
 
-    const netEarnedMinor = balance.verifiedPaidMinor - balance.refundsMinor - balance.disputesMinor - balance.feesMinor;
+    const netEarnedMinor = balance.verifiedPaidMinor - balance.unknownPaidFeesMinor - balance.refundsMinor - balance.disputesMinor - balance.feesMinor;
     const freeMinor = balance.availableMinor - Number(earlier.set_aside_minor);
     // Only earnings above the level of the last plan are new: a payment that makes up for a refund
     // was counted before. Money that was paid out is no longer there to reinvest.
@@ -98,7 +106,9 @@ export async function runAutonomousGrowthCycle(options: { allowPayoutRequest?: b
     if (planMinor > 0) await record('reinvestment_plan', 'planned', planMinor, { ratePct: policy.reinvestRatePct, netEarnedMinor });
 
     const payoutMinor = freeMinor - planMinor;
-    const due = options.allowPayoutRequest !== false && policy.autoPayoutRequest && Number(earlier.payouts_today) === 0 && payoutMinor >= Math.max(1, Math.round(policy.payoutMinUsd * 100));
+    // An unresolved attempt can already have reserved money. Never age it out:
+    // require separately governed reconciliation of the exact prior request.
+    const due = payoutConfigured && Number(earlier.unresolved_payouts) === 0 && Number(earlier.payouts_today) === 0 && payoutMinor >= Math.max(1, Math.round(policy.payoutMinUsd * 100));
     return due ? record('payout_request', 'requested', payoutMinor, {}) : null;
   });
   if (!payout) return;
@@ -106,12 +116,12 @@ export async function runAutonomousGrowthCycle(options: { allowPayoutRequest?: b
   const outcome = await createPayoutRequest({
     userReference: account,
     amountUsd: payout.amountMinor / 100,
-    method: textEnv('GLORIFIER_AUTO_PAYOUT_METHOD').toLowerCase(),
-    destination: textEnv('GLORIFIER_AUTO_PAYOUT_DESTINATION'),
+    method,
+    destination,
     actor: 'ai-ceo-autonomous'
   }).then(
     (request) => ({ status: 'created', reference: request.payoutRequestId, reason: undefined }),
-    (error: unknown) => ({ status: 'blocked', reference: null, reason: redactCredentials(error instanceof Error ? error.message : String(error)) })
+    (error: unknown) => ({ status: 'reconciliation_required', reference: null, reason: redactCredentials(error instanceof Error ? error.message : String(error)) })
   );
   await getPostgresPool().query(
     `UPDATE glorifier_growth_actions
@@ -141,7 +151,9 @@ export async function getAutonomousGrowthStatus(userReference: string) {
     actions: actions.rows.map((x: any) => ({
       id: x.id,
       actionType: x.action_type,
-      status: x.status,
+      status: x.action_type === 'payout_request' && ['requested','blocked'].includes(x.status)
+        ? 'reconciliation_required' : x.status,
+      recordedStatus: x.status,
       reason: x.evidence?.reason,
       amountUsd: Number(x.amount_minor) / 100,
       currency: x.currency,

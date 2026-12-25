@@ -1,5 +1,5 @@
 import { getPostgresPool } from './db/postgres';
-import { initializeAssetRegistry } from './asset-registry';
+import { initializeAssetRegistry, CURRENT_ASSET_ACCOUNT_PREDICATE, CURRENT_ASSET_HOLDING_PREDICATE } from './asset-registry';
 import { initializeBountyRevenueLedger, getBountyRevenueSummary } from './bounty-revenue';
 import { initializeConnectionRegistry } from './connection-registry';
 
@@ -28,10 +28,10 @@ export async function buildGlorifierSummaryReport(): Promise<GlorifierSummaryRep
   await initializeBountyRevenueLedger();
   const db = getPostgresPool();
 
-  const accounts = await db.query("SELECT COUNT(*)::int AS count FROM asset_account_registry");
-  const accountClasses = await db.query("SELECT asset_class, COUNT(*)::int AS count FROM asset_account_registry GROUP BY asset_class ORDER BY asset_class");
-  const holdings = await db.query("SELECT COUNT(*)::int AS count, COUNT(*) FILTER (WHERE market_value IS NOT NULL)::int AS known_value, COUNT(*) FILTER (WHERE source IS NOT NULL AND source <> '')::int AS source_backed, COUNT(*) FILTER (WHERE verification_status='verified')::int AS verified, COUNT(*) FILTER (WHERE COALESCE(verification_status,'not_verified') <> 'verified')::int AS not_verified FROM asset_holdings");
-  const values = await db.query("SELECT COALESCE(currency,'UNKNOWN') AS currency, COALESCE(SUM(market_value) FILTER (WHERE market_value IS NOT NULL),0) AS total FROM asset_holdings GROUP BY COALESCE(currency,'UNKNOWN') ORDER BY currency");
+  const accounts = await db.query("SELECT COUNT(*)::int AS count FROM asset_account_registry WHERE " + CURRENT_ASSET_ACCOUNT_PREDICATE);
+  const accountClasses = await db.query("SELECT asset_class, COUNT(*)::int AS count FROM asset_account_registry WHERE " + CURRENT_ASSET_ACCOUNT_PREDICATE + " GROUP BY asset_class ORDER BY asset_class");
+  const holdings = await db.query("SELECT COUNT(*)::int AS count, COUNT(*) FILTER (WHERE market_value IS NOT NULL)::int AS known_value, COUNT(*) FILTER (WHERE source IS NOT NULL AND source <> '')::int AS source_backed, COUNT(*) FILTER (WHERE verification_status='verified')::int AS verified, COUNT(*) FILTER (WHERE COALESCE(verification_status,'not_verified') <> 'verified')::int AS not_verified FROM asset_holdings WHERE " + CURRENT_ASSET_HOLDING_PREDICATE);
+  const values = await db.query("SELECT COALESCE(currency,'UNKNOWN') AS currency, COALESCE(SUM(market_value) FILTER (WHERE market_value IS NOT NULL),0) AS total FROM asset_holdings WHERE " + CURRENT_ASSET_HOLDING_PREDICATE + " GROUP BY COALESCE(currency,'UNKNOWN') ORDER BY currency");
   const evidence = await db.query("SELECT COUNT(*)::int AS count, MAX(observed_at) AS latest_observed_at FROM asset_evidence");
   const evidenceSources = await db.query("SELECT DISTINCT source FROM asset_evidence WHERE source IS NOT NULL AND source <> '' ORDER BY source");
   const connections = await db.query("SELECT status, COUNT(*)::int AS count FROM connection_registry GROUP BY status");

@@ -159,6 +159,7 @@ test('three failures in a row end a source for this cycle, and a success in betw
   fixture.bounties = [1, 2, 3, 4, 5, 6, 7, 8].map((number) => paidIssue(number));
   fixture.rejects = (sql, values) => sql.includes('INSERT INTO monetization_opportunities') && !values.includes('Fix parser bug 3');
   const stopped = await run24x7OpportunityDiscoveryCycle('fixture');
+  assert.equal(stopped.findingsObserved, 8, 'all fetched findings were observed even when processing stops early');
   assert.deepEqual(fixture.statuses(), ['observed', 'observed', 'qualified-for-review', 'observed', 'observed', 'observed']);
   assert.match(stopped.errors.join('\n'), /^github-bounties: 5 finding\(s\) failed; [^\n]*connection lost$/);
 
@@ -210,6 +211,10 @@ test('finding a bounty again keeps the evidence of its stages and of its payment
   assert.equal(legacy.stage, 'PAYMENT_PENDING');
   assert.equal(legacy.recorded_stage, 'SETTLED');
   assert.equal(legacy.economicTruth, 'NOT_VERIFIED');
+  assert.deepEqual(await listGithubBountyOpportunities('SETTLED'),[]);
+  const [effectivePending] = await listGithubBountyOpportunities('PAYMENT_PENDING');
+  assert.equal(effectivePending.stage,'PAYMENT_PENDING');
+  assert.equal(effectivePending.recorded_stage,'SETTLED');
   assert.equal(fixture.rows('SELECT stage FROM github_bounty_opportunities')[0].stage, 'SETTLED');
 });
 
@@ -263,16 +268,20 @@ test('a page that every brand scan finds again is stored once, as it was first s
     termId: 'glorifier', sourceType: 'github_public', sourceUrl, sourceName: 'GitHub', observedAt, matchedText: 'GLORIFIER',
     context: 'fixture', classification: 'needs_review', confidence: 0.6,
   });
-  assert.ok(await find('https://example.test/1', '2026-01-01'));
-  assert.equal(await find('https://example.test/1', '2026-01-02'), null, 'nothing new to count');
-  assert.ok(await find('https://example.test/2', '2026-01-02'));
+  assert.ok(await find('https://example.test/1', '2026-01-01T00:00:00Z'));
+  assert.equal(await find('https://example.test/1', '2026-01-02T00:00:00Z'), null, 'nothing new to count');
+  assert.ok(await find('https://example.test/2', '2026-01-02T00:00:00Z'));
   assert.deepEqual(database.rows('SELECT source_url, observed_at FROM brand_observations ORDER BY source_url'), [
-    { source_url: 'https://example.test/1', observed_at: '2026-01-01' }, { source_url: 'https://example.test/2', observed_at: '2026-01-02' },
+    { source_url: 'https://example.test/1', observed_at: '2026-01-01T00:00:00Z' }, { source_url: 'https://example.test/2', observed_at: '2026-01-02T00:00:00Z' },
   ]);
 });
 
 test('an opportunity that moves to the next stage keeps its source, so its issue is still recognised', async (t) => {
-  await initializeAgentRuntimePersistence();
+  const inheritedDatabaseUrl = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  try { await initializeAgentRuntimePersistence(); } finally {
+    if (inheritedDatabaseUrl !== undefined) process.env.DATABASE_URL = inheritedDatabaseUrl;
+  }
   const fixture = discoveryFixture(t);
   t.mock.method(aiOrchestrator, 'generateWithAttribution', async () => ({
     response: { provider: 'fixture', model: 'fixture', text: 'Reviewed.' }, providerId: 'fixture', modelId: 'fixture',
@@ -331,4 +340,11 @@ test('monetization payment claims cannot advance money stages or certify histori
     assert.equal(snapshot.counts.accepted,1);
     assert.equal(fixture.rows('SELECT stage FROM monetization_opportunities')[0].stage,prior);
   }
+  fixture.exec("UPDATE monetization_opportunities SET stage=' payout_ready ',status='paid'");
+  const [legacy] = await listMonetizationSprintOpportunities();
+  assert.equal(legacy.stage, 'accepted');
+  assert.equal(legacy.recordedStage, ' payout_ready ');
+  const snapshot = await getMonetizationSprintSnapshot(100);
+  assert.equal(snapshot.payoutReadyCount, 0);
+  assert.equal(snapshot.counts.accepted, 1);
 });

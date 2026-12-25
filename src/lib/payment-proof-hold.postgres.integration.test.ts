@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-test('isolated PostgreSQL keeps unbound and reused claims pending and excludes unknown fees from net funds', { timeout: 20_000 }, async () => {
+test('isolated PostgreSQL keeps unbound and reused claims pending and excludes unknown fees from net funds', { timeout: 30_000 }, async t => {
   const connectionString = process.env.PAYMENT_PROOF_TEST_DATABASE_URL;
   assert.ok(connectionString, 'explicit disposable database required');
   assert.notEqual(connectionString, process.env.DATABASE_URL);
@@ -20,7 +20,7 @@ test('isolated PostgreSQL keeps unbound and reused claims pending and excludes u
     const { initializeRevenueLedger, recordRevenueEvent, getRevenueSummary } = await import('./revenue/engine');
     const { getAvailablePayoutBalance } = await import('./payouts');
     const { initializeMarketplaceTransactions, registerMarketplaceParty, createMarketplaceTransaction,
-      recordMarketplacePaymentEvidence, getMarketplaceTransaction } = await import('./marketplace-transactions');
+      recordMarketplacePaymentEvidence, getMarketplaceTransaction, listMarketplaceTransactions } = await import('./marketplace-transactions');
     const { recordVerifiedOutcome, verifyOutcome } = await import('./verified-outcomes');
     // Reproduce the original schema.sql exactly, including its missing earner column.
     await pool.query(`
@@ -57,26 +57,64 @@ test('isolated PostgreSQL keeps unbound and reused claims pending and excludes u
     await recordRevenueEvent({eventId:'paypal:capture:SANDBOX', provider:'paypal', providerTransactionId:'SANDBOX',
       userReference:'earner', currency:'USD', amountMinor:100000, status:'paid',
       metadata:{...receipt, environment:'sandbox', feeMinor:0} });
-    await initializeMarketplaceTransactions();
+    const { Pool } = await import('pg');
+    const secondPool = new Pool({ connectionString });
+    const warmPool = new Pool({ connectionString });
+    const retryPool = new Pool({ connectionString });
+    t.after(async () => { await secondPool.end(); await warmPool.end(); await retryPool.end(); });
+    // Real simultaneous cold workers; one shared DDL transaction, no duplicate locks.
+    await Promise.all([initializeMarketplaceTransactions(), initializeMarketplaceTransactions(), initializeMarketplaceTransactions(secondPool)]);
+    const failedConnect = t.mock.method(retryPool, 'connect', async () => { throw new Error('fixture connection unavailable'); });
+    await assert.rejects(initializeMarketplaceTransactions(retryPool), /fixture connection unavailable/);
+    failedConnect.mock.restore();
+    await initializeMarketplaceTransactions(retryPool); // failed readiness never poisons the pool cache
     const buyer = await registerMarketplaceParty({ partyType: 'buyer', name: 'Fixture buyer' });
     const seller = await registerMarketplaceParty({ partyType: 'seller', name: 'Fixture seller' });
     const offer = () => createMarketplaceTransaction({ offerId: 'fixture-offer', buyerId: buyer.id, sellerId: seller.id, amount: 50 });
     const [one, two] = await Promise.all([offer(), offer()]);
     await pool.query("UPDATE glorifier_marketplace_transactions SET status='invoiced' WHERE id=ANY($1::text[])", [[one.id,two.id]]);
+    // A new worker must detect an initialized schema while another worker has an
+    // active write transaction. Reissuing CREATE INDEX would block on that write.
+    const held = await pool.connect();
+    try {
+      await held.query('BEGIN');
+      await held.query('UPDATE glorifier_marketplace_transactions SET updated_at=NOW() WHERE id=$1', [one.id]);
+      await initializeMarketplaceTransactions(warmPool);
+    } finally {
+      try { await held.query('ROLLBACK'); } finally { held.release(); }
+    }
     await recordRevenueEvent({ eventId:'paypal:capture:CAPTURE-1', provider:'paypal', providerTransactionId:'CAPTURE-1',
       customerReference:'different-payer', userReference:'earner', currency:'USD', amountMinor:5000, status:'paid', metadata:{...receipt, feeMinor:200} });
     await recordRevenueEvent({ eventId:'paypal:capture:CAPTURE-2', provider:'paypal', providerTransactionId:'CAPTURE-2',
       userReference:'earner', currency:'USD', amountMinor:1000, status:'paid', metadata:receipt });
+    // Once schema readiness has been established, the operational readback must
+    // never issue DDL. Instrument the real pool without changing the concurrency.
+    let hotDdl = 0;
+    const originalQuery = pool.query.bind(pool);
+    const query = t.mock.method(pool, 'query', (...args: unknown[]) => {
+      if (typeof args[0] === 'string' && /CREATE (?:TABLE|INDEX) IF NOT EXISTS glorifier_marketplace|CREATE INDEX IF NOT EXISTS idx_marketplace/.test(args[0])) hotDdl++;
+      return Reflect.apply(originalQuery, pool, args);
+    });
     const pay = (transactionId: string) => recordMarketplacePaymentEvidence({ transactionId, source:'paypal', externalRef:'CAPTURE-1', amount:50, currency:'USD' });
     const results = await Promise.all([pay(one.id),pay(one.id),pay(two.id)]);
     assert.ok(results.every(result => result?.transaction.status === 'payment_pending' && !result.economicTruth.verifiedRevenue));
     const evidence = await pool.query('SELECT COUNT(*)::int AS count FROM glorifier_marketplace_payment_evidence');
     assert.equal(evidence.rows[0].count, 2, 'concurrent retry did not duplicate same transaction claim');
+    assert.equal(hotDdl, 0, 'warm marketplace requests must not execute schema DDL');
+    query.mock.restore();
+    await pool.query("UPDATE glorifier_marketplace_transactions SET status='invoiced' WHERE id=$1",[one.id]);
+    await pay(one.id);
+    await pay(one.id);
+    const transitions = await pool.query("SELECT COUNT(*)::int AS count FROM glorifier_marketplace_events WHERE transaction_id=$1 AND event_type='payment-evidence-recorded'", [one.id]);
+    assert.equal(transitions.rows[0].count, 2, 'partial-write status recovery is audited exactly once');
     await pool.query("UPDATE glorifier_marketplace_transactions SET status='verified' WHERE id=$1",[one.id]);
     const historic = await getMarketplaceTransaction(one.id);
     assert.equal(historic?.transaction.status, 'payment_pending');
     assert.equal(historic?.transaction.recorded_status, 'verified');
     assert.equal(historic?.economicTruth.verifiedRevenue, false);
+    assert.deepEqual(await listMarketplaceTransactions('verified'), []);
+    assert.deepEqual(await listMarketplaceTransactions('paid'), []);
+    assert.deepEqual((await listMarketplaceTransactions('payment_pending')).map(row => row.id).sort(), [one.id,two.id].sort());
     const outcome = await recordVerifiedOutcome({ opportunityRef:'fixture-only', observedWhat:{}, opportunityWhat:{}, actionWhat:{},
       evidence:[{source:'paypal',externalRef:'CAPTURE-1'}] });
     assert.equal(outcome.verificationStatus,'evidence_backed');

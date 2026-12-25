@@ -19,7 +19,7 @@ The Connection Registry is the common authorization boundary for GLORIFIER integ
 - POST /api/connections/:id/verify — record a successful verification.
 - POST /api/connections/:id/approval — create a human-approval request.
 
-The reads need a signed-in user. Only the owner and the internal service see `accountRef` and `metadata`; everyone else gets them empty. The POST routes belong to the owner.
+The reads need a signed-in user or the valid internal-service token. Only the owner and the internal service see `accountRef` and `metadata`; everyone else gets them empty. The POST routes belong to the owner.
 
 Agent tasks can provide connectionId. If the connection is authorized but requires human approval, the task is returned as awaiting_human_approval instead of executing.
 

@@ -431,7 +431,6 @@ void test('public status snapshots pass through the view that withholds error te
   for (const path of [
     '/api/system/daemon',
     '/api/global-verification/status',
-    '/api/autonomous-verification/status',
     '/api/opportunities/24x7/status',
     '/api/ai-web-network/status', // Carries the discovery runs, and with them their errors.
     '/api/compute',
@@ -441,6 +440,7 @@ void test('public status snapshots pass through the view that withholds error te
   ]) {
     assert.match(anonymousRead(path), /publicStatusView\(/, path);
   }
+  assert.match(anonymousRead('/api/autonomous-verification/status'), /getPublicAutonomousAuthenticationVerificationSnapshot\(/);
   assert.match(readRoute('/api/control-plane/integrations'), /publicStatusView\(/, 'any signed-in customer can read this one');
 });
 
@@ -451,6 +451,7 @@ void test('a public status view keeps the state and withholds only error text an
       { name: 'worker', status: 'ready', endpoint: 'https://user:secret@worker.internal.example' },
       { name: 'busy', status: 'degraded', endpoint: 'https://busy.internal.example', reason: 'rate_limited' },
       { name: 'silent', status: 'offline', endpoint: '', reason: 'request failed for https://silent.internal.example' },
+      { name: 'private', status: 'offline', endpoint: 'https://private.internal.example', reason: 'secret_stage_token' },
     ],
     mission: { status: 'skipped', reason: 'The owner has not approved it.' },
     nodesByType: { agent: 2, endpoint: 1 },
@@ -458,8 +459,8 @@ void test('a public status view keeps the state and withholds only error text an
       { name: 'global-verification', failures: 2, lastError: 'connect ECONNREFUSED 10.0.0.5:5432' },
       { name: 'agent-miner-observation', failures: 0, lastError: null },
     ],
-    lastErrors: ['integration-control: password authentication failed for user "app"', 'provider-discovery: a: b'],
-    authentication: { initialization: 'failed', error: 'Invalid PEM formatted message.' },
+    lastErrors: ['integration-control: password authentication failed for user "app"', 'provider-discovery: a: b', 'secret-stage-token: internal failure', { stack: 'secret-stack-value' }],
+    authentication: { initialization: 'failed', error: 'Invalid PEM formatted message.', stack: 'secret-stack-value' },
     binance: { errorCode: -2015, error: 'Invalid API-key, IP, or permissions for action, request ip: 203.0.113.9' },
     recentRuns: [{ status: 'partial', details: { errors: ['github-issues: HTTP 403'], sources: ['github-issues'] } }],
     checkedAt: new Date(0),
@@ -470,13 +471,15 @@ void test('a public status view keeps the state and withholds only error text an
   assert.deepEqual(view.components.map((component) => component.failures), [2, 0]);
   assert.match(String(view.components[0].lastError), /withheld/i);
   assert.equal(view.components[1].lastError, null, 'a component without an error must not look failed');
-  assert.deepEqual(view.lastErrors, ['integration-control', 'provider-discovery']);
+  assert.deepEqual(view.lastErrors.slice(0, 2), ['integration-control', 'provider-discovery']);
+  for (const withheld of view.lastErrors.slice(2)) assert.match(String(withheld), /withheld/i);
   assert.deepEqual(view.recentRuns[0].details, { errors: ['github-issues'], sources: ['github-issues'] });
   assert.equal(view.binance.errorCode, -2015);
   assert.deepEqual(view.resources.slice(0, 2), [{ name: 'worker', status: 'ready' }, { name: 'busy', status: 'degraded', reason: 'rate_limited' }]);
+  assert.match(String(view.resources[3].reason), /withheld/i);
   assert.match(String(view.resources[2].reason), /withheld/i, 'this can be what a private server said about itself');
   assert.deepEqual([view.mission, view.nodesByType], [snapshot.mission, snapshot.nodesByType]);
-  assert.doesNotMatch(JSON.stringify(view), /10\.0\.0\.5|password|PEM|203\.0\.113\.9|HTTP 403|internal\.example/);
+  assert.doesNotMatch(JSON.stringify(view), /10\.0\.0\.5|password|PEM|203\.0\.113\.9|HTTP 403|internal\.example|secret-stage-token|secret_stage_token|secret-stack-value/);
   assert.equal(JSON.parse(JSON.stringify(view)).checkedAt, '1970-01-01T00:00:00.000Z');
   assert.deepEqual(snapshot, before, 'the snapshot keeps its text for authorized callers');
 });

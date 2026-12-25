@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Pool } from 'pg';
 import { getPostgresPool } from './db/postgres';
-import { classifyBrandMatch, initializeBrandMonitorTables, recordBrandObservation } from './brand-monitor';
+import { classifyBrandMatch, initializeBrandMonitorTables, recordBrandObservation, isBrandObservationTimestamp } from './brand-monitor';
 
 const schema = 'brand_test_' + randomUUID().replaceAll('-', '');
 let admin: Pool | undefined;
@@ -85,4 +85,64 @@ test('different identity tuples independently store evidence and non-alert class
 test('untrusted public claims of being official never establish ownership', () => {
   assert.equal(classifyBrandMatch('GLORIFIER','Official GLORIFIER partner','https://example.invalid/'),'needs_review');
   assert.equal(classifyBrandMatch('GLORIFIER','GLORIFIER','https://example.invalid/'),'needs_review');
+});
+
+async function seedLegacy(input: Omit<ReturnType<typeof fixture>, 'classification'> & {classification: 'possible_confusion_or_infringement'|'needs_review'}, reviewStatus: 'new'|'dismissed' = 'new') {
+  const id = 'legacy-fixture-' + randomUUID();
+  await getPostgresPool().query(`INSERT INTO brand_observations
+    (id,term_id,source_type,source_url,source_name,observed_at,matched_text,context,classification,confidence,evidence_hash,review_status)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'historical-fixture',$11)`,
+    [id,input.termId,input.sourceType,input.sourceUrl,input.sourceName,input.observedAt,input.matchedText,input.context,input.classification,input.confidence,reviewStatus]);
+  return id;
+}
+test('concurrent replay repairs an unreviewed legacy missing alert once without replacing historical evidence', async () => {
+  const input = fixture();
+  const legacyId = await seedLegacy(input);
+  await seedLegacy(input); // historical duplicate retained, not duplicated into alerts
+  const results = await Promise.all(Array.from({length:8}, () => recordBrandObservation({...input, classification:'needs_review'})));
+  assert.deepEqual(results,Array(8).fill(null));
+  assert.deepEqual(await counts(input.sourceUrl),{observations:2,alerts:1});
+  const original = await getPostgresPool().query('SELECT classification,evidence_hash FROM brand_observations WHERE id=$1',[legacyId]);
+  assert.deepEqual(original.rows[0],{classification:'possible_confusion_or_infringement',evidence_hash:'historical-fixture'});
+  await getPostgresPool().query("UPDATE brand_alerts SET acknowledged_at=NOW() WHERE observation_id IN (SELECT id FROM brand_observations WHERE source_url=$1)",[input.sourceUrl]);
+  assert.equal(await recordBrandObservation(input),null);
+  assert.deepEqual(await counts(input.sourceUrl),{observations:2,alerts:1});
+});
+test('legacy repair respects dismissed review and does not act on an incoming escalation assertion', async () => {
+  const dismissed = fixture();
+  await seedLegacy(dismissed,'dismissed');
+  assert.equal(await recordBrandObservation(dismissed),null);
+  assert.deepEqual(await counts(dismissed.sourceUrl),{observations:1,alerts:0});
+  const unrelated = fixture();
+  await seedLegacy({...unrelated,classification:'needs_review'});
+  assert.equal(await recordBrandObservation(unrelated),null);
+  assert.deepEqual(await counts(unrelated.sourceUrl),{observations:1,alerts:0});
+});
+test('legacy alert constraint failure preserves the observation and retry repairs exactly once', async () => {
+  const input = fixture();
+  await seedLegacy(input);
+  const db=getPostgresPool();
+  await db.query("ALTER TABLE brand_alerts ADD CONSTRAINT fixture_legacy_rejection CHECK (severity <> 'high') NOT VALID");
+  try {
+    await assert.rejects(recordBrandObservation(input),{code:'23514'});
+    assert.deepEqual(await counts(input.sourceUrl),{observations:1,alerts:0});
+  } finally { await db.query('ALTER TABLE brand_alerts DROP CONSTRAINT fixture_legacy_rejection'); }
+  assert.equal(await recordBrandObservation(input),null);
+  assert.deepEqual(await counts(input.sourceUrl),{observations:1,alerts:1});
+});
+
+test('brand observation timestamp requires a bounded, PostgreSQL-compatible RFC 3339 date/time and known offset', async () => {
+  for (const value of ['2024-02-29T23:59:59Z', '2024-02-29t12:00:00z', '2024-02-29T12:00:00.123456+05:30', '2000-02-29T00:00:00-08:00', '2024-01-01T00:00:00+15:59']) {
+    assert.equal(isBrandObservationTimestamp(value), true, value);
+  }
+  for (const value of [null, undefined, 0, '2024-01-01', '2024-01-01 00:00:00Z', '2024-01-01T00:00:00',
+    '2023-02-29T00:00:00Z', '1900-02-29T00:00:00Z', '2024-04-31T00:00:00Z', '0000-01-01T00:00:00Z',
+    '2024-00-01T00:00:00Z', '2024-01-00T00:00:00Z', '2024-01-01T24:00:00Z', '2024-01-01T00:60:00Z',
+    '2024-01-01T00:00:60Z', '2024-01-01T00:00:00-00:00', '2024-01-01T00:00:00+16:00',
+    '2024-01-01T00:00:00+01:60', '2024-01-01T00:00:00.1234567Z', '2024-01-01T00:00:00Z\n']) {
+    assert.equal(isBrandObservationTimestamp(value),false,String(value));
+  }
+  const input=fixture();
+  await assert.rejects(recordBrandObservation({...input, observedAt:'2023-02-29T00:00:00Z'}), /Invalid brand observation timestamp/);
+  assert.deepEqual(await counts(input.sourceUrl),{observations:0,alerts:0});
 });

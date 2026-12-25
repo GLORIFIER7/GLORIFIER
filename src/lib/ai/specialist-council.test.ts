@@ -45,6 +45,7 @@ test('a truncated specialist response keeps its typed cause through council aggr
     },
   }).then(() => assert.fail('a council with a truncated specialist must not succeed'), (reason: unknown) => reason);
   assert.ok(error instanceof SpecialistCouncilIncompleteError, 'the council route shows the text of this error only');
+  assert.equal(error.name, 'SpecialistCouncilIncompleteError');
   assert.match(error.message, /provider response not proven complete/);
   assert.doesNotMatch(error.message, /partial specialist finding/, 'partial text stays out of the aggregate message');
   assert.equal(findProviderCompletionRejection(error)?.reason, 'max_output_tokens');
