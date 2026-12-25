@@ -33,7 +33,6 @@ jobs:
     env:
       SOLANA_RPC_URL: https://api.devnet.solana.com
       AGAVE_VERSION: v4.2.2
-      GLORIFIER_SOLANA_KEYPAIR_JSON: ${{ secrets.GLORIFIER_SOLANA_KEYPAIR_JSON }}
       CONFIRMATION: ${{ inputs.confirm }}
 
     steps:
@@ -152,6 +151,8 @@ jobs:
           echo "Using pinned SPL Token CLI: $SPL_TOKEN_PATH (version $SPL_TOKEN_VERSION)"
 
       - name: Validate required deployment secrets
+        env:
+          GLORIFIER_SOLANA_KEYPAIR_JSON: ${{ secrets.GLORIFIER_SOLANA_KEYPAIR_JSON }}
         shell: bash
         run: |
           set -euo pipefail

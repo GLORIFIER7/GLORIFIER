@@ -11,13 +11,16 @@ export interface ModelCouncilSelection {
 }
 export interface ModelCouncilResponse {
   provider: string;
+  /** The requested model; `servedModel` is what the provider reported, absent when unreported. */
   model: string;
+  servedModel?: string;
   text: string;
   latencyMs?: number;
 }
 export interface ModelCouncilParticipant {
   provider: string;
   model: string;
+  servedModel?: string;
   text: string;
   latencyMs: number | null;
 }

@@ -64,7 +64,7 @@ export async function getWorkUnitSummary(tenantId?:string) {
   await initializeBusinessModel();
   const r=await getPostgresPool().query(
     `SELECT COUNT(*)::int executions, COALESCE(SUM(units),0) units, COALESCE(SUM(estimated_cost),0) estimated_cost
-     FROM glorifier_work_units ${tenantId?'WHERE tenant_id=$1':''}`, tenantId?[tenantId]:[]);
+     FROM glorifier_work_units WHERE task_ref IS DISTINCT FROM 'free-ai-request' ${tenantId?'AND tenant_id=$1':''}`, tenantId?[tenantId]:[]);
   const x=r.rows[0];
   return { executions:Number(x.executions), units:Number(x.units), estimatedCost:Number(x.estimated_cost), estimatedCostLabel:'NOT VERIFIED',
     pricingUnit:'GLORIFIER Work Unit (GWU)', policy:{usageIsNotRevenue:true,costEstimateIsNotRevenue:true} };

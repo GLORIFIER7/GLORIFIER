@@ -1,3 +1,4 @@
+import { describeServedModel, servedModelEvidence } from './completion.ts';
 import {
   DEFAULT_MODEL_COUNCIL_TIMEOUT_MS,
   executeModelCouncilProviders,
@@ -16,7 +17,8 @@ function mapCouncilParticipants(participants) {
   return participants.map((participant) => ({
     modelId: `${participant.provider}/${participant.model}`,
     model: participant.model,
-    name: participant.model,
+    ...servedModelEvidence(participant.model, participant.servedModel),
+    name: describeServedModel(participant.model, participant.servedModel),
     provider: participant.provider,
     role: 'Independent provider analysis',
     color: PROVIDER_COLORS[participant.provider] || 'amber',
@@ -88,6 +90,7 @@ async function synthesizeCouncilResponses({ council, topic, generate, timeoutMs 
     const synthesis = {
       provider: response.provider,
       model: response.model,
+      ...servedModelEvidence(response.model, response.servedModel),
       output: response.text.trim(),
     };
     return { synthesis, unifiedConsensus: synthesis.output };

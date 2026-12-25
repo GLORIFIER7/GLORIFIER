@@ -28,6 +28,7 @@ import {
   Trash2,
   RefreshCw
 } from 'lucide-react';
+import { refusal } from '../lib/refusal';
 
 interface PatentDisclosureDossierProps {
   onOpenBrokerTab?: () => void;
@@ -152,6 +153,7 @@ ${m.text}
         })
       });
 
+      if (!res.ok) throw await refusal(res);
       const data = await res.json();
       const asstTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -162,7 +164,7 @@ ${m.text}
             role: 'assistant', 
             text: data.content,
             mode: specialtyMode,
-            modelUsed: data.modelUsed || aiModel,
+            modelUsed: data.servedModel || (data.modelUsed ? `${data.modelUsed} requested, served model not reported` : 'Model not reported'),
             timestamp: asstTimestamp
           }
         ]);
@@ -178,12 +180,12 @@ ${m.text}
           }
         ]);
       }
-    } catch {
+    } catch (err) {
       setAiHistory(prev => [
         ...prev,
         {
           role: 'assistant',
-          text: 'NOT VERIFIED — the provider request failed. No fallback legal opinion was fabricated. Retry when an authorized provider is available and obtain qualified patent-counsel review.',
+          text: `NOT VERIFIED — no legal opinion was generated. Obtain qualified patent-counsel review. The provider request failed: ${err instanceof Error ? err.message : err}`,
           mode: specialtyMode,
           modelUsed: 'Provider request failed',
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })

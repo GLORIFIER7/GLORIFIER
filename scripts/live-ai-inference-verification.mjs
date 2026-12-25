@@ -1,6 +1,7 @@
 import { stripTrailingSlashes } from './linear-string.mjs';
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
+import { servedModelEvidence } from "../src/lib/ai/completion.ts";
 import { evaluateRepositoryProviderAttestation, normalizeRepositoryProviderEndpoint } from "../src/lib/ai/repository-contributor-policy.mjs";
 
 const PROBE = "Return exactly this token and nothing else: GLORIFIER_RUNTIME_PROBE_OK";
@@ -292,7 +293,9 @@ export async function verifySelectedLiveAiProvider(providerId, env = process.env
 
   return {
     status: "VERIFIED", providerId, providerName: config.name, observedAt,
-    modelId: model, inferenceExecuted: true, expectedMarkerReturned: true,
+    modelId: model,
+    ...servedModelEvidence(model, config.kind === "gemini" ? inference.payload.modelVersion : inference.payload.model),
+    inferenceExecuted: true, expectedMarkerReturned: true,
     catalogHttpStatus: catalog.status, inferenceHttpStatus: inference.status,
     catalogLatencyMs, inferenceLatencyMs, maxOutputTokens: maxTokens,
     responseChars: answer.length,

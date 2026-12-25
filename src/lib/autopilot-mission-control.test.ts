@@ -17,10 +17,12 @@ import {
   getAutopilotMission,
   listAutopilotMissions,
   getAutopilotMissionControlStatus,
+  getAutopilotMissionStore,
   initializeAutopilotMissionControl,
   type AutopilotMission,
   type AutopilotMissionStore,
 } from './autopilot-mission-control.ts';
+import { getPostgresPool } from './db/postgres.ts';
 import { registerAgent } from './governance/agent-control-plane.ts';
 
 class MemoryMissionStore implements AutopilotMissionStore {
@@ -58,9 +60,10 @@ class MemoryMissionStore implements AutopilotMissionStore {
     this.records.set(next.id, next);
     return structuredClone(next);
   }
-  async claimNext(workerId: string, leaseMs: number, now: string) {
+  async claimNext(workerId: string, leaseMs: number, now: string, missionIds?: readonly string[]) {
     const next = [...this.records.values()]
       .filter((item) => item.status === 'queued' && (!item.nextRunAt || Date.parse(item.nextRunAt) <= Date.parse(now)))
+      .filter((item) => !missionIds || missionIds.includes(item.id))
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
     if (!next) return null;
     const claimed = {
@@ -170,6 +173,52 @@ test('Autopilot mission claims use bounded leases and a durable planning transit
     () => claimNextAutopilotMission(store, 'worker-1', 1, '2026-11-13T08:05:00.000Z'),
     /leaseMs must be between/,
   );
+});
+
+test('a claim limited to specific missions leaves every other mission queued and unchanged', async () => {
+  const store = new MemoryMissionStore();
+  const [older, newer] = await Promise.all(['older', 'newer'].map((name, minute) => createAutopilotMission(store, {
+    requester: 'owner', idempotencyKey: `limited-${name}`, objective: `Audit the ${name} backlog.`,
+    now: `2026-11-13T08:0${minute}:00.000Z`,
+  })));
+  const claim = (missionIds: string[], minute = '05') =>
+    claimNextAutopilotMission(store, 'worker-1', 120_000, `2026-11-13T08:${minute}:00.000Z`, missionIds);
+
+  assert.equal(await claim([]), null, 'an empty list claims nothing, not everything');
+  assert.equal(await claim(['mission-unknown']), null);
+  assert.equal((await claim([newer.id]))?.id, newer.id, 'an older mission outside the list does not block it');
+  assert.equal(await claim([newer.id]), null);
+  assert.deepEqual(await getAutopilotMission(store, older.id, 'owner'), older);
+  assert.equal((await claim([newer.id, older.id], '06'))?.id, older.id);
+});
+
+test('the Postgres store applies the claim limit inside the locked selection', async (t) => {
+  const previous = process.env.DATABASE_URL;
+  // The pool is stubbed before any query; no network or real credentials.
+  process.env.DATABASE_URL = 'postgresql://test:test@127.0.0.1:1/test';
+  const claims: Array<{ sql: string; values: unknown[] }> = [];
+  t.mock.method(getPostgresPool(), 'query', async (sql: string, values: unknown[] = []) => {
+    if (sql.includes('WITH candidate AS')) claims.push({ sql, values });
+    return { rows: [], rowCount: 0 };
+  });
+  try {
+    assert.equal(await initializeAutopilotMissionControl(), true);
+    const store = getAutopilotMissionStore()!;
+    const now = '2026-11-13T08:05:00.000Z';
+    assert.equal(await claimNextAutopilotMission(store, 'worker-1', 120_000, now, ['mission-1', 'mission-2']), null);
+    assert.equal(await claimNextAutopilotMission(store, 'worker-1', 120_000, now), null);
+    assert.equal(await claimNextAutopilotMission(store, 'worker-1', 120_000, now, []), null);
+    assert.deepEqual(claims.map(({ values }) => values), [
+      ['worker-1', 120_000, now, ['mission-1', 'mission-2']],
+      ['worker-1', 120_000, now, null],
+    ], 'an empty list never reaches the database');
+    assert.match(claims[0].sql,
+      /WHERE status = 'queued'[\s\S]*AND \(\$4::text\[\] IS NULL OR id = ANY\(\$4::text\[\]\)\)\s+ORDER BY [^\n]+\s+FOR UPDATE SKIP LOCKED\s+LIMIT 1/);
+  } finally {
+    if (previous === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previous;
+    await initializeAutopilotMissionControl(new MemoryMissionStore());
+  }
 });
 
 test('Autopilot planning requires unique, bounded steps and enters execution only after persistence', async () => {
@@ -819,6 +868,22 @@ ${authLast}"`,
   assert.match(failure?.lastError ?? '', /401 from provider\.\nAuthorization=\[REDACTED\]/);
   const stored = JSON.stringify([...store.records.values()]);
   for (const sample of samples) assert.ok(!stored.includes(sample), `${sample} must not be stored`);
+});
+
+test('a recorded mission failure redacts prefixed variable names and URL credentials', async () => {
+  const store = new MemoryMissionStore();
+  const created = await createAutopilotMission(store, {
+    requester: 'owner',
+    idempotencyKey: 'failure-redaction-002',
+    objective: 'Record a configuration failure without its credentials.',
+    now: '2026-11-13T08:00:00.000Z',
+  });
+  await claimNextAutopilotMission(store, 'worker-1', 120_000, '2026-11-13T08:01:00.000Z');
+  const failure = await recordAutopilotMissionFailure(store, created.id, 'worker-1', new Error(
+    'GITHUB_TOKEN=prefixed-token rejected; connect postgres://service:url-pass@db.internal:5432/app',
+  ), '2026-11-13T08:01:30.000Z');
+  assert.doesNotMatch(JSON.stringify([...store.records.values()]), /prefixed-token|url-pass/);
+  assert.match(failure?.lastError ?? '', /GITHUB_TOKEN=\[REDACTED\] rejected; connect postgres:\/\/\[REDACTED\]@db\.internal:5432\/app/);
 });
 
 test('Autopilot mission creation distinguishes invalid input from persistence failures', async () => {

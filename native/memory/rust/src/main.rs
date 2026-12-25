@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use glorifier_memory::ScopedMemoryIndex;
+use glorifier_memory::validate_scoped_count;
 use std::env;
 use std::fs::File;
 use std::io::BufReader;
@@ -23,10 +23,10 @@ fn run() -> Result<(), String> {
     if !file.metadata().map_err(|_| "cannot inspect opened file")?.is_file() {
         return Err("input must be a regular file".to_owned());
     }
-    let index = ScopedMemoryIndex::from_reader(BufReader::new(file), &tenant, &subject)
+    let count = validate_scoped_count(BufReader::new(file), &tenant, &subject)
         .map_err(|err| err.to_string())?;
     // No content, keys, paths, identifiers or source claims in stdout.
-    println!("VALIDATED {} scoped memory records (no import performed)", index.len());
+    println!("VALIDATED {} scoped memory records (no import performed)", count);
     Ok(())
 }
 

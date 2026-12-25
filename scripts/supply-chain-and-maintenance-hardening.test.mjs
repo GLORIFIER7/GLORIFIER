@@ -10,22 +10,70 @@ const agaveSources = [
   readFileSync(new URL('../.github/workflows/glorifier-solana-devnet-reconcile.yml', import.meta.url), 'utf8'),
   readFileSync(new URL('../.github/workflows/glorifier-solana-devnet-resume.yml', import.meta.url), 'utf8'),
   readFileSync(new URL('../.github/workflows/glorifier-solana-devnet.yml', import.meta.url), 'utf8'),
+  readFileSync(new URL('../.github/workflows/glorifier-solana-mainnet-release.yml', import.meta.url), 'utf8'),
 ];
 const agaveSha256 = '5fc8684f7430038105fde953d4308ed56addf627f658daa61709f345448247ee';
 
+function installerSteps(source) {
+  return source.split(/\n(?= {6}- )/).filter(step => /^ {6}- name: Install Solana CLI\s*$/m.test(step));
+}
+
+function assertArchiveVerified(step) {
+  assert.ok(step.includes(`ARCHIVE_SHA256="${agaveSha256}"`));
+  assert.match(step, /curl --fail --show-error --silent --location --proto '=https' --tlsv1\.2/);
+  assert.ok(step.includes('"$ARCHIVE_URL" --output "$ARCHIVE"'));
+  const verifyArchive = "printf '%s  %s\\n' \"$ARCHIVE_SHA256\" \"$ARCHIVE\" | sha256sum --check --strict";
+  assert.ok(step.split(/\r?\n/).some(line => line.trim() === verifyArchive));
+  const downloadIndex = step.indexOf('"$ARCHIVE_URL" --output "$ARCHIVE"');
+  const checksumIndex = step.indexOf(verifyArchive);
+  const extractionIndex = step.indexOf('tar -xjf "$ARCHIVE"');
+  assert.ok(downloadIndex >= 0 && checksumIndex > downloadIndex && extractionIndex > checksumIndex,
+    'each installer must download, verify and extract in that order');
+}
+
 for (const [index, source] of agaveSources.entries()) {
-  test('Agave Devnet workflow ' + (index + 1) + ' verifies the exact downloaded archive before extraction', () => {
-    assert.ok(source.includes(agaveSha256));
-    assert.match(source, /curl --fail --show-error --silent --location --proto '=https' --tlsv1\.2/);
-    assert.ok(source.includes('"$ARCHIVE_URL" --output "$ARCHIVE"'));
-    assert.ok(source.includes("printf '%s  %s\\n' \"$ARCHIVE_SHA256\" \"$ARCHIVE\" | sha256sum --check --strict"));
-    assert.ok(source.includes('tar -xjf "$ARCHIVE"'));
-    const checksumIndex = source.indexOf('sha256sum --check --strict');
-    const extractionIndex = source.indexOf('tar -xjf "$ARCHIVE"');
-    assert.ok(checksumIndex >= 0 && extractionIndex > checksumIndex, 'the exact verified archive must be extracted after checksum validation');
-    assert.doesNotMatch(source, /sh -c "\$\(curl[^"]*release\.anza\.xyz/);
+  test('Agave workflow ' + (index + 1) + ' verifies every downloaded archive before extraction', () => {
+    const installs = installerSteps(source);
+    assert.equal(installs.length, index === 3 ? 3 : 1);
+    for (const install of installs) assertArchiveVerified(install);
+    assert.doesNotMatch(source, /release\.anza\.xyz/, 'an installer script must not be piped into a shell');
+  });
+
+  test('Agave workflow ' + (index + 1) + ' uses step-scoped wallet and private RPC environment variables', () => {
+    // For these checked-in files, job-level env entries have six spaces and step env entries ten.
+    for (const line of source.split(/\r?\n/).filter(text => /secrets\.(?:[A-Z_]*KEYPAIR|SOLANA_MAINNET_RPC_URL)/.test(text))) {
+      assert.match(line, /^ {10}\S/, 'wallet/RPC secret must not be supplied to the whole job: ' + line.trim());
+    }
   });
 }
+
+test('each Mainnet install is checked individually, not just the first', () => {
+  for (const step of installerSteps(agaveSources.at(-1))) {
+    assert.throws(() => assertArchiveVerified(step.replace(agaveSha256, '0'.repeat(64))));
+    assert.throws(() => assertArchiveVerified(step.replace('sha256sum --check --strict', 'true')));
+    assert.throws(() => assertArchiveVerified(step.replace('"$ARCHIVE_SHA256" "$ARCHIVE"', '"$ARCHIVE_SHA256" "$OTHER_ARCHIVE"')));
+    assert.throws(() => assertArchiveVerified(step.replace('"$ARCHIVE_SHA256" "$ARCHIVE"', '"$OTHER_DIGEST" "$ARCHIVE"')));
+    assert.throws(() => assertArchiveVerified(step.replace('tar -xjf "$ARCHIVE"', 'true')));
+  }
+});
+
+test('every mainnet public RPC denial explains the reason without revealing the configured URL', () => {
+  const source = agaveSources.at(-1);
+  const denials = source.split(/\r?\n/).filter(line => line.includes('case "$SOLANA_RPC_URL" in https://api.mainnet.solana.com'));
+  assert.equal(denials.length, 3);
+  for (const line of denials) {
+    assert.ok(line.includes('echo "::error::Dedicated/private mainnet RPC required."; exit 1;; esac'));
+    const [, afterCondition] = line.split(' in https://');
+    assert.doesNotMatch(afterCondition, /\$\{?SOLANA_RPC_URL\b/, 'no command of the denial may print or pass on the configured URL');
+  }
+});
+
+test('the Mainnet wallet key and private RPC address stay out of every step that installs software', () => {
+  const steps = agaveSources.at(-1).split(/\n(?= {6}- )/);
+  const installing = steps.filter(step => /cargo install|apt-get install|curl [^\n]*--output/.test(step));
+  assert.ok(installing.length >= 5, 'the install steps were found');
+  for (const step of installing) assert.doesNotMatch(step, /secrets\./);
+});
 
 const geminiPrReviewWorkflow = readFileSync(
   new URL('../.github/workflows/gemini-pr-review.yml', import.meta.url),
@@ -66,6 +114,18 @@ test('Gemini PR review workflow retains its bounded legacy CLI mode', () => {
       name + ' must not use a third-party YOLO action or unrestricted mode');
   }
 });
+test('required CI checkout and Node setup actions use immutable commit references', () => {
+  const source = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const refs = Array.from(source.matchAll(/^\s*(?:-\s+)?uses\s*:\s*['"]?(actions\/(?:checkout|setup-node))@([^'"\s#]+)/gim));
+  for (const action of ['actions/checkout', 'actions/setup-node']) {
+    const matches = refs.filter(([, name]) => name.toLowerCase() === action);
+    assert.ok(matches.length > 0, 'expected active uses entries for ' + action);
+    for (const [ref, , revision] of matches) {
+      assert.match(revision, /^[a-f0-9]{40}$/, 'unexpected or mutable action reference: ' + ref.trim());
+    }
+  }
+});
+
 test('all four Foundry workflow actions are pinned to the reviewed immutable commit', () => {
   for (const source of foundryWorkflows) {
     assertPinnedAction(source, 'foundry-rs/foundry-toolchain', 'dba66c27052e63476d886f22216e119ba7e615bf');

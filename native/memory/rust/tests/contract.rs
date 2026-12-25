@@ -1,5 +1,5 @@
 use glorifier_memory::{
-    parse_record, MemoryError, ScopedMemoryIndex, MAX_INPUT_BYTES, MAX_LINE_BYTES, MAX_RECORDS,
+    parse_record, validate_scoped_count, MemoryError, ScopedMemoryIndex, MAX_INPUT_BYTES, MAX_LINE_BYTES, MAX_RECORDS,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufReader, Cursor, Read};
@@ -36,7 +36,13 @@ fn jsonl(values: impl IntoIterator<Item = Value>) -> Vec<u8> {
 }
 
 fn load(bytes: &[u8]) -> Result<ScopedMemoryIndex, MemoryError> {
-    ScopedMemoryIndex::from_reader(Cursor::new(bytes), "glorifier", "agent-1")
+    let indexed = ScopedMemoryIndex::from_reader(Cursor::new(bytes), "glorifier", "agent-1");
+    let counted = validate_scoped_count(Cursor::new(bytes), "glorifier", "agent-1");
+    assert_eq!(
+        counted,
+        indexed.as_ref().map(|index| index.len()).map_err(Clone::clone)
+    );
+    indexed
 }
 
 #[test]
@@ -255,4 +261,31 @@ fn read_errors_do_not_return_partial_results() {
     let error = result.err().unwrap();
     assert_eq!(error, MemoryError::Io(io::ErrorKind::Other));
     assert!(!error.to_string().contains("private detail"));
+    let prefix = Cursor::new(jsonl([record("first")]));
+    let count_error =
+        validate_scoped_count(BufReader::new(prefix.chain(Broken)), "glorifier", "agent-1")
+            .unwrap_err();
+    assert_eq!(count_error, error);
+}
+
+#[test]
+fn streaming_count_matches_index_for_valid_and_invalid_exports() {
+    let mut malformed_tail = jsonl([record("valid")]);
+    malformed_tail.extend_from_slice(b"invalid\n");
+    let mut foreign = record("foreign");
+    foreign["tenantId"] = json!("foreign");
+    for bytes in [
+        Vec::new(),
+        jsonl([record("a"), record("A")]),
+        jsonl([record("same"), record("same")]),
+        jsonl([record("valid"), foreign]),
+        malformed_tail,
+        vec![b' '; MAX_LINE_BYTES + 1],
+    ] {
+        let expected = load(&bytes).map(|index| index.len());
+        assert_eq!(
+            validate_scoped_count(Cursor::new(&bytes), "glorifier", "agent-1"),
+            expected
+        );
+    }
 }

@@ -103,12 +103,15 @@ umask 077
 private_dir=$(mktemp -d)
 python3 scripts/memory/export_native_memory.py memory.sqlite \
   --scope example --tenant example --subject archive --category fact > "$private_dir/records.jsonl" && \
-  cargo run --manifest-path native/memory/rust/Cargo.toml --bin glorifier-memory-reader -- \
-    "$private_dir/records.jsonl" example archive
+  (cd native && cargo run --locked -p glorifier-memory --bin glorifier-memory-reader -- \
+    "$private_dir/records.jsonl" example archive)
 ```
 
 Keep the temporary directory private and remove it using your approved retention procedure.
-The CLI reports only the validated count on success. The Rust library
+The CLI validates the complete export and reports only the validated count on
+success. Between records it retains only the bounded set of unique keys;
+record content is parsed and validated transiently, then discarded rather
+than indexed. The Rust library
 `ScopedMemoryIndex::from_reader` validates the whole input before making its
 in-memory, case-sensitive exact-key index available. The caller must supply
 the independently authorized tenant and subject; a foreign-scope or duplicate
@@ -237,9 +240,9 @@ python3 -m unittest discover -s scripts/memory -p 'test_*.py'
 python3 scripts/memory/memory_contract.py records.jsonl
 
 # Rust shared-fixture/limit/scope tests and actual Python native export handoff
-cargo test --manifest-path native/memory/rust/Cargo.toml --all-targets
-cargo build --manifest-path native/memory/rust/Cargo.toml --bin glorifier-memory-reader
-python3 scripts/memory/check_rust_memory_reader.py native/memory/rust/target/debug/glorifier-memory-reader
+(cd native && cargo test --locked -p glorifier-memory --all-targets)
+(cd native && cargo build --locked -p glorifier-memory --bin glorifier-memory-reader)
+python3 scripts/memory/check_rust_memory_reader.py native/target/debug/glorifier-memory-reader
 ```
 
 Path-scoped CI performs these contract tests. Only successful GitHub checks at the exact commit are verifiable CI evidence. A real PostgreSQL integration test, live authorization review, migrations/rollback plan, backup restoration exercise, SDK authorization design, and a production deployment approval are separate future gates.

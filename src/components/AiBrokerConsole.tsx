@@ -21,6 +21,7 @@ import { AiPolicyOptimizerModal } from './AiPolicyOptimizerModal';
 import { AllAiCollaborationModal } from './AllAiCollaborationModal';
 import { buildProviderModelOptions, type ProviderDiscoveryModelSource } from '../lib/ai/provider-model-catalog';
 import { normalizeSavedModelPreference, reconcileDiscoveredModelPreference, resolveExecutableModelPreference } from '../lib/ai/model-selection';
+import { refusal } from '../lib/refusal';
 
 interface AiBrokerConsoleProps {
   policy: MonetizationPolicy;
@@ -215,17 +216,15 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
         })
       });
 
+      if (!res.ok) throw await refusal(res);
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `Broker API unavailable (HTTP ${res.status})`);
-      }
       const brokerMsg: AiBrokerChatMessage = {
         id: newId('broker'),
         sender: 'ai_broker',
         content: data.reply ? `${String(data.reply)}\n\nExecution boundary: this endpoint returns AI-generated text only. It does not execute an audit, privacy transformation, buyer negotiation, data release, statutory notice, cryptographic proof, or payment.` : 'The broker API returned no reply text. No action was executed.',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         suggestedAction: data.suggestedAction,
-        modelUsed: data.modelUsed || 'Model not reported',
+        modelUsed: data.servedModel || (data.modelUsed ? `${data.modelUsed} requested, served model not reported` : 'Model not reported'),
         provider: data.provider || 'Provider not reported'
       };
 
@@ -237,7 +236,7 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
         {
           id: newId('broker-err'),
           sender: 'ai_broker',
-          content: 'Broker unavailable. No audit, privacy enforcement, or licensing revenue was verified. Please retry when the API is reachable.',
+          content: `No audit, privacy enforcement, or licensing revenue was verified. The broker gave no answer: ${err instanceof Error ? err.message : err}`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           modelUsed: 'Not executed',
           provider: 'Not verified'

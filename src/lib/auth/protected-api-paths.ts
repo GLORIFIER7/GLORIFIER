@@ -18,6 +18,8 @@ const PROTECTED_READ_PREFIXES = [
   '/economy/glr/intents',
   // Legacy A2A task reads expose requester-scoped state and require authentication.
   '/a2a/tasks',
+  // A device registration is read for the signed-in user, so the handler needs that identity.
+  '/mobile/device',
 ] as const;
 
 /**
@@ -41,6 +43,10 @@ const LINUX_HOST_AGENT_POST_PATH =
 
 const A2A_MACHINE_AUTH_POST_PATH = /^\/(?:api\/)?a2a\/oauth\/(?:register|token)$/;
 
+const PAYPAL_WEBHOOK_POST_PATH = /^\/(?:api\/)?webhooks\/paypal$/;
+
+const BRAND_SCAN_POST_PATH = /^\/(?:api\/)?brand-monitor\/scan$/;
+
 /**
  * Public API authentication bypass policy. Only preflight requests and
  * unprotected read-only paths bypass identity verification; all mutations
@@ -51,6 +57,10 @@ export const shouldBypassApiAuthentication = (method: string, pathname: string):
   if (method.toUpperCase() === 'POST' && LINUX_HOST_AGENT_POST_PATH.test(pathname)) return true;
   // Self-service A2A machine registration and token issuance authenticate the client themselves.
   if (method.toUpperCase() === 'POST' && A2A_MACHINE_AUTH_POST_PATH.test(pathname)) return true;
+  // PayPal cannot sign in. The handler books nothing that PayPal does not confirm as its own message.
+  if (method.toUpperCase() === 'POST' && PAYPAL_WEBHOOK_POST_PATH.test(pathname)) return true;
+  // The scheduled brand scan proves its own secret. Its route asks everyone else for the owner's identity.
+  if (method.toUpperCase() === 'POST' && BRAND_SCAN_POST_PATH.test(pathname)) return true;
   if (method.toUpperCase() !== 'GET' && method.toUpperCase() !== 'HEAD') return false;
   return !isProtectedApiReadPath(pathname);
 };

@@ -74,7 +74,7 @@ GEAS and the Policy Scientist provide the broader governance/evidence coordinati
 
 ## Economic truth
 
-Verified revenue is restricted to qualifying externally evidenced settlement events represented in the authoritative revenue ledger.
+Verified revenue is restricted to qualifying externally evidenced settlement events represented in the authoritative revenue ledger. Unbound historical GitHub bounty settlement rows and manual bounty claims are held out of confirmed net revenue and payout balances; their records are retained for reconciliation. Pending payout reservations are not transfers and must be revalidated before any separately authorized execution. For older ledgers, initialization adds a nullable `user_reference` column without assigning historical earnings to the payer. Positive receipts need a known earner, a transaction ID and verified live evidence. PayPal capture IDs must match the ledger event. Reconcile historical account and environment evidence before activation.
 
 The following are not automatically revenue:
 
@@ -107,6 +107,31 @@ Supported statuses:
 - refunded
 - disputed
 - voided
+
+### PayPal
+
+A completed live capture is booked as `paid`. PayPal reports the money that it takes back to `POST /api/webhooks/paypal`. The server books `PAYMENT.CAPTURE.REFUNDED` as `refunded` and `PAYMENT.CAPTURE.REVERSED` as `disputed`, against the payment they belong to and only after PayPal confirms that it sent the message. Sandbox messages are checked but never booked.
+
+To receive these messages, register the HTTPS address of that route for these two event types in the PayPal developer dashboard, and set `PAYPAL_WEBHOOK_ID` to the ID that PayPal gives the webhook. Until then the server refuses supported reversal messages and ignores unrelated events. A missing or excessive fee credit stays on hold while the confirmed gross debit reduces the balance.
+
+`amount` is the amount before fees. The fee that PayPal reports is kept in metadata as `feeMinor`. Known fees are deducted from net totals; missing fees remain unknown and paid amounts with missing fee evidence are held from available funds. Gross receipts are not verified net revenue.
+
+### Plan credits
+
+One credit reserves one requested AI dispatch before execution. A non-200 status or disconnected client does not prove inference did not run; no automatic credit restoration occurs without separately governed, exact execution reconciliation. A quota-ledger failure returns 503 before dispatch. A signed-in customer uses the credits of an active plan first, then the free allowance of 100 requests in 30 days (`FREE_AI_REQUESTS` in `src/lib/business-model-contract.ts`). When both are used up, the server answers 402 and does not ask the AI.
+
+The server reserves a credit for validated AI requests, immediate agent tasks and compute tasks. Unknown routes, controls and tasks waiting for approval consume no credits. Quota reservations do not count as completed work in reports or valuation. Live runtime probes require an owner or the internal service. The owner and the internal service are not counted. `/api/a2a/tasks` runs AI only with the owner's approval, and `/api/glr-commerce/ai-summary` is paid in GLR. Customer dispatch is refused when the authoritative quota ledger is unavailable. The owner and internal service still require their separate GEAS authorization and provider budget checks.
+
+A payment covers 30 days and does not renew by itself. Paying again in the same verified payment environment while a plan is active adds 30 days and new credits to what remains. New checkout and credit rows are environment-bound; production refuses sandbox checkout and sandbox plan credits. Historical unclassified credits are retained but held for reconciliation before another checkout.
+
+### Reinvestment
+
+In every cycle the system daemon looks at the earnings of the payout account (`PAYOUT_OWNER_USER_REFERENCE`, otherwise `GLORIFIER_OWNER_UID`) and sets 20% of what is new aside as a reinvestment plan. New is what the account has earned after refunds, disputes and fees beyond the amount at the last plan, so no dollar is counted twice. The plan is a record that the owner reads through `GET /api/payouts`. The server does not spend it.
+
+- Scheduled growth cycles are planning-only. `GLORIFIER_AUTO_REINVEST_ENABLED=false` stops these plans; `GLORIFIER_AUTO_REINVEST_RATE_PCT` changes the share. Neither setting authorizes spending.
+- Automatic payout requests are unsupported; the former growth payout environment variables have been removed and any leftover values are ignored. The scheduled cycle can only record a reinvestment plan. Separate manual owner proposals remain subject to authentication, authoritative balance checks, and GEAS review; they do not transfer funds. Historical growth payout attempts are retained, not automatically retried or reconciled. Pending, created, failed or ambiguous records require independent reconciliation. The ledger-only fallback `glorifier-platform` has no payout authority and requires separate ownership reconciliation.
+
+Marketplace initialization checks the existing PostgreSQL catalog against its versioned table, constraint and index contract before admitting work. Missing objects may be created by the existing serialized startup initializer. An incompatible table or invalid named index fails closed with the affected object's name. Do not drop an existing index or rewrite a table automatically: verify the exact schema and dependencies, then use a separately authorized, independently reviewed repair with rollback evidence. The disposable PostgreSQL acceptance test exercises that explicit repair and validates readiness again without production data.
 
 ## Execution
 

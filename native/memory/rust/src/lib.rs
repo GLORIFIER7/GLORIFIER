@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, BufRead, Read};
 
@@ -240,6 +240,74 @@ pub fn parse_record(bytes: &[u8]) -> Result<MemoryRecord, MemoryError> {
     })
 }
 
+/// Validates the complete scoped export and returns its record count without
+/// retaining record content. The duplicate-key set is bounded by MAX_RECORDS.
+/// Like the index, this does not establish authorization or authenticity.
+pub fn validate_scoped_count<R: BufRead>(
+    reader: R,
+    expected_tenant: &str,
+    expected_subject: &str,
+) -> Result<usize, MemoryError> {
+    let mut keys = BTreeSet::new();
+    scan_scoped_records(reader, expected_tenant, expected_subject, |record| {
+        if keys.insert(record.memory_key) {
+            Ok(())
+        } else {
+            Err(MemoryError::DuplicateKey)
+        }
+    })
+}
+
+fn scan_scoped_records<R: BufRead>(
+    mut reader: R,
+    expected_tenant: &str,
+    expected_subject: &str,
+    mut accept: impl FnMut(MemoryRecord) -> Result<(), MemoryError>,
+) -> Result<usize, MemoryError> {
+    if !valid_id(expected_tenant) {
+        return Err(MemoryError::InvalidField("tenantId"));
+    }
+    if !valid_id(expected_subject) {
+        return Err(MemoryError::InvalidField("subjectId"));
+    }
+    let mut count = 0;
+    let mut line = Vec::new();
+    let mut total = 0usize;
+    loop {
+        line.clear();
+        // Stop the reader before allocating an unbounded line. Also cap
+        // total bytes, including blank lines, rather than trusting file size.
+        let cap = (MAX_LINE_BYTES + 1).min(MAX_INPUT_BYTES - total + 1);
+        let read = (&mut reader)
+            .take(cap as u64)
+            .read_until(b'\n', &mut line)
+            .map_err(|err| MemoryError::Io(err.kind()))?;
+        if read == 0 {
+            break;
+        }
+        total += read;
+        if total > MAX_INPUT_BYTES {
+            return Err(MemoryError::InputTooLarge);
+        }
+        if read > MAX_LINE_BYTES {
+            return Err(MemoryError::LineTooLong);
+        }
+        if line.iter().all(|b| matches!(*b, b' ' | b'\t' | b'\r' | b'\n')) {
+            continue;
+        }
+        if count == MAX_RECORDS {
+            return Err(MemoryError::TooManyRecords);
+        }
+        let record = parse_record(&line)?;
+        if record.tenant_id != expected_tenant || record.subject_id != expected_subject {
+            return Err(MemoryError::ScopeMismatch);
+        }
+        accept(record)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 /// An ephemeral index over one caller-authorized tenant/subject export.
 /// Construction is all-or-nothing. This never writes or imports data, proves
 /// snapshot authenticity, or establishes that the caller is authorized.
@@ -251,55 +319,20 @@ pub struct ScopedMemoryIndex {
 
 impl ScopedMemoryIndex {
     pub fn from_reader<R: BufRead>(
-        mut reader: R,
+        reader: R,
         expected_tenant: &str,
         expected_subject: &str,
     ) -> Result<Self, MemoryError> {
-        if !valid_id(expected_tenant) {
-            return Err(MemoryError::InvalidField("tenantId"));
-        }
-        if !valid_id(expected_subject) {
-            return Err(MemoryError::InvalidField("subjectId"));
-        }
         let mut records = BTreeMap::new();
-        let mut line = Vec::new();
-        let mut total = 0usize;
-        loop {
-            line.clear();
-            // Stop the reader before allocating an unbounded line. Also cap
-            // total bytes, including blank lines, rather than trusting file size.
-            let cap = (MAX_LINE_BYTES + 1).min(MAX_INPUT_BYTES - total + 1);
-            let read = (&mut reader)
-                .take(cap as u64)
-                .read_until(b'\n', &mut line)
-                .map_err(|err| MemoryError::Io(err.kind()))?;
-            if read == 0 {
-                break;
-            }
-            total += read;
-            if total > MAX_INPUT_BYTES {
-                return Err(MemoryError::InputTooLarge);
-            }
-            if read > MAX_LINE_BYTES {
-                return Err(MemoryError::LineTooLong);
-            }
-            if line.iter().all(|b| matches!(*b, b' ' | b'\t' | b'\r' | b'\n')) {
-                continue;
-            }
-            if records.len() == MAX_RECORDS {
-                return Err(MemoryError::TooManyRecords);
-            }
-            let record = parse_record(&line)?;
-            if record.tenant_id != expected_tenant || record.subject_id != expected_subject {
-                return Err(MemoryError::ScopeMismatch);
-            }
+        scan_scoped_records(reader, expected_tenant, expected_subject, |record| {
             match records.entry(record.memory_key.clone()) {
                 Entry::Vacant(entry) => {
                     entry.insert(record);
+                    Ok(())
                 }
-                Entry::Occupied(_) => return Err(MemoryError::DuplicateKey),
+                Entry::Occupied(_) => Err(MemoryError::DuplicateKey),
             }
-        }
+        })?;
         Ok(Self {
             tenant_id: expected_tenant.to_owned(),
             subject_id: expected_subject.to_owned(),
