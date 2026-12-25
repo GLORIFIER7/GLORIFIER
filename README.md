@@ -10,6 +10,8 @@ GLORIFIER is a provider-neutral AI orchestration platform for coordinating model
 
 [Repository](https://github.com/GLORIFIER7/GLORIFIER) · [Issues](https://github.com/GLORIFIER7/GLORIFIER/issues) · [Security policy](SECURITY.md) · [Support](SUPPORT.md) · [Public project references](docs/knowledge/public-references.json)
 
+**Use it in your own repository:** the [GitHub Actions starter kit](https://glorifier.pages.dev/store/) packages CodeQL, npm audit, actionlint and Dependabot settings for JavaScript and TypeScript projects. Buying it helps pay for this project.
+
 ## At a glance
 
 - **Provider-neutral AI orchestration** — connect eligible models and tools without treating one model as the system's permanent brain.
@@ -126,6 +128,7 @@ The Docker publishing workflow is gated by successful `GLORIFIER CI` on a push t
 - [Founder Directive (2026-12-12): permanent strategic baseline](docs/architecture/founder-directive-2026-12-12.md)
 - [Humanity-first universal enterprise charter](docs/architecture/humanity-first-universal-enterprise-charter.md)
 - [Agent handoff ledger](docs/operations/agent-handoff-ledger.json)
+- [The self-improvement loop and the income loop](docs/operations/SELF-RUNNING-LOOP.md)
 - [Architectural decision records](docs/decisions/README.md)
 - [Succession and continuity procedure](docs/operations/SUCCESSION-AND-CONTINUITY.md)
 - [Agent startup, handoff and acknowledgment procedure](docs/operations/AGENT-STARTUP-AND-HANDOFF.md)

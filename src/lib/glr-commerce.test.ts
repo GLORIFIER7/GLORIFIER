@@ -21,6 +21,7 @@ import { createPayoutRequest, getAvailablePayoutBalance, initializePayoutRegistr
 import { buildRevenueControlPlaneSnapshot, listRevenueGovernanceEvents } from './revenue-control-plane';
 import { aiRequestsLeft, reserveAiRequest } from './revenue/ai-credits';
 import { getRevenueSummary, initializeRevenueLedger, listRevenueEvents, recordRevenueEvent } from './revenue/engine';
+import { GUMROAD_BALANCE, getFundingStatus, importGumroadSales } from './revenue/gumroad';
 import { captureCheckout, createCheckout, getSubscription, initializeMonetizationTables, recordPayPalReversal } from './revenue/monetization';
 import { calculateGlorifierValuation } from './valuation-engine';
 import { recordVerifiedOutcome, verifyOutcome } from './verified-outcomes';
@@ -903,6 +904,93 @@ test('malformed historical fees withhold the credit without breaking other balan
   assert.equal(usd?.unknownPaidFeesMinor, 7000);
   assert.equal(usd?.knownNetLowerBoundMinor, 3850);
   assert.equal((await getAvailablePayoutBalance('owner-uid')).availableMinor, 3350);
+});
+
+const gumroadSale = (id: string, more: Record<string, unknown> = {}) => ({
+  id, email: 'buyer@example.invalid', full_name: 'A Buyer', purchase_email: 'buyer@example.invalid', price: 1900, gumroad_fee: 295,
+  currency_symbol: '$', created_at: '2026-10-05T10:00:00Z', refunded: false, partially_refunded: false, chargedback: false, ...more,
+});
+/** Gumroad's sales list, one page per entry. */
+function gumroadPages(t: TestContext, pages: Record<string, unknown>[][]) {
+  const requests: Array<{ url: URL; init?: RequestInit }> = [];
+  t.mock.method(globalThis, 'fetch', async (target: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(target));
+    requests.push({ url, init });
+    const page = Number(url.searchParams.get('page_key') ?? 0);
+    return Response.json({ success: true, sales: pages[page], ...(page + 1 < pages.length ? { next_page_key: String(page + 1) } : {}) });
+  });
+  return requests;
+}
+
+test('Gumroad sales reach the ledger once, without the buyer, and only money that stayed counts', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
+  const database = postgresFixture(t);
+  const sales = [gumroadSale('kept'), gumroadSale('free', { price: 0, gumroad_fee: 0 }), gumroadSale('own-test', { test: true })];
+  const later = [gumroadSale('refunded', { refunded: true }), gumroadSale('part', { partially_refunded: true }), gumroadSale('disputed', { chargedback: true }), gumroadSale('last-month', { created_at: '2026-09-30T23:00:00Z' })];
+  const requests = gumroadPages(t, [sales, later]);
+
+  assert.deepEqual(await importGumroadSales(), { status: 'imported', sales: 7, recorded: 8 });
+  assert.deepEqual(await importGumroadSales(), { status: 'imported', sales: 7, recorded: 0 });
+  assert.equal(requests[0].url.origin + requests[0].url.pathname, 'https://api.gumroad.com/v2/sales');
+  assert.equal(new Headers(requests[0].init?.headers).get('authorization'), 'Bearer fixture-token');
+  assert.equal(requests[0].url.href.includes('fixture-token'), false);
+
+  const rows = database.rows('SELECT * FROM revenue_ledger');
+  assert.doesNotMatch(JSON.stringify(rows), /buyer/i);
+  assert.ok(rows.every(row => row.user_reference === GUMROAD_BALANCE));
+  // Two sales were kept: 2 x $19 less $2.95. Three went back in full, and Gumroad kept its fee on each.
+  const usd = (await getRevenueSummary()).find(row => row.currency === 'USD');
+  assert.deepEqual([usd?.paidMinor, usd?.netMinor], [5 * 1900, 2 * 1900 - 5 * 295]);
+  assert.equal((await getAvailablePayoutBalance('owner-uid')).availableMinor, 0, 'Gumroad pays this money out itself');
+});
+
+test('a refund that becomes a dispute is subtracted once', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
+  postgresFixture(t);
+  const sale = gumroadSale('sale', { refunded: true });
+  gumroadPages(t, [[sale]]);
+  await importGumroadSales();
+  Object.assign(sale, { chargedback: true });
+  assert.deepEqual(await importGumroadSales(), { status: 'imported', sales: 1, recorded: 0 });
+  assert.equal((await getRevenueSummary())[0].netMinor, -295);
+});
+
+test('one unusable Gumroad sale is reported and does not hide the others', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
+  postgresFixture(t);
+  gumroadPages(t, [[gumroadSale('euro', { currency_symbol: '€' }), gumroadSale('', {}), gumroadSale('good'), gumroadSale('no-fee', { gumroad_fee: undefined })]]);
+  await assert.rejects(importGumroadSales(), /not in US dollars.*without a usable ID/s);
+  const usd = (await getRevenueSummary()).find(row => row.currency === 'USD');
+  assert.deepEqual([usd?.paidMinor, usd?.netMinor, usd?.knownNetLowerBoundMinor], [3800, null, 1605]);
+});
+
+test('Gumroad is read only with a token, and a failed answer records nothing', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: undefined });
+  const database = postgresFixture(t);
+  await initializeRevenueLedger();
+  const fetched = t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 401 }));
+  assert.deepEqual(await importGumroadSales(), { status: 'not-enabled' });
+  assert.equal(fetched.mock.callCount(), 0);
+  process.env.GUMROAD_ACCESS_TOKEN = 'fixture-token';
+  await assert.rejects(importGumroadSales(), /Gumroad answered HTTP 401/);
+  assert.deepEqual(database.rows('SELECT * FROM revenue_ledger'), []);
+});
+
+test('the enterprise funds itself only when this month\'s verified net income covers the entered cost', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token', GLORIFIER_MONTHLY_COST_USD: undefined });
+  postgresFixture(t);
+  gumroadPages(t, [[gumroadSale('october'), gumroadSale('september', { created_at: '2026-09-30T23:59:59Z' })]]);
+  await importGumroadSales();
+  const october = { month: '2026-10', netUsd: 16.05 };
+  assert.deepEqual(await getFundingStatus(now), { ...october, costUsd: null, fundsItself: null });
+  for (const [cost, expected] of [['16.05', true], ['16.06', false], ['0', true]] as const) {
+    process.env.GLORIFIER_MONTHLY_COST_USD = cost;
+    assert.deepEqual(await getFundingStatus(now), { ...october, costUsd: Number(cost), fundsItself: expected });
+  }
+  for (const wrong of ['-1', 'twenty', ' ']) {
+    process.env.GLORIFIER_MONTHLY_COST_USD = wrong;
+    assert.equal((await getFundingStatus(now)).fundsItself, null);
+  }
 });
 
 test('a quota reservation is never counted as completed work', async (t) => {
