@@ -335,7 +335,8 @@ export async function recordPaymentEvidence(input: {
   await initializeEconomicOperatingSystem();
   const amount = Number(input.amount);
   const currency = String(input.currency ?? 'USD').trim().toUpperCase();
-  if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Payment currency must be an ISO 4217 uppercase code');
+  // The pinned Node runtime's maintained ICU currency registry rejects arbitrary triples.
+  if (!Intl.supportedValuesOf('currency').includes(currency)) throw new Error('Payment currency must be a supported ISO 4217 code');
   const externalRef = String(input.externalRef || '').trim();
   if (!(amount > 0)) throw new Error('payment amount must be greater than zero');
   if (!externalRef) throw new Error('externalRef is required to verify payment');

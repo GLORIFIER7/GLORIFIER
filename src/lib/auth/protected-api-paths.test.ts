@@ -6,6 +6,7 @@ import { PaymentRefusedError } from '../payments/paypal';
 import { matchesSecret } from './backend-auth';
 import { isA2AMachineRpcPath, isProtectedApiReadPath, shouldBypassApiAuthentication } from './protected-api-paths';
 import { publicStatusView } from './public-status-view';
+import { getAutonomousAuthenticationVerificationSnapshot, getPublicAutonomousAuthenticationVerificationSnapshot } from '../autonomous-auth-verification';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -482,6 +483,26 @@ void test('a public status view keeps the state and withholds only error text an
   assert.doesNotMatch(JSON.stringify(view), /10\.0\.0\.5|password|PEM|203\.0\.113\.9|HTTP 403|internal\.example|secret-stage-token|secret_stage_token|secret-stack-value/);
   assert.equal(JSON.parse(JSON.stringify(view)).checkedAt, '1970-01-01T00:00:00.000Z');
   assert.deepEqual(snapshot, before, 'the snapshot keeps its text for authorized callers');
+});
+
+void test('public provider reason codes remain useful without exposing private diagnostic text', () => {
+  const reasonCodes = ['invalid_or_expired_api_key', 'api_key_forbidden_or_access_denied', 'quota_or_billing_limit',
+    'quota_exhausted', 'rate_limited', 'provider_service_error', 'invalid_model_list_response'];
+  const snapshot = reasonCodes.map(reason => ({ endpoint: 'https://private.example', reason }));
+  assert.deepEqual(publicStatusView(snapshot), reasonCodes.map(reason => ({ reason })));
+  assert.match(publicStatusView({ endpoint: 'https://private.example', reason: 'secret diagnosis' }).reason, /withheld/i);
+});
+
+void test('authentication policy snapshots cannot modify later private or public policy', () => {
+  const expected = getAutonomousAuthenticationVerificationSnapshot().repairPolicy;
+  const privateSnapshot = getAutonomousAuthenticationVerificationSnapshot();
+  const publicSnapshot = getPublicAutonomousAuthenticationVerificationSnapshot();
+  assert.deepEqual(Object.keys(publicSnapshot.authentication).sort(), ['error', 'initialization']);
+  assert.ok('ownerBindingConfigured' in privateSnapshot.authentication);
+  privateSnapshot.repairPolicy.automatic.push('fixture unwanted change');
+  publicSnapshot.repairPolicy.humanRequired.length = 0;
+  assert.deepEqual(getAutonomousAuthenticationVerificationSnapshot().repairPolicy, expected);
+  assert.deepEqual(getPublicAutonomousAuthenticationVerificationSnapshot().repairPolicy, expected);
 });
 
 void test('legacy and federated A2A task reads remain requester-scoped', () => {

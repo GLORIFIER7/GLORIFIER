@@ -16,7 +16,7 @@ import { createMarketplaceTransaction, recordMarketplacePaymentEvidence, registe
 import { createMonetizationOpportunity, getMonetizationSprintSnapshot, listMonetizationSprintOpportunities } from './monetization-sprint';
 import { PaymentRefusedError } from './payments/paypal';
 import { refusal } from './refusal';
-import { getAvailablePayoutBalance, initializePayoutRegistry, reservePayout } from './payouts';
+import { createPayoutRequest, getAvailablePayoutBalance, initializePayoutRegistry, reservePayout } from './payouts';
 import { buildRevenueControlPlaneSnapshot, listRevenueGovernanceEvents } from './revenue-control-plane';
 import { aiRequestsLeft, reserveAiRequest } from './revenue/ai-credits';
 import { getRevenueSummary, initializeRevenueLedger, listRevenueEvents, recordRevenueEvent } from './revenue/engine';
@@ -684,6 +684,17 @@ test('two payout requests at the same time cannot reserve the same earnings', as
   assert.deepEqual(requests, [{ user: 'owner-uid', amountMinor: 1000 }, { user: 'other-uid', amountMinor: 1000 }]);
 });
 
+test('the reserved ledger-only account cannot create or reserve a payout', async t => {
+  postgresFixture(t);
+  const query = t.mock.method(getPostgresPool(), 'query', () => { throw new Error('no payout query expected'); });
+  const connect = t.mock.method(getPostgresPool(), 'connect', () => { throw new Error('no payout transaction expected'); });
+  const input = { userReference: 'glorifier-platform', method: 'fixture', destination: 'fixture' };
+  await assert.rejects(createPayoutRequest({ ...input, amountUsd: 1 }), /ownership reconciliation/);
+  await assert.rejects(reservePayout({ ...input, amountMinor: 100, governanceEventId: 'fixture' }), /ownership reconciliation/);
+  assert.equal(query.mock.callCount(), 0);
+  assert.equal(connect.mock.callCount(), 0);
+});
+
 test('a refund or chargeback that PayPal confirms is booked once, and any other message changes nothing', async (t) => {
   const database = postgresFixture(t);
   useEnvironment(t, {
@@ -995,6 +1006,7 @@ test('invoice evidence cannot become a verified payment without an authoritative
   await assert.rejects(pay({ amount: 1 }), /does not match/);
   await assert.rejects(pay({ currency: 'EUR' }), /does not match/);
   await assert.rejects(pay({ currency: ' ' }), /ISO 4217/);
+  await assert.rejects(pay({ currency: 'ZZZ' }), /ISO 4217/);
   for (const status of ['paid','cancelled','closed','voided','unknown']) {
     database.exec(`UPDATE glorifier_invoices SET status='${status}'`);
     await assert.rejects(pay(), /Invoice is not open/);
@@ -1138,7 +1150,7 @@ test('a planning-only daemon call never reserves an automatic payout even when c
   assert.equal((await getAutonomousGrowthStatus('owner-uid')).setAsideUsd,20);
 });
 
-test('an automatic payout request leaves the money that is set aside, and is tried once a day', async (t) => {
+test('an automatic payout request leaves set-aside funds and holds unresolved attempts across days', async (t) => {
   const { database, reviews } = await reviewedDatabase(t);
   const book = await growthFixture(t, {
     GLORIFIER_AUTO_PAYOUT_ENABLED: 'true',
@@ -1162,6 +1174,12 @@ test('an automatic payout request leaves the money that is set aside, and is tri
   assert.equal(reviews(), before, 'every attempt asks the AI council for a review');
 
   database.daysLater = 2;
+  await runAutonomousGrowthCycle({allowPayoutRequest:true});
+  assert.deepEqual(requested(), [8_000], 'a created but unreconciled request remains held after a day');
+  assert.equal(reviews(), before);
+  // Isolated fixture models an independently reconciled request, not a live fund movement.
+  database.exec("UPDATE payout_requests SET status='paid'");
+  database.exec("UPDATE glorifier_growth_actions SET status='reconciled' WHERE action_type='payout_request'");
   database.rejects = (sql) => sql.includes('INSERT INTO payout_requests');
   await runAutonomousGrowthCycle({allowPayoutRequest:true});
   database.rejects = () => false;

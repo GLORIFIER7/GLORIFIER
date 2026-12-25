@@ -17,6 +17,13 @@ function safeUser(value: string | undefined) {
   return String(value || 'anonymous').slice(0, 200);
 }
 
+/** The unassigned ledger fallback is evidence only, not a payout principal. */
+function assertPayoutPrincipal(userReference: string) {
+  if (userReference === 'glorifier-platform') {
+    throw new Error('Ledger-only funds require ownership reconciliation before payout.');
+  }
+}
+
 export async function initializePayoutRegistry() {
   await getPostgresPool().query(`
     CREATE TABLE IF NOT EXISTS payout_requests (
@@ -69,6 +76,7 @@ export async function reservePayout(input: {
   destination: string;
   governanceEventId: string;
 }): Promise<string> {
+  assertPayoutPrincipal(input.userReference);
   const id = `payout-${crypto.randomUUID()}`;
   await withEarningsLock(input.userReference, async (client) => {
     await assertAvailable(client, input.userReference, input.amountMinor);
@@ -84,6 +92,7 @@ export async function reservePayout(input: {
 
 export async function createPayoutRequest(input: PayoutRequest) {
   const userReference = safeUser(input.userReference);
+  assertPayoutPrincipal(userReference);
   const amountMinor = Math.round(Number(input.amountUsd) * 100);
   if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) throw new Error('Payout amount must be greater than zero.');
   if (!input.method || !input.destination) throw new Error('Payout method and destination are required.');

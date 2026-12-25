@@ -21,22 +21,117 @@ export type MarketplaceTransactionStatus =
 
 const marketplaceInitializers = new WeakMap<Pool, () => Promise<void>>();
 
-// Check catalog state before DDL. A second worker starting against an already
-// initialized database must not take schema locks beside normal transactions.
+// The marketplace schema is a versioned startup contract. Existing relations must
+// match the required column types, nullability, defaults, validated constraints and
+// usable indexes, not just their names. Unknown drift is never repaired destructively.
+const MARKETPLACE_SCHEMA_V1 = [
+  { name: "glorifier_marketplace_events", kind: 'r', columns: [
+    "actor|text|t|",
+    "created_at|timestamp with time zone|t|now()",
+    "details|jsonb|t|'{}'::jsonb",
+    "event_type|text|t|",
+    "from_status|text|f|",
+    "id|text|t|",
+    "to_status|text|f|",
+    "transaction_id|text|t|",
+  ], constraints: [
+    "FOREIGN KEY (transaction_id) REFERENCES glorifier_marketplace_transactions(id) ON DELETE CASCADE",
+    "PRIMARY KEY (id)",
+  ] },
+  { name: "glorifier_marketplace_parties", kind: 'r', columns: [
+    "created_at|timestamp with time zone|t|now()",
+    "external_ref|text|f|",
+    "id|text|t|",
+    "metadata|jsonb|t|'{}'::jsonb",
+    "name|text|t|",
+    "party_type|text|t|",
+    "status|text|t|'active'::text",
+    "tenant_ref|text|f|",
+  ], constraints: [
+    "CHECK ((party_type = ANY (ARRAY['buyer'::text, 'seller'::text])))",
+    "PRIMARY KEY (id)",
+  ] },
+  { name: "glorifier_marketplace_payment_evidence", kind: 'r', columns: [
+    "amount|numeric|f|",
+    "created_at|timestamp with time zone|t|now()",
+    "currency|text|f|",
+    "details|jsonb|t|'{}'::jsonb",
+    "evidence_status|text|t|'not_verified'::text",
+    "external_ref|text|t|",
+    "id|text|t|",
+    "observed_at|timestamp with time zone|t|now()",
+    "payload_hash|text|f|",
+    "source|text|t|",
+    "transaction_id|text|t|",
+  ], constraints: [
+    "FOREIGN KEY (transaction_id) REFERENCES glorifier_marketplace_transactions(id) ON DELETE CASCADE",
+    "PRIMARY KEY (id)",
+  ] },
+  { name: "glorifier_marketplace_transactions", kind: 'r', columns: [
+    "amount|numeric|f|",
+    "buyer_id|text|t|",
+    "contract_ref|text|f|",
+    "created_at|timestamp with time zone|t|now()",
+    "currency|text|t|'USD'::text",
+    "evidence_status|text|t|'not_verified'::text",
+    "execution_enabled|boolean|t|false",
+    "governance_cycle_id|text|f|",
+    "governance_event_id|text|f|",
+    "human_approval_required|boolean|t|true",
+    "id|text|t|",
+    "invoice_ref|text|f|",
+    "metadata|jsonb|t|'{}'::jsonb",
+    "offer_id|text|t|",
+    "payment_ref|text|f|",
+    "seller_id|text|t|",
+    "status|text|t|'offer'::text",
+    "updated_at|timestamp with time zone|t|now()",
+  ], constraints: [
+    "FOREIGN KEY (buyer_id) REFERENCES glorifier_marketplace_parties(id)",
+    "FOREIGN KEY (seller_id) REFERENCES glorifier_marketplace_parties(id)",
+    "PRIMARY KEY (id)",
+  ] },
+  {"name": "idx_marketplace_parties_type", "kind": "i", "table_name": "glorifier_marketplace_parties", "index_suffix": " USING btree (party_type, created_at DESC)"},
+  {"name": "idx_marketplace_payment_evidence_tx", "kind": "i", "table_name": "glorifier_marketplace_payment_evidence", "index_suffix": " USING btree (transaction_id, created_at DESC)"},
+  {"name": "idx_marketplace_transactions_status", "kind": "i", "table_name": "glorifier_marketplace_transactions", "index_suffix": " USING btree (status, updated_at DESC)"},
+];
+
 async function marketplaceSchemaReady(db: PoolClient): Promise<boolean> {
   const result = await db.query(`
-    SELECT COUNT(*)::int AS count FROM pg_class c
-     JOIN pg_namespace n ON n.oid=c.relnamespace
-     WHERE n.nspname=current_schema()
-       AND ((c.relkind='r' AND c.relname IN (
-         'glorifier_marketplace_parties','glorifier_marketplace_transactions',
-         'glorifier_marketplace_payment_evidence','glorifier_marketplace_events'))
-         OR (c.relkind='i' AND c.relname IN (
-         'idx_marketplace_parties_type','idx_marketplace_transactions_status',
-         'idx_marketplace_payment_evidence_tx')
-         AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=c.oid AND i.indisvalid)))
-  `);
-  return Number(result.rows[0]?.count) === 7;
+    WITH expected AS (
+      SELECT * FROM jsonb_to_recordset($1::jsonb) AS e(
+        name text, kind text, columns jsonb, constraints jsonb, table_name text, index_suffix text)
+    )
+    SELECT e.name, c.oid IS NOT NULL AS present, CASE
+      WHEN c.oid IS NULL THEN true
+      WHEN e.kind='r' THEN c.relkind='r'
+        AND e.columns = to_jsonb(ARRAY(
+          SELECT concat_ws('|', a.attname, format_type(a.atttypid,a.atttypmod),
+            CASE WHEN a.attnotnull THEN 't' ELSE 'f' END, COALESCE(pg_get_expr(d.adbin,d.adrelid),''))
+          FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+          WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+          ORDER BY a.attname COLLATE "C"))
+        AND e.constraints = to_jsonb(ARRAY(
+          SELECT pg_get_constraintdef(x.oid) FROM pg_constraint x
+          WHERE x.conrelid=c.oid AND x.contype IN ('p','f','c') AND x.convalidated
+          ORDER BY pg_get_constraintdef(x.oid) COLLATE "C"))
+      WHEN e.kind='i' THEN c.relkind='i' AND EXISTS (
+        SELECT 1 FROM pg_index i JOIN pg_class t ON t.oid=i.indrelid
+        WHERE i.indexrelid=c.oid AND i.indisvalid AND i.indisready AND i.indislive
+          AND NOT i.indisunique AND NOT i.indisprimary
+          AND t.relname=e.table_name AND t.relnamespace=c.relnamespace
+          AND right(pg_get_indexdef(c.oid),length(e.index_suffix))=e.index_suffix)
+      ELSE false END AS valid
+    FROM expected e
+    LEFT JOIN pg_class c ON c.relname=e.name AND c.relnamespace=(
+      SELECT oid FROM pg_namespace WHERE nspname=current_schema())
+  `, [JSON.stringify(MARKETPLACE_SCHEMA_V1)]);
+  if (result.rows.length !== MARKETPLACE_SCHEMA_V1.length) throw new Error('Marketplace schema catalog was incomplete');
+  const drifted = result.rows.filter(row => row.present && row.valid !== true);
+  if (drifted.length) {
+    throw new Error(`Marketplace schema requires independently reviewed repair: ${drifted.map(row => row.name).join(', ')}`);
+  }
+  return result.rows.every(row => row.present === true && row.valid === true);
 }
 
 async function createMarketplaceSchema(db: PoolClient): Promise<void> {

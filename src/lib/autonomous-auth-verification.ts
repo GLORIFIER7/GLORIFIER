@@ -159,20 +159,23 @@ export function getAutonomousAuthenticationVerificationSnapshot(): AutonomousVer
       initialization: authInitialization,
       error: authError
     },
-    binance: lastBinance,
-    repairPolicy,
+    binance: { ...lastBinance },
+    repairPolicy: { automatic: [...repairPolicy.automatic], humanRequired: [...repairPolicy.humanRequired] },
   };
 }
 
 /** Explicit public projection: status diagnostics never contain exception text or stacks. */
-export function getPublicAutonomousAuthenticationVerificationSnapshot(): AutonomousVerificationSnapshot {
+type PublicAutonomousVerificationSnapshot = Omit<AutonomousVerificationSnapshot, 'authentication'> & {
+  authentication: Pick<AutonomousVerificationSnapshot['authentication'], 'initialization' | 'error'>;
+};
+
+export function getPublicAutonomousAuthenticationVerificationSnapshot(): PublicAutonomousVerificationSnapshot {
   return {
     running,
     cycleCount,
     lastRunAt,
     nextRunAt,
     authentication: {
-      ...authenticationStatus(),
       initialization: authInitialization,
       error: authInitialization === 'failed' ? 'Authentication verification failed.' : null,
     },
@@ -185,6 +188,6 @@ export function getPublicAutonomousAuthenticationVerificationSnapshot(): Autonom
       error: lastBinance.authentication === 'failed' ? 'Read-only verification failed.' : null,
       checkedAt: lastBinance.checkedAt,
     },
-    repairPolicy,
+    repairPolicy: { automatic: [...repairPolicy.automatic], humanRequired: [...repairPolicy.humanRequired] },
   };
 }

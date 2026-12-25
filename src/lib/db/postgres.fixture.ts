@@ -104,13 +104,15 @@ export function postgresFixture(t: TestContext) {
     if (fixture.rejects(sql, values)) throw new Error('connection lost');
     // The SQLite single-connection fixture cannot model PostgreSQL lock timeouts.
     if (sql === "SET LOCAL lock_timeout = '5s'") return { rows: [], rowCount: 0 };
-    // Model catalog existence only; actual relation-lock behavior is tested in PostgreSQL.
-    if (sql.includes('FROM pg_class c') && sql.includes('idx_marketplace_payment_evidence_tx')) {
-      const rows = sqlite.prepare(`SELECT COUNT(*) AS count FROM sqlite_master
-        WHERE (type='table' AND name IN ('glorifier_marketplace_parties','glorifier_marketplace_transactions',
-          'glorifier_marketplace_payment_evidence','glorifier_marketplace_events'))
-        OR (type='index' AND name IN ('idx_marketplace_parties_type','idx_marketplace_transactions_status',
-          'idx_marketplace_payment_evidence_tx'))`).all();
+    // SQLite models catalog existence only. Exact PostgreSQL schema metadata,
+    // invalid indexes and relation-lock behavior are covered by real PG acceptance.
+    if (sql.includes('FROM expected e') && sql.includes('LEFT JOIN pg_class c')) {
+      const expected = JSON.parse(String(values[0])) as Array<{ name: string; kind: string }>;
+      const rows = expected.map(({ name, kind }) => ({
+        name,
+        present: Boolean(sqlite.prepare('SELECT 1 FROM sqlite_master WHERE name=? AND type=?').get(name, kind === 'r' ? 'table' : 'index')),
+        valid: true,
+      }));
       return { rows, rowCount: rows.length };
     }
     if (/^\s*(?:CREATE TABLE|ALTER TABLE)/i.test(sql)) {

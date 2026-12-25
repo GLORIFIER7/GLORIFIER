@@ -10,7 +10,9 @@ const PUBLIC_STAGES = new Set([
   'huggingface-models', 'huggingface-datasets',
 ]);
 const PUBLIC_REASON_CODES = new Set(['rate_limited', 'not_configured', 'unconfigured', 'unavailable', 'offline',
-  'timeout', 'disabled', 'unauthorized', 'forbidden', 'quota_exceeded']);
+  'timeout', 'disabled', 'unauthorized', 'forbidden', 'quota_exceeded',
+  'invalid_or_expired_api_key', 'api_key_forbidden_or_access_denied', 'quota_or_billing_limit',
+  'quota_exhausted', 'provider_service_error', 'invalid_model_list_response']);
 
 /** Preserve only an explicitly public stage label, never an arbitrary prefix. */
 const stageOf = (entry: unknown): string => {

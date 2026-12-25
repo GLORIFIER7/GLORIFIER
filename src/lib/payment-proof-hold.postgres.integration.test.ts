@@ -1,5 +1,24 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import type { Pool, PoolClient } from 'pg';
+
+/** Observe actual statements on every acquired client, including pool.query() delegations. */
+function observeMarketplaceDdl(t: TestContext, pool: Pool): () => number {
+  let count = 0;
+  const observed = new WeakSet<PoolClient>();
+  pool.on('acquire', (client: PoolClient) => {
+    if (observed.has(client)) return;
+    observed.add(client);
+    const originalQuery = client.query;
+    t.mock.method(client, 'query', (...args: unknown[]) => {
+      const statement = typeof args[0] === 'string' ? args[0] :
+        (args[0] as { text?: unknown } | null | undefined)?.text;
+      if (typeof statement === 'string' && /\bCREATE\s+(?:TABLE|INDEX)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:glorifier_marketplace_|idx_marketplace_)/i.test(statement)) count++;
+      return Reflect.apply(originalQuery, client, args);
+    });
+  });
+  return () => count;
+}
 
 test('isolated PostgreSQL keeps unbound and reused claims pending and excludes unknown fees from net funds', { timeout: 30_000 }, async t => {
   const connectionString = process.env.PAYMENT_PROOF_TEST_DATABASE_URL;
@@ -62,8 +81,13 @@ test('isolated PostgreSQL keeps unbound and reused claims pending and excludes u
     const warmPool = new Pool({ connectionString });
     const retryPool = new Pool({ connectionString });
     t.after(async () => { await secondPool.end(); await warmPool.end(); await retryPool.end(); });
-    // Real simultaneous cold workers; one shared DDL transaction, no duplicate locks.
+    const sharedDdl = observeMarketplaceDdl(t, pool);
+    const secondDdl = observeMarketplaceDdl(t, secondPool);
+    const warmDdl = observeMarketplaceDdl(t, warmPool);
+    // Real simultaneous cold workers; the positive control proves the observer
+    // sees the actual initializer's DDL on the checked-out client.
     await Promise.all([initializeMarketplaceTransactions(), initializeMarketplaceTransactions(), initializeMarketplaceTransactions(secondPool)]);
+    assert.equal(sharedDdl() + secondDdl(), 1, 'cold initialization must issue exactly one schema batch');
     const failedConnect = t.mock.method(retryPool, 'connect', async () => { throw new Error('fixture connection unavailable'); });
     await assert.rejects(initializeMarketplaceTransactions(retryPool), /fixture connection unavailable/);
     failedConnect.mock.restore();
@@ -80,6 +104,7 @@ test('isolated PostgreSQL keeps unbound and reused claims pending and excludes u
       await held.query('BEGIN');
       await held.query('UPDATE glorifier_marketplace_transactions SET updated_at=NOW() WHERE id=$1', [one.id]);
       await initializeMarketplaceTransactions(warmPool);
+      assert.equal(warmDdl(), 0, 'fresh worker against ready schema must not issue DDL');
     } finally {
       try { await held.query('ROLLBACK'); } finally { held.release(); }
     }
@@ -87,21 +112,14 @@ test('isolated PostgreSQL keeps unbound and reused claims pending and excludes u
       customerReference:'different-payer', userReference:'earner', currency:'USD', amountMinor:5000, status:'paid', metadata:{...receipt, feeMinor:200} });
     await recordRevenueEvent({ eventId:'paypal:capture:CAPTURE-2', provider:'paypal', providerTransactionId:'CAPTURE-2',
       userReference:'earner', currency:'USD', amountMinor:1000, status:'paid', metadata:receipt });
-    // Once schema readiness has been established, the operational readback must
-    // never issue DDL. Instrument the real pool without changing the concurrency.
-    let hotDdl = 0;
-    const originalQuery = pool.query.bind(pool);
-    const query = t.mock.method(pool, 'query', (...args: unknown[]) => {
-      if (typeof args[0] === 'string' && /CREATE (?:TABLE|INDEX) IF NOT EXISTS glorifier_marketplace|CREATE INDEX IF NOT EXISTS idx_marketplace/.test(args[0])) hotDdl++;
-      return Reflect.apply(originalQuery, pool, args);
-    });
+    // The same proven observer covers warm concurrent operations through the shared pool.
+    const hotDdlBaseline = sharedDdl();
     const pay = (transactionId: string) => recordMarketplacePaymentEvidence({ transactionId, source:'paypal', externalRef:'CAPTURE-1', amount:50, currency:'USD' });
     const results = await Promise.all([pay(one.id),pay(one.id),pay(two.id)]);
     assert.ok(results.every(result => result?.transaction.status === 'payment_pending' && !result.economicTruth.verifiedRevenue));
     const evidence = await pool.query('SELECT COUNT(*)::int AS count FROM glorifier_marketplace_payment_evidence');
     assert.equal(evidence.rows[0].count, 2, 'concurrent retry did not duplicate same transaction claim');
-    assert.equal(hotDdl, 0, 'warm marketplace requests must not execute schema DDL');
-    query.mock.restore();
+    assert.equal(sharedDdl(), hotDdlBaseline, 'warm marketplace requests must not execute schema DDL');
     await pool.query("UPDATE glorifier_marketplace_transactions SET status='invoiced' WHERE id=$1",[one.id]);
     await pay(one.id);
     await pay(one.id);
@@ -140,6 +158,31 @@ test('isolated PostgreSQL keeps unbound and reused claims pending and excludes u
       VALUES ('extreme-debit','paypal','earner','USD','-9223372036854775808','disputed')`);
     assert.equal((await getAvailablePayoutBalance('earner')).availableMinor, 0);
     assert.ok((await getRevenueSummary())[0].knownNetLowerBoundMinor < 0);
+
+    // A fresh pool must reject schema drift before attempting any DDL. Only this
+    // disposable fixture is altered; production must use separately reviewed repair.
+    const driftPool = new Pool({ connectionString });
+    t.after(async () => { await driftPool.end(); });
+    const driftDdl = observeMarketplaceDdl(t, driftPool);
+    await pool.query('ALTER TABLE glorifier_marketplace_transactions DROP COLUMN contract_ref');
+    await assert.rejects(initializeMarketplaceTransactions(driftPool), /independently reviewed repair: glorifier_marketplace_transactions/);
+    assert.equal(driftDdl(), 0, 'unknown column drift is not repaired by blind DDL');
+    await pool.query('ALTER TABLE glorifier_marketplace_transactions ADD COLUMN contract_ref TEXT');
+    await pool.query('ALTER TABLE glorifier_marketplace_transactions DROP CONSTRAINT glorifier_marketplace_transactions_buyer_id_fkey');
+    await assert.rejects(initializeMarketplaceTransactions(driftPool), /independently reviewed repair: glorifier_marketplace_transactions/);
+    await pool.query('ALTER TABLE glorifier_marketplace_transactions ADD FOREIGN KEY (buyer_id) REFERENCES glorifier_marketplace_parties(id)');
+    await pool.query('DROP INDEX idx_marketplace_transactions_status');
+    await assert.rejects(pool.query('CREATE UNIQUE INDEX CONCURRENTLY idx_marketplace_transactions_status ON glorifier_marketplace_transactions((1))'),
+      /could not create unique index/);
+    const invalid = await pool.query("SELECT indisvalid FROM pg_index WHERE indexrelid='idx_marketplace_transactions_status'::regclass");
+    assert.deepEqual(invalid.rows, [{indisvalid:false}]);
+    await assert.rejects(initializeMarketplaceTransactions(driftPool), /independently reviewed repair: idx_marketplace_transactions_status/);
+    assert.equal(driftDdl(), 0, 'invalid existing indexes require explicit repair rather than automatic drop');
+    await pool.query('DROP INDEX idx_marketplace_transactions_status');
+    await pool.query('CREATE INDEX idx_marketplace_transactions_status ON glorifier_marketplace_transactions(status, updated_at DESC)');
+    await initializeMarketplaceTransactions(driftPool);
+    assert.equal(driftDdl(), 0, 'the readiness barrier recovers once drift is independently repaired');
+
   } finally {
     await pool.end();
   }

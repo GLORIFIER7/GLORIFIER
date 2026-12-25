@@ -59,7 +59,7 @@ export async function initializeAutonomousGrowth() {
 
 /**
  * Sets a share of the new verified earnings aside for reinvestment. When automatic payout requests
- * are switched on, it also requests a payout of the rest, at most once a day, because every request
+ * are switched on and explicitly allowed, it also requests a payout of the rest, at most once a day and only after prior attempts are reconciled, because every request
  * starts an AI review. Both are records for the owner: nothing here moves or spends money.
  */
 export async function runAutonomousGrowthCycle(options: { allowPayoutRequest?: boolean } = {}) {
@@ -82,7 +82,7 @@ export async function runAutonomousGrowthCycle(options: { allowPayoutRequest?: b
       `SELECT COALESCE(SUM(amount_minor) FILTER (WHERE action_type='reinvestment_plan'),0)::bigint AS set_aside_minor,
               COALESCE(MAX((evidence->>'netEarnedMinor')::bigint),0) AS net_earned_minor,
               COUNT(*) FILTER (WHERE action_type='payout_request' AND created_at > NOW() - INTERVAL '1 day') AS payouts_today,
-              COUNT(*) FILTER (WHERE action_type='payout_request' AND status IN ('requested','reconciliation_required','blocked')) AS unresolved_payouts
+              COUNT(*) FILTER (WHERE action_type='payout_request' AND status IN ('requested','created','reconciliation_required','blocked')) AS unresolved_payouts
        FROM glorifier_growth_actions WHERE user_reference=$1`,
       [account]
     );
