@@ -345,6 +345,33 @@ test('requires an explicit repository-only free mode and $0 paid-inference polic
   assert.equal(getRepositoryFreeContributorPolicy({ env: { ...env, GLORIFIER_MONTHLY_AI_BUDGET_USD: '1' }, configuredProviders: [], now: NOW }).authorized, false);
 });
 
+// Capture the entire documented assignment, including malformed values, so an
+// invalid duplicate cannot disappear from the consistency check.
+function assertDocumentedFlag(documentation, flag, value) {
+  const assignments = [...documentation.matchAll(new RegExp(flag + '=([^`\\r\\n]*)', 'g'))];
+  assert.deepEqual(assignments.map(match => match[1]), [value], flag);
+}
+
+test('documentation flag validation rejects partial values and invalid duplicates', () => {
+  const flag = 'GLORIFIER_PAID_INFERENCE_AUTHORIZED';
+  const budget = 'GLORIFIER_MONTHLY_AI_BUDGET_USD';
+  const assignment = (name, value) => '`' + name + '=' + value + '`';
+  assertDocumentedFlag(assignment(flag, 'false'), flag, 'false');
+  assertDocumentedFlag(assignment(budget, '0'), budget, '0');
+  for (const [name, expected, invalid] of [
+    [flag, 'false', 'falsey'],
+    [flag, 'false', 'false true'],
+    [flag, 'false', 'false/true'],
+    [budget, '0', '01'],
+    [budget, '0', '0.5'],
+    [budget, '0', '0e1'],
+    [budget, '0', ''],
+  ]) {
+    assert.throws(() => assertDocumentedFlag(assignment(name, invalid), name, expected), { code: 'ERR_ASSERTION' });
+    assert.throws(() => assertDocumentedFlag(assignment(name, expected) + ' ' + assignment(name, invalid), name, expected), { code: 'ERR_ASSERTION' });
+  }
+});
+
 test('runtime documentation specifies one consistent free-only inference gate', () => {
   const documentation = readFileSync(new URL('../../../AGENT_RUNTIME.md', import.meta.url), 'utf8');
   const flags = {
@@ -355,11 +382,13 @@ test('runtime documentation specifies one consistent free-only inference gate', 
     GLORIFIER_ALLOW_EXTERNAL_DATA_EGRESS: 'false'
   };
   for (const [flag, value] of Object.entries(flags)) {
-    const assignments = [...documentation.matchAll(new RegExp(flag + '=(true|false|[0-9]+)', 'g'))];
-    assert.deepEqual(assignments.map(match => match[1]), [value], flag);
+    assertDocumentedFlag(documentation, flag, value);
   }
   assert.equal(getRepositoryFreeContributorPolicy({ env: flags, now: NOW }).authorized, true);
   assert.doesNotMatch(documentation, /all three owner-controlled environment flags must be explicitly set to `true`/);
+  assert.match(documentation, /owner must verify that the complete mission objective and all context.*are public before egress/);
+  assert.match(documentation, /mission-ID allowlist is not a privacy filter/);
+  assert.match(documentation, /If any context is private, sensitive, unknown or changes after verification, do not authorize egress/);
 });
 
 test('does not expose provider API keys or secrets in contributor status', () => {
