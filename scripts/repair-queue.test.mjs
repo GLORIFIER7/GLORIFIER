@@ -33,15 +33,16 @@ function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, 
       if (method === 'PATCH') Object.assign(issues.find(item => path === `/issues/${item.number}`), body);
       return {};
     }
-    if (url.pathname === '/actions/workflows') return { workflows: rows };
+    const paged = items => items.slice((url.searchParams.get('page') - 1) * 100, url.searchParams.get('page') * 100);
+    if (url.pathname === '/actions/workflows') return { workflows: paged(rows) };
     if (url.pathname === '/commits/main') return { sha: MAIN };
-    if (url.pathname.endsWith('/status')) return { statuses };
-    if (url.pathname.endsWith('/check-runs')) return { check_runs: checks };
+    if (url.pathname.endsWith('/status')) return { statuses: paged(statuses) };
+    if (url.pathname.endsWith('/check-runs')) return { check_runs: paged(checks) };
     if (url.pathname.startsWith('/compare/')) return { ahead_by: 133 };
     if (url.pathname === '/issues') return issues;
     if (url.pathname.startsWith('/contents/')) return { sha: files[`${url.pathname.split('/').at(-1)}@${url.searchParams.get('ref')}`] ?? 'same' };
     const job = /^\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
-    if (job) return { jobs: jobs[job[1]] ?? [{ name: 'build', conclusion: 'failure', steps: [{ name: 'Test', conclusion: 'failure' }] }] };
+    if (job) return { jobs: paged(jobs[job[1]] ?? [{ name: 'build', conclusion: 'failure', steps: [{ name: 'Test', conclusion: 'failure' }] }]) };
     const workflow = /^\/actions\/workflows\/(\d+)\/runs$/.exec(url.pathname);
     if (workflow) {
       const event = url.searchParams.get('event');
@@ -141,6 +142,21 @@ test('lists failing checks from outside GitHub Actions and remembers when each w
   assert.deepEqual(names((await world.check()).queue.open), ['Mastra Deploy (production)', 'Workers Builds: glorifier']);
   const later = await world.check({ now: '2026-12-26T18:00:00.000Z' });
   assert.equal(later.queue.open[0].since, NOW);
+});
+
+test('reads past the first 100 workflows, jobs, checks and statuses', async () => {
+  const failed = result('failure', 5);
+  const passing = Array.from({ length: 100 }, (_, index) => [`ok-${index}.yml`, [result('success', 1)]]);
+  const ok = Array.from({ length: 100 }, (_, index) => ({ name: `ok ${index}`, context: `ok ${index}`, state: 'success', conclusion: 'success' }));
+  const { check } = github({
+    workflows: { ...Object.fromEntries(passing), 'last.yml': [failed] },
+    jobs: { [failed.id]: [...ok, { name: 'job 101', conclusion: 'failure', steps: [] }] },
+    statuses: [...ok, { context: 'Status 101', state: 'failure' }],
+    checks: [...ok, { name: 'Check 101', conclusion: 'failure', app: { slug: 'other' } }],
+  });
+  const { queue } = await check();
+  assert.deepEqual(names(queue.open), ['last', 'Status 101', 'Check 101']);
+  assert.equal(queue.open[0].where, 'job 101');
 });
 
 test('opens one issue, updates it in place, comments only on new failures, then closes and reopens it', async () => {

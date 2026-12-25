@@ -54,8 +54,18 @@ async function mapLimit(items, limit, work) {
   return results;
 }
 
+/** Every item of a list that GitHub returns in pages of 100. */
+async function readAll(api, path, field) {
+  const items = [];
+  for (let page = 1; ; page += 1) {
+    const { [field]: rows } = await api(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+    items.push(...rows);
+    if (rows.length < 100) return items;
+  }
+}
+
 async function whereItBreaks(api, runId) {
-  const { jobs } = await api(`/actions/runs/${runId}/jobs?filter=latest&per_page=100`);
+  const jobs = await readAll(api, `/actions/runs/${runId}/jobs?filter=latest`, 'jobs');
   const broken = jobs.filter(job => FAILED.has(job.conclusion));
   if (broken.length) {
     const first = broken.slice(0, 3).map(job => {
@@ -117,12 +127,12 @@ async function readWorkflow(api, workflow, mainSha) {
 
 /** Deploys and checks that run outside GitHub Actions report on the newest commit of main. */
 async function readOutsideChecks(api, sha) {
-  const [status, checks] = await Promise.all([
-    api(`/commits/${sha}/status?per_page=100`), api(`/commits/${sha}/check-runs?per_page=100`),
+  const [statuses, checks] = await Promise.all([
+    readAll(api, `/commits/${sha}/status`, 'statuses'), readAll(api, `/commits/${sha}/check-runs`, 'check_runs'),
   ]);
   const failing = [
-    ...status.statuses.filter(item => ['failure', 'error'].includes(item.state)).map(item => plainText(item.context)),
-    ...checks.check_runs.filter(item => item.app?.slug !== 'github-actions' && FAILED.has(item.conclusion))
+    ...statuses.filter(item => ['failure', 'error'].includes(item.state)).map(item => plainText(item.context)),
+    ...checks.filter(item => item.app?.slug !== 'github-actions' && FAILED.has(item.conclusion))
       .map(item => plainText(item.name)),
   ];
   return [...new Set(failing)].map(name => ({
@@ -145,12 +155,7 @@ async function readLiveApi(api, fetchLive, sha) {
 }
 
 export async function collect({ api, fetchLive, hasFile = existsSync }) {
-  const workflows = [];
-  for (let page = 1; page <= 5; page += 1) {
-    const { workflows: rows } = await api(`/actions/workflows?per_page=100&page=${page}`);
-    workflows.push(...rows);
-    if (rows.length < 100) break;
-  }
+  const workflows = await readAll(api, '/actions/workflows', 'workflows');
   // GitHub keeps listing workflows whose file is gone. Their last result can never change.
   const tracked = workflows.filter(item => item.state === 'active' && WORKFLOW_PATH.test(item.path) && hasFile(item.path));
   if (!tracked.length) throw new Error('GitHub listed no workflow of this checkout');

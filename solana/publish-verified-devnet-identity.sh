@@ -248,7 +248,7 @@ git diff --cached --check
 IDENTITY=solana/canonical-devnet-identity.json
 facts() { jq -S 'del(.verification_run_id, .verification_run_url, .verified_at)'; }
 if [[ -z "$(git diff --cached --name-only -- . ":!${IDENTITY}" ":!solana/verified-publication.json")" ]] \
-  && [[ "$(git show "HEAD:${IDENTITY}" | facts)" == "$(facts < "${IDENTITY}")" ]]; then
+  && [[ "$(git show "origin/main:${IDENTITY}" | facts)" == "$(facts < "${IDENTITY}")" ]]; then
   echo "Main already records this verified identity, so there is nothing new to publish."
   echo "PUBLICATION_STATUS=ALREADY_PUBLISHED" >> "${GITHUB_OUTPUT:-/dev/null}"
   exit 0

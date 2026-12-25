@@ -32,11 +32,11 @@ is only started by hand. A check that merging requires is always listed.
 
 - The import only reads from Gumroad. It stores no buyer name or email address and moves no money.
 - Gumroad pays the seller directly, so this income never becomes a balance that the app can pay out.
-- A refund, a partial refund or a dispute takes the whole sale off. A sale without a known fee is left
-  out of net income until the fee is known.
+- A refund, a partial refund or a dispute takes the whole sale off. A sale is recorded once its fee is
+  known.
 - `fundsItself` is `null` until the owner enters the cost. Unknown is not the same as covered.
-- The checkout for the Pro and Business plans is separate. It opens only after its own
-  [release gates](../CUSTOMER-COMMERCE-AND-AGENT-GOVERNANCE-RELEASE-GATES.md) pass.
+- The checkout for the Pro and Business plans is not part of this loop. What it still needs is in the
+  [release gates](../CUSTOMER-COMMERCE-AND-AGENT-GOVERNANCE-RELEASE-GATES.md).
 
 ## Settings for the server
 

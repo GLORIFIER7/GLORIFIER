@@ -1,8 +1,8 @@
 import { initializeRevenueLedger, getRevenueSummary, recordRevenueEvent, type RevenueEvent } from './engine';
 
 const SALES = 'https://api.gumroad.com/v2/sales';
-// Gumroad holds this money and pays the seller itself. No account may have this reference, because
-// a payout request against it would ask for the same money twice.
+// Gumroad holds this money and pays the seller itself. payouts.ts refuses requests against it, because
+// they would ask for the same money twice.
 export const GUMROAD_BALANCE = 'gumroad: paid out by Gumroad';
 // Long enough for a late refund or dispute. Every read repeats this window; the ledger drops repeats.
 const WINDOW_DAYS = 180;
@@ -18,14 +18,16 @@ function gumroadSaleEvents(sale: Sale): RevenueEvent[] {
       || typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) {
     throw new Error('Gumroad returned a sale without a usable ID, price or time');
   }
+  // The ledger never changes an entry, so a sale waits for a later read until its fee is there.
+  if (!Number.isSafeInteger(fee) || (fee as number) < 0 || (fee as number) > (price as number)) {
+    throw new Error('Gumroad returned a sale without a usable fee');
+  }
   if (sale.currency_symbol !== '$') throw new Error('A Gumroad sale is not in US dollars and needs a manual entry');
   const base = { provider: 'gumroad', providerTransactionId: id, userReference: GUMROAD_BALANCE, currency: 'USD', amountMinor: price as number };
   const live = { environment: 'live', verified: true, evidence: 'gumroad-sales-api' };
-  // Without a valid fee the ledger withholds the whole sale from net income.
-  const knownFee = Number.isSafeInteger(fee) && (fee as number) >= 0 && (fee as number) <= (price as number);
   const events: RevenueEvent[] = [{
     ...base, eventId: `gumroad:sale:${id}`, status: 'paid', occurredAt: createdAt,
-    metadata: { ...live, ...(knownFee ? { feeMinor: fee } : {}) },
+    metadata: { ...live, feeMinor: fee },
   }];
   const disputed = sale.chargedback === true || sale.disputed === true;
   if (disputed || sale.refunded === true || sale.partially_refunded === true) {
@@ -80,7 +82,7 @@ export async function getFundingStatus(now = new Date()) {
   const month = now.toISOString().slice(0, 7);
   const usd = (await getRevenueSummary(`${month}-01T00:00:00Z`)).find(row => row.currency === 'USD');
   const netUsd = (usd?.knownNetLowerBoundMinor ?? 0) / 100;
-  const entered = Number(process.env.GLORIFIER_MONTHLY_COST_USD?.trim() || NaN);
+  const entered = Number(process.env.GLORIFIER_MONTHLY_COST_USD?.trim() || Number.NaN);
   const costUsd = Number.isFinite(entered) && entered >= 0 ? entered : null;
   return { month, netUsd, costUsd, fundsItself: costUsd === null ? null : netUsd >= costUsd };
 }

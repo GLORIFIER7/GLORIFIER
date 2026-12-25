@@ -934,6 +934,10 @@ test('Gumroad sales reach the ledger once, without the buyer, and only money tha
   assert.equal(requests[0].url.origin + requests[0].url.pathname, 'https://api.gumroad.com/v2/sales');
   assert.equal(new Headers(requests[0].init?.headers).get('authorization'), 'Bearer fixture-token');
   assert.equal(requests[0].url.href.includes('fixture-token'), false);
+  const after = String(requests[0].url.searchParams.get('after'));
+  const days = (Date.now() - Date.parse(after)) / 86_400_000;
+  assert.ok(days >= 180 && days < 181, 'each read repeats 180 days, for late refunds');
+  assert.deepEqual(requests.map(({ url }) => [url.searchParams.get('after'), url.searchParams.get('page_key')]), [[after, null], [after, '1'], [after, null], [after, '1']]);
 
   const rows = database.rows('SELECT * FROM revenue_ledger');
   assert.doesNotMatch(JSON.stringify(rows), /buyer/i);
@@ -941,7 +945,8 @@ test('Gumroad sales reach the ledger once, without the buyer, and only money tha
   // Two sales were kept: 2 x $19 less $2.95. Three went back in full, and Gumroad kept its fee on each.
   const usd = (await getRevenueSummary()).find(row => row.currency === 'USD');
   assert.deepEqual([usd?.paidMinor, usd?.netMinor], [5 * 1900, 2 * 1900 - 5 * 295]);
-  assert.equal((await getAvailablePayoutBalance('owner-uid')).availableMinor, 0, 'Gumroad pays this money out itself');
+  assert.equal((await getAvailablePayoutBalance('owner-uid')).availableMinor, 0);
+  await assert.rejects(createPayoutRequest({ userReference: GUMROAD_BALANCE, amountUsd: 1, method: 'paypal', destination: 'x' }), /Gumroad pays this money out itself/);
 });
 
 test('a refund that becomes a dispute is subtracted once', async t => {
@@ -958,10 +963,13 @@ test('a refund that becomes a dispute is subtracted once', async t => {
 test('one unusable Gumroad sale is reported and does not hide the others', async t => {
   useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
   postgresFixture(t);
-  gumroadPages(t, [[gumroadSale('euro', { currency_symbol: '€' }), gumroadSale('', {}), gumroadSale('good'), gumroadSale('no-fee', { gumroad_fee: undefined })]]);
-  await assert.rejects(importGumroadSales(), /not in US dollars.*without a usable ID/s);
-  const usd = (await getRevenueSummary()).find(row => row.currency === 'USD');
-  assert.deepEqual([usd?.paidMinor, usd?.netMinor, usd?.knownNetLowerBoundMinor], [3800, null, 1605]);
+  const late = gumroadSale('late-fee', { gumroad_fee: undefined });
+  gumroadPages(t, [[gumroadSale('euro', { currency_symbol: '€' }), gumroadSale(''), gumroadSale('good'), late]]);
+  await assert.rejects(importGumroadSales(), /not in US dollars.*without a usable ID.*without a usable fee/s);
+  assert.equal((await getRevenueSummary())[0].netMinor, 1605);
+  late.gumroad_fee = 295;
+  await assert.rejects(importGumroadSales(), /manual entry; Gumroad returned a sale without a usable ID, price or time$/);
+  assert.equal((await getRevenueSummary())[0].netMinor, 2 * 1605, 'a sale is recorded once its fee is known');
 });
 
 test('Gumroad is read only with a token, and a failed answer records nothing', async t => {

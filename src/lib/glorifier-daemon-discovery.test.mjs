@@ -37,7 +37,7 @@ const modules = {
 globalThis.__discoveryRegression = (name, args) => {
   calls.push(name);
   if (name === 'runAutonomousGrowthCycle') growthCalls.push(args);
-  if (failingStages.has(name) || (discoveryStageFailure && ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'].includes(name))) {
+  if (failingStages.has(name) || (discoveryStageFailure && ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork', 'importGumroadSales'].includes(name))) {
     throw new Error(stageFailureMessage);
   }
   if (name === 'createAutopilotObservationMission') observations.push(args[1]);
@@ -299,6 +299,7 @@ test('a re-index pass whose discovery stages all failed is retried on the next a
     assert.equal(count(), 1, 'the due re-index was attempted');
     assert.equal(failed.state, 'DEGRADED');
     assert.equal(failed.lastDiscoveryRunAt, recorded, 'a failed pass is not recorded');
+    assert.ok(failed.components.find(item => item.name === 'gumroad-sales-import').lastError, 'a failed sales import is reported');
     discoveryStageFailure = false;
 
     // The very next automatic cycle retries instead of waiting another interval.

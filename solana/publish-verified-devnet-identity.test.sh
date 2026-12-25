@@ -80,6 +80,21 @@ new_case new-fact && change_a_fact && commit_main
 publish || fail "a changed fact must be published"
 [[ -n "$(remote_branch)" ]] || fail "a changed fact must reach the publication branch"
 grep -Fq 'pr create' "$CASE.gh" || fail "a changed fact must open a pull request"
+[[ "$(git -C "$CASE.origin" show "$BRANCH:solana/canonical-devnet-identity.json" | jq -r .total_minted_base_units)" == 1000000000000000000 ]] \
+  || fail "the published record must hold the verified fact"
+
+new_case new-fact-open-branch && change_a_fact && commit_main
+git -C "$CASE" push -q origin "main:refs/heads/$BRANCH"
+echo later > "$CASE/later" && commit_main
+publish || fail "a changed fact must update the branch it descends from"
+git -C "$CASE.origin" merge-base --is-ancestor main "$BRANCH" || fail "the update must be a fast-forward from main"
+
+new_case recorded-meanwhile && change_a_fact && commit_main
+stale="$(git -C "$CASE" rev-parse HEAD)"
+cp "$ROOT/solana/canonical-devnet-identity.json" "$CASE/solana/" && commit_main
+git -C "$CASE" reset -q --hard "$stale"
+publish || fail "a fact that main recorded during the run must not fail"
+[[ -z "$(remote_branch)" ]] || fail "a fact that main recorded during the run must not be published again"
 
 new_case new-fact-old-branch && change_a_fact && commit_main && leave_old_branch
 before="$(remote_branch)"

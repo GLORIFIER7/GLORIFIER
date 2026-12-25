@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { getPostgresPool } from './db/postgres';
 import { governRevenueAction } from './revenue-control-plane';
 import { initializeRevenueLedger } from './revenue/engine';
+import { GUMROAD_BALANCE } from './revenue/gumroad';
 import { ACCOUNTED_LEDGER_ENTRY, DEBIT_MINOR, LEDGER_FEES_MINOR, UNKNOWN_PAID_FEES_MINOR } from './revenue/ledger-fees';
 
 export type PayoutRequest = {
@@ -22,6 +23,7 @@ function assertPayoutPrincipal(userReference: string) {
   if (userReference === 'glorifier-platform') {
     throw new Error('Ledger-only funds require ownership reconciliation before payout.');
   }
+  if (userReference === GUMROAD_BALANCE) throw new Error('Gumroad pays this money out itself.');
 }
 
 export async function initializePayoutRegistry() {
