@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { getPostgresPool } from './db/postgres.ts';
 import { withGovernanceTaskFailureRecovery } from './governance-task-failure.ts';
 import { normalizeGovernanceRequester } from './governance-loop.ts';
+import { collectWindsorEvidence } from './windsor-social-gateway.ts';
 import test from 'node:test';
 
 test("Governance loop failure recovery and requester normalization", async () => {
@@ -65,6 +67,49 @@ test('Governance loop forwards only Specialist Council roles and reports other r
   );
   assert.deepEqual(selection.roles, ['policy-scientist', 'compliance-scientist', 'market-scientist']);
   assert.deepEqual(selection.nonCouncilAgents, ['business-intelligence-scientist']);
+});
+
+test('Windsor observations count as evidence only when a platform returned data', async (t) => {
+  const previous = { DATABASE_URL: process.env.DATABASE_URL, WINDSOR_API_KEY: process.env.WINDSOR_API_KEY };
+  process.env.DATABASE_URL = 'postgresql://test:test@127.0.0.1:1/test';
+  process.env.WINDSOR_API_KEY = 'fixture-key';
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  // Like a fresh PostgreSQL database: a table has to be created before a row can be stored.
+  const tables = new Set<string>();
+  let schemaAttempts = 0;
+  let createdIndexes = 0;
+  t.mock.method(getPostgresPool(), 'query', async (sql: string) => {
+    const created = /CREATE TABLE IF NOT EXISTS (\w+)/.exec(sql)?.[1];
+    if (created) {
+      schemaAttempts++;
+      if (schemaAttempts === 1) throw new Error('fixture initialization failed');
+      tables.add(created);
+    }
+    if (sql.startsWith('CREATE INDEX')) createdIndexes++;
+    const target = /INSERT INTO (\w+)/.exec(sql)?.[1];
+    if (target && !tables.has(target)) throw new Error(`relation "${target}" does not exist`);
+    return { rows: [], rowCount: 0 };
+  });
+  const available = new Set<string>();
+  t.mock.method(globalThis, 'fetch', async (input: URL) => available.has(input.pathname)
+    ? Response.json({ data: [{ date: '2026-12-01', source: 'fixture' }] })
+    : new Response(null, { status: 503 }));
+
+  const failed = await collectWindsorEvidence();
+  assert.deepEqual(failed.references, []);
+  assert.equal(failed.evidence.observations.length, 3, 'the failed attempts stay visible');
+
+  available.add('/tiktok_organic');
+  const collected = await collectWindsorEvidence();
+  assert.deepEqual(collected.references, ['windsor.ai:social-observations']);
+  assert.deepEqual(collected.evidence.observations.map((observation) => 'status' in observation), [true, true, false]);
+  assert.equal(schemaAttempts, 2, 'one failed initialization is retried; successful initialization is shared');
+  assert.equal(createdIndexes, 1);
 });
 
 test('Every routed capability yields a Specialist Council selection the council accepts', async () => {

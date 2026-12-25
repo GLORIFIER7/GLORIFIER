@@ -2,6 +2,7 @@ import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './a
 import { reconcileIntegrationControlPlane, getIntegrationControlAvailability } from './integration-control-plane';
 import { getAutonomousAuthenticationVerificationSnapshot, runAutonomousAuthenticationVerification } from './autonomous-auth-verification';
 import { getAIFactoryOperationsSnapshot, getAIFactoryOperationsPolicy } from './ai-factory-operations';
+import { redactCredentials } from './credential-redaction.ts';
 
 const INTERVAL_MS = 10 * 60 * 1000;
 let timer: NodeJS.Timeout | null = null;
@@ -15,6 +16,10 @@ let lastErrors: string[] = [];
 let lastCompletedAtMs = 0;
 
 type CaptureMode = 'automatic' | 'full';
+
+// Redact each stage on its own: in a joined text, a quoted header would take the later stages with it.
+const stageError = (stage: string, error: unknown) =>
+  `${stage}: ${redactCredentials(error instanceof Error ? error.message : String(error))}`;
 
 async function runCycle(reason: string, captureMode: CaptureMode, reuseFreshAutomatic = false): Promise<void> {
   const automatic = captureMode === 'automatic';
@@ -40,7 +45,7 @@ async function runCycle(reason: string, captureMode: CaptureMode, reuseFreshAuto
     try {
       await reconcileIntegrationControlPlane('autonomous-global-verification');
     } catch (error) {
-      errors.push(`integration-control: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(stageError('integration-control', error));
     }
 
     try {
@@ -48,13 +53,13 @@ async function runCycle(reason: string, captureMode: CaptureMode, reuseFreshAuto
         telemetry: captureMode,
       });
     } catch (error) {
-      errors.push(`provider-discovery: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(stageError('provider-discovery', error));
     }
 
     try {
       await runAutonomousAuthenticationVerification('global-fabric');
     } catch (error) {
-      errors.push(`authentication-verification: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(stageError('authentication-verification', error));
     }
 
     lastErrors = errors;

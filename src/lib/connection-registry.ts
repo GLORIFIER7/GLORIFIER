@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { getPostgresPool } from './db/postgres';
 import { persistConnectionApprovalAtomically, createMemoizedAsyncInitializer } from './connection-approval';
 
@@ -86,10 +87,10 @@ const UPSERT_CONNECTION_SQL = `INSERT INTO connection_registry
 const upsertConnectionValues = (id: string, input: ConnectionInput) =>
   [id,input.provider,input.displayName,input.authType,input.status,JSON.stringify(input.scopes),input.risk,input.accountRef||null,input.expiresAt||null,input.lastVerifiedAt||null,input.requiresHumanApproval,JSON.stringify(input.metadata||{})];
 
-export async function registerConnection(input: ConnectionInput) {
-  await initializeConnectionRegistry();
+export async function registerConnection(input: ConnectionInput, client?: PoolClient) {
+  if (!client) await initializeConnectionRegistry();
   const id = input.id || `conn-${crypto.randomUUID()}`;
-  const db = getPostgresPool();
+  const db = client ?? getPostgresPool();
   const r = await db.query(UPSERT_CONNECTION_SQL, upsertConnectionValues(id, input));
   return mapConnection(r.rows[0]);
 }
@@ -182,10 +183,10 @@ export async function getConnection(id: string) {
   return r.rows[0] ? mapConnection(r.rows[0]) : null;
 }
 
-export async function recordConnectionEvent(connectionId: string, eventType: string, actor: string, details: Record<string, unknown> = {}) {
-  await initializeConnectionRegistry();
+export async function recordConnectionEvent(connectionId: string, eventType: string, actor: string, details: Record<string, unknown> = {}, client?: PoolClient) {
+  if (!client) await initializeConnectionRegistry();
   const id = `ce-${crypto.randomUUID()}`;
-  await getPostgresPool().query(
+  await (client ?? getPostgresPool()).query(
     'INSERT INTO connection_events(id,connection_id,event_type,actor,details) VALUES($1,$2,$3,$4,$5)',
     [id,connectionId,eventType,actor,JSON.stringify(details)]
   );

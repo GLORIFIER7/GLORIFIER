@@ -7,6 +7,7 @@ import { listSaasOverview } from './saas-registry';
 import { getWorkUnitSummary } from './business-model';
 import { listConnections } from './connection-registry';
 import { getGLREconomicSnapshot } from './glr-economic-layer';
+import { getVerifiedRevenueUsd } from './revenue/engine';
 
 export const GLORIFIER_REVENUE_CONTROL_PLANE_VERSION = 'GRCP-1.0';
 
@@ -160,32 +161,31 @@ export async function governRevenueAction(input: RevenueGovernanceRequest) {
   };
 }
 
+/**
+ * Governance decisions for the public snapshots. Payout requests are owner-only reads, so this leaves
+ * out what a request asks for: its objective, amount, evidence, requester and governance cycle.
+ */
 export async function listRevenueGovernanceEvents(limit = 100) {
   await initializeRevenueControlPlane();
   const r = await getPostgresPool().query(
-    'SELECT * FROM glorifier_revenue_governance_events ORDER BY created_at DESC LIMIT $1',
+    `SELECT id, machine, action_type, status, evidence_status, human_approval_required, execution_enabled, created_at
+     FROM glorifier_revenue_governance_events ORDER BY created_at DESC LIMIT $1`,
     [Math.max(1, Math.min(500, limit))]
   );
   return r.rows.map((x: any) => ({
     id: x.id,
     machine: x.machine,
     actionType: x.action_type,
-    objective: x.objective,
-    governanceCycleId: x.governance_cycle_id,
     status: x.status,
     evidenceStatus: x.evidence_status,
-    evidenceRefs: x.evidence_refs || [],
-    amount: x.amount == null ? null : Number(x.amount),
-    currency: x.currency || null,
     humanApprovalRequired: Boolean(x.human_approval_required),
     executionEnabled: Boolean(x.execution_enabled),
-    actor: x.actor,
     createdAt: x.created_at
   }));
 }
 
 export async function buildRevenueControlPlaneSnapshot() {
-  const [monetization, opportunities, claimable, saas, workUnits, connections, events, glr] = await Promise.all([
+  const [monetization, opportunities, claimable, saas, workUnits, connections, events, glr, verifiedRevenue] = await Promise.all([
     buildMonetizationDashboard(),
     listMonetizationOpportunities(),
     scanClaimableFocus(),
@@ -193,9 +193,9 @@ export async function buildRevenueControlPlaneSnapshot() {
     getWorkUnitSummary(),
     listConnections(),
     listRevenueGovernanceEvents(50),
-    getGLREconomicSnapshot()
+    getGLREconomicSnapshot(),
+    getVerifiedRevenueUsd()
   ]);
-  const verifiedRevenue = monetization.verifiedPaid.reduce((sum, x) => sum + Number(x.amount || 0), 0);
   const pendingApprovals = events.filter(x => x.status === 'approval-required').length;
   const blockedActions = events.filter(x => x.status === 'blocked').length;
   return {
@@ -221,6 +221,7 @@ export async function buildRevenueControlPlaneSnapshot() {
     },
     economicTruth: {
       verifiedRevenue,
+      verifiedRevenueCurrency: 'USD',
       verifiedRevenueLabel: 'VERIFIED',
       estimatedPipelineLabel: 'NOT VERIFIED',
       marketValueIsNotRevenue: true,

@@ -1,25 +1,28 @@
 import React, { useState } from 'react';
 import { Scale, BarChart3, Send, ShieldCheck, AlertTriangle, Loader2 } from 'lucide-react';
 
-type Role = 'attorney' | 'dataScientist';
+/** Roles of the specialist council. */
+type Role = 'attorney-scientist' | 'data-scientist';
 
 const roleConfig = {
-  attorney: {
+  'attorney-scientist': {
     label: 'AI Attorney',
     subtitle: 'Data policy & compliance',
     icon: Scale,
     placeholder: 'Review our data retention policy for privacy, consent, deletion, and compliance risks...',
+    disclaimer: 'Research support only, not legal advice or representation. A qualified person must review it.',
   },
-  dataScientist: {
+  'data-scientist': {
     label: 'AI Data Scientist',
     subtitle: 'Analysis & evidence',
     icon: BarChart3,
     placeholder: 'Analyze this dataset, metric movement, experiment, or schema and identify key findings...',
+    disclaimer: 'Generated analysis. Check it against the source data before you rely on it.',
   },
 } as const;
 
 export const AIRoleCommandCenter: React.FC = () => {
-  const [role, setRole] = useState<Role>('attorney');
+  const [role, setRole] = useState<Role>('attorney-scientist');
   const [task, setTask] = useState('');
   const [context, setContext] = useState('');
   const [output, setOutput] = useState('');
@@ -34,15 +37,21 @@ export const AIRoleCommandCenter: React.FC = () => {
     setOutput('');
     setMeta(null);
     try {
-      const response = await fetch('/api/ai/role', {
+      const objective = [task.trim(), context.trim() && `Context / data notes:\n${context.trim()}`].filter(Boolean).join('\n\n');
+      const response = await fetch('/api/ai/specialist-council', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role, task: task.trim(), context: context.trim() ? { notes: context.trim() } : {} }),
+        body: JSON.stringify({ objective, roles: [role] }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'AI role analysis failed');
-      setOutput(data.output || 'No analysis returned.');
-      setMeta({ model: data.modelUsed, provider: data.provider, disclaimer: data.disclaimer });
+      const finding = data.result?.findings?.[0];
+      setOutput(finding?.output || 'No analysis returned.');
+      setMeta({
+        model: finding?.servedModel || `${finding?.model} requested, served model not reported`,
+        provider: finding?.provider,
+        disclaimer: roleConfig[role].disclaimer,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
     } finally {
@@ -78,7 +87,7 @@ export const AIRoleCommandCenter: React.FC = () => {
           return (
             <button key={id} onClick={() => setRole(id)} className={`text-left rounded-xl border p-4 transition-all ${selected ? 'border-emerald-500/60 bg-slate-800/80' : 'border-slate-800 bg-slate-900 hover:border-slate-700'}`}>
               <div className="flex items-center gap-3">
-                <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${id === 'attorney' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-cyan-500/10 text-cyan-400'}`}>
+                <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${id === 'attorney-scientist' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-cyan-500/10 text-cyan-400'}`}>
                   <RoleIcon className="w-5 h-5" />
                 </div>
                 <div>

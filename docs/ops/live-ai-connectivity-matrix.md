@@ -26,8 +26,8 @@ Add only the secrets for integrations intended to be tested:
 Optional Actions variables:
 
 - `OPENAI_MODEL`, `OPENAI_BASE_URL`
-- `GEMINI_MODEL`
-- `ANTHROPIC_MODEL`
+- `GEMINI_MODEL`, required before the Gemini inference probe can run. The probe has no default and never picks a model from the catalogue.
+- `ANTHROPIC_MODEL`, required before the Anthropic inference probe can run.
 - `NVIDIA_MODEL`, `NVIDIA_BASE_URL`
 - `NVIDIA_AUTHORIZED=true`, only after NVIDIA inference has been explicitly authorized.
 
@@ -67,6 +67,8 @@ entitlement, production acceptance, or direct GitHub writing is established.
 - `PARTIALLY_VERIFIED`: only part of a protocol sequence or Council diversity condition succeeded.
 - `DEGRADED_OR_NOT_CONFIGURED`: the Neural health/readiness endpoint returned a fail-closed 503.
 - `NOT_VERIFIED`: no qualifying live evidence was collected.
+
+An inference result names two models. `modelId` is the model the probe asked for, and `servedModel` is the one the provider says answered. `servedModelVerification` compares them: `matches`, `differs` (a provider may resolve an alias to a dated version, or send the request to another model), or `unreported`, in which case it is not verified which model ran.
 
 ## Safety and scope
 

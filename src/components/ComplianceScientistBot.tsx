@@ -22,6 +22,7 @@ import {
   ArrowUpRight
 } from 'lucide-react';
 import { MonetizationPolicy, DataFootprintSource, DataBrokerExposure } from '../types';
+import { refusal } from '../lib/refusal';
 
 export type ComplianceSpecialtyMode = 
   | 'gdpr_erasure_dpia'
@@ -160,16 +161,14 @@ AI-generated responses, when available, are advisory and require human review.`
         })
       });
 
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
+      if (!res.ok) throw await refusal(res);
 
       const data = await res.json();
       const assistantMsg: ComplianceChatMessage = {
         role: 'assistant',
         text: data.content || 'No evaluation content was returned. No conclusion was verified.',
         mode: specialtyMode,
-        modelUsed: data.modelUsed || 'Actual model not reported by backend — NOT VERIFIED',
+        modelUsed: data.servedModel || (data.modelUsed ? `${data.modelUsed} requested, served model not reported` : 'Actual model not reported by backend — NOT VERIFIED'),
         timestamp: new Date().toLocaleTimeString()
       };
       setAiHistory(prev => [...prev, assistantMsg]);
@@ -177,7 +176,7 @@ AI-generated responses, when available, are advisory and require human review.`
       console.error('Compliance AI query error:', err);
       const unavailableMsg: ComplianceChatMessage = {
         role: 'assistant',
-        text: 'Compliance AI backend unavailable. No regulatory conclusion or legal execution was generated locally.',
+        text: `No regulatory conclusion or legal execution was generated. The compliance AI gave no answer: ${err instanceof Error ? err.message : err}`,
         mode: specialtyMode,
         modelUsed: 'Unavailable',
         timestamp: new Date().toLocaleTimeString()

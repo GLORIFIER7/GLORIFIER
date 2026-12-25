@@ -88,16 +88,19 @@ export async function verifyBearerToken(req: Request): Promise<DecodedIdToken | 
   }
 }
 
+/** Never true while no secret is configured. */
+export function matchesSecret(supplied: string | undefined, configured: string | undefined): boolean {
+  if (!configured?.trim() || !supplied?.trim()) return false;
+  const expectedBytes = Buffer.from(configured.trim(), 'utf8');
+  const suppliedBytes = Buffer.from(supplied.trim(), 'utf8');
+  return expectedBytes.length === suppliedBytes.length &&
+    timingSafeEqual(expectedBytes, suppliedBytes);
+}
+
 export function isInternalServiceRequest(req: Request): boolean {
   // Internal identity must be proven by the configured shared secret. Caller-controlled
   // marker, Host, forwarded-host, and network-address values are not authentication.
-  const configured = process.env.GLORIFIER_INTERNAL_SERVICE_TOKEN?.trim();
-  const supplied = req.get('x-glorifier-internal-token')?.trim();
-  if (!configured || !supplied) return false;
-  const expectedBytes = Buffer.from(configured, 'utf8');
-  const suppliedBytes = Buffer.from(supplied, 'utf8');
-  return expectedBytes.length === suppliedBytes.length &&
-    timingSafeEqual(expectedBytes, suppliedBytes);
+  return matchesSecret(req.get('x-glorifier-internal-token'), process.env.GLORIFIER_INTERNAL_SERVICE_TOKEN);
 }
 
 export type TokenVerifier = (req: Request) => Promise<DecodedIdToken | null>;

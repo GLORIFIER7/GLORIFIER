@@ -1,5 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { after, before, test } from 'node:test';
 import { Pool } from 'pg';
 import { PostgresAgentStateStore, type AgentStateQuery } from './agent-state-store.ts';
@@ -300,4 +302,87 @@ test('features work on a database where nothing has been used yet', async t => {
     else process.env.DATABASE_URL = originalDatabaseUrl;
     await adminPool!.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
   }
+});
+
+// Separate operating-system processes share the disposable PostgreSQL control row.
+// Only the timer clock is manual; real control writes/reads and cycle persistence run.
+test('PostgreSQL miner workers observe durable peer pause before the next scheduled observation', { timeout: 20_000 }, async t => {
+  const url = new URL(process.env.AGENT_STATE_TEST_DATABASE_URL!);
+  // The validated loopback fixture may authenticate via PGUSER rather than
+  // a username in its URL. Bind the child to the already authenticated test
+  // role without forwarding the parent's provider or production environment.
+  if (!url.username) {
+    const { rows: [identity] } = await pool!.query('SELECT current_user AS fixture_user');
+    assert.ok(typeof identity?.fixture_user === 'string' && identity.fixture_user.length > 0, 'disposable fixture user required');
+    url.username = identity.fixture_user;
+  }
+  url.searchParams.set('options', '-c search_path=' + schemaName);
+  const program = `
+    import { initializeAgentMinerState } from './src/lib/agent-miner-state.ts';
+    import { getPostgresPool } from './src/lib/db/postgres.ts';
+    import * as miner from './src/lib/agent-miner.ts';
+    let tick;
+    globalThis.setInterval = callback => { tick = callback; return {}; };
+    await initializeAgentMinerState();
+    await miner.restoreAgentMinerState();
+    await miner.startAgentMinerDaemon();
+    const snapshot = () => { const { status, mode, cyclesCompleted } = miner.getAgentMinerSnapshot(); return { status, mode, cyclesCompleted }; };
+    process.send(snapshot());
+    process.on('message', async message => {
+      try {
+        if (message === 'start') await miner.setAgentMinerRunning(true);
+        else if (message === 'pause') await miner.setAgentMinerRunning(false);
+        else if (message === 'tick') await tick();
+        else if (message === 'compute-off') await miner.setComputeWorkerAuthorization(false);
+        else throw new Error('unexpected test command');
+        process.send(snapshot());
+      } catch (error) { process.send({ error: String(error) }); }
+    });
+    process.on('disconnect', async () => { await getPostgresPool().end(); process.exit(0); });
+  `;
+  type Snapshot = { status: string; mode: string; cyclesCompleted: number; error?: string };
+  const launch = async () => {
+    const child = spawn(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', program], {
+      env: { PATH: process.env.PATH, NODE_ENV: 'test', DATABASE_URL: url.toString(), AGENT_MINER_DAEMON: 'true' },
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    });
+    t.after(async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, 'exit', { signal: AbortSignal.timeout(3_000) });
+      if (child.connected) child.disconnect();
+      try { await exited; } catch { child.kill('SIGKILL'); }
+    });
+    const read = async (message?: string) => {
+      assert.equal(child.exitCode, null, 'fixture worker exited before sending a snapshot');
+      assert.equal(child.signalCode, null, 'fixture worker was terminated before sending a snapshot');
+      const completed = new AbortController();
+      const signal = AbortSignal.any([completed.signal, AbortSignal.timeout(5_000)]);
+      const received = once(child, 'message', { signal }) as Promise<[Snapshot]>;
+      const exited = once(child, 'exit', { signal }).then(([code]) => {
+        throw new Error(`Fixture worker exited before sending a snapshot (code ${code})`);
+      });
+      try {
+        if (message) child.send(message);
+        const [snapshot] = await Promise.race([received, exited]);
+        assert.equal(snapshot.error, undefined);
+        return snapshot;
+      } finally { completed.abort(); }
+    };
+    return { initial: await read(), read, pid: child.pid };
+  };
+  const first = await launch();
+  assert.equal((await first.read('start')).status, 'RUNNING');
+  const second = await launch();
+  assert.notEqual(first.pid, second.pid);
+  const baseline = second.initial.cyclesCompleted;
+  assert.equal((await first.read('pause')).status, 'PAUSED');
+  await second.read('compute-off');
+  const persisted = await pool!.query("SELECT status FROM agent_miner_state WHERE id='default'");
+  assert.equal(persisted.rows[0].status, 'PAUSED_BY_OWNER');
+  assert.deepEqual(await second.read('tick'), { status: 'PAUSED', mode: 'intelligence', cyclesCompleted: baseline });
+  assert.equal((await first.read('start')).status, 'RUNNING');
+  const resumed = await second.read('tick');
+  assert.equal(resumed.cyclesCompleted, baseline + 1);
+  assert.ok(['RUNNING','DEGRADED'].includes(resumed.status));
+  await first.read('pause');
 });

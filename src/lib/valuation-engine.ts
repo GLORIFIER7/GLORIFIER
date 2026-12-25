@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { initializeBountyRevenueLedger } from './bounty-revenue';
 import { initializeBusinessModel } from './business-model';
 import { initializeClaimableAssetRegistry } from './claimable-assets';
 import { createMemoizedAsyncInitializer } from './connection-approval';
@@ -8,6 +7,7 @@ import { initializeInventionRegistry } from './invention-registry';
 import { initializeIotRegistry } from './iot-registry';
 import { initializeIpResearchRegistry } from './ip-research';
 import { initializeMonetizationEngine } from './monetization-engine';
+import { getVerifiedRevenueUsd } from './revenue/engine';
 import { initializeSaasRegistry } from './saas-registry';
 import { getPostgresPool } from './db/postgres';
 
@@ -211,7 +211,6 @@ function percentile(values: number[], p: number) {
 
 const initializeEvidenceSources = createMemoizedAsyncInitializer(async () => {
   await initializeSaasRegistry();
-  await initializeBountyRevenueLedger();
   await initializeBusinessModel();
   await initializeConnectionRegistry();
   await initializeIpResearchRegistry();
@@ -239,14 +238,8 @@ async function collectObservedInputs() {
     comparables
   ] = await Promise.all([
     db.query(`SELECT COUNT(DISTINCT tenant_id)::int AS count FROM saas_subscriptions WHERE status IN ('active','trialing') AND tenant_id IS NOT NULL`),
-    db.query(`
-      SELECT COALESCE(SUM(amount),0) AS total
-      FROM bounty_revenue_ledger
-      WHERE status='confirmed'
-        AND event_type IN ('reward-received','payout-recorded')
-        AND external_ref IS NOT NULL AND external_ref <> ''
-    `),
-    db.query(`SELECT COUNT(*)::int AS executions, COALESCE(SUM(units),0) AS units FROM glorifier_work_units`),
+    getVerifiedRevenueUsd(),
+    db.query(`SELECT COUNT(*)::int AS executions, COALESCE(SUM(units),0) AS units FROM glorifier_work_units WHERE task_ref IS DISTINCT FROM 'free-ai-request'`),
     db.query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE status='authorized')::int AS authorized FROM connection_registry`),
     db.query(`SELECT COUNT(*)::int AS count FROM glorifier_ip_research_runs`),
     db.query(`SELECT COUNT(*)::int AS count FROM glorifier_invention_registry`),
@@ -272,7 +265,7 @@ async function collectObservedInputs() {
 
   return {
     customers: Number(activeCustomers.rows[0]?.count || 0),
-    verifiedRevenue: Number(verifiedRevenue.rows[0]?.total || 0),
+    verifiedRevenue,
     workUnits: Number(workUnits.rows[0]?.units || 0),
     workUnitExecutions: Number(workUnits.rows[0]?.executions || 0),
     connections: Number(connections.rows[0]?.total || 0),

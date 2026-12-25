@@ -380,15 +380,15 @@ export const IntegrationControl: React.FC = () => {
       {bountyPrograms.length > 0 && (
         <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-5">
           <div className="text-sm font-semibold text-white">Bounty Revenue Ledger</div>
-          <p className="text-xs text-slate-400 mt-1">Tracks verified rewards and payouts only; GLORIFIER does not invent earnings or move funds automatically.</p>
+          <p className="text-xs text-slate-400 mt-1">Records bounty payout claims for review. No authoritative settlement is established by this manual ledger.</p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4">
             {bountyRevenue.length === 0 ? (
-              <div className="text-xs text-slate-500">No confirmed bounty revenue recorded yet.</div>
+              <div className="text-xs text-slate-500">No bounty claims recorded yet.</div>
             ) : bountyRevenue.map((item: any) => (
               <div key={item.currency} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
                 <div className="text-[10px] uppercase text-slate-500">{item.currency}</div>
-                <div className="text-xl font-bold text-emerald-300 mt-1">{item.netConfirmed.toLocaleString()}</div>
-                <div className="text-[10px] text-slate-500 mt-1">Confirmed net · {item.eventCount} ledger events</div>
+                <div className="text-xl font-bold text-amber-300 mt-1">Not verified</div>
+                <div className="text-[10px] text-slate-500 mt-1">Unverified claims · {item.eventCount} ledger events</div>
               </div>
             ))}
           </div>

@@ -23,6 +23,8 @@ DISCOVER → FILTER → VERIFY → QUALIFY → EVIDENCE → VALUE → PRIORITIZE
 - The server runs a discovery cycle at `GLORIFIER_DISCOVERY_INTERVAL_MS`.
 - Default interval: 30 minutes, with a minimum of 60 seconds for valid explicit settings. This reduces scheduled discovery passes, not measured database costs.
 - The first autonomous discovery cycle starts shortly after server startup.
+- An interrupted finding keeps the status `observed`. After ten minutes a later cycle flags it for reconciliation. It does not retry the work automatically.
+- When a completed opportunity already exists, later matching findings are stored as `duplicate` and are not assigned again. If another matching finding remains `observed` after an interruption or overlapping discovery, both remain held for reconciliation rather than being retried or independently assigned.
 - Sources are provider-neutral and may be extended through `GLORIFIER_DISCOVERY_SOURCES`.
 
 ## Authority boundary

@@ -150,12 +150,8 @@ export async function recordClaimableEvidence(id: string, input: any) {
      VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
     [evidenceId,id,String(input?.evidenceType || 'source_observation'),String(input?.source || 'unknown'),input?.sourceRef || null,input?.observedAt || new Date().toISOString(),input?.payloadHash || null,JSON.stringify(input?.details || {})]
   );
-  const verified = input?.qualifiesForVerification === true;
-  await getPostgresPool().query(
-    `UPDATE claimable_asset_registry SET verification_status=$2, status=CASE WHEN $2='verified' AND status='discovered' THEN 'eligible' ELSE status END, updated_at=NOW() WHERE id=$1`,
-    [id, verified ? 'verified' : 'not_verified']
-  );
-  return { id:evidenceId, claimableAssetId:id, verificationStatus:verified ? 'verified' : 'not_verified' };
+  // The evidence is kept for the owner to check. Its caller cannot declare the asset verified.
+  return { id:evidenceId, claimableAssetId:id, verificationStatus:'not_verified' as const };
 }
 
 export async function requestClaim(id: string, requestedBy: string) {

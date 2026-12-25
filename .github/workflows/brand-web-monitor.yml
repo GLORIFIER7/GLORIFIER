@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Test brand monitor unavailable-response handling
         run: node --test scripts/brand-monitor-status.test.mjs
@@ -27,5 +29,4 @@ jobs:
         env:
           BRAND_MONITOR_BASE_URL: ${{ secrets.BRAND_MONITOR_BASE_URL }}
           BRAND_MONITOR_WEBHOOK_SECRET: ${{ secrets.BRAND_MONITOR_WEBHOOK_SECRET }}
-          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/brand-monitor.mjs

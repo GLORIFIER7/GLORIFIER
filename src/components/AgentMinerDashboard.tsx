@@ -34,13 +34,15 @@ export const AgentMinerDashboard: React.FC = () => {
     } finally { setBusy(false); }
   };
   const s = snapshot;
+  // A degraded miner keeps its timer and recovers on its own, so it can be paused too.
+  const active = s?.status === 'RUNNING' || s?.status === 'DEGRADED';
   return <section className="space-y-5">
     <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-      <div><div className="flex items-center gap-2"><Cpu className="h-5 w-5 text-emerald-400"/><h2 className="text-xl font-semibold">Agent Miner</h2><span className="text-[10px] uppercase tracking-wider border border-slate-700 px-2 py-1 rounded text-slate-400">{s?.status === 'RUNNING' ? 'RUNNING (reported)' : 'NOT RUNNING'}</span></div>
+      <div><div className="flex items-center gap-2"><Cpu className="h-5 w-5 text-emerald-400"/><h2 className="text-xl font-semibold">Agent Miner</h2><span className="text-[10px] uppercase tracking-wider border border-slate-700 px-2 py-1 rounded text-slate-400">{active ? `${s?.status} (reported)` : 'NOT RUNNING'}</span></div>
       <p className="text-xs text-slate-500 mt-1">Provider-neutral orchestration status. No mining hashrate or earnings are implied; actual compute requires explicit authorization.</p></div>
       <div className="flex gap-2">
         <button disabled={busy} onClick={() => void run('/api/agent-miner/run')} className="inline-flex items-center gap-2 rounded-md border border-slate-700 px-3 py-2 text-xs hover:bg-slate-900"><RefreshCw className="h-4 w-4"/>Run cycle</button>
-        <button disabled={busy} onClick={() => void run('/api/agent-miner/control', { running: s?.status !== 'RUNNING', mode: 'intelligence' })} className="inline-flex items-center gap-2 rounded-md border border-emerald-500/30 px-3 py-2 text-xs text-emerald-300 hover:bg-emerald-500/10">{s?.status === 'RUNNING' ? <Pause className="h-4 w-4"/> : <Play className="h-4 w-4"/>}{s?.status === 'RUNNING' ? 'Pause' : 'Start'}</button>
+        <button disabled={busy} onClick={() => void run('/api/agent-miner/control', { running: !active, mode: 'intelligence' })} className="inline-flex items-center gap-2 rounded-md border border-emerald-500/30 px-3 py-2 text-xs text-emerald-300 hover:bg-emerald-500/10">{active ? <Pause className="h-4 w-4"/> : <Play className="h-4 w-4"/>}{active ? 'Pause' : 'Start'}</button>
       </div>
     </div>
     {actionError && <div role="alert" className="rounded-md border border-amber-500/30 bg-amber-950/20 p-3 text-xs text-amber-200">{actionError}</div>}

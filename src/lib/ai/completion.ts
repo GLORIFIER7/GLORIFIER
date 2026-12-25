@@ -193,15 +193,31 @@ const comparableModelId = (value: string): string => value.trim().replace(/^mode
  * model ran is not verified. Pass the bare id sent on the wire, never a `provider:model` or
  * `provider/model` display label: a colon or slash is part of a model id.
  */
-export function servedModelEvidence(requestedModel: string, servedModel: string | undefined): {
+export function servedModelEvidence(requestedModel: unknown, servedModel: unknown): {
   servedModel: string | null;
   servedModelVerification: ServedModelVerification;
 } {
   const served = reportedServedModel(servedModel);
   if (!served) return { servedModel: null, servedModelVerification: 'unreported' };
-  const matches = comparableModelId(requestedModel) === comparableModelId(served);
+  const requested = reportedServedModel(requestedModel);
+  const matches = requested !== undefined && comparableModelId(requested) === comparableModelId(served);
   return { servedModel: served, servedModelVerification: matches ? 'matches' : 'differs' };
 }
+
+/**
+ * The same evidence as a short label for people. The requested model stands alone only when the
+ * provider confirmed it, so it is never passed off as the model that answered.
+ * Neither identifier is printed when it cannot safely be stored as evidence.
+ */
+export const describeServedModel = (requestedModel: unknown, reported: unknown): string => {
+  const requested = reportedServedModel(requestedModel);
+  const { servedModel, servedModelVerification } = servedModelEvidence(requested, reported);
+  if (requested === undefined) {
+    return servedModel ? `${servedModel}, requested model unavailable` : 'requested model unavailable, served model not reported';
+  }
+  if (servedModelVerification === 'matches') return requested;
+  return servedModel ? `${servedModel}, requested ${requested}` : `${requested} requested, served model not reported`;
+};
 
 /**
  * Raised instead of returning a response that is not proven complete. The partial text is
