@@ -189,10 +189,13 @@ jobs:
           jq '.mint = "11111111111111111111111111111111"' "$temp_recovery" > "$temp_mismatch_recovery"
           [ -s "$temp_mismatch_recovery" ] || { echo "ERROR: Failed to create mismatch recovery fixture." >&2; exit 1; }
           jq -e '.mint == "11111111111111111111111111111111"' "$temp_mismatch_recovery" >/dev/null || { echo "ERROR: Mismatch recovery fixture is invalid." >&2; exit 1; }
-          if bash solana/validate-devnet-identity-contract.sh "$temp_identity" "$temp_mismatch_recovery"; then
+          # Keep the output of an expected refusal out of the log: GitHub would show it as an error of this run.
+          refusal="neither a clean first-deployment state nor a valid exact-mint recovery state"
+          if bash solana/validate-devnet-identity-contract.sh "$temp_identity" "$temp_mismatch_recovery" > "${temp_identity}.log" 2>&1; then
             echo "ERROR: Validator accepted a mismatched recovery mint." >&2
             exit 1
           fi
+          grep -qF "$refusal" "${temp_identity}.log" || { echo "ERROR: Validator refused the mismatched mint for another reason." >&2; exit 1; }
 
 
           # Transaction-history verifier: offline regression tests against a finalized Devnet fixture.
@@ -211,11 +214,12 @@ jobs:
               | .verification_run_id = "1"' "$temp_identity" > "${temp_identity}.full"
           bash solana/validate-devnet-identity-contract.sh "${temp_identity}.full" "$temp_recovery"
           jq '.metadata_transaction = "null"' "${temp_identity}.full" > "${temp_identity}.bad"
-          if bash solana/validate-devnet-identity-contract.sh "${temp_identity}.bad" "$temp_recovery"; then
+          if bash solana/validate-devnet-identity-contract.sh "${temp_identity}.bad" "$temp_recovery" > "${temp_identity}.log" 2>&1; then
             echo "ERROR: Validator accepted transaction_semantics_verified=true with a placeholder receipt." >&2
             exit 1
           fi
-          rm -f "${temp_identity}.full" "${temp_identity}.bad"
+          grep -qF "$refusal" "${temp_identity}.log" || { echo "ERROR: Validator refused the placeholder receipt for another reason." >&2; exit 1; }
+          rm -f "${temp_identity}.full" "${temp_identity}.bad" "${temp_identity}.log"
 
       - name: Broker console truthfulness regression tests
         run: npm run test:broker-console-truthfulness

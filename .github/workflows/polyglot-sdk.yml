@@ -189,7 +189,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-15, ubuntu-24.04-arm]
+        os: [windows-2022, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -200,13 +200,61 @@ jobs:
       - name: Run native Rust SDK and shared fixture tests
         run: cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
 
+  # GitHub often has no free Mac, and it cancels a job that waits too long for one. These four probes
+  # share one Mac, so a run needs two of them (this one and Swift's) and not five. A probe that fails
+  # does not stop the next one.
+  macos-platform-smoke:
+    name: Rust, Python, Go and Node.js platform probes (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: "1.26.x"
+          cache: true
+          cache-dependency-path: sdk/go/go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Record exact Rust compiler and host
+        run: rustc -vV
+      - name: Run native Rust SDK and shared fixture tests
+        if: ${{ !cancelled() }}
+        run: cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
+      - name: Run Python SDK client tests
+        if: ${{ !cancelled() }}
+        working-directory: sdk/python
+        run: python -m unittest -v test_glorifier_neural_client.py
+      - name: Run Python shared fixture tests
+        if: ${{ !cancelled() }}
+        working-directory: sdk/python
+        run: python -m unittest -v test_interoperability_fixtures.py
+      - name: Run Go SDK tests
+        if: ${{ !cancelled() }}
+        working-directory: sdk/go
+        run: go test -count=1 ./...
+      - name: Run Go static analysis
+        if: ${{ !cancelled() }}
+        working-directory: sdk/go
+        run: go vet ./...
+      - name: Run server-side JavaScript/TypeScript SDK contract tests
+        if: ${{ !cancelled() }}
+        run: npm --prefix sdk/javascript test
+
   python-platform-smoke:
     name: Python 3.12 platform probe (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-15]
+        os: [windows-2022]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v7
@@ -225,7 +273,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-15]
+        os: [windows-2022]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v7.1.0
@@ -246,7 +294,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-15]
+        os: [windows-2022]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v7

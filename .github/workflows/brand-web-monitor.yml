@@ -14,6 +14,10 @@ concurrency:
 
 jobs:
   monitor:
+    # The scan can record nothing until its shared secret is set here and on the server. Until the owner
+    # sets the variable, the timed run is skipped: grey, because it did not scan, and not red every time.
+    # A run started by hand always tries, and fails when something is missing.
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.BRAND_MONITOR_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

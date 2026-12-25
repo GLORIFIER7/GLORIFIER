@@ -44,6 +44,9 @@ export function plainText(value, max = 100) {
 const isEvidence = run => run?.head_branch === 'main' && run.status === 'completed'
   && run.head_repository?.full_name === REPOSITORY && EVENTS.includes(run.event)
   && (run.conclusion === 'success' || FAILED.has(run.conclusion));
+// A run that its own `if` skipped, for example because the owner has not switched the job on.
+const isSwitchedOff = run => run?.head_branch === 'main' && run.conclusion === 'skipped'
+  && run.head_repository?.full_name === REPOSITORY && ['push', 'schedule'].includes(run.event);
 const newestFirst = (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id;
 
 async function mapLimit(items, limit, work) {
@@ -124,6 +127,7 @@ async function readWorkflow(api, workflow, mainSha) {
     state: 'failing',
     event: newest.event,
     changed,
+    off: recent.workflow_runs.some(run => isSwitchedOff(run) && newestFirst(run, newest) < 0),
     since: streak.at(-1).created_at,
     failedRuns: streak.length,
     // Without a passing run on the page, the failures may go back further.
@@ -197,14 +201,18 @@ export async function collect({ api, fetchLive, hasFile = existsSync }) {
 
 export function buildQueue({ sha, results, live, repairs, firstSeen = {}, now }) {
   const unknown = results.filter(item => item.state === 'unknown').length;
-  const queue = { sha, live, now, checked: results.length, unknown, open: [], watching: [], waiting: [], changed: [], byHand: [] };
+  const queue = { sha, live, now, checked: results.length, unknown, open: [], watching: [], waiting: [], off: [], changed: [], byHand: [] };
   for (const item of results) {
     // An outside check that failed before and still runs on the newest commit has not passed yet.
     if (item.state !== 'failing' && !(item.state === 'pending' && item.key in firstSeen)) continue;
     const entry = {
       ...item, required: REQUIRED.has(item.path), since: item.since ?? firstSeen[item.key] ?? now, repairs: [...(repairs.get(item.key) ?? [])],
+      // An outside check shows its result on one commit only. Until the list has seen it once, nobody knows how old the failure is.
+      firstLook: !item.since && !firstSeen[item.key],
     };
-    if (entry.changed) queue.changed.push(entry);
+    // Only a workflow that changed after it failed. Switching off a broken one does not repair it.
+    if (entry.changed && entry.off) queue.off.push(entry);
+    else if (entry.changed) queue.changed.push(entry);
     else if (entry.event === BY_HAND) queue.byHand.push(entry);
     else if (entry.required) queue.open.push(entry);
     else if (entry.neverStarted) queue.waiting.push(entry);
@@ -221,7 +229,7 @@ export function buildQueue({ sha, results, live, repairs, firstSeen = {}, now })
 const day = iso => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
 const line = item => {
   const count = item.failedRuns ? `, ${item.atLeast ? 'at least ' : ''}${item.failedRuns} failed ${item.failedRuns === 1 ? 'run' : 'runs'}` : '';
-  return `**${item.name}**${item.required ? ' (required for merging)' : ''}: failing since ${day(item.since)}${count}.`
+  return `**${item.name}**${item.required ? ' (required for merging)' : ''}: ${item.firstLook ? 'failing now' : `failing since ${day(item.since)}`}${count}.`
     + `${item.where ? ` Breaks at: ${item.where}.` : ''}${item.repairs.length ? ` Fix proposed in ${item.repairs.map(number => `#${number}`).join(', ')}.` : ''} [Newest result](${item.url}). Item: \`${item.key}\`.`;
 };
 
@@ -237,6 +245,7 @@ export function renderIssue(queue) {
     ...(queue.open.length ? queue.open.map((item, index) => `${index + 1}. ${line(item)}`) : ['Nothing.']),
     ...section('Failed once, waiting for the next timed run', queue.watching, item => `- ${line(item)}`),
     ...section('Never got a machine', queue.waiting, item => `- ${line(item)} GitHub had no free machine, so a code change does not help.`),
+    ...section('Switched off', queue.off, item => `- **${item.name}** does nothing until the owner switches it on. [Last result](${item.url})`),
     ...section('Changed since it failed, not run again yet', queue.changed, item => `- **${item.name}**: [last result](${item.url})`),
     ...section('Started by hand only, failed last time', queue.byHand, item => `- **${item.name}**: [last result](${item.url})`),
     '',

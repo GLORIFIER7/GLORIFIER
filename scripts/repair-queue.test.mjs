@@ -146,6 +146,27 @@ test('a failure from before the workflow file changed waits for its next run', a
   assert.deepEqual([names(queue.open), names(queue.changed)], [['same'], ['changed']]);
 });
 
+test('says that a workflow is switched off when its timed run is skipped, and never lets that hide a failure', async () => {
+  const failed = [result('failure', 14, 'schedule', { head_sha: OLD }), result('failure', 12, 'schedule', { head_sha: OLD })];
+  const skipped = result('skipped', 16, 'schedule');
+  const files = { [`off.yml@${OLD}`]: 'before', [`off.yml@${MAIN}`]: 'after', [`waits.yml@${OLD}`]: 'before', [`waits.yml@${MAIN}`]: 'after' };
+  const { check, issues } = github({
+    files,
+    workflows: {
+      'off.yml': [skipped, ...failed],
+      // The same failures and the same skipped run, but nobody changed the workflow.
+      'hidden.yml': [skipped, ...failed],
+      // Changed too, and no timed run has come since. A skipped comment run says nothing.
+      'waits.yml': [result('skipped', 17, 'issue_comment'), result('skipped', 11, 'schedule'), ...failed],
+    },
+  });
+  const { queue } = await check();
+  assert.deepEqual(names(queue.off), ['off']);
+  assert.deepEqual(names(queue.open), ['hidden']);
+  assert.deepEqual(names(queue.changed), ['waits']);
+  assert.match(issues[0].body, /## Switched off\n\n- \*\*off\*\* does nothing until the owner switches it on\./);
+});
+
 test('one missed timed run is watched, two in a row are a defect', async () => {
   const { check } = github({ workflows: {
     'once.yml': [result('failure', 9, 'schedule'), result('success', 8, 'schedule')],
@@ -178,8 +199,11 @@ test('lists failing checks from outside GitHub Actions and remembers when each w
     checks: [{ name: 'Workers Builds: glorifier', conclusion: 'failure', app: { slug: 'cloudflare' } }, { name: 'test', conclusion: 'failure', app: { slug: 'github-actions' } }],
   });
   assert.deepEqual(names((await world.check()).queue.open), ['Mastra Deploy (production)', 'Workers Builds: glorifier']);
+  // The check is new on every commit, so its first look can't tell since when it fails.
+  assert.match(world.issues[0].body, /\*\*Mastra Deploy \(production\)\*\*: failing now\./);
   const later = await world.check({ now: '2026-12-26T18:00:00.000Z' });
   assert.equal(later.queue.open[0].since, NOW);
+  assert.match(world.issues[0].body, /\*\*Mastra Deploy \(production\)\*\*: failing since 2026-12-25 18:00 UTC\./);
 });
 
 test('an outside check that failed stays on the list while it runs on the newest commit', async () => {

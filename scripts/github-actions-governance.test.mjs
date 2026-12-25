@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 import '../digital-me/test/coding-repair-workflow.test.mjs';
 // Runs in CI's governance step: the full Digital Me suite and the publisher's embedded test.
@@ -292,4 +292,47 @@ test('Specialist Council provider and provenance regression tests are required b
     '      - name: OpenAI-compatible provider abort tests',
   );
   assert.match(councilStep, /^        run: npm run test:specialist-council\s*$/m);
+});
+
+test('an expected refusal of the Devnet identity check stays out of the CI log, and only its own reason counts', () => {
+  const calls = ci.split('\n').filter((line) => /^\s*if bash solana\/validate-devnet-identity-contract\.sh /.test(line));
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.match(call, / > "\$\{temp_identity\}\.log" 2>&1; then$/, 'GitHub shows a printed ::error:: line as an error of the run');
+    const next = ci.slice(ci.indexOf(call)).split('\n').slice(4, 5)[0];
+    assert.match(next, /grep -qF "\$refusal" "\$\{temp_identity\}\.log" \|\| \{ echo "ERROR: .+" >&2; exit 1; \}$/);
+  }
+});
+
+test('one native SDK run needs two Macs, and a failing probe on the shared one does not stop the others', async () => {
+  const workflow = await read('../.github/workflows/polyglot-sdk.yml');
+  assert.equal(workflow.match(/^[^#\n]*(?:runs-on: |os: \[.*)macos-\d+/gm).length, 2);
+  const shared = sliceBetweenMarkers(workflow, '\n  macos-platform-smoke:\n', '\n  python-platform-smoke:\n');
+  const probes = [
+    'cargo test --manifest-path sdk/rust/Cargo.toml --all-targets', 'python -m unittest -v test_glorifier_neural_client.py',
+    'python -m unittest -v test_interoperability_fixtures.py', 'go test -count=1 ./...', 'go vet ./...', 'npm --prefix sdk/javascript test',
+  ];
+  const steps = shared.split('\n      - ').filter((step) => probes.some((probe) => step.includes(`run: ${probe}`)));
+  assert.equal(steps.length, probes.length);
+  for (const step of steps) assert.match(step, /\n        if: \$\{\{ !cancelled\(\) \}\}\n/);
+});
+
+test('the brand scan runs on time only when the owner switched it on, and always when started by hand', async () => {
+  const workflow = await read('../.github/workflows/brand-web-monitor.yml');
+  assert.match(workflow, /\n    if: \$\{\{ github\.event_name == 'workflow_dispatch' \|\| vars\.BRAND_MONITOR_ENABLED == 'true' \}\}\n/);
+  assert.doesNotMatch(workflow, /continue-on-error|\|\| true/);
+});
+
+test('a comment starts one workflow only, because the Actions rule turns each comment of a review bot into a red run', async () => {
+  const folder = new URL('../.github/workflows/', import.meta.url);
+  const files = (await readdir(folder)).filter((file) => /\.ya?ml$/.test(file));
+  const listening = [];
+  for (const file of files) {
+    if (/^ {2}(?:issue_comment|pull_request_review|pull_request_review_comment):|^on:.*\b(?:issue_comment|pull_request_review)/m
+      .test(await readFile(new URL(file, folder), 'utf8'))) listening.push(file);
+  }
+  assert.deepEqual(listening, ['digital-me-coding-intake.yml']);
+  const publisher = await read('../.github/workflows/gcef-reviewed-repair.yml');
+  assert.match(publisher, /\n  schedule:\n    - cron: "17 \* \* \* \*"\n  workflow_dispatch:\n/);
+  assert.match(publisher, /\n    if: .*github\.event_name == 'schedule' && vars\.DIGITAL_ME_AUTO_DISPATCH == 'true'\)\)\n/);
 });
