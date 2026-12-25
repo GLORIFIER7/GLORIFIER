@@ -3,7 +3,9 @@ package neuralclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -236,5 +238,90 @@ func TestContextDeadlineBoundsRequest(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(err.Error()), "deadline") && !strings.Contains(strings.ToLower(err.Error()), "canceled") {
 		t.Fatalf("expected context deadline/cancellation error, got %v", err)
+	}
+}
+
+func TestTaskFromJSONRefusesAnythingItWouldOtherwiseDrop(t *testing.T) {
+	var task TaskRequest
+	if err := json.Unmarshal([]byte(`{"task":"pay","purpose":"p","require_approval":false,"action_class":"financial"}`), &task); err != nil {
+		t.Fatalf("valid task: %v", err)
+	}
+	if task.Task != "pay" || task.Purpose != "p" || task.RequireApproval == nil || *task.RequireApproval || task.ActionClass != "financial" {
+		t.Fatalf("decoded task lost a field: %#v", task)
+	}
+	encoded, err := json.Marshal(task)
+	if err != nil || string(encoded) != `{"task":"pay","purpose":"p","require_approval":false,"action_class":"financial"}` {
+		t.Fatalf("wire form changed: %s %v", encoded, err)
+	}
+	for _, raw := range []string{
+		`{"task":"pay","actionClass":"financial"}`, `{"task":"pay","action-class":"financial"}`, `{"task":"pay","requireApproval":true}`,
+		`null`, `{}`, `{"task":"pay","action_class":null}`, `{"task":"pay","purpose":null}`, `{"task":"pay","require_approval":null}`,
+		`{"task":"pay","ACTION_CLASS":"financial"}`, `{"task":"pay","action_class":"financial","action_class":"read_only"}`,
+		`{"task":"pay","action_class":"financial","action_class":null}`, `{"task":"pay","action_class":""}`, `{"task":"pay","purpose":""}`, `{"task":"pay","require_approval":"yes"}`, `["pay"]`,
+	} {
+		before := TaskRequest{Task: "unchanged", ActionClass: "read_only"}
+		if err := json.Unmarshal([]byte(raw), &before); err == nil {
+			t.Errorf("%s was accepted as %#v", raw, before)
+		} else if before.Task != "unchanged" || before.ActionClass != "read_only" {
+			t.Errorf("%s changed the task before failing: %#v", raw, before)
+		}
+	}
+	var tasks []TaskRequest
+	if err := json.Unmarshal([]byte(`[{"task":"a"},{"task":"b","risk":"financial"}]`), &tasks); err == nil {
+		t.Error("an unknown field inside a list was accepted")
+	}
+}
+
+func TestTaskJSONRejectsBlankAndInvalidUTF8(t *testing.T) {
+	for _, input := range [][]byte{
+		[]byte(`{"task":""}`), []byte(`{"task":" \t\n"}`),
+		append(append([]byte(`{"task":"`), 0xff), []byte(`"}`)...),
+		append(append([]byte(`{"task":"valid","purpose":"`), 0xff), []byte(`"}`)...),
+	} {
+		decoded := TaskRequest{Task: "unchanged"}
+		if err := json.Unmarshal(input, &decoded); err == nil || decoded.Task != "unchanged" {
+			t.Errorf("invalid input was accepted or mutated destination: %q %#v %v", input, decoded, err)
+		}
+	}
+	var valid TaskRequest
+	if err := json.Unmarshal([]byte(`{"task":"valid �"}`), &valid); err != nil || valid.Task != "valid �" {
+		t.Fatalf("valid UTF-8 altered: %#v %v", valid, err)
+	}
+}
+
+func TestErrorPagesKeepStatusAndRetryTime(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = fmt.Fprint(w, "<html><body>502 Bad Gateway: internal-host-17</body></html>")
+	}))
+	defer server.Close()
+	_, metadata, err := testClient(t, server, "caller-token").SubmitTask(context.Background(), TaskRequest{Task: "hello"}, CallOptions{})
+	apiError, ok := err.(*APIError)
+	if !ok || apiError.StatusCode != http.StatusBadGateway || apiError.RetryAfter != "30" || metadata.HTTPStatus != http.StatusBadGateway {
+		t.Fatalf("status or retry time lost: %#v %#v", err, metadata)
+	}
+	if strings.Contains(err.Error(), "internal-host-17") { t.Fatal("the error exposes the raw page") }
+}
+
+func TestInterruptedBodyKeepsStatusAndRetryTime(t *testing.T) {
+	const correlationID = "4bf92f35-77b3-4da6-a3ce-929d0e0e4736"
+	for _, status := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("X-Correlation-ID", correlationID)
+			// Promise more than is sent, so the connection ends part-way through the body.
+			w.Header().Set("Content-Length", "500")
+			w.WriteHeader(status)
+			_, _ = fmt.Fprint(w, `{"code":`)
+		}))
+		_, metadata, err := testClient(t, server, "caller-token").SubmitTask(context.Background(), TaskRequest{Task: "hello"}, CallOptions{})
+		server.Close()
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("HTTP %d: expected an interrupted read, got %v", status, err)
+		}
+		if want := (ResponseMetadata{HTTPStatus: status, CorrelationID: correlationID, RetryAfter: "30"}); metadata != want {
+			t.Errorf("HTTP %d: response metadata lost: %+v", status, metadata)
+		}
 	}
 }

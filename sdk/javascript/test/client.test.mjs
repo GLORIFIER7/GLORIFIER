@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { inspect } from 'node:util';
 import {
   CANONICAL_ORIGIN,
   GlorifierApiError,
@@ -132,6 +133,58 @@ test('bounds response bodies and rejects invalid response shapes', async () => {
     fetchImpl: async () => new Response('[]', { status: 200 }),
   });
   await assert.rejects(arrayResponse.health(), /JSON object/);
+});
+
+test('errors keep the status and retry time when the answer is not a JSON object', async () => {
+  const headers = { 'Retry-After': '30', 'X-Correlation-ID': '4bf92f35-77b3-4da6-a3ce-929d0e0e4736' };
+  const answers = [
+    [502, '<html>502 Bad Gateway: internal-host-17</html>'], [429, '[1]'], [500, 'null'],
+    [502, new Uint8Array([0xff])], [200, new Uint8Array(MAX_RESPONSE_BODY_BYTES + 1)],
+  ];
+  for (const [status, body] of answers) {
+    const sdk = new GlorifierNeuralClient({ token: 'caller-token', fetchImpl: async () => new Response(body, { status, headers }) });
+    await assert.rejects(sdk.submitTask({ task: 'check' }), error => {
+      assert.ok(error instanceof GlorifierApiError);
+      assert.deepEqual([error.status, error.retryAfter, error.correlationId], [status, '30', headers['X-Correlation-ID']]);
+      assert.doesNotMatch(error.message, /internal-host-17/);
+      assert.equal(error.cause, undefined, 'must not retain parser errors with untrusted response text');
+      return true;
+    });
+  }
+});
+
+test('an interrupted body keeps the status and retry time, without raw proxy text', async () => {
+  const headers = { 'Retry-After': '30', 'X-Correlation-ID': '4bf92f35-77b3-4da6-a3ce-929d0e0e4736' };
+  // The HTTP parser attaches the bytes it rejected to its error. Every case below fails with that
+  // error, even after an abort, because a corrupt reply and an abort can arrive together.
+  const parserError = Object.assign(new Error('Invalid character in chunk size'), { data: '<html>internal-host-17</html>' });
+  const terminated = new TypeError('terminated: internal-host-17', { cause: parserError });
+  const client = (options, failWhen) => new GlorifierNeuralClient({
+    ...options,
+    fetchImpl: async (_url, { signal }) => new Response(
+      new ReadableStream({ start: stream => failWhen(() => stream.error(terminated), signal) }), { status: 429, headers },
+    ),
+  });
+  const onAbort = (fail, signal) => signal.addEventListener('abort', fail, { once: true });
+  const causeOf = async (request, message) => {
+    const error = await request.then(() => assert.fail('an interrupted body was accepted'), rejection => rejection);
+    assert.ok(error instanceof GlorifierApiError);
+    assert.match(error.message, message);
+    assert.deepEqual([error.status, error.retryAfter, error.correlationId], [429, '30', headers['X-Correlation-ID']]);
+    assert.doesNotMatch(inspect(error, { depth: 8 }), /internal-host-17/);
+    return error.cause;
+  };
+
+  assert.equal(await causeOf(client({}, fail => fail()).ready(), /transport failed/), undefined);
+
+  const caller = new AbortController();
+  const reason = new Error('caller stopped waiting');
+  const cancelled = client({}, onAbort).ready({ signal: caller.signal });
+  caller.abort(reason);
+  assert.equal(await causeOf(cancelled, /transport failed/), reason);
+
+  const timeout = await causeOf(client({ timeoutMs: 25 }, onAbort).ready(), /timed out/);
+  assert.equal(timeout.name, 'AbortError');
 });
 
 test('applies a finite timeout and redacts low-level transport errors', async () => {
