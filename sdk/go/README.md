@@ -54,3 +54,7 @@ func main() {
 `neuralclient` tests use mocked HTTP servers only. `fixtures_test.go` loads the shared canonical JSON fixture document and checks Unicode, arbitrary-precision strings, null-vs-absent semantics, nested primitive types, and stable error identifiers. No production credentials or live Neural origin are required.
 
 CI targets Go 1.26.x and 1.27.x. Passing that matrix will verify only those tested Go versions and mocked contract behavior; live provider readiness and production interoperability are separate evidence gates.
+
+The unreleased source checkout rejects unknown, differently cased, duplicate and
+explicit null task fields on JSON decoding. An omitted optional field stays
+omitted, but an explicit invalid field must not silently change task risk.

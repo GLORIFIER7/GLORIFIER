@@ -9,6 +9,10 @@ const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const generatedPaths = [
   '__pycache__/example.cpython-312.pyc',
   'solana/__pycache__/verify-token2022-devnet-history.cpython-312.pyc',
+  'sdk/rust/target/debug/build.log.d',
+  'sdk/java/target/classes/Example.class',
+  'sdk/dotnet/Glorifier.Neural/obj/project.assets.json',
+  'native/memory/rust/target/release/reader',
   'solana/deployment-output.txt',
   'solana/deployment-status.txt',
   'solana/final-supply.txt',
