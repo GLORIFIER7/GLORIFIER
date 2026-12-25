@@ -63,7 +63,8 @@ async function mapLimit(items, limit, work) {
 async function readAll(api, path, field) {
   const items = [];
   for (let page = 1; ; page += 1) {
-    const { [field]: rows } = await api(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+    const answer = await api(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+    const rows = field ? answer[field] : answer;
     items.push(...rows);
     if (rows.length < 100) return items;
   }
@@ -167,7 +168,7 @@ async function readLiveApi(api, fetchLive, sha) {
 
 /** Which open pull request says that it fixes an item. A fork cannot claim one, or anyone could stop a repair. */
 async function readRepairs(api) {
-  const pulls = await api('/pulls?state=open&per_page=100');
+  const pulls = await readAll(api, '/pulls?state=open');
   return new Map(pulls.filter(pull => pull.head?.repo?.full_name === REPOSITORY)
     .flatMap(pull => [...(pull.body ?? '').matchAll(REPAIR_LINE)].map(([, key]) => [key, pull.number])));
 }

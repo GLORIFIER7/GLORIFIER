@@ -54,6 +54,8 @@ jobs:
         env:
           COPILOT_GITHUB_TOKEN: ${{ github.token }}
 
+      # Without an answer this publishes a link to the issue and then fails. A run that passes would hide
+      # that no model is reachable, and the repair queue could not list it.
       - name: Publish issue summary to workflow run only
         if: ${{ always() }}
         env:
@@ -63,11 +65,3 @@ jobs:
           GITHUB_SERVER_URL: ${{ github.server_url }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: node scripts/publish-issue-summary.cjs
-
-      - name: Fail when the AI did not answer
-        # The link to the issue is published above either way. A run that passes without an answer
-        # hides that no model is reachable, and then the repair queue cannot list it.
-        if: ${{ always() && steps.inference.outcome == 'failure' }}
-        run: |
-          echo "::error::GitHub Copilot did not answer. The reason is in the log of the step \"Run AI inference\"."
-          exit 1

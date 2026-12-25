@@ -1,4 +1,8 @@
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 const test = require('node:test');
 const { buildIssueSummary } = require('./publish-issue-summary.cjs');
 
@@ -35,6 +39,25 @@ test('publishes the deterministic fallback for a successful but empty response',
     response: '  \n  ',
   });
   assert.match(markdown, /^## Issue summary unavailable\n\n/);
+});
+
+test('the run fails when no model answered, and still links the issue', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'issue-summary-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const runs = [['success', 'Objective.', 0, /Objective\./], ['failure', '', 1, /\/issues\/616\)/], ['success', ' \n ', 1, /\/issues\/616\)/]];
+  runs.forEach(([outcome, response, status, published], index) => {
+    const summary = join(folder, `${index}.md`);
+    const result = spawnSync(process.execPath, [require.resolve('./publish-issue-summary.cjs')], {
+      encoding: 'utf8',
+      env: {
+        GITHUB_STEP_SUMMARY: summary, INFERENCE_OUTCOME: outcome, INFERENCE_RESPONSE: response,
+        ISSUE_NUMBER: '616', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'GLORIFIER7/GLORIFIER',
+      },
+    });
+    assert.equal(result.status, status);
+    assert.equal(/^::error::.*did not answer/.test(result.stderr), status === 1);
+    assert.match(readFileSync(summary, 'utf8'), published);
+  });
 });
 
 test('rejects a zero, empty, or non-numeric issue number before constructing a link', () => {
