@@ -1,8 +1,13 @@
 import { strict as assert } from 'node:assert';
-import { test } from 'node:test';
-import { autopilotAnalysisFailure, createAutopilotLeaseFence, selectAutopilotWaveFailure, settleAutopilotWave, createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference } from './autopilot-orchestrator.ts';
+import { test, type TestContext } from 'node:test';
+import { autopilotAnalysisFailure, createAutopilotLeaseFence, selectAutopilotWaveFailure, settleAutopilotWave, createAutopilotCycleLeaseOwner, validateAutopilotPlan, isAutopilotInferenceAuthorized, isAutopilotRepositoryFreeInferenceAuthorized, getAutopilotRepositoryContributorPolicy, startAutopilotMissionLeaseHeartbeat, getAutopilotMaintenanceBranchName, formatAutopilotA2AContext, formatAutopilotUntrustedContext, buildAutopilotMissionPlanningContext, getAutopilotOrchestrationStatus, buildRepositoryContributionAttribution, appendRepositoryContributionAttribution, authorizeRepositoryProviderInference, processNextAutopilotMission, AUTOPILOT_SOURCE_DISCOVERY_PROMPT } from './autopilot-orchestrator.ts';
+import { AUTOPILOT_WRITE_FILES, AUTOPILOT_WRITE_PREFIXES, isAllowedAutopilotWritePath } from './autopilot-github-write.ts';
+import { createAutopilotMission, initializeAutopilotMissionControl, type AutopilotMission, type AutopilotMissionStore } from './autopilot-mission-control.ts';
+import { initializeA2ARuntime } from './a2a-runtime.ts';
+import { getPostgresPool } from './db/postgres.ts';
 import { authorizeCapability } from './capability-authorization.ts';
 import { findProviderCompletionRejection, ProviderCompletionRejectedError } from './ai/completion.ts';
+import { aiOrchestrator } from './ai/orchestrator.ts';
 import { evaluateGeasPolicy } from './governance/geas-policy-engine.ts';
 
 test('Autopilot accepts only bounded read-only plans using known capabilities', () => {
@@ -399,6 +404,25 @@ test('Repository contribution attribution escapes backslashes before Markdown ta
   assert.ok(body.includes('| engineering-scientist | ' + expectedProvider + ' | ' + expectedModel + ' |'));
 });
 
+test('the draft PR names the model each provider reported, apart from the model that was requested', () => {
+  const specialist = { role: { id: 'engineering-scientist' }, provider: 'openrouter', model: 'asked-model' };
+  const attribution = buildRepositoryContributionAttribution(
+    'mission-471',
+    'glorifier-contributor',
+    { provider: 'gemini', model: 'asked-ceo', servedModel: 'reported-ceo' },
+    [{ ...specialist, servedModel: 'reported|model' }, specialist, { ...specialist, servedModel: 'reported|model' }],
+  );
+  assert.deepEqual(attribution.aiCeo, { provider: 'gemini', model: 'asked-ceo', servedModel: 'reported-ceo' });
+  assert.deepEqual(attribution.specialists.map(item => item.servedModel), ['reported|model', undefined]);
+
+  const body = appendRepositoryContributionAttribution('Automated repair summary.', attribution);
+  assert.ok(body.includes('- **AI CEO:** gemini / asked-ceo (served model: reported-ceo)'));
+  assert.ok(body.includes('| Specialist role | Provider | Requested model | Served model |\n| --- | --- | --- | --- |'));
+  assert.ok(body.includes('| engineering-scientist | openrouter | asked-model | reported\\|model |'));
+  assert.ok(body.includes('| engineering-scientist | openrouter | asked-model | not reported |'));
+  assert.ok(body.includes('"servedModel":"reported|model"'), 'the machine-readable record keeps both models');
+});
+
 test('Autopilot free-provider authorization rejects an attested model absent from the configured provider catalog', () => {
   const now = '2026-11-16T15:00:00.000Z';
   const env = {
@@ -649,6 +673,145 @@ test('a latched completion rejection survives a sibling save or heartbeat failur
   assert.deepEqual(persisted, ['sibling']);
   await settleAutopilotWave([], async () => { persisted.push('clean'); });
   assert.deepEqual(persisted, ['sibling', 'clean']);
+});
+
+test('the source-discovery prompt offers exactly the locations the write adapter accepts', () => {
+  // A path outside the write scope is dropped after inference already ran, so the repair is lost.
+  const directories = AUTOPILOT_SOURCE_DISCOVERY_PROMPT.match(/[\w.][\w./-]*\/(?=,| )/g) ?? [];
+  assert.deepEqual(directories, AUTOPILOT_WRITE_PREFIXES);
+  for (const directory of directories) assert.ok(isAllowedAutopilotWritePath(`${directory}example.ts`), `${directory} must be writable`);
+  for (const file of AUTOPILOT_WRITE_FILES) assert.ok(AUTOPILOT_SOURCE_DISCOVERY_PROMPT.includes(file), `${file} must be offered`);
+});
+
+function memoryMissionStore(): AutopilotMissionStore & { records: Map<string, AutopilotMission> } {
+  const records = new Map<string, AutopilotMission>();
+  const put = (mission: AutopilotMission) => {
+    records.set(mission.id, structuredClone(mission));
+    return structuredClone(mission);
+  };
+  return {
+    records,
+    async initialize() {},
+    async create(mission) { return put(mission); },
+    async get(id) { return structuredClone(records.get(id) ?? null); },
+    async list() { return [...records.values()].map(mission => structuredClone(mission)); },
+    async save(mission, expectedVersion) {
+      return records.get(mission.id)?.version === expectedVersion ? put({ ...mission, version: expectedVersion + 1 }) : null;
+    },
+    async claimNext(workerId, leaseMs, now, missionIds) {
+      const next = [...records.values()].find(mission => mission.status === 'queued' &&
+        (!mission.nextRunAt || Date.parse(mission.nextRunAt) <= Date.parse(now)) &&
+        (!missionIds || missionIds.includes(mission.id)));
+      return next ? put({
+        ...next, status: 'planning', leaseOwner: workerId, version: next.version + 1,
+        leaseExpiresAt: new Date(Date.parse(now) + leaseMs).toISOString(),
+      }) : null;
+    },
+    async renewLease() { return null; },
+    async recoverExpired() { return 0; },
+  };
+}
+
+const MISSION_APPROVALS = 'GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON';
+
+/** Runs a test against an Autopilot that is ready to claim missions, with nothing real behind it. */
+async function withOfflineAutopilot(
+  t: TestContext,
+  run: (store: ReturnType<typeof memoryMissionStore>) => Promise<void>,
+): Promise<void> {
+  const environment: Record<string, string> = {
+    // Never contacted: the pool and fetch are both replaced below.
+    DATABASE_URL: 'postgresql://test:test@127.0.0.1:1/test',
+    GLORIFIER_A2A_SIGNING_SECRET: 'unit-test-a2a-signing-secret',
+    GLORIFIER_REPOSITORY_AI_FREE_ONLY: 'true',
+    GLORIFIER_REPOSITORY_PUBLIC_CODE_EGRESS: 'true',
+    GLORIFIER_MONTHLY_AI_BUDGET_USD: '0',
+    GLORIFIER_PAID_INFERENCE_AUTHORIZED: 'false',
+    GLORIFIER_ALLOW_EXTERNAL_DATA_EGRESS: 'false',
+    GROQ_API_KEY: 'offline-fixture-key',
+    GROQ_BASE_URL: 'https://api.groq.com/openai/v1',
+    GROQ_MODEL: 'offline-fixture-model',
+    GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([{
+      providerId: 'groq', mode: 'vendor-free-tier', status: 'owner-attested', planName: 'Free',
+      modelId: 'offline-fixture-model', endpointUrl: 'https://api.groq.com/openai/v1',
+      evidenceUrl: 'https://console.groq.com/settings/limits',
+      attestedAt: new Date(Date.now() - 60_000).toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      monthlyPaidSpendLimitUsd: 0, autoTopUpEnabled: false, payAsYouGoEnabled: false, paidFallbackEnabled: false,
+      monthlyInvoicingEnabled: false, billingEnabled: false,
+      requestsPerMinute: 10, requestsPerDay: 100, maxTokensPerDay: 60_000, maxInputTokens: 12_000, maxOutputTokens: 2_048,
+    }]),
+    [MISSION_APPROVALS]: '[]',
+  };
+  const previous = Object.keys(environment).map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, environment);
+  const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('the network is unreachable'); });
+  const store = memoryMissionStore();
+  try {
+    t.mock.method(getPostgresPool(), 'query', async (sql: string) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS a2a_tasks')) return { rows: [] };
+      throw new Error('no other database access is expected');
+    });
+    await initializeA2ARuntime();
+    await initializeAutopilotMissionControl(store);
+    assert.equal(getAutopilotOrchestrationStatus().enabled, true, 'the fixture must reach the claim');
+    await run(store);
+  } finally {
+    network.mock.restore();
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await initializeAutopilotMissionControl(memoryMissionStore());
+  }
+}
+
+test('a mission waits in the queue until the owner approves its exact ID, instead of being used up', async (t) => {
+  await withOfflineAutopilot(t, async (store) => {
+    const inference = t.mock.method(aiOrchestrator, 'generate', async () => { throw new Error('no provider may be contacted'); });
+    const older = await createAutopilotMission(store, { requester: 'owner', idempotencyKey: 'wait-1', objective: 'Older mission, not approved yet.' });
+    const newer = await createAutopilotMission(store, { requester: 'owner', idempotencyKey: 'wait-2', objective: 'Newer mission.' });
+
+    // Two cycles were enough to block an unapproved mission for good.
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      const result = await processNextAutopilotMission(new Date(Date.now() + cycle * 120_000).toISOString());
+      assert.equal(result.status, 'idle');
+    }
+    assert.deepEqual([...store.records.values()], [older, newer], 'unapproved missions must not change at all');
+
+    // Approving the newer mission runs it, and the older one still waits in front of it.
+    process.env[MISSION_APPROVALS] = JSON.stringify([newer.id]);
+    await assert.rejects(processNextAutopilotMission(), 'planning starts and then stops at the unavailable quota store');
+    assert.equal(store.records.get(newer.id)?.planningAttempts, 1);
+    assert.deepEqual(store.records.get(older.id), older);
+    assert.equal(inference.mock.callCount(), 0);
+  });
+});
+
+test('a mission trace records the model a provider reported, and never fills it in from the request', async (t) => {
+  await withOfflineAutopilot(t, async (store) => {
+    t.mock.method(getPostgresPool(), 'connect', async () => ({ query: async () => ({ rowCount: 1 }), release() {} }));
+    const plan = JSON.stringify({ steps: [{ id: 'inspect', dependsOn: [], capability: 'github.get_repository', objective: 'Inspect the repository.', arguments: {} }] });
+    let reports = true;
+    t.mock.method(aiOrchestrator, 'generate', async ({ model, messages }: { model?: string; messages: Array<{ content: string }> }) => {
+      const planning = messages[0].content.startsWith('You are the GLORIFIER AI CEO.');
+      return {
+        provider: 'groq', model, completion: { status: 'complete', reason: 'stop', providerReason: 'stop' },
+        text: planning ? plan : 'The change is bounded and needs a test.',
+        ...(reports ? { servedModel: planning ? 'reported-ceo' : 'reported-specialist' } : {}),
+      };
+    });
+
+    for (reports of [true, false]) {
+      const mission = await createAutopilotMission(store, { requester: 'owner', idempotencyKey: `trace-${reports}`, objective: 'Inspect the repository.' });
+      process.env[MISSION_APPROVALS] = JSON.stringify([mission.id]);
+      await assert.rejects(processNextAutopilotMission(), 'the run stops after planning, at the unreachable GitHub read');
+
+      const trace = store.records.get(mission.id)?.executionTrace;
+      assert.ok(trace, 'the plan was recorded');
+      assert.deepEqual([trace.aiCeo.model, trace.specialists[0].model], ['offline-fixture-model', 'offline-fixture-model']);
+      assert.deepEqual([trace.aiCeo.servedModel, trace.specialists[0].servedModel], reports ? ['reported-ceo', 'reported-specialist'] : [undefined, undefined]);
+    }
+  });
 });
 
 test('the dispatch fence reads the durable lease, so a stale worker with a healthy heartbeat starts no inference', async () => {

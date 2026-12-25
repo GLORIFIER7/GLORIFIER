@@ -1,6 +1,6 @@
 import { getPostgresPool } from './db/postgres';
-import { initializeAssetRegistry } from './asset-registry';
-import { initializeBountyRevenueLedger } from './bounty-revenue';
+import { initializeAssetRegistry, CURRENT_ASSET_ACCOUNT_PREDICATE, CURRENT_ASSET_HOLDING_PREDICATE } from './asset-registry';
+import { initializeBountyRevenueLedger, getBountyRevenueSummary } from './bounty-revenue';
 import { initializeConnectionRegistry } from './connection-registry';
 
 export type GlorifierEconomicTruthStatus = 'estimated' | 'sourced' | 'corroborated' | 'verified';
@@ -28,14 +28,14 @@ export async function buildGlorifierSummaryReport(): Promise<GlorifierSummaryRep
   await initializeBountyRevenueLedger();
   const db = getPostgresPool();
 
-  const accounts = await db.query("SELECT COUNT(*)::int AS count FROM asset_account_registry");
-  const accountClasses = await db.query("SELECT asset_class, COUNT(*)::int AS count FROM asset_account_registry GROUP BY asset_class ORDER BY asset_class");
-  const holdings = await db.query("SELECT COUNT(*)::int AS count, COUNT(*) FILTER (WHERE market_value IS NOT NULL)::int AS known_value, COUNT(*) FILTER (WHERE source IS NOT NULL AND source <> '')::int AS source_backed, COUNT(*) FILTER (WHERE verification_status='verified')::int AS verified, COUNT(*) FILTER (WHERE COALESCE(verification_status,'not_verified') <> 'verified')::int AS not_verified FROM asset_holdings");
-  const values = await db.query("SELECT COALESCE(currency,'UNKNOWN') AS currency, COALESCE(SUM(market_value) FILTER (WHERE market_value IS NOT NULL),0) AS total FROM asset_holdings GROUP BY COALESCE(currency,'UNKNOWN') ORDER BY currency");
+  const accounts = await db.query("SELECT COUNT(*)::int AS count FROM asset_account_registry WHERE " + CURRENT_ASSET_ACCOUNT_PREDICATE);
+  const accountClasses = await db.query("SELECT asset_class, COUNT(*)::int AS count FROM asset_account_registry WHERE " + CURRENT_ASSET_ACCOUNT_PREDICATE + " GROUP BY asset_class ORDER BY asset_class");
+  const holdings = await db.query("SELECT COUNT(*)::int AS count, COUNT(*) FILTER (WHERE market_value IS NOT NULL)::int AS known_value, COUNT(*) FILTER (WHERE source IS NOT NULL AND source <> '')::int AS source_backed, COUNT(*) FILTER (WHERE verification_status='verified')::int AS verified, COUNT(*) FILTER (WHERE COALESCE(verification_status,'not_verified') <> 'verified')::int AS not_verified FROM asset_holdings WHERE " + CURRENT_ASSET_HOLDING_PREDICATE);
+  const values = await db.query("SELECT COALESCE(currency,'UNKNOWN') AS currency, COALESCE(SUM(market_value) FILTER (WHERE market_value IS NOT NULL),0) AS total FROM asset_holdings WHERE " + CURRENT_ASSET_HOLDING_PREDICATE + " GROUP BY COALESCE(currency,'UNKNOWN') ORDER BY currency");
   const evidence = await db.query("SELECT COUNT(*)::int AS count, MAX(observed_at) AS latest_observed_at FROM asset_evidence");
   const evidenceSources = await db.query("SELECT DISTINCT source FROM asset_evidence WHERE source IS NOT NULL AND source <> '' ORDER BY source");
   const connections = await db.query("SELECT status, COUNT(*)::int AS count FROM connection_registry GROUP BY status");
-  const revenue = await db.query("SELECT currency, COALESCE(SUM(amount) FILTER (WHERE status='pending'),0) AS pending, COALESCE(SUM(amount) FILTER (WHERE status='confirmed' AND event_type IN ('reward-received','payout-recorded') AND external_ref IS NOT NULL AND external_ref <> ''),0) AS confirmed, COALESCE(SUM(amount) FILTER (WHERE status='cancelled'),0) AS cancelled FROM bounty_revenue_ledger GROUP BY currency ORDER BY currency");
+  const revenue = await getBountyRevenueSummary();
 
   const byClass: Record<string, number> = {};
   for (const row of accountClasses.rows) byClass[String(row.asset_class)] = Number(row.count);
@@ -43,7 +43,7 @@ export async function buildGlorifierSummaryReport(): Promise<GlorifierSummaryRep
   for (const row of values.rows) marketValueByCurrency[String(row.currency)] = numeric(row.total);
   const byRevenueCurrency: Record<string, { pending: number; confirmed: number; cancelled: number }> = {};
   let verifiedRevenue = 0;
-  for (const row of revenue.rows) {
+  for (const row of revenue) {
     const currency = String(row.currency);
     const item = { pending: numeric(row.pending), confirmed: numeric(row.confirmed), cancelled: numeric(row.cancelled) };
     byRevenueCurrency[currency] = item;
@@ -62,7 +62,7 @@ export async function buildGlorifierSummaryReport(): Promise<GlorifierSummaryRep
       'Every financial claim preserves source and observation provenance.'
     ],
     assets: { accountCount: Number(accounts.rows[0]?.count || 0), holdingCount: Number(holdings.rows[0]?.count || 0), byClass, marketValueByCurrency, marketValueKnownCount: Number(holdings.rows[0]?.known_value || 0), sourceBackedHoldingCount: Number(holdings.rows[0]?.source_backed || 0), verification: { verified: Number(holdings.rows[0]?.verified || 0), notVerified: Number(holdings.rows[0]?.not_verified || 0) } },
-    revenue: { estimated: 0, contracted: 0, invoiced: 0, paid: 0, verified: verifiedRevenue, byCurrency: byRevenueCurrency, note: 'Only confirmed reward-received/payout-recorded events with an external evidence reference are included in verified revenue. Asset market value is excluded.' },
+    revenue: { estimated: 0, contracted: 0, invoiced: 0, paid: 0, verified: verifiedRevenue, byCurrency: byRevenueCurrency, note: 'Manual bounty records are unverified claims until an authoritative settlement receipt is bound. Asset market value is excluded.' },
     claimable: { status: 'not_recorded', count: 0, estimatedValueByCurrency: {}, verifiedValueByCurrency: {}, note: 'No claimable amount is inferred from asset or market data. Any future calculated claimable amount remains NOT VERIFIED until qualifying evidence is recorded.' },
     evidence: { count: Number(evidence.rows[0]?.count || 0), latestObservedAt: evidence.rows[0]?.latest_observed_at ? new Date(evidence.rows[0].latest_observed_at).toISOString() : null, sources: evidenceSources.rows.map((row: any) => String(row.source)) },
     connections: { total: Object.values(connectionCounts).reduce((a,b) => a+b, 0), authorized: connectionCounts.authorized || 0, degraded: connectionCounts.degraded || 0, expired: connectionCounts.expired || 0, revoked: connectionCounts.revoked || 0, disabled: connectionCounts.disabled || 0 },

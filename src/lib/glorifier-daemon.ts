@@ -4,9 +4,11 @@ import { runAgentMinerCycle } from './agent-miner';
 import { runInternetDiscoveryFabricCycle } from './internet-discovery-fabric';
 import { runModelNetworkDiscovery } from './model-network';
 import { synchronizeAIWebNetwork } from './ai-web-network';
+import { runAutonomousGrowthCycle } from './autonomous-growth';
 import { getAutopilotMissionControlStatus, getAutopilotMissionStore, recoverAutopilotMissionsIfAvailable } from './autopilot-mission-control';
 import { createAutopilotObservationMission } from './autopilot-observation-intake';
 import { getAutopilotOrchestrationStatus, processNextAutopilotMission } from './autopilot-orchestrator';
+import { redactCredentials } from './credential-redaction.ts';
 
 type DaemonState = 'STOPPED' | 'RUNNING' | 'DEGRADED';
 type ComponentStatus = { name: string; lastRunAt: string | null; lastSuccessAt: string | null; failures: number; lastError: string | null };
@@ -33,6 +35,9 @@ let timer: ReturnType<typeof setInterval> | null = null;
 let inFlight: Promise<void> | null = null;
 let inFlightCaptureMode: 'automatic' | 'full' | null = null;
 let state: DaemonState = 'STOPPED';
+// Set by an explicit stop until the next start, so a cycle that ends later does not report the
+// daemon as running again while no timer is left.
+let stopRequested = false;
 let cycleCount = 0;
 let lastRunAt: string | null = null;
 let lastSuccessAt: string | null = null;
@@ -49,11 +54,16 @@ function component(name: string): ComponentStatus {
   return created;
 }
 
+// Redact before anything shortens the text: a cut can remove the part that identifies a credential.
+function errorMessage(error: unknown): string {
+  return redactCredentials(error instanceof Error ? error.message : String(error));
+}
+
 async function runComponent(name: string, operation: () => Promise<unknown>) {
   const status = component(name);
   status.lastRunAt = new Date().toISOString();
   try { await operation(); status.lastSuccessAt = new Date().toISOString(); status.lastError = null; }
-  catch (error) { status.failures += 1; status.lastError = error instanceof Error ? error.message : String(error); throw error; }
+  catch (error) { status.failures += 1; status.lastError = errorMessage(error); throw error; }
 }
 
 function getIntervalMs() { return Math.max(60_000, Number(process.env.GLORIFIER_DAEMON_INTERVAL_MS) || DEFAULT_INTERVAL_MS); }
@@ -103,6 +113,11 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
       ['internet-discovery-world-graph', () => runInternetDiscoveryFabricCycle('glorifier-daemon', { captureMode })],
       ['model-network-discovery', () => runModelNetworkDiscovery('glorifier-daemon')],
       ['ai-web-network-index', () => synchronizeAIWebNetwork('glorifier-daemon')],
+      ['reinvestment-plan', async () => {
+        if (process.env.GLORIFIER_AUTO_REINVEST_ENABLED !== 'true') return { status: 'not-enabled' };
+        // Newly scheduled work never reserves a payout or dispatches its AI council.
+        return runAutonomousGrowthCycle();
+      }],
       ['autopilot-mission-recovery', async () => ({
         persistence: getAutopilotMissionControlStatus(),
         recovered: await recoverAutopilotMissionsIfAvailable(),
@@ -118,7 +133,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
         await runComponent(name, operation);
         if (DATABASE_BACKED_DISCOVERY_STAGES.has(name)) discoverySucceeded = true;
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = errorMessage(error);
         errors.push(name + ': ' + message);
         const store = getAutopilotMissionStore();
         if (store) {
@@ -136,7 +151,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
               evidenceRefs: [`urn:glorifier:daemon:cycle:${cycleCount}:component:${name}`],
             });
           } catch (intakeError) {
-            errors.push('autopilot-observation-intake: ' + (intakeError instanceof Error ? intakeError.message : String(intakeError)));
+            errors.push('autopilot-observation-intake: ' + errorMessage(intakeError));
           }
         }
       }
@@ -152,8 +167,10 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
     }
     lastErrors = errors;
     if (!errors.length) lastSuccessAt = new Date().toISOString();
-    state = errors.length ? 'DEGRADED' : 'RUNNING';
-    nextRunAt = new Date(Date.now() + getIntervalMs()).toISOString();
+    if (!stopRequested) {
+      state = errors.length ? 'DEGRADED' : 'RUNNING';
+      nextRunAt = new Date(Date.now() + getIntervalMs()).toISOString();
+    }
     // Name the failing components, not their messages, which can carry provider details.
     const failedComponents = [...new Set(errors.map(entry => entry.split(': ', 1)[0]))];
     const logCycle = errors.length ? console.warn : console.log;
@@ -166,6 +183,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
 export function startGlorifierDaemon() {
   if (timer) return getGlorifierDaemonSnapshot();
   if (String(process.env.GLORIFIER_DAEMON_ENABLED || 'true').toLowerCase() === 'false') return getGlorifierDaemonSnapshot();
+  stopRequested = false;
   state = 'RUNNING';
   void runGlorifierDaemonCycle('startup').catch(error => { state = 'DEGRADED'; console.warn('[GLORIFIERDaemon] startup cycle deferred:', error); });
   timer = setInterval(() => { if (state !== 'STOPPED' && !inFlight) void runGlorifierDaemonCycle('scheduled').catch(error => { state = 'DEGRADED'; console.warn('[GLORIFIERDaemon] scheduled cycle deferred:', error); }); }, getIntervalMs());
@@ -176,7 +194,7 @@ export function startGlorifierDaemon() {
 }
 
 export function stopGlorifierDaemon() {
-  if (timer) clearInterval(timer); timer = null; state = 'STOPPED'; nextRunAt = null;
+  if (timer) clearInterval(timer); timer = null; stopRequested = true; state = 'STOPPED'; nextRunAt = null;
   return getGlorifierDaemonSnapshot();
 }
 

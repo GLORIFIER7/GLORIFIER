@@ -2,6 +2,7 @@ import { stripTrailingSlashes } from './linear-string.mjs';
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
+import { servedModelEvidence } from "../src/lib/ai/completion.ts";
 
 const MCP_VERSION = "2026-07-28";
 const DEFAULT_ORIGIN = "https://glorifier.pages.dev";
@@ -11,7 +12,7 @@ const MAX_BYTES = 1000000;
 const PROBE = "GLORIFIER live provider connectivity probe. Reply with a short confirmation.";
 const PROVIDERS = [
   { id: "openai", key: "OPENAI_API_KEY", model: "OPENAI_MODEL", base: "OPENAI_BASE_URL", url: "https://api.openai.com/v1", defaultModel: "gpt-4o", kind: "openai" },
-  { id: "gemini", key: "GEMINI_API_KEY", model: "GEMINI_MODEL", url: "https://generativelanguage.googleapis.com/v1beta", defaultModel: "gemini-2.5-flash", kind: "gemini" },
+  { id: "gemini", key: "GEMINI_API_KEY", model: "GEMINI_MODEL", url: "https://generativelanguage.googleapis.com/v1beta", defaultModel: "", kind: "gemini" },
   { id: "anthropic", key: "ANTHROPIC_API_KEY", model: "ANTHROPIC_MODEL", url: "https://api.anthropic.com/v1", defaultModel: "", kind: "anthropic" },
   { id: "nvidia-nemotron", key: "NVIDIA_API_KEY", model: "NVIDIA_MODEL", base: "NVIDIA_BASE_URL", url: "https://integrate.api.nvidia.com/v1", defaultModel: "nvidia/nemotron-3.5-super-vl-120b-a12b", kind: "openai", authorize: "NVIDIA_AUTHORIZED" },
 ];
@@ -111,11 +112,10 @@ function modelIdsUrl(provider, base) {
   return base + "/models";
 }
 
+// Never picks a model from the catalogue: which one is free is the owner's to establish.
 function modelFor(provider, ids, env) {
   const selected = (env[provider.model] || provider.defaultModel || "").trim();
-  if (selected && ids.includes(selected)) return selected;
-  if (!selected && provider.id === "gemini") return ids.find((id) => /flash/i.test(id)) || null;
-  return null;
+  return ids.includes(selected) ? selected : null;
 }
 
 function inferenceFor(provider, base, model, key) {
@@ -219,7 +219,7 @@ export async function probeProvider(provider, env, allowMetered) {
   }
   const model = modelFor(provider, ids, env);
   if (!model) {
-    result.reason = "No configured model was confirmed in this provider catalogue.";
+    result.reason = provider.model + " must name a model that this provider's catalogue offers.";
     return result;
   }
   result.modelId = model;
@@ -239,6 +239,7 @@ export async function probeProvider(provider, env, allowMetered) {
   }
   result.status = "VERIFIED";
   result.inference = "VERIFIED";
+  Object.assign(result, servedModelEvidence(model, provider.kind === "gemini" ? inference.payload.modelVersion : inference.payload.model));
   result.responseChars = answer.length;
   result.responseSha256 = createHash("sha256").update(answer).digest("hex");
   return result;

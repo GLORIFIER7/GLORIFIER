@@ -24,22 +24,37 @@ export function normalizeAutopilotWriteBranch(value: unknown): string {
   return value;
 }
 
+/** Everything the Autopilot may change. The source-discovery prompt offers exactly these locations. */
+export const AUTOPILOT_WRITE_PREFIXES: readonly string[] = ['src/', 'scripts/', 'tests/', 'docs/'];
+export const AUTOPILOT_WRITE_FILES: readonly string[] = ['AGENT_RUNTIME.md', 'README.md'];
+// Permit source and documentation, never arbitrary configuration/credential formats.
+const SOURCE_DOCUMENT_EXTENSIONS = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs|c|h|cpp|hpp|java|kt|cs|rb|sh|sql|html|css|scss|md|mdx|rst|txt)$/i;
+
+/** File names AGENT_RUNTIME.md keeps out of Autopilot changes in every directory, in lower case. */
+const REJECTED_FILE_NAMES = [
+  // Dependency manifests and lockfiles.
+  /^(?:package|package-lock|npm-shrinkwrap)\.json$/,
+  /^(?:pnpm-lock\.yaml|pyproject\.toml|cargo\.toml|go\.mod|go\.sum|pipfile|gemfile)$/,
+  /^requirements.*\.(?:txt|in)$/,
+  /\.lockb?$/,
+  // Key files, and files named after the credentials they describe.
+  /\.(?:pem|key|p12|pfx)$/,
+  /(?:credentials?|secrets?|private[-_]?key|service[-_]?account)(?:\.|$)/,
+];
+
 export function isAllowedAutopilotWritePath(value: unknown): value is string {
   if (typeof value !== 'string' || !value || value.length > 200 ||
       value.startsWith('/') || value.includes('\\') || value.includes('\0')) return false;
   const segments = value.split('/');
-  if (segments.some(segment => !segment || segment === '.' || segment === '..' || segment.toLowerCase().includes('.env'))) {
+  if (segments.some(segment => !segment || segment.startsWith('.') || segment.toLowerCase().includes('.env'))) {
     return false;
   }
   if (segments.some(segment => ['.git', 'node_modules', 'secrets', 'credentials'].includes(segment.toLowerCase()))) {
     return false;
   }
-  return value.startsWith('src/')
-    || value.startsWith('scripts/')
-    || value.startsWith('tests/')
-    || value.startsWith('docs/')
-    || value === 'AGENT_RUNTIME.md'
-    || value === 'README.md';
+  const fileName = segments[segments.length - 1].toLowerCase();
+  if (!SOURCE_DOCUMENT_EXTENSIONS.test(fileName) || REJECTED_FILE_NAMES.some(pattern => pattern.test(fileName))) return false;
+  return AUTOPILOT_WRITE_PREFIXES.some(prefix => value.startsWith(prefix)) || AUTOPILOT_WRITE_FILES.includes(value);
 }
 
 const requireMessage = (value: unknown, label: string, maximum = 120): string => {

@@ -9,7 +9,8 @@ import {
   normalizeRepositoryProviderId,
   normalizeRepositoryProviderEndpoint,
   isSafeRepositoryContributionInput,
-  isRepositoryMissionPublicContentApproved
+  isRepositoryMissionPublicContentApproved,
+  listRepositoryApprovedMissionIds
 } from './repository-contributor-policy.mjs';
 
 const NOW = '2026-11-16T15:00:00.000Z';
@@ -344,6 +345,52 @@ test('requires an explicit repository-only free mode and $0 paid-inference polic
   assert.equal(getRepositoryFreeContributorPolicy({ env: { ...env, GLORIFIER_MONTHLY_AI_BUDGET_USD: '1' }, configuredProviders: [], now: NOW }).authorized, false);
 });
 
+// Capture the entire documented assignment, including malformed values, so an
+// invalid duplicate cannot disappear from the consistency check.
+function assertDocumentedFlag(documentation, flag, value) {
+  const assignments = [...documentation.matchAll(new RegExp(flag + '=([^`\\r\\n]*)', 'g'))];
+  assert.deepEqual(assignments.map(match => match[1]), [value], flag);
+}
+
+test('documentation flag validation rejects partial values and invalid duplicates', () => {
+  const flag = 'GLORIFIER_PAID_INFERENCE_AUTHORIZED';
+  const budget = 'GLORIFIER_MONTHLY_AI_BUDGET_USD';
+  const assignment = (name, value) => '`' + name + '=' + value + '`';
+  assertDocumentedFlag(assignment(flag, 'false'), flag, 'false');
+  assertDocumentedFlag(assignment(budget, '0'), budget, '0');
+  for (const [name, expected, invalid] of [
+    [flag, 'false', 'falsey'],
+    [flag, 'false', 'false true'],
+    [flag, 'false', 'false/true'],
+    [budget, '0', '01'],
+    [budget, '0', '0.5'],
+    [budget, '0', '0e1'],
+    [budget, '0', ''],
+  ]) {
+    assert.throws(() => assertDocumentedFlag(assignment(name, invalid), name, expected), { code: 'ERR_ASSERTION' });
+    assert.throws(() => assertDocumentedFlag(assignment(name, expected) + ' ' + assignment(name, invalid), name, expected), { code: 'ERR_ASSERTION' });
+  }
+});
+
+test('runtime documentation specifies one consistent free-only inference gate', () => {
+  const documentation = readFileSync(new URL('../../../AGENT_RUNTIME.md', import.meta.url), 'utf8');
+  const flags = {
+    GLORIFIER_REPOSITORY_AI_FREE_ONLY: 'true',
+    GLORIFIER_REPOSITORY_PUBLIC_CODE_EGRESS: 'true',
+    GLORIFIER_MONTHLY_AI_BUDGET_USD: '0',
+    GLORIFIER_PAID_INFERENCE_AUTHORIZED: 'false',
+    GLORIFIER_ALLOW_EXTERNAL_DATA_EGRESS: 'false'
+  };
+  for (const [flag, value] of Object.entries(flags)) {
+    assertDocumentedFlag(documentation, flag, value);
+  }
+  assert.equal(getRepositoryFreeContributorPolicy({ env: flags, now: NOW }).authorized, true);
+  assert.doesNotMatch(documentation, /all three owner-controlled environment flags must be explicitly set to `true`/);
+  assert.match(documentation, /owner must verify that the complete mission objective and all context.*are public before egress/);
+  assert.match(documentation, /mission-ID allowlist is not a privacy filter/);
+  assert.match(documentation, /If any context is private, sensitive, unknown or changes after verification, do not authorize egress/);
+});
+
 test('does not expose provider API keys or secrets in contributor status', () => {
   const env = {
     GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([
@@ -485,6 +532,51 @@ test('only exact owner-approved public mission IDs authorize mission-content egr
   }, 'mission-public-1'), false);
 });
 
+
+test('invalid mission ID inputs are refused before accessing the approval setting', () => {
+  let accesses = 0;
+  const env = {
+    get GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON() {
+      accesses += 1;
+      return JSON.stringify(['mission-public-1', 'a'.repeat(128)]);
+    },
+  };
+  for (const invalid of [
+    undefined, null, 42, true, [], ['mission-public-1'], Object('mission-public-1'),
+    { toString: () => 'mission-public-1' }, '', '*', ' mission-public-1', 'mission-public-1/',
+    'a'.repeat(129),
+  ]) assert.equal(isRepositoryMissionPublicContentApproved(env, invalid), false);
+  assert.equal(accesses, 0, 'invalid mission IDs must be rejected before parsing approvals');
+  assert.equal(isRepositoryMissionPublicContentApproved(env, 'mission-public-1'), true);
+  assert.equal(isRepositoryMissionPublicContentApproved(env, 'a'.repeat(128)), true);
+  assert.equal(accesses, 2);
+});
+
+test('non-object approval environments cannot authorize public mission content', () => {
+  const env = Object.assign(() => {}, {
+    GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON: '["mission-public-1"]',
+  });
+  for (const invalid of [undefined, null, false, 42, 'mission-public-1', env]) {
+    assert.deepEqual(listRepositoryApprovedMissionIds(invalid), []);
+    assert.equal(isRepositoryMissionPublicContentApproved(invalid, 'mission-public-1'), false);
+  }
+});
+
+test('the approved mission IDs are listed only when the whole setting is valid', () => {
+  const list = (value) => listRepositoryApprovedMissionIds({
+    GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON: value,
+  });
+  assert.deepEqual(list('["mission-1","mission-2"]'), ['mission-1', 'mission-2']);
+  const hundred = Array.from({ length: 100 }, (_, index) => `mission-${index}`);
+  assert.deepEqual(list(JSON.stringify(hundred)), hundred);
+  for (const invalid of [
+    undefined, '', '[]', 'null', 'mission-1', '["mission-1"', '{"mission-1":true}',
+    '["mission-1",2]', '["mission-1","*"]', '["mission-1",""]',
+    JSON.stringify([...hundred, 'mission-100']),
+    JSON.stringify(['a'.repeat(128), ' '.repeat(8_000)]),
+  ]) assert.deepEqual(list(invalid), [], String(invalid).slice(0, 40));
+  assert.deepEqual(listRepositoryApprovedMissionIds(undefined), []);
+});
 
 test('requires the exact attested model ID to be present in the configured provider catalog', () => {
   const valid = attestation('gemini', 'vendor-free-tier', {

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Bot, BrainCircuit, DollarSign, Gauge, Play, ShieldCheck, TrendingUp, Wallet } from 'lucide-react';
 import { MonetizationPolicy, SovereignStats } from '../types';
 import type { User } from 'firebase/auth';
+import { FREE_AI_REQUESTS } from '../lib/business-model-contract';
 import { authenticatedFetch } from '../lib/firebase';
 
 interface MonetizationManagerProps {
@@ -14,20 +15,23 @@ interface MonetizationManagerProps {
 export const MonetizationManager: React.FC<MonetizationManagerProps> = ({ policy, stats, onUpdatePolicy, currentUser }) => {
   const [checkoutLoading, setCheckoutLoading] = useState< 'pro' | 'business' | null>(null);
   const [subscription, setSubscription] = useState<{ plan_id?: string; status?: string; expires_at?: string } | null>(null);
+  const [aiRequests, setAiRequests] = useState<{ plan: number; free: number } | null>(null);
   const [paymentMessage, setPaymentMessage] = useState('');
 
   useEffect(() => {
-    if (!currentUser) { setSubscription(null); return; }
+    if (!currentUser) { setSubscription(null); setAiRequests(null); return; }
     let cancelled = false;
-    void authenticatedFetch('/api/monetization/subscription?customerReference=' + encodeURIComponent(currentUser.uid), { cache: 'no-store' })
-      .then(async (response) => {
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok || data?.ok !== true) throw new Error(data?.error || 'Subscription status unavailable');
-        if (!cancelled) setSubscription(data.subscription || null);
-      })
-      .catch((error) => {
-        if (!cancelled) setPaymentMessage(error instanceof Error ? error.message : 'Subscription status unavailable');
-      });
+    const load = async () => {
+      const response = await authenticatedFetch('/api/monetization/subscription?customerReference=' + encodeURIComponent(currentUser.uid), { cache: 'no-store' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok !== true) throw new Error(data?.error || 'Subscription status unavailable');
+      if (cancelled) return;
+      setSubscription(data.subscription || null);
+      setAiRequests(data.aiRequests || null);
+    };
+    void load().catch((error) => {
+      if (!cancelled) setPaymentMessage(error instanceof Error ? error.message : 'Subscription status unavailable');
+    });
 
     const params = new URLSearchParams(window.location.search);
     const orderId = params.get('token');
@@ -40,13 +44,19 @@ export const MonetizationManager: React.FC<MonetizationManagerProps> = ({ policy
       }).then(async (response) => {
         const data = await response.json().catch(() => ({}));
         const confirmed = data?.subscription;
-        if (!response.ok || data?.ok !== true || confirmed?.active !== true || confirmed?.verifiedRevenue !== true || !confirmed?.plan?.id || !confirmed?.revenueEvent?.eventId) {
+        const testPayment = confirmed?.environment === 'sandbox';
+        const revenueRecorded = confirmed?.verifiedRevenue === true && Boolean(confirmed?.revenueEvent?.eventId);
+        if (!response.ok || data?.ok !== true || confirmed?.active !== true || !confirmed?.plan?.id || (!testPayment && !revenueRecorded)) {
           throw new Error(data?.error || 'The server did not confirm a completed PayPal capture and active subscription.');
         }
         if (cancelled) return;
         setSubscription({ plan_id: confirmed.plan.id, status: 'active' });
-        setPaymentMessage('Payment capture and active subscription were confirmed by the server.');
+        setPaymentMessage(testPayment
+          ? 'PayPal sandbox test payment confirmed. The plan is active, and no revenue was recorded.'
+          : 'Payment capture and active subscription were confirmed by the server.');
         window.history.replaceState({}, '', window.location.pathname);
+        // The new end date and credits. The payment stays confirmed even when they cannot be read.
+        await load().catch((error) => console.warn('Plan details unavailable:', error));
       }).catch((error) => {
         if (!cancelled) setPaymentMessage(error instanceof Error ? error.message : 'Payment confirmation failed.');
       });
@@ -144,7 +154,7 @@ export const MonetizationManager: React.FC<MonetizationManagerProps> = ({ policy
         <div className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="rounded-xl border border-slate-800 bg-slate-950 p-4">
             <div className="font-semibold text-white">Free</div><div className="mt-1 text-2xl font-bold">$0</div>
-            <div className="mt-2 text-xs text-slate-400">Basic tools with usage limits.</div>
+            <div className="mt-2 text-xs text-slate-400">{FREE_AI_REQUESTS} AI requests per 30 days.</div>
           </div>
           <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4">
             <div className="font-semibold text-white">Pro</div><div className="mt-1 text-2xl font-bold">$9.99<span className="text-xs text-slate-500">/month</span></div>
@@ -157,7 +167,9 @@ export const MonetizationManager: React.FC<MonetizationManagerProps> = ({ policy
             <button onClick={() => startCheckout('business')} disabled={checkoutLoading !== null} className="mt-4 w-full rounded-lg bg-slate-100 px-3 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50">{checkoutLoading === 'business' ? 'Opening PayPal...' : 'Subscribe Business'}</button>
           </div>
         </div>
-        {subscription && <div className="mt-4 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3 text-sm text-emerald-200">Server-reported subscription record: {subscription.plan_id} · {subscription.status}{subscription.expires_at ? ' · renews/expires ' + new Date(subscription.expires_at).toLocaleDateString() : ''}</div>}
+        <p className="mt-3 text-xs text-slate-400">We reserve one credit before sending an AI request. If the connection fails, the credit stays reserved until we can verify the outcome. A payment covers 30 days and does not renew by itself. Paying again before the plan ends adds 30 days and the new credits to what is left.</p>
+        {subscription && <div className="mt-4 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3 text-sm text-emerald-200">Server-reported subscription record: {subscription.plan_id} · {subscription.status}{subscription.status === 'reconciliation_required' ? ' · payment environment unverified; no entitlement implied' : subscription.expires_at ? ' · paid until ' + new Date(subscription.expires_at).toLocaleDateString() : ''}</div>}
+        {aiRequests && <div className="mt-3 text-sm text-slate-300">AI requests left: {aiRequests.plan} from your plan, {aiRequests.free} free</div>}
         {paymentMessage && <div className="mt-4 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-sm text-amber-200">{paymentMessage}</div>}
       </div>
 

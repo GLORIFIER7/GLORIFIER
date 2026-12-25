@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { evaluateLiveAiEnvironment, verifyLiveAiEnvironment } from "./verify-live-ai-probe-environment.mjs";
-import { isValidMcpToolResult, normalizeHttpsOrigin, parseModelIds, probeA2A, probeProvider, probeNvidiaCatalogOnly } from "./live-ai-connectivity-matrix.mjs";
+import { buildConnectivityMatrix, isValidMcpToolResult, normalizeHttpsOrigin, parseModelIds, probeA2A, probeProvider, probeNvidiaCatalogOnly } from "./live-ai-connectivity-matrix.mjs";
 
 test("normalizes the single approved GLORIFIER Pages origin", () => {
   assert.equal(normalizeHttpsOrigin("https://glorifier.pages.dev/"), "https://glorifier.pages.dev");
@@ -120,6 +120,61 @@ test("metered inference stores only a response digest", async () => {
   } finally { globalThis.fetch = original; }
 });
 
+test("Gemini inference runs only on the model the owner configured", async (t) => {
+  const generated = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const target = new URL(String(url));
+    // Everything else the matrix probes is unavailable here.
+    if (target.hostname !== "generativelanguage.googleapis.com") return new Response("{}", { status: 503 });
+    if (init.method === "GET") {
+      return new Response(JSON.stringify({ models: ["gemini-2.5-flash", "gemini-paid-flash", "gemini-chosen"]
+        .map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ["generateContent"] })) }), { status: 200 });
+    }
+    generated.push(target.pathname);
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }), { status: 200 });
+  });
+  const probeGemini = async (env) => (await buildConnectivityMatrix({
+    ALLOW_METERED_PROBES: "true", GEMINI_API_KEY: "test-secret", ...env,
+  })).checks.find((check) => check.id === "gemini");
+
+  const unset = await probeGemini({});
+  assert.deepEqual(generated, [], "no model may be picked on the owner's behalf, retired or paid");
+  assert.equal(unset.inference, "NOT_RUN");
+  assert.match(unset.reason, /GEMINI_MODEL/);
+
+  const notOffered = await probeGemini({ GEMINI_MODEL: "gemini-retired" });
+  assert.deepEqual(generated, []);
+  assert.equal(notOffered.inference, "NOT_RUN");
+
+  const chosen = await probeGemini({ GEMINI_MODEL: "gemini-chosen" });
+  assert.deepEqual(generated, ["/v1beta/models/gemini-chosen:generateContent"]);
+  assert.equal(chosen.inference, "VERIFIED");
+});
+
+test("a live probe reports which model answered, apart from the model it asked for", async (t) => {
+  let reply = {};
+  t.mock.method(globalThis, "fetch", async (_url, init) => new Response(JSON.stringify(init.method === "GET"
+    ? { data: [{ id: "asked" }], models: [{ name: "models/asked" }] }
+    : { choices: [{ message: { content: "ok" } }], content: [{ text: "ok" }], candidates: [{ content: { parts: [{ text: "ok" }] } }], ...reply }), { status: 200 }));
+  const probe = (kind) => probeProvider({ id: kind, key: "KEY", model: "MODEL", url: "https://provider.example/v1", kind },
+    { KEY: "test-secret", MODEL: "asked" }, true);
+
+  for (const [kind, field] of [["gemini", "modelVersion"], ["anthropic", "model"], ["openai", "model"]]) {
+    for (const [reported, servedModel, servedModelVerification] of [
+      ["another", "another", "differs"],
+      ["asked", "asked", "matches"],
+      [undefined, null, "unreported"],
+      ["   ", null, "unreported"],
+      [{ id: "asked" }, null, "unreported"],
+    ]) {
+      reply = { [field]: reported };
+      const result = await probe(kind);
+      assert.equal(result.status, "VERIFIED");
+      assert.deepEqual([result.modelId, result.servedModel, result.servedModelVerification],
+        ["asked", servedModel, servedModelVerification], `${kind}: ${JSON.stringify(reported)}`);
+    }
+  }
+});
 
 test("live AI environment preflight requires explicit independent protection", () => {
   const validEnvironment = {

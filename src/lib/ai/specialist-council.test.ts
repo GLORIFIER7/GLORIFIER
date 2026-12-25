@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runSpecialistCouncil, isStandingMissionRequestAuthorized, SpecialistCouncilInputError } from './specialist-council.ts';
+import { runSpecialistCouncil, isStandingMissionRequestAuthorized, SpecialistCouncilIncompleteError, SpecialistCouncilInputError } from './specialist-council.ts';
 import { aiOrchestrator, assertAIProviderResponseAttribution } from './orchestrator';
 import { inspect } from 'node:util';
 import { IncompleteProviderResponseError, ProviderCompletionRejectedError, findProviderCompletionRejection } from './completion.ts';
@@ -44,7 +44,8 @@ test('a truncated specialist response keeps its typed cause through council aggr
       return { provider: selection.providerId, model: selection.modelId, text: 'A complete specialist finding about provider boundaries.', latencyMs: 5 } as never;
     },
   }).then(() => assert.fail('a council with a truncated specialist must not succeed'), (reason: unknown) => reason);
-  assert.ok(error instanceof Error);
+  assert.ok(error instanceof SpecialistCouncilIncompleteError, 'the council route shows the text of this error only');
+  assert.equal(error.name, 'SpecialistCouncilIncompleteError');
   assert.match(error.message, /provider response not proven complete/);
   assert.doesNotMatch(error.message, /partial specialist finding/, 'partial text stays out of the aggregate message');
   assert.equal(findProviderCompletionRejection(error)?.reason, 'max_output_tokens');

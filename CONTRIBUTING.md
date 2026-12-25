@@ -24,6 +24,10 @@ Contributions should preserve these project principles:
 - Least privilege and observable behavior are preferred.
 - Changes affecting economic state, credentials, authorization, or production execution require explicit review.
 
+## Core language standards
+
+New core infrastructure defaults to Rust under [the Rust-first policy](docs/architecture/rust-first-core.md). Use the pinned native workspace and its exact lockfile; prefer safe Rust and existing maintained libraries. Keep application orchestration, provider adapters, web/Worker integration, scientific work, and stable native contracts in their appropriate existing languages. Explain and independently review any exception. A change to policy or build tooling is not an authorization to migrate or deploy a service.
+
 ## Pull requests
 
 A good pull request should:

@@ -199,6 +199,53 @@ test('Monetization Manager sends the allowlisted broker policy context without f
 });
 
 
+test('the plan screen states the free limit that the server counts, and promises no renewal', async () => {
+  const manager = await readSource('src/components/MonetizationManager.tsx');
+  assert.match(manager, /\{FREE_AI_REQUESTS\} AI requests per 30 days\./);
+  const credits = await readSource('src/lib/revenue/ai-credits.ts');
+  assert.match(credits, /import \{ FREE_AI_REQUESTS \} from ['"]\.\.\/business-model-contract['"]/);
+  assert.match(credits, /\[customer, id, FREE_AI_REQUESTS\]/);
+  assert.match(manager, /does not renew by itself/);
+  assert.match(manager, /reserve one credit before sending an AI request/);
+  assert.doesNotMatch(manager, /one AI request that gets an answer/);
+  assert.doesNotMatch(manager, /renews\/expires/);
+});
+
+test('the backend initializer registers the schemas and bounded readiness retry', async () => {
+  const server = await readSource('server.ts');
+  const repeated = /const initializers: [\s\S]*?\n {2}\];/.exec(server)?.[0] ?? '';
+  for (const name of ['initializeMonetizationTables', 'initializeAlpacaBrokerOAuth']) assert.ok(repeated.includes(name), name);
+  assert.match(server, /backendInitializationRetryTimer = setInterval\(\(\) => \{[\s\S]*?void initializeBackendWithReadiness\(\);[\s\S]*?\}, 30000\)/);
+  assert.match(server, /await initializeBackend\(\);[\s\S]*?backendInitialized = true;[\s\S]*?clearBackendInitializationRetry\(\);[\s\S]*?catch \(error\) \{\s*backendInitialized = false;/);
+});
+
+test('the sprint panel shows the sprint, balance, requests and reinvestment plan that the server sends', async () => {
+  const server = await readSource('server.ts');
+  assert.match(server, /getAutonomousGrowthStatus\(userReference\),\s*\]\);\s*res\.json\(\{ ok: true, balance, requests, growth \}\);/);
+  assert.match(server, /const sprint = await getMonetizationSprintSnapshot\(.*\);\s*return res\.json\(\{ok:true, version:sprint\.version, sprint,/);
+  const panel = await readSource('src/components/MonetizationSprint.tsx');
+  assert.match(panel, /setSnapshot\(sprintPayload\.sprint\)/);
+  for (const field of ['balance.availableUsd', 'requests.some', 'growth.setAsideUsd']) assert.ok(panel.includes(field), field);
+  assert.doesNotMatch(panel, /payoutPayload\.payouts/);
+});
+
+test('chat panels show the model the provider reported and mark a merely requested one as such', async () => {
+  const server = await readSource('server.ts');
+  for (const [start, end] of [
+    ['async function handlePatentAttorneyScientistRequest', "app.post('/api/ai/patent-attorney-scientist'"],
+    ['async function handleComplianceScientistRequest', "app.post('/api/ai/compliance-scientist'"],
+    ["app.post('/api/ai/broker-chat'", "app.post('/api/ai/evaluate-offer'"],
+  ]) {
+    const from = server.indexOf(start), to = server.indexOf(end, from);
+    assert.ok(from >= 0 && to > from, start);
+    assert.match(server.slice(from, to), /servedModelEvidence\(execution\.modelUsed, execution\.servedModel\)/, start);
+  }
+  for (const panel of ['AiBrokerConsole', 'ComplianceScientistBot', 'PatentDisclosureDossier']) {
+    const source = await readSource(`src/components/${panel}.tsx`);
+    assert.match(source, /modelUsed: data\.servedModel \|\| \(data\.modelUsed \? `\$\{data\.modelUsed\} requested, served model not reported` : '/, panel);
+  }
+});
+
 test('broker epsilon is constrained to the UI-supported range', () => {
   assert.equal(normalizeBrokerPolicyContext({ globalEpsilon: 0.1 }).globalEpsilon, 0.1);
   assert.equal(normalizeBrokerPolicyContext({ globalEpsilon: 1.0 }).globalEpsilon, 1.0);

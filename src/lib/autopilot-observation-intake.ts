@@ -4,6 +4,7 @@ import {
   type AutopilotMission,
   type AutopilotMissionStore,
 } from './autopilot-mission-control';
+import { redactCredentials } from './credential-redaction';
 
 export type AutopilotObservationSource =
   | 'daemon-component'
@@ -54,24 +55,18 @@ function safeTimestamp(value: string): string {
   return value;
 }
 
-function redact(value: string): string {
-  return value
-    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/(api[_-]?key|token|secret|password)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]');
-}
-
 export async function createAutopilotObservationMission(
   store: AutopilotMissionStore,
   input: AutopilotObservation,
 ): Promise<AutopilotObservationIntakeResult> {
   if (!ALLOWED_SOURCES.has(input.source)) throw new Error('source is not allowlisted.');
   const sourceEventId = requiredText(input.sourceEventId, 'sourceEventId', 512);
-  const summary = redact(requiredText(input.summary, 'summary', 2_000));
+  const summary = redactCredentials(requiredText(input.summary, 'summary', 2_000));
   const observedAt = safeTimestamp(requiredText(input.observedAt, 'observedAt', 40));
   if (!['low', 'medium', 'high', 'critical'].includes(input.severity)) throw new Error('severity is invalid.');
   const evidenceRefs = input.evidenceRefs ?? [];
   if (!Array.isArray(evidenceRefs) || evidenceRefs.length > 10) throw new Error('evidenceRefs must contain at most 10 references.');
-  const refs = evidenceRefs.map((ref, index) => redact(requiredText(ref, `evidenceRefs[${index}]`, 2_048)));
+  const refs = evidenceRefs.map((ref, index) => redactCredentials(requiredText(ref, `evidenceRefs[${index}]`, 2_048)));
   const digest = createHash('sha256').update(`${input.source}\n${sourceEventId}`).digest('hex');
   const idempotencyKey = `observation:${input.source}:${digest}`;
   const existing = store.findByIdempotencyKey

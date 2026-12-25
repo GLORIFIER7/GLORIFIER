@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { getPassiveBackgroundIntervalMs } from './background-cadence';
 import { getPostgresPool } from './db/postgres';
-import { MONETIZATION_SCIENTISTS, createMonetizationOpportunity } from './monetization-sprint';
+import { MONETIZATION_SCIENTISTS, createMonetizationOpportunity, findMonetizationOpportunityByEvidence } from './monetization-sprint';
 import { listAgentCards } from './agent-runtime';
 
 export const GLORIFIER_24X7_DISCOVERY_VERSION = 'G24D-1.1';
@@ -9,12 +9,14 @@ export const GLORIFIER_24X7_DISCOVERY_VERSION = 'G24D-1.1';
 let discoveryTimer: NodeJS.Timeout | null = null;
 let discoveryRunning = false;
 let lastDiscoveryError: string | null = null;
+/** Findings failing one after another point to the database, so the rest of that source waits for a later cycle. */
+const MAX_FAILURES_IN_A_ROW = 3;
 type DiscoverySource = { id: string; name: string; url: string; category: string; enabled: boolean };
 type DiscoveryFinding = { sourceId: string; title: string; url: string; description: string; category: string; observedAt: string };
 
 const DEFAULT_SOURCES: DiscoverySource[] = [
-  { id: 'github-issues', name: 'GitHub Issues', url: 'https://api.github.com/search/issues?q=is:open+label:help+wanted', category: 'developer-work', enabled: true },
-  { id: 'github-bounties', name: 'GitHub Bounty Signals', url: 'https://api.github.com/search/issues?q=is:open+bounty+OR+reward+OR+paid', category: 'bounties', enabled: true },
+  { id: 'github-issues', name: 'GitHub Issues', url: 'https://api.github.com/search/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22', category: 'developer-work', enabled: true },
+  { id: 'github-bounties', name: 'GitHub Bounty Signals', url: 'https://api.github.com/search/issues?q=is%3Aissue+is%3Aopen+%28bounty+OR+reward+OR+paid%29', category: 'bounties', enabled: true },
   // Read-only, bounded public-interest issue searches; a label is a candidate signal, never proof of impact or authorization.
   { id: 'github-ai-safety', name: 'Open AI Safety Issues', url: 'https://api.github.com/search/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22+label%3A%22ai-safety%22&per_page=20', category: 'public-interest-ai-safety', enabled: true },
   { id: 'github-accessibility', name: 'Open Accessibility Issues', url: 'https://api.github.com/search/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22+label%3Aaccessibility&per_page=20', category: 'public-interest-accessibility', enabled: true },
@@ -38,7 +40,7 @@ function scientistForCategory(category: string): string {
   if (c === 'public-interest-accessibility') return 'engineering-scientist';
   if (c.includes('data') || c.includes('dataset')) return 'data-scientist';
   if (c.includes('ai') || c.includes('model')) return 'engineering-scientist';
-  if (c.includes('security') || c.includes('bounty')) return 'security-scientist';
+  if (c.includes('security') || /bount(?:y|ies)/.test(c)) return 'security-scientist';
   if (c.includes('compliance')) return 'compliance-scientist';
   if (c.includes('finance') || c.includes('payment')) return 'finance-scientist';
   return 'business-intelligence-scientist';
@@ -106,43 +108,84 @@ export async function run24x7OpportunityDiscoveryCycle(actor = 'ai-ceo-autonomou
   const sources = configuredSources().filter(s => s.enabled);
   let findingsObserved = 0; let opportunitiesCreated = 0; const errors: string[] = [];
   for (const source of sources) {
+    const failures: string[] = []; let failuresInARow = 0;
     try {
       const findings = await fetchSource(source);
+      findingsObserved += findings.length;
       for (const finding of findings) {
-        findingsObserved++;
-        const fingerprint = crypto.createHash('sha256').update(finding.sourceId + '|' + finding.url + '|' + finding.title).digest('hex');
-        const scientistId = scientistForCategory(finding.category);
-        const publicInterest = isPublicInterestCandidate(finding);
-        const publicInterestSource = finding.sourceId === 'github-ai-safety' || finding.sourceId === 'github-accessibility';
-        const initialStatus = publicInterest ? 'public-interest-review' : publicInterestSource ? 'observed-noncommercial' : 'observed';
-        const initialEvidence = {
-          source: finding.sourceId, observedAt: finding.observedAt, evidenceStatus: 'observed',
-          ...(publicInterest ? { qualification: 'candidate-only', contributionMode: 'public-interest-review', impactVerified: false, economicTruth: 'NONCOMMERCIAL CANDIDATE — NO REVENUE CLAIM', requiresHumanQualification: true } : {}),
-        };
-        const insert = await db.query('INSERT INTO glorifier_discovery_findings (id,source_id,title,url,description,category,fingerprint,scientist_id,status,evidence) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb) ON CONFLICT(fingerprint) DO NOTHING RETURNING id', [ 'finding-' + crypto.randomUUID(), finding.sourceId, finding.title, finding.url, finding.description, finding.category, fingerprint, scientistId, initialStatus, JSON.stringify(initialEvidence) ]);
-        if (!insert.rowCount || publicInterestSource) continue; // Public-interest intake never enters monetization.
-        if (!isPotentialPaidWork(finding)) {
-          await db.query("UPDATE glorifier_discovery_findings SET status=$2, evidence=evidence || $3::jsonb, updated_at=NOW() WHERE id=$1", [
-            insert.rows[0].id, 'observed-noncommercial',
-            JSON.stringify({ qualification: 'not-qualified', reason: 'No explicit monetary work signal or excluded simulated/meta-reward pattern', economicTruth: 'OBSERVED — NOT VERIFIED' })
+        if (failuresInARow === MAX_FAILURES_IN_A_ROW) break;
+        const failuresBefore = failures.length;
+        try {
+          const fingerprint = crypto.createHash('sha256').update(finding.sourceId + '|' + finding.url + '|' + finding.title).digest('hex');
+          const scientistId = scientistForCategory(finding.category);
+          const publicInterest = isPublicInterestCandidate(finding);
+          const publicInterestSource = finding.sourceId === 'github-ai-safety' || finding.sourceId === 'github-accessibility';
+          const initialStatus = publicInterest ? 'public-interest-review' : publicInterestSource ? 'observed-noncommercial' : 'observed';
+          const initialEvidence = {
+            source: finding.sourceId, observedAt: finding.observedAt, evidenceStatus: 'observed',
+            ...(publicInterest ? { qualification: 'candidate-only', contributionMode: 'public-interest-review', impactVerified: false, economicTruth: 'NONCOMMERCIAL CANDIDATE — NO REVENUE CLAIM', requiresHumanQualification: true } : {}),
+          };
+          // An 'observed' row may represent an in-flight or interrupted claim. A timestamp
+          // is not proof that its previous writer stopped. Never automatically reclaim it.
+          const insert = await db.query("INSERT INTO glorifier_discovery_findings (id,source_id,title,url,description,category,fingerprint,scientist_id,status,evidence) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb) ON CONFLICT(fingerprint) DO NOTHING RETURNING id", [ 'finding-' + crypto.randomUUID(), finding.sourceId, finding.title, finding.url, finding.description, finding.category, fingerprint, scientistId, initialStatus, JSON.stringify(initialEvidence) ]);
+          if (!insert.rowCount || publicInterestSource) {
+            // Public-interest intake never enters monetization. Report aged ambiguous
+            // commercial rows for reconciliation without changing their state.
+            if (!publicInterestSource) {
+              const pending = await db.query("SELECT id FROM glorifier_discovery_findings WHERE fingerprint=$1 AND status='observed' AND updated_at < NOW() - INTERVAL '10 minutes' LIMIT 1", [fingerprint]);
+              if (pending.rowCount) errors.push(source.id + ': interrupted finding requires reconciliation: ' + pending.rows[0].id);
+            }
+            continue;
+          }
+          if (!isPotentialPaidWork(finding)) {
+            await db.query("UPDATE glorifier_discovery_findings SET status=$2, evidence=evidence || $3::jsonb, updated_at=NOW() WHERE id=$1", [
+              insert.rows[0].id, 'observed-noncommercial',
+              JSON.stringify({ qualification: 'not-qualified', reason: 'No explicit monetary work signal or excluded simulated/meta-reward pattern', economicTruth: 'OBSERVED — NOT VERIFIED' })
+            ]);
+            continue;
+          }
+          // Different searches or titles can create different fingerprints for
+          // one URL. Each inserts a durable observed row before this check, so at
+          // most one concurrent claimant can miss the other. Never resume or
+          // supersede an ambiguous claim; an opportunity may already exist.
+          const competing = await db.query(
+            "SELECT id FROM glorifier_discovery_findings WHERE url=$1 AND status='observed' AND id<>$2 LIMIT 1",
+            [finding.url, insert.rows[0].id]
+          );
+          if (competing.rowCount) {
+            errors.push(source.id + ': overlapping observed finding requires reconciliation: ' + insert.rows[0].id);
+            continue;
+          }
+          const existing = await findMonetizationOpportunityByEvidence(finding.url);
+          if (existing && !existing.evidenceRefs.includes('discovery:' + insert.rows[0].id)) {
+            await db.query('UPDATE glorifier_discovery_findings SET status=$2, evidence=evidence || $3::jsonb, updated_at=NOW() WHERE id=$1', [
+              insert.rows[0].id, 'duplicate',
+              JSON.stringify({ qualification: 'duplicate', opportunityId: existing.id, economicTruth: 'OBSERVED — NOT VERIFIED' })
+            ]);
+            continue;
+          }
+          const modelAssignees = listAgentCards().map((agent: any) => ({ id: String(agent.id || agent.name || 'agent'), type: 'model-or-agent' }));
+          const scientistAssignees = MONETIZATION_SCIENTISTS.map((scientist) => ({ id: scientist.id, type: 'scientist' }));
+          const assignees = [...modelAssignees, ...scientistAssignees];
+          for (const assignee of assignees) {
+            await db.query('INSERT INTO glorifier_discovery_assignments(id,finding_id,assignee_id,assignee_type) VALUES($1,$2,$3,$4) ON CONFLICT(finding_id,assignee_id) DO NOTHING', ['assignment-' + crypto.randomUUID(), insert.rows[0].id, assignee.id, assignee.type]);
+          }
+          const opportunity = existing || await createMonetizationOpportunity({ title: finding.title, scientistId, evidenceRefs: [finding.url, 'discovery:' + insert.rows[0].id] });
+          if (!existing) opportunitiesCreated++;
+          await db.query('UPDATE monetization_opportunities SET metadata=metadata || $2::jsonb, next_action=COALESCE(next_action,$3) WHERE id=$1', [opportunity.id, JSON.stringify({ discoveryRunId: runId, discoverySource: finding.sourceId, economicTruth: 'OBSERVED — NOT VERIFIED', autonomousAction: 'discovery-only', qualification: 'candidate-only', requiresHumanApproval: true }), 'Verify current source state, buyer demand, eligibility, funding, deliverability, and terms; obtain owner approval before commitment']);
+          // Last, so an interruption anywhere above leaves the finding 'observed' for reconciliation.
+          await db.query('UPDATE glorifier_discovery_findings SET status=$2, evidence=evidence || $3::jsonb, updated_at=NOW() WHERE id=$1', [
+            insert.rows[0].id, 'qualified-for-review',
+            JSON.stringify({ qualification: 'candidate-only', economicTruth: 'OBSERVED — NOT VERIFIED', requiresHumanQualification: true })
           ]);
-          continue;
+        } catch (error: any) {
+          failures.push(error?.message || String(error));
+        } finally {
+          failuresInARow = failures.length > failuresBefore ? failuresInARow + 1 : 0;
         }
-        const modelAssignees = listAgentCards().map((agent: any) => ({ id: String(agent.id || agent.name || 'agent'), type: 'model-or-agent' }));
-        const scientistAssignees = MONETIZATION_SCIENTISTS.map((scientist) => ({ id: scientist.id, type: 'scientist' }));
-        const assignees = [...modelAssignees, ...scientistAssignees];
-        for (const assignee of assignees) {
-          await db.query('INSERT INTO glorifier_discovery_assignments(id,finding_id,assignee_id,assignee_type) VALUES($1,$2,$3,$4) ON CONFLICT(finding_id,assignee_id) DO NOTHING', ['assignment-' + crypto.randomUUID(), insert.rows[0].id, assignee.id, assignee.type]);
-        }
-        const opportunity = await createMonetizationOpportunity({ title: finding.title, scientistId, evidenceRefs: [finding.url, 'discovery:' + insert.rows[0].id] });
-        opportunitiesCreated++;
-        await db.query('UPDATE glorifier_discovery_findings SET status=$2, evidence=evidence || $3::jsonb, updated_at=NOW() WHERE id=$1', [
-          insert.rows[0].id, 'qualified-for-review',
-          JSON.stringify({ qualification: 'candidate-only', economicTruth: 'OBSERVED — NOT VERIFIED', requiresHumanQualification: true })
-        ]);
-        await db.query('UPDATE monetization_opportunities SET metadata=metadata || $2::jsonb, next_action=$3 WHERE id=$1', [opportunity.id, JSON.stringify({ discoveryRunId: runId, discoverySource: finding.sourceId, economicTruth: 'OBSERVED — NOT VERIFIED', autonomousAction: 'discovery-only', qualification: 'candidate-only', requiresHumanApproval: true }), 'Verify current source state, buyer demand, eligibility, funding, deliverability, and terms; obtain owner approval before commitment']);
       }
     } catch (error: any) { errors.push(source.id + ': ' + (error?.message || String(error))); }
+    if (failures.length) errors.push(source.id + ': ' + failures.length + ' finding(s) failed; unfinished persisted findings require reconciliation; first failure: ' + failures[0]);
   }
   await db.query('INSERT INTO glorifier_discovery_runs (id,actor,status,sources_scanned,findings_observed,opportunities_created,details) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)', [runId, actor, errors.length ? 'partial' : 'completed', sources.length, findingsObserved, opportunitiesCreated, JSON.stringify({ errors, sources: sources.map(s => s.id), policyVersion: GLORIFIER_24X7_DISCOVERY_VERSION })]);
   return { runId, completedAt: new Date().toISOString(), actor, sourcesScanned: sources.length, findingsObserved, opportunitiesCreated, errors, policy: get24x7OpportunityDiscoveryPolicy() };

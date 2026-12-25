@@ -5,6 +5,7 @@ import {
   type AutopilotObservation,
 } from './autopilot-observation-intake.ts';
 import type { AutopilotMission, AutopilotMissionStore } from './autopilot-mission-control.ts';
+import { redactCredentials } from './credential-redaction.ts';
 
 class MemoryMissionStore implements AutopilotMissionStore {
   readonly records = new Map<string, AutopilotMission>();
@@ -93,6 +94,43 @@ test('observation intake redacts credentials from summaries and evidence referen
   assert.match(result.mission.objective, /token=\[REDACTED\]/);
 });
 
+test('observation intake redacts every credential shape an error message commonly carries', async () => {
+  const store = new MemoryMissionStore();
+  const githubToken = 'ghp_' + 'A'.repeat(36);
+  const secrets = ['json secret', 'single quoted', 'basic-value', 'digest-value', 'prefixed-key', 'aws-secret',
+    'escaped', 'json tail', 'arrow-value', 'spaced-key', 'url-pass', 'cache-pass', 'ref-pass', 'ref-token',
+    'session-value', 'pem-body', 'synthetic-pgp-payload', githubToken];
+  const summary = [
+    'Provider call failed with HTTP 401: {"password": "json secret", "retryable": false}',
+    "client_secret='single quoted' was rejected",
+    'Authorization: Basic basic-value',
+    '{"proxy-authorization": "Digest digest-value", "attempt": 2}',
+    'OPENAI_API_KEY=prefixed-key AWS_SECRET_ACCESS_KEY=aws-secret password => arrow-value',
+    `upstream body: ${JSON.stringify(JSON.stringify({ password: 'escaped "json tail"' }))}`,
+    'Invalid API key: spaced-key',
+    'connect postgres://service:url-pass@db.internal:5432/app?sslmode=require,redis://:cache-pass@cache.internal:6379',
+    `git clone failed for ${githubToken}`,
+    '-----BEGIN PRIVATE KEY-----\npem-body\n-----END PRIVATE KEY-----',
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----\r\nVersion: fixture\r\n\r\nsynthetic-pgp-payload\r\n-----END PGP PRIVATE KEY BLOCK-----',
+    'Set-Cookie: sid=session-value; HttpOnly',
+  ].join('\n');
+  const result = await createAutopilotObservationMission(store, {
+    ...observation,
+    sourceEventId: 'redaction-shapes',
+    summary,
+    evidenceRefs: ['https://reader:ref-pass@ci.invalid/runs/42?token=ref-token'],
+  });
+  const stored = JSON.stringify([...store.records.values()]);
+  for (const secret of secrets) assert.ok(!stored.includes(secret), `"${secret}" must not be stored`);
+  // The diagnosis has to survive the redaction, or the mission cannot be investigated.
+  for (const context of ['HTTP 401', '"retryable": false', 'was rejected', '"attempt": 2', '@db.internal:5432/app?sslmode=require',
+    '@cache.internal:6379', 'git clone failed', '@ci.invalid/runs/42']) {
+    assert.ok(result.mission.objective.includes(context), `"${context}" must stay readable`);
+  }
+  // The daemon redacts before it shortens its summary, so the intake can receive redacted text.
+  assert.ok(result.mission.objective.includes(redactCredentials(redactCredentials(summary))));
+});
+
 test('DeepSource replay-safe queue deduplicates the same credential incident across workflow runs', async () => {
   const projection = await import('../../scripts/governed-repair-intake.mjs');
   const store = new MemoryMissionStore();
@@ -121,4 +159,10 @@ test('DeepSource replay-safe queue deduplicates the same credential incident acr
   const rotated = await observe('10003', '1', 'epoch-2');
   assert.equal(rotated.duplicate, false);
   assert.equal(store.records.size, 2);
+});
+
+test('OpenPGP private-key armor is removed through a missing end marker without exposing payload', () => {
+  const sample = 'failure: -----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: fixture\n\nsynthetic-truncated-pgp-payload';
+  assert.equal(redactCredentials(sample), 'failure: [REDACTED]');
+  assert.equal(redactCredentials(redactCredentials(sample)), redactCredentials(sample));
 });

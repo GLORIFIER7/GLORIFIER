@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { createMemoizedAsyncInitializer } from '../connection-approval';
 import { getPostgresPool } from '../db/postgres';
+import { ACCOUNTED_LEDGER_ENTRY, DEBIT_MINOR, LEDGER_FEES_MINOR, UNKNOWN_PAID_FEES_MINOR } from './ledger-fees';
 
 export type RevenueEvent = {
   eventId: string;
@@ -15,7 +17,10 @@ export type RevenueEvent = {
   metadata?: Record<string, unknown>;
 };
 
-export async function initializeRevenueLedger(): Promise<void> {
+// Existing installations may have the original schema.sql without an earner.
+// Never backfill ownership from customer_reference. Run DDL once per process,
+// retrying on failure, so balance reads do not continually take schema locks.
+export const initializeRevenueLedger = createMemoizedAsyncInitializer(async () => {
   await getPostgresPool().query(`
     CREATE TABLE IF NOT EXISTS revenue_ledger (
       id BIGSERIAL PRIMARY KEY,
@@ -31,17 +36,23 @@ export async function initializeRevenueLedger(): Promise<void> {
       received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       metadata JSONB NOT NULL DEFAULT '{}'::jsonb
     );
+    ALTER TABLE revenue_ledger ADD COLUMN IF NOT EXISTS user_reference TEXT;
     CREATE INDEX IF NOT EXISTS revenue_ledger_occurred_at_idx ON revenue_ledger (occurred_at DESC);
     CREATE INDEX IF NOT EXISTS revenue_ledger_provider_tx_idx ON revenue_ledger (provider, provider_transaction_id);
   `);
-}
+});
 
 export async function recordRevenueEvent(event: RevenueEvent, db: Pool | PoolClient = getPostgresPool()): Promise<{ inserted: boolean; id?: number }> {
-  if (!event.eventId || !event.provider || !event.userReference || !event.currency || !Number.isSafeInteger(event.amountMinor)) {
+  if (!event.eventId || !event.provider || typeof event.userReference !== 'string' || !event.userReference.trim() || !event.currency || !Number.isSafeInteger(event.amountMinor)) {
     throw new Error('Invalid revenue event');
   }
   if (event.amountMinor < 0) throw new Error('Revenue amount cannot be negative');
   if (!/^[A-Z]{3}$/.test(event.currency)) throw new Error('Currency must be an ISO 4217 uppercase code');
+
+  const fee = event.metadata?.feeMinor;
+  if (fee != null && (typeof fee !== 'number' || !Number.isSafeInteger(fee) || fee < 0 || fee > event.amountMinor)) {
+    throw new Error('Invalid provider fee evidence');
+  }
 
   const result = await db.query(
     `INSERT INTO revenue_ledger
@@ -66,41 +77,58 @@ export async function recordRevenueEvent(event: RevenueEvent, db: Pool | PoolCli
 }
 
 export async function getRevenueSummary() {
+  await initializeRevenueLedger();
   const result = await getPostgresPool().query(`
     SELECT currency,
       COALESCE(SUM(CASE WHEN status = 'paid' THEN amount_minor ELSE 0 END), 0)::bigint AS paid_minor,
-      COALESCE(SUM(CASE WHEN status = 'refunded' THEN amount_minor ELSE 0 END), 0)::bigint AS refunded_minor,
-      COALESCE(SUM(CASE WHEN status = 'disputed' THEN amount_minor ELSE 0 END), 0)::bigint AS disputed_minor,
+      COALESCE(SUM(CASE WHEN status = 'refunded' THEN ${DEBIT_MINOR} ELSE 0 END), 0) AS refunded_minor,
+      COALESCE(SUM(CASE WHEN status = 'disputed' THEN ${DEBIT_MINOR} ELSE 0 END), 0) AS disputed_minor,
+      ${LEDGER_FEES_MINOR} AS fees_minor,
+      ${UNKNOWN_PAID_FEES_MINOR} AS unknown_paid_fees_minor,
       COUNT(*)::bigint AS event_count
-    FROM revenue_ledger GROUP BY currency ORDER BY currency
+    FROM revenue_ledger WHERE ${ACCOUNTED_LEDGER_ENTRY} GROUP BY currency ORDER BY currency
   `);
   return result.rows.map((row) => ({
     currency: row.currency,
     paidMinor: Number(row.paid_minor),
     refundedMinor: Number(row.refunded_minor),
     disputedMinor: Number(row.disputed_minor),
-    netMinor: Number(row.paid_minor) - Number(row.refunded_minor) - Number(row.disputed_minor),
+    feesMinor: Number(row.fees_minor),
+    unknownPaidFeesMinor: Number(row.unknown_paid_fees_minor),
+    netMinor: Number(row.unknown_paid_fees_minor) > 0 ? null :
+      Number(row.paid_minor) - Number(row.refunded_minor) - Number(row.disputed_minor) - Number(row.fees_minor),
+    knownNetLowerBoundMinor: Number(row.paid_minor) - Number(row.unknown_paid_fees_minor)
+      - Number(row.refunded_minor) - Number(row.disputed_minor) - Number(row.fees_minor),
     eventCount: Number(row.event_count),
   }));
 }
 
+/** Conservative known net USD, excluding receipts with unknown fee evidence. No FX mixing. */
+export async function getVerifiedRevenueUsd(): Promise<number> {
+  await initializeRevenueLedger();
+  const usd = (await getRevenueSummary()).find((row) => row.currency === 'USD');
+  return Math.max(0, usd?.knownNetLowerBoundMinor ?? 0) / 100;
+}
+
+/**
+ * Payments for the public revenue list. It leaves out the payer, the earning account, the provider
+ * transaction and the metadata; the entry number finds the full record in the ledger.
+ */
 export async function listRevenueEvents(limit = 100) {
+  await initializeRevenueLedger();
   const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
   const result = await getPostgresPool().query(
-    `SELECT id, event_id, provider, provider_transaction_id, customer_reference, user_reference,
-            currency, amount_minor, status, occurred_at, received_at, metadata
+    `SELECT id, provider, currency, amount_minor, status, occurred_at, received_at
        FROM revenue_ledger
-      WHERE status = 'paid'
+      WHERE status = 'paid' AND ${ACCOUNTED_LEDGER_ENTRY}
       ORDER BY occurred_at DESC
       LIMIT $1`,
     [safeLimit],
   );
   return result.rows.map((row) => ({
-    id: row.id, event_id: row.event_id, provider: row.provider,
-    provider_transaction_id: row.provider_transaction_id, customer_reference: row.customer_reference,
-    user_reference: row.user_reference, currency: row.currency,
+    id: row.id, provider: row.provider, currency: row.currency,
     amount_minor: Number(row.amount_minor), status: row.status,
-    created_at: row.occurred_at, received_at: row.received_at, metadata: row.metadata,
+    created_at: row.occurred_at, received_at: row.received_at,
   }));
 }
 

@@ -74,7 +74,7 @@ GLORIFIER_GITHUB_APP_SLUG=<exact GitHub App slug>
 
 The runtime verifies the authenticated App ID, App owner (`GLORIFIER7`), configured slug, App-level permission set, installation scope, token expiry, and installation-token permission set. The only accepted write permissions are `contents:write` and `pull_requests:write`; optional `metadata:read` is allowed, and any other permission blocks the writer. It requests an installation token restricted to the single `GLORIFIER` repository with those two explicit permissions. App responses are read through a bounded stream; oversized responses are cancelled. Any mismatch blocks the write. Tokens are short-lived and are not logged or persisted.
 
-The App slug's bot login (for example, `<app-slug>[bot]`) is the official GitHub writer. Each AI mission records the AI CEO provider/model and each successful specialist provider/model in the draft PR's visible attribution section and machine-readable provenance comment. This is runtime-reported attribution, not a provider-signed claim that a particular model authored the output.
+The App slug's bot login (for example, `<app-slug>[bot]`) is the official GitHub writer. Each AI mission records the AI CEO provider/model and each successful specialist provider/model in the draft PR's visible attribution section and machine-readable provenance comment. The requested model and the model the provider reports having served are listed separately; a provider that reports none is shown as "not reported", never as the requested model. A difference is recorded, not blocked, because providers also report dated versions of the same model, so check it before you renew that model's free-tier attestation. This is runtime-reported attribution, not a provider-signed claim that a particular model authored the output.
 
 The legacy `GLORIFIER_GITHUB_WRITE_TOKEN` personal-token path is not accepted for Autopilot writes. Do not create or configure a personal access token as a fallback. A configured App is still not proof that an installation is active until the runtime successfully validates it during a write.
 
@@ -92,7 +92,7 @@ GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON=<owner-attested provider JSON>
 GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON=["mission-id-approved-by-owner"]
 ~~~
 
-The repository public-code egress setting is necessary but not sufficient. Before any provider request, the exact mission ID must also appear in GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON, a server-side owner-maintained JSON array. That approval applies to the complete mission objective and public repository context for that mission only. An absent, malformed, or non-matching list blocks all provider calls. Never add private/customer data, private code, credentials, security secrets, environment variables, or production records to the approved mission context. This does not turn on general external-data egress. The paid-inference authorization flag must remain false.
+The repository public-code egress setting is necessary but not sufficient. Before any provider request, the exact mission ID must also appear in GLORIFIER_REPOSITORY_PUBLIC_CONTENT_APPROVED_MISSION_IDS_JSON, a server-side owner-maintained JSON array. That approval applies to the complete mission objective and public repository context for that mission only. An absent, malformed, or non-matching list blocks all provider calls; more than 100 IDs or a single invalid entry makes the whole list malformed. A mission that is not approved waits unchanged in the queue. The owner can read the waiting missions and their IDs from `GET /api/autopilot/missions`. Never add private/customer data, private code, credentials, security secrets, environment variables, or production records to the approved mission context. This does not turn on general external-data egress. The paid-inference authorization flag must remain false.
 
 Provider credentials use the provider adapters' existing server-side environment names, for example GEMINI_API_KEY, NVIDIA_API_KEY, ANTHROPIC_API_KEY, XAI_API_KEY, OPENAI_API_KEY, HF_TOKEN, and GROQ_API_KEY. Configure only credentials that the corresponding provider has entitled for the stated free/promotional mode. Never add these values as repository variables or commit them.
 
@@ -104,7 +104,7 @@ The attestation JSON is not a credential store. It contains only plan evidence a
     "providerId": "gemini",
     "mode": "vendor-free-tier",
     "status": "owner-attested",
-    "modelId": "gemini-2.5-flash",
+    "modelId": "<the exact model ID set in GEMINI_MODEL>",
     "endpointUrl": "https://generativelanguage.googleapis.com",
     "evidenceUrl": "https://ai.google.dev/gemini-api/docs/rate-limits",
     "attestedAt": "2026-11-16T14:00:00.000Z",
@@ -127,6 +127,8 @@ The attestation JSON is not a credential store. It contains only plan evidence a
 ~~~
 
 Those example quota values are not a recommendation or a statement of your account's actual Gemini limits. Enter the exact current values displayed by the provider for the specific key, project, model, and account.
+
+`modelId` must equal the model the backend is configured to use, for example `GEMINI_MODEL` for Gemini. If the two differ, the provider is not eligible and no mission runs with it. Choose a model that the provider still offers: providers retire models, and a request for a retired one fails or is answered by a different model.
 
 Attestations expire after 24 hours and cannot be set more than seven days into the future. Re-read the provider console when renewing. If the limit, billing mode, model entitlement, or credit balance cannot be confirmed, leave that provider out.
 
