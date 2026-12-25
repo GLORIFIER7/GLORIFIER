@@ -282,7 +282,7 @@ test('shows which open pull request fixes an item, and a fork cannot claim one',
       from(22, 'someone/GLORIFIER', 'Repair item: workflow:b.yml'),
       from(23, null, 'Repair item: workflow:b.yml'),
       from(24, REPOSITORY, null),
-      from(25, REPOSITORY, 'This is not the Repair item: workflow:c.yml, only a mention.'),
+      from(25, REPOSITORY, 'It has the same cause as Repair item: workflow:c.yml'),
     ],
   });
   const { queue } = await check();
