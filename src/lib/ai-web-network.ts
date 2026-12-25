@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { toUpsertBatches } from './db/upsert-batches';
 import { listRegisteredAgents } from './agent-registry';
 import { listModelNetworkIdentities, runModelNetworkDiscovery } from './model-network';
 import { getInternetDiscoveryFabricSnapshot, runInternetDiscoveryFabricCycle } from './internet-discovery-fabric';
@@ -67,78 +68,123 @@ function hash(value: unknown) {
   return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-async function upsertNode(node: AIWebNetworkNode) {
-  const observationHash = hash(node);
-  await getPostgresPool().query(`
-    INSERT INTO ${NODE_TABLE}(id,node_type,name,provider,capabilities,status,protocol,evidence_refs,observed_at,observation_hash)
-    VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb,$9,$10)
-    ON CONFLICT(id) DO UPDATE SET
-      name=EXCLUDED.name, provider=EXCLUDED.provider, capabilities=EXCLUDED.capabilities,
-      status=EXCLUDED.status, protocol=EXCLUDED.protocol, evidence_refs=EXCLUDED.evidence_refs,
-      observed_at=EXCLUDED.observed_at, observation_hash=EXCLUDED.observation_hash
-  `, [node.id,node.type,node.name,node.provider,JSON.stringify(node.capabilities),node.status,node.protocol,JSON.stringify(node.evidenceRefs),node.observedAt,observationHash]);
-  return { ...node, observationHash };
+interface AIWebNetworkEdge {
+  fromNode: string;
+  toNode: string;
+  edgeType: AIWebEdgeType;
+  capability: string | null;
+  evidenceRefs: string[];
 }
 
-async function upsertEdge(fromNode: string, toNode: string, edgeType: AIWebEdgeType, capability: string | null, evidenceRefs: string[], observedAt: string) {
-  const base = { fromNode, toNode, edgeType, capability, evidenceRefs, observedAt };
-  const id = 'edge-' + hash({ fromNode, toNode, edgeType, capability }).slice(0, 32);
+// Batch rows during a re-index to reduce database round trips.
+async function upsertNodes(nodes: Array<AIWebNetworkNode & { observationHash: string }>) {
+  const rows = nodes.map(node => ({
+    id: node.id, node_type: node.type, name: node.name, provider: node.provider, capabilities: node.capabilities,
+    status: node.status, protocol: node.protocol, evidence_refs: node.evidenceRefs, observed_at: node.observedAt,
+    observation_hash: node.observationHash
+  }));
+  const acceptedIds = new Set<string>();
+  for (const batch of toUpsertBatches(rows, row => row.id)) {
+    const result = await getPostgresPool().query(`
+      INSERT INTO ${NODE_TABLE}(id,node_type,name,provider,capabilities,status,protocol,evidence_refs,observed_at,observation_hash)
+      SELECT id,node_type,name,provider,capabilities,status,protocol,evidence_refs,observed_at,observation_hash
+      FROM jsonb_to_recordset($1::jsonb) AS incoming(
+        id TEXT, node_type TEXT, name TEXT, provider TEXT, capabilities JSONB, status TEXT, protocol TEXT,
+        evidence_refs JSONB, observed_at TIMESTAMPTZ, observation_hash TEXT
+      )
+      ORDER BY id COLLATE "C"
+      ON CONFLICT(id) DO UPDATE SET
+        name=EXCLUDED.name, provider=EXCLUDED.provider, capabilities=EXCLUDED.capabilities,
+        status=EXCLUDED.status, protocol=EXCLUDED.protocol, evidence_refs=EXCLUDED.evidence_refs,
+        observed_at=EXCLUDED.observed_at, observation_hash=EXCLUDED.observation_hash
+      WHERE ${NODE_TABLE}.observed_at < EXCLUDED.observed_at
+      RETURNING id
+    `, [JSON.stringify(batch)]);
+    for (const row of result.rows) acceptedIds.add(row.id);
+  }
+  return acceptedIds;
+}
+
+async function upsertEdges(edges: AIWebNetworkEdge[], observedAt: string) {
+  const rows = edges.map(({ fromNode, toNode, edgeType, capability, evidenceRefs }) => ({
+    id: 'edge-' + hash({ fromNode, toNode, edgeType, capability }).slice(0, 32),
+    from_node: fromNode, to_node: toNode, edge_type: edgeType, capability, evidence_refs: evidenceRefs, observed_at: observedAt,
+    observation_hash: hash({ fromNode, toNode, edgeType, capability, evidenceRefs, observedAt })
+  }));
   // Match on the id, which is derived from the same four values. Provider and protocol
   // edges have no capability, and PostgreSQL never treats two NULLs as a conflict.
-  await getPostgresPool().query(`
-    INSERT INTO ${EDGE_TABLE}(id,from_node,to_node,edge_type,capability,evidence_refs,observed_at,observation_hash)
-    VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8)
-    ON CONFLICT(id) DO UPDATE SET
-      evidence_refs=EXCLUDED.evidence_refs, observed_at=EXCLUDED.observed_at, observation_hash=EXCLUDED.observation_hash
-  `, [id,fromNode,toNode,edgeType,capability,JSON.stringify(evidenceRefs),observedAt,hash(base)]);
+  let submittedCount = 0;
+  let acceptedCount = 0;
+  for (const batch of toUpsertBatches(rows, row => row.id)) {
+    const result = await getPostgresPool().query(`
+      INSERT INTO ${EDGE_TABLE}(id,from_node,to_node,edge_type,capability,evidence_refs,observed_at,observation_hash)
+      SELECT id,from_node,to_node,edge_type,capability,evidence_refs,observed_at,observation_hash
+      FROM jsonb_to_recordset($1::jsonb) AS incoming(
+        id TEXT, from_node TEXT, to_node TEXT, edge_type TEXT, capability TEXT,
+        evidence_refs JSONB, observed_at TIMESTAMPTZ, observation_hash TEXT
+      )
+      ORDER BY id COLLATE "C"
+      ON CONFLICT(id) DO UPDATE SET
+        evidence_refs=EXCLUDED.evidence_refs, observed_at=EXCLUDED.observed_at, observation_hash=EXCLUDED.observation_hash
+      WHERE ${EDGE_TABLE}.observed_at < EXCLUDED.observed_at
+    `, [JSON.stringify(batch)]);
+    submittedCount += batch.length;
+    acceptedCount += result.rowCount ?? 0;
+  }
+  return { submittedCount, acceptedCount };
 }
 
 export async function synchronizeAIWebNetwork(actor = 'glorifier-daemon') {
   await initializeAIWebNetwork();
   const observedAt = new Date().toISOString();
-  const nodes: AIWebNetworkNode[] = [];
-  const edges: Array<{fromNode:string;toNode:string;edgeType:AIWebEdgeType;capability:string|null;evidenceRefs:string[]}> = [];
+  const nodes: Array<AIWebNetworkNode & { observationHash: string }> = [];
+  const capabilityEdges: AIWebNetworkEdge[] = [];
+  const relationEdges: AIWebNetworkEdge[] = [];
+  const addNode = (node: AIWebNetworkNode) => {
+    nodes.push({ ...node, observationHash: hash(node) });
+    for (const name of node.capabilities) {
+      const capability = name.toLowerCase();
+      capabilityEdges.push({ fromNode: node.id, toNode: `capability:${capability}`, edgeType: 'capability', capability, evidenceRefs: node.evidenceRefs });
+    }
+  };
 
-  const agents = await listRegisteredAgents();
   const errors: string[] = [];
-  for (const agent of agents) {
-    const node: AIWebNetworkNode = {
+  for (const agent of await listRegisteredAgents()) {
+    addNode({
       id: `agent:${agent.id}`, type: 'agent', name: agent.name, provider: agent.provider,
       capabilities: agent.capabilities, status: agent.status, protocol: agent.protocol,
       evidenceRefs: agent.lastVerifiedAt ? [`agent-verified:${agent.id}:${agent.lastVerifiedAt}`] : [], observedAt
-    };
-    nodes.push(await upsertNode(node));
-    for (const capability of agent.capabilities) {
-      const edge = { fromNode: node.id, toNode: `capability:${capability.toLowerCase()}`, edgeType: 'capability' as const, capability: capability.toLowerCase(), evidenceRefs: node.evidenceRefs };
-      edges.push(edge);
-      await upsertEdge(edge.fromNode, edge.toNode, edge.edgeType, edge.capability, edge.evidenceRefs, observedAt);
-    }
+    });
   }
 
-  const models = await listModelNetworkIdentities(1000);
-  for (const model of models) {
-    const node: AIWebNetworkNode = {
-      id: `model:${model.providerId}:${model.model}`, type: 'model', name: model.model, provider: model.providerName,
+  for (const model of await listModelNetworkIdentities(1000)) {
+    const id = `model:${model.providerId}:${model.model}`;
+    addNode({
+      id, type: 'model', name: model.model, provider: model.providerName,
       capabilities: model.capabilities, status: model.state, protocol: null, evidenceRefs: model.evidenceRefs, observedAt
-    };
-    nodes.push(await upsertNode(node));
-    const providerNode = `provider:${model.providerId}`;
-    for (const capability of model.capabilities) {
-      const edge = { fromNode: node.id, toNode: `capability:${capability.toLowerCase()}`, edgeType: 'capability' as const, capability: capability.toLowerCase(), evidenceRefs: model.evidenceRefs };
-      edges.push(edge);
-      await upsertEdge(edge.fromNode, edge.toNode, edge.edgeType, edge.capability, edge.evidenceRefs, observedAt);
-    }
-    await upsertEdge(node.id, providerNode, 'provider', null, model.evidenceRefs, observedAt);
+    });
+    relationEdges.push({ fromNode: id, toNode: `provider:${model.providerId}`, edgeType: 'provider', capability: null, evidenceRefs: model.evidenceRefs });
   }
 
   for (const capability of discoverA2ACapabilities()) {
-    await upsertEdge(`agent:${capability.agentId}`, `protocol:${capability.protocol}`, 'protocol', null, [], observedAt);
+    relationEdges.push({ fromNode: `agent:${capability.agentId}`, toNode: `protocol:${capability.protocol}`, edgeType: 'protocol', capability: null, evidenceRefs: [] });
   }
+
+  // First committed observation wins on timestamp ties; an ambiguous tie is never
+  // treated as proof of freshness. Expose acceptance separately from observation.
+  const acceptedNodeIds = await upsertNodes(nodes);
+  const edgeWrites = await upsertEdges([...capabilityEdges, ...relationEdges], observedAt);
+  const observedNodes = [...new Map(nodes.map(node => [node.id, node])).values()]
+    .map(node => ({ ...node, writeAccepted: acceptedNodeIds.has(node.id) }));
 
   const result = {
     ok: errors.length === 0, version: GLORIFIER_AI_WEB_NETWORK_VERSION, actor, observedAt,
-    nodeCount: nodes.length, edgeCount: edges.length,
-    nodes,
+    // The existing sync ledger stores unique observed input counts, not global DB totals.
+    nodeCount: observedNodes.length, edgeCount: edgeWrites.submittedCount,
+    acceptedNodeCount: acceptedNodeIds.size, acceptedEdgeCount: edgeWrites.acceptedCount,
+    countEvidence: 'unique-observations-submitted',
+    nodeEvidence: 'observed-input-with-write-acceptance-not-current-snapshot',
+    nodes: observedNodes,
     protocolSurface: ['/\.well-known/glorifier-agent.json','/api/a2a/manifest','/api/a2a/capabilities'],
     truthBoundary: 'Network presence, discovery, or registration does not prove authorization, reachability, execution, settlement, ownership, or revenue.',
     executionRule: 'Only explicitly authorized capabilities and connections may execute; high-risk and irreversible actions remain human-governed.',
@@ -158,8 +204,8 @@ export async function runAIWebNetworkCycle(actor = 'glorifier-daemon') {
     ok: true, version: GLORIFIER_AI_WEB_NETWORK_VERSION, actor,
     stages: {
       persistentDiscovery: { ok: true, observationCount: discovery.observationCount },
-      modelIdentityDiscovery: { ok: true, nodeCount: models.nodeCount },
-      capabilityAndAgentNetwork: { ok: true, nodeCount: network.nodeCount, edgeCount: network.edgeCount },
+      modelIdentityDiscovery: { ok: true, nodeCount: models.nodeCount, acceptedNodeCount: models.acceptedNodeCount, countEvidence: 'unique-observations-submitted' },
+      capabilityAndAgentNetwork: { ok: true, nodeCount: network.nodeCount, edgeCount: network.edgeCount, acceptedNodeCount: network.acceptedNodeCount, acceptedEdgeCount: network.acceptedEdgeCount, countEvidence: network.countEvidence },
       governedOpportunityDiscovery: { ok: true, opportunitiesCreated: opportunities.opportunitiesCreated, findingsObserved: opportunities.findingsObserved },
       verifiedOutcomes: { count: outcomes.filter((x:any) => x.verificationStatus === 'verified').length }
     },

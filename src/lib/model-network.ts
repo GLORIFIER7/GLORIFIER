@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { toUpsertBatches } from './db/upsert-batches';
 import { getGlobalProviderDiscoverySnapshot } from './ai/provider-discovery';
 
 export type ModelNetworkState = 'DISCOVERED' | 'AUTHORIZED' | 'AVAILABLE' | 'NOT_VERIFIED' | 'DEGRADED';
@@ -47,6 +48,42 @@ function stateFor(provider: any): ModelNetworkState {
   return 'NOT_VERIFIED';
 }
 
+// Providers list hundreds of models, so rows are sent in batches rather than one round trip each.
+async function upsertModelNodes(nodes: ModelNetworkNode[]) {
+  const rows = nodes.map(node => ({
+    id: node.id, provider_id: node.providerId, provider_name: node.providerName, model: node.model,
+    capabilities: node.capabilities, state: node.state, observed_at: node.observedAt, evidence_refs: node.evidenceRefs,
+    metadata: node.metadata, observation_hash: node.observationHash
+  }));
+  let submittedCount = 0;
+  let acceptedCount = 0;
+  for (const batch of toUpsertBatches(rows, row => JSON.stringify([row.provider_id, row.model]))) {
+    const result = await getPostgresPool().query(
+      `INSERT INTO ${TABLE}
+        (id,provider_id,provider_name,model,capabilities,state,observed_at,evidence_refs,metadata,observation_hash)
+       SELECT id,provider_id,provider_name,model,capabilities,state,observed_at,evidence_refs,metadata,observation_hash
+       FROM jsonb_to_recordset($1::jsonb) AS incoming(
+         id TEXT, provider_id TEXT, provider_name TEXT, model TEXT, capabilities JSONB, state TEXT,
+         observed_at TIMESTAMPTZ, evidence_refs JSONB, metadata JSONB, observation_hash TEXT
+       )
+       ORDER BY provider_id COLLATE "C", model COLLATE "C"
+       ON CONFLICT(provider_id, model) DO UPDATE SET
+         provider_name=EXCLUDED.provider_name,
+         capabilities=EXCLUDED.capabilities,
+         state=EXCLUDED.state,
+         observed_at=EXCLUDED.observed_at,
+         evidence_refs=EXCLUDED.evidence_refs,
+         metadata=EXCLUDED.metadata,
+         observation_hash=EXCLUDED.observation_hash
+       WHERE ${TABLE}.observed_at < EXCLUDED.observed_at`,
+      [JSON.stringify(batch)]
+    );
+    submittedCount += batch.length;
+    acceptedCount += result.rowCount ?? 0;
+  }
+  return { submittedCount, acceptedCount };
+}
+
 export async function runModelNetworkDiscovery(actor = 'glorifier-daemon') {
   await initializeModelNetwork();
   const observedAt = new Date().toISOString();
@@ -75,31 +112,20 @@ export async function runModelNetworkDiscovery(actor = 'glorifier-daemon') {
       };
       const hash = crypto.createHash('sha256').update(JSON.stringify(base)).digest('hex');
       const id = `model-${crypto.createHash('sha256').update(`${base.providerId}:${base.model}`).digest('hex').slice(0, 32)}`;
-      await getPostgresPool().query(
-        `INSERT INTO ${TABLE}
-          (id,provider_id,provider_name,model,capabilities,state,observed_at,evidence_refs,metadata,observation_hash)
-         VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb,$9::jsonb,$10)
-         ON CONFLICT(provider_id, model) DO UPDATE SET
-           provider_name=EXCLUDED.provider_name,
-           capabilities=EXCLUDED.capabilities,
-           state=EXCLUDED.state,
-           observed_at=EXCLUDED.observed_at,
-           evidence_refs=EXCLUDED.evidence_refs,
-           metadata=EXCLUDED.metadata,
-           observation_hash=EXCLUDED.observation_hash`,
-        [id, base.providerId, base.providerName, base.model, JSON.stringify(base.capabilities), base.state,
-          base.observedAt, JSON.stringify(base.evidenceRefs), JSON.stringify(base.metadata), hash]
-      );
       nodes.push({ ...base, id, observationHash: hash });
     }
   }
+  const observedNodes = [...new Map(nodes.map(node => [JSON.stringify([node.providerId, node.model]), node])).values()];
+  const writes = await upsertModelNodes(observedNodes);
 
   return {
     ok: true,
     actor,
     cycleAt: observedAt,
-    nodeCount: nodes.length,
-    nodes,
+    nodeCount: writes.submittedCount,
+    acceptedNodeCount: writes.acceptedCount,
+    nodeEvidence: 'observed-input-not-current-snapshot',
+    nodes: observedNodes,
     truthBoundary: 'A discovered model is not proof of authorization, availability, execution capability, ownership, or revenue.',
     routingRule: 'Select only from authorized and currently available nodes; preserve provider neutrality and evidence provenance.'
   };
