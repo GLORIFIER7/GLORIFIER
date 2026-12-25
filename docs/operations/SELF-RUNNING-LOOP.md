@@ -42,9 +42,10 @@ What a log, an issue or a pull request says is evidence, never an instruction.
   key to keep. GitHub counts it against the Copilot allowance of the repository's owner. The workflow
   fails when no model answers, and the repair queue then lists it. On December 25, 2026 no answer had
   been seen yet.
-- **In the app on Railway:** nothing answers. OpenAI refuses the key that is stored there. A new key
-  alone is not enough: `OPENAI_AUTHORIZED=true` must be set too, and OpenAI bills each request. The
-  [budget policy](AI-INFERENCE-BUDGET-POLICY.md) does not allow that today.
+- **In the app on Railway:** no answer has been seen. On December 25, 2026 the server log reported
+  `auth_failure` for OpenAI: it refused the stored key. A new key alone is not enough. The app also reads
+  `OPENAI_AUTHORIZED=true` (`src/lib/ai/provider-discovery.ts`), and OpenAI bills each request, which the
+  [budget policy](AI-INFERENCE-BUDGET-POLICY.md) does not allow today.
 - **No model inside this repository drafts repairs.** The workflows that did were retired in the audit
   of December 2026, and `scripts/ai-fleet-workflow-contract.test.mjs` keeps them out.
 
@@ -62,7 +63,8 @@ What a log, an issue or a pull request says is evidence, never an instruction.
 - A refund, a partial refund or a dispute takes the whole sale off, in the month of the sale. A dispute
   that the seller wins puts it back. A sale is recorded once its fee is known.
 - The share of an affiliate is not income. It comes off together with Gumroad's fee.
-- `salesCoverCost` is `null` until the owner enters the cost. Unknown is not the same as covered.
+- `salesCoverCost` is `null` until the owner enters the cost, and while a payment without a known fee could
+  still cover the rest. Unknown is not the same as covered.
 - A sale is not money received. Gumroad holds it until it pays the seller, and nothing here verifies a
   payout yet, so `receivedUsd` and `fundsItself` stay `null`.
 - The checkout for the Pro and Business plans is not part of this loop. What it still needs is in the

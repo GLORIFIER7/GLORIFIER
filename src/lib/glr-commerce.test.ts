@@ -1092,6 +1092,16 @@ test('sales are compared with the entered cost, and never show that the money wa
     process.env.GLORIFIER_MONTHLY_COST_USD = wrong;
     assert.equal((await getFundingStatus(now)).salesCoverCost, null);
   }
+
+  // A payment without a known fee is not counted, so it can turn a "no" into "unknown" but never into a "yes".
+  await recordRevenueEvent({
+    eventId: 'other:1', provider: 'other', providerTransactionId: '1', userReference: 'platform', currency: 'USD',
+    amountMinor: 500, status: 'paid', occurredAt: '2026-10-05T00:00:00Z', metadata: { environment: 'live', verified: true },
+  });
+  for (const [cost, expected] of [['16.05', true], ['16.06', null]] as const) {
+    process.env.GLORIFIER_MONTHLY_COST_USD = cost;
+    assert.deepEqual(await getFundingStatus(now), { ...october, costUsd: Number(cost), salesCoverCost: expected });
+  }
 });
 
 test('a quota reservation is never counted as completed work', async (t) => {

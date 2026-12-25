@@ -129,5 +129,8 @@ export async function getFundingStatus(now = new Date()) {
   const netSalesUsd = (usd?.knownNetLowerBoundMinor ?? 0) / 100;
   const entered = Number(process.env.GLORIFIER_MONTHLY_COST_USD?.trim() || Number.NaN);
   const costUsd = Number.isFinite(entered) && entered >= 0 ? entered : null;
-  return { month, netSalesUsd, costUsd, salesCoverCost: costUsd === null ? null : netSalesUsd >= costUsd, receivedUsd: null, fundsItself: null };
+  const covered = costUsd === null ? null : netSalesUsd >= costUsd;
+  // A payment whose fee is unknown is left out of the sales. It could still cover the rest, so that is not a "no".
+  const salesCoverCost = covered === false && usd?.unknownPaidFeesMinor ? null : covered;
+  return { month, netSalesUsd, costUsd, salesCoverCost, receivedUsd: null, fundsItself: null };
 }
