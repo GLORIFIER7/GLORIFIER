@@ -49,26 +49,30 @@ async function recordSale(sale: Sale): Promise<number> {
 
   // Every entry carries the time of the sale. Gumroad doesn't say when a refund happened, and the time of
   // this read would take it off a month that the sale never belonged to.
-  const entry = (feeMinor: number) => ({
-    provider: 'gumroad', providerTransactionId: id, userReference: GUMROAD_BALANCE, currency: 'USD', amountMinor: price as number,
-    occurredAt: createdAt as string, metadata: { environment: 'live', verified: true, evidence: 'gumroad-sales-api', feeMinor },
+  const record = (eventId: string, status: RevenueEvent['status'], costs: { feeMinor: number; affiliateMinor: number }) => recordRevenueEvent({
+    eventId, provider: 'gumroad', providerTransactionId: id, userReference: GUMROAD_BALANCE, currency: 'USD', amountMinor: price as number,
+    status, occurredAt: createdAt as string, metadata: { environment: 'live', verified: true, evidence: 'gumroad-sales-api', ...costs },
   });
+  const saleEvent = `gumroad:sale:${id}`;
   const costs = readCosts(sale);
-  const paid = costs && await recordRevenueEvent({ ...entry(costs.fee + costs.share), eventId: `gumroad:sale:${id}`, status: 'paid' });
-  const { rows: [past] } = await getPostgresPool().query(`
-    SELECT COUNT(CASE WHEN status = 'paid' THEN 1 END) AS payments, COUNT(CASE WHEN status <> 'paid' THEN 1 END) AS debits
-      FROM revenue_ledger WHERE provider = 'gumroad' AND provider_transaction_id = $1`, [id]);
-  const [payments, debits] = [Number(past.payments), Number(past.debits)];
+  let recorded = 0;
+  if (costs) {
+    recorded += Number((await record(saleEvent, 'paid', { feeMinor: costs.fee + costs.share, affiliateMinor: costs.share })).inserted);
+  }
+  const { rows } = await getPostgresPool().query(
+    "SELECT event_id, status, metadata FROM revenue_ledger WHERE provider = 'gumroad' AND provider_transaction_id = $1", [id]);
   // The ledger never changes an entry, so a new sale waits for a later read until its costs are known.
-  if (!payments) throw new Error('A Gumroad sale is not counted, because its fee or affiliate share cannot be read');
+  const sold = rows.find(row => row.event_id === saleEvent);
+  if (!sold) throw new Error('A Gumroad sale is not counted, because its fee or affiliate share cannot be read');
 
   // Payments and debits take turns, so a refund that turns into a dispute is not subtracted twice.
+  const debits = rows.filter(row => row.status !== 'paid').length;
   const status = saleStatus(sale);
-  let recorded = Number(paid?.inserted ?? false);
-  if ((payments > debits) !== (status === 'paid')) {
-    // On a refund Gumroad keeps its fee, and the affiliate gives the share back.
-    const change = await recordRevenueEvent({ ...entry(costs?.share ?? 0), eventId: `gumroad:sale:${id}:change:${payments + debits}`, status });
-    recorded += Number(change.inserted);
+  if ((rows.length > 2 * debits) !== (status === 'paid')) {
+    // On a refund Gumroad keeps its fee, and the affiliate gives the share back. The share comes from the
+    // first entry, so a later read with other costs can't change what the sale earned.
+    const { affiliateMinor } = sold.metadata;
+    recorded += Number((await record(`${saleEvent}:change:${rows.length}`, status, { feeMinor: affiliateMinor, affiliateMinor })).inserted);
   }
   return recorded;
 }

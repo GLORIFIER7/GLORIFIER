@@ -1047,6 +1047,24 @@ test('a refund comes off even when the fee can no longer be read, and a sale fro
   assert.equal((await getRevenueSummary())[0].netMinor, -295);
 });
 
+test('later reads with other or unreadable costs never change what a sale earned', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
+  postgresFixture(t);
+  const sale = gumroadSale('shared', { affiliate: { amount: '$5' } });
+  gumroadPages(t, [[sale]]);
+  const net = async (change: Record<string, unknown>) => {
+    Object.assign(sale, change);
+    await importGumroadSales();
+    return (await getRevenueSummary())[0].netMinor;
+  };
+  assert.equal(await net({}), 1900 - 295 - 500);
+  for (const odd of [{ gumroad_fee: null }, { gumroad_fee: 0, affiliate: null }]) {
+    assert.equal(await net({ ...odd, chargedback: true, dispute_won: false }), -295);
+    assert.equal(await net({ ...odd, chargedback: false, dispute_won: true }), 1900 - 295 - 500);
+    assert.equal(await net({ gumroad_fee: 295, affiliate: { amount: '$5' } }), 1900 - 295 - 500);
+  }
+});
+
 test('Gumroad is read only with a token, and a failed answer records nothing', async t => {
   useEnvironment(t, { GUMROAD_ACCESS_TOKEN: undefined });
   const database = postgresFixture(t);

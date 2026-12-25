@@ -22,6 +22,8 @@ const LIVE_BUILD_INFO = 'https://glorifier.pages.dev/api/build-info';
 const BY_HAND = 'workflow_dispatch';
 const EVENTS = Object.freeze(['push', 'schedule', 'workflow_run', BY_HAND]);
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
+// GitHub documents no filter for `startup_failure`. The newest finished runs show it.
+const RUN_FILTERS = ['success', 'failure', 'timed_out', 'completed'];
 // The workflows behind the checks that main requires before a merge.
 const REQUIRED = new Set(['ci', 'codeql', 'npm-security', 'dependency-review', 'cloudflare-worker']
   .map(name => `.github/workflows/${name}.yml`));
@@ -96,9 +98,10 @@ async function readWorkflow(api, workflow, mainSha) {
   let runs = recent.workflow_runs.filter(isEvidence);
   // Skipped runs and runs started by comments or by hand can fill the page. Then ask for each kind of result.
   if (!runs.some(run => run.event !== BY_HAND) && recent.total_count > recent.workflow_runs.length) {
-    const kinds = EVENTS.flatMap(event => ['success', ...FAILED].map(conclusion => [conclusion, event]));
+    const kinds = EVENTS.flatMap(event => RUN_FILTERS.map(status => [status, event]));
     const pages = await mapLimit(kinds, 4, kind => runsOf(...kind));
-    runs = pages.flatMap(page => page.workflow_runs).filter(isEvidence);
+    const found = pages.flatMap(page => page.workflow_runs).filter(isEvidence);
+    runs = [...new Map(found.map(run => [run.id, run])).values()];
   }
   runs.sort(newestFirst);
   const base = { key: `workflow:${workflow.path.split('/').at(-1)}`, path: workflow.path, name: plainText(workflow.name) };

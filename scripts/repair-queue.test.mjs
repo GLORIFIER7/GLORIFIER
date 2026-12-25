@@ -46,6 +46,7 @@ function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, 
     const workflow = /^\/actions\/workflows\/(\d+)\/runs$/.exec(url.pathname);
     if (workflow) {
       const [event, status] = ['event', 'status'].map(name => url.searchParams.get(name));
+      if (!['completed', 'success', 'failure', 'timed_out'].includes(status)) throw new Error(`GitHub answered 422 to status=${status}`);
       const all = rows[workflow[1] - 1].runs.filter(item => (!event || item.event === event) && [item.status, item.conclusion].includes(status))
         .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
       return { total_count: all.length, workflow_runs: all.slice(0, Number(url.searchParams.get('per_page'))) };
@@ -92,6 +93,13 @@ test('says how many workflows have no result on main', async () => {
   const world = github({ workflows: { 'broken.yml': [result('failure', 3)], 'new.yml': [], 'cancelled.yml': [result('cancelled', 3)] } });
   await world.check();
   assert.match(world.issues[0].body, /: 3 workflows and outside checks\. 2 of them have no result on main yet/);
+});
+
+test('counts each run once when it looks past the first page, also one that could not start', async () => {
+  const cancelled = Array.from({ length: 40 }, () => result('cancelled', 12, 'workflow_dispatch'));
+  const { check } = github({ workflows: { 'broken.yml': [...cancelled, result('startup_failure', 9), result('failure', 8), result('success', 7)] } });
+  const [item] = (await check()).queue.open;
+  assert.deepEqual([item.name, item.failedRuns, item.since, item.atLeast], ['broken', 2, at(8), false]);
 });
 
 test('looks past skipped runs when they fill the whole page of one workflow', async () => {
