@@ -7,7 +7,13 @@ on:
       - 'native/memory/**'
       - 'native/core/**'
       - 'native/Cargo.toml'
+      - 'native/**/Cargo.toml'
+      - 'native/.cargo/config'
+      - 'native/.cargo/config.toml'
+      - '.cargo/config'
+      - '.cargo/config.toml'
       - 'native/Cargo.lock'
+      - 'native/deny.toml'
       - 'native/rust-toolchain.toml'
       - 'scripts/memory/**'
       - 'docs/architecture/glorifier-memory-v1*'
@@ -21,7 +27,13 @@ on:
       - 'native/memory/**'
       - 'native/core/**'
       - 'native/Cargo.toml'
+      - 'native/**/Cargo.toml'
+      - 'native/.cargo/config'
+      - 'native/.cargo/config.toml'
+      - '.cargo/config'
+      - '.cargo/config.toml'
       - 'native/Cargo.lock'
+      - 'native/deny.toml'
       - 'native/rust-toolchain.toml'
       - 'scripts/memory/**'
       - 'docs/architecture/glorifier-memory-v1*'
@@ -39,6 +51,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7 (verified run 51610992880)
         with:
           node-version-file: .node-version
@@ -49,6 +63,42 @@ jobs:
         run: node --experimental-transform-types --test src/lib/memory/long-term-memory.test.ts
       - name: Python portable memory validation and parity tests
         run: python3 -m unittest discover -s scripts/memory -p 'test_*.py'
+      - name: Pinned native dependency policy
+        working-directory: native
+        run: |
+          set -euo pipefail
+          # The 0.22.3 release lock has three serde_json advisories. Build its
+          # independently reviewed patched upstream source instead of that binary.
+          revision=20320c6fdfe3ca25572a6bdd67509079f6df5150
+          toolchain=1.100.1
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          mkdir "$work/source" "$work/home" "$work/cargo-home"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 \
+            "https://codeload.github.com/EmbarkStudios/cargo-deny/tar.gz/$revision" \
+            --output "$work/source.tar.gz"
+          printf '%s  %s\n' 09e6553718e4770dcb932dc827a40d2207817bf2c9422aa46cf05625305aea2e "$work/source.tar.gz" | sha256sum --check --strict
+          tar -xzf "$work/source.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$work/source"
+          printf '%s  %s\n' 06d34a4e1bbe75cf8f78f8bbc7956806b45eb267783a4ef32e370a5e69ea0cc2 "$work/source/Cargo.lock" | sha256sum --check --strict
+          # Use an explicit pinned compiler; do not inherit checkout cargo
+          # configuration or credentials when building the auditor. The hosted
+          # runner has read-only repository permissions and no provided secrets;
+          # an empty environment and Cargo offline mode are not OS containment.
+          clean_env=(env -i HOME="$work/home" PATH="$PATH" CARGO_HOME="$work/cargo-home"
+            RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" RUSTUP_TOOLCHAIN="$toolchain" GIT_CONFIG_NOSYSTEM=1
+            GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 CARGO_TERM_COLOR=never
+            CARGO_NET_RETRY=0 CARGO_HTTP_TIMEOUT=30)
+          (
+            cd "$work/source"
+            "${clean_env[@]}" rustup toolchain install "$toolchain" --profile minimal --no-self-update
+            "${clean_env[@]}" rustup run "$toolchain" rustc --version
+            "${clean_env[@]}" rustup run "$toolchain" cargo fetch --locked
+            "${clean_env[@]}" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_OPT_LEVEL=1 \
+              rustup run "$toolchain" cargo build --locked --offline --jobs 2 --bin cargo-deny --target-dir "$work/target"
+          )
+          auditor="$work/target/debug/cargo-deny"
+          "${clean_env[@]}" "$auditor" --version
+          "${clean_env[@]}" "$auditor" --workspace --all-features --locked --config deny.toml check --deny index-failure
       - name: Pinned native workspace checks
         working-directory: native
         run: |
