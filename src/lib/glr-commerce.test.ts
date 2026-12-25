@@ -1141,76 +1141,47 @@ test('a fifth of each new earning is set aside once, and nothing from money that
   assert.equal(await setAside(), 34, 'of the $50 that are left, $30 are set aside already');
 });
 
-test('a planning-only daemon call never reserves an automatic payout even when configured', async (t) => {
-  const database = postgresFixture(t);
-  const book = await growthFixture(t, {GLORIFIER_AUTO_PAYOUT_ENABLED:'true',GLORIFIER_AUTO_PAYOUT_METHOD:'bank',GLORIFIER_AUTO_PAYOUT_DESTINATION:'fixture'});
-  await book(10_000);
-  await runAutonomousGrowthCycle({allowPayoutRequest:false});
-  assert.deepEqual(database.rows('SELECT id FROM payout_requests'),[]);
-  assert.equal((await getAutonomousGrowthStatus('owner-uid')).setAsideUsd,20);
-});
-
-test('an automatic payout request leaves set-aside funds and holds unresolved attempts across days', async (t) => {
+test('obsolete automatic payout variables never enable an automatic request', async t => {
   const { database, reviews } = await reviewedDatabase(t);
   const book = await growthFixture(t, {
-    GLORIFIER_AUTO_PAYOUT_ENABLED: 'true',
-    GLORIFIER_AUTO_PAYOUT_METHOD: 'bank',
-    GLORIFIER_AUTO_PAYOUT_DESTINATION: 'fixture',
+    GLORIFIER_AUTO_PAYOUT_ENABLED: 'true', GLORIFIER_AUTO_PAYOUT_METHOD: 'bank',
+    GLORIFIER_AUTO_PAYOUT_DESTINATION: 'fixture', GLORIFIER_AUTO_PAYOUT_MIN_USD: '1',
   });
-  const requested = () => database.rows('SELECT amount_minor FROM payout_requests').map((request) => request.amount_minor);
-  const latest = async () => {
-    const [{ actionType, status, reason }] = (await getAutonomousGrowthStatus('owner-uid')).actions;
-    return [actionType, status, reason];
-  };
-
-  await book(10_000);
-  await runAutonomousGrowthCycle({allowPayoutRequest:true});
-  assert.deepEqual(requested(), [8_000]);
-
   await book(10_000);
   const before = reviews();
-  await runAutonomousGrowthCycle({allowPayoutRequest:true});
-  assert.deepEqual(requested(), [8_000]);
-  assert.equal(reviews(), before, 'every attempt asks the AI council for a review');
-
-  database.daysLater = 2;
-  await runAutonomousGrowthCycle({allowPayoutRequest:true});
-  assert.deepEqual(requested(), [8_000], 'a created but unreconciled request remains held after a day');
+  // Also model a stale JavaScript caller still supplying the old option.
+  await Reflect.apply(runAutonomousGrowthCycle, undefined, [{ allowPayoutRequest: true }]);
+  const snapshot = await getAutonomousGrowthStatus('owner-uid');
+  assert.equal(snapshot.policy.autoPayoutRequest, false);
+  assert.equal(snapshot.setAsideUsd, 20);
+  assert.deepEqual(database.rows('SELECT id FROM payout_requests'), []);
   assert.equal(reviews(), before);
-  // Isolated fixture models an independently reconciled request, not a live fund movement.
-  database.exec("UPDATE payout_requests SET status='paid'");
-  database.exec("UPDATE glorifier_growth_actions SET status='reconciled' WHERE action_type='payout_request'");
-  database.rejects = (sql) => sql.includes('INSERT INTO payout_requests');
-  await runAutonomousGrowthCycle({allowPayoutRequest:true});
-  database.rejects = () => false;
-  assert.deepEqual(await latest(), ['payout_request', 'reconciliation_required', 'connection lost']);
-  await runAutonomousGrowthCycle({allowPayoutRequest:true});
-  assert.deepEqual(requested(), [8_000], 'a refused request is not repeated on the same day');
-
-  database.daysLater = 4;
-  await runAutonomousGrowthCycle({allowPayoutRequest:true});
-  assert.deepEqual(requested(), [8_000], 'an unresolved attempt is not retried when a day elapses');
-  assert.deepEqual(await latest(), ['payout_request', 'reconciliation_required', 'connection lost']);
 });
 
-test('an automatic payout is requested as soon as the smallest amount is there, to the cent', async (t) => {
-  const { database } = await reviewedDatabase(t);
-  const book = await growthFixture(t, {
-    GLORIFIER_AUTO_REINVEST_ENABLED: 'false',
-    GLORIFIER_AUTO_PAYOUT_ENABLED: 'true',
-    GLORIFIER_AUTO_PAYOUT_METHOD: 'bank',
-    GLORIFIER_AUTO_PAYOUT_DESTINATION: 'fixture',
-    GLORIFIER_AUTO_PAYOUT_MIN_USD: '1.10',
-  });
-  const requested = () => database.rows('SELECT amount_minor FROM payout_requests');
-  await book(109);
-  await runAutonomousGrowthCycle({allowPayoutRequest:true});
-  assert.deepEqual(requested(), []);
-  await book(1);
-  await runAutonomousGrowthCycle({allowPayoutRequest:true});
-  assert.deepEqual(requested(), [{ amount_minor: 110 }]);
+test('historical payout attempts remain unchanged and are not automatically repeated', async t => {
+  const { database, reviews } = await reviewedDatabase(t);
+  const book = await growthFixture(t, { GLORIFIER_AUTO_PAYOUT_ENABLED: 'true',
+    GLORIFIER_AUTO_PAYOUT_METHOD: 'bank', GLORIFIER_AUTO_PAYOUT_DESTINATION: 'fixture' });
+  await book(10_000);
+  // A manual proposal fixture reserves verified earnings; growth must not touch it
+  // or relabel any historical autonomous attempts as settled.
+  await reservePayout({ userReference: 'owner-uid', amountMinor: 1000, method:'fixture',
+    destination:'fixture', governanceEventId:'fixture' });
+  await runAutonomousGrowthCycle();
+  database.exec("INSERT INTO glorifier_growth_actions(id,action_type,status,user_reference,amount_minor,currency,external_reference) VALUES('old-request','payout_request','requested','owner-uid',1000,'USD',NULL),('old-created','payout_request','created','owner-uid',1000,'USD','fixture-reference'),('old-hold','payout_request','reconciliation_required','owner-uid',1000,'USD',NULL)");
+  const before = database.rows("SELECT id,status,external_reference FROM glorifier_growth_actions WHERE action_type='payout_request' ORDER BY id");
+  const reviewCount = reviews();
+  database.daysLater=4;
+  await book(10_000);
+  await runAutonomousGrowthCycle();
+  assert.deepEqual(database.rows("SELECT id,status,external_reference FROM glorifier_growth_actions WHERE action_type='payout_request' ORDER BY id"), before);
+  assert.equal(database.rows('SELECT id FROM payout_requests').length,1);
+  const held = (await getAutonomousGrowthStatus('owner-uid')).actions.filter(a => a.actionType === 'payout_request');
+  assert.equal(held.length,3);
+  assert.ok(held.every(a => a.status === 'reconciliation_required'));
+  assert.deepEqual(held.map(a => a.recordedStatus).sort(), ['created','reconciliation_required','requested']);
+  assert.equal(reviews(), reviewCount);
 });
-
 
 test('unknown fees cannot raise the reinvestment watermark or consume known balance as new earnings', async (t) => {
   postgresFixture(t);
@@ -1228,34 +1199,12 @@ test('unknown fees cannot raise the reinvestment watermark or consume known bala
 });
 
 
-test('missing payout configuration does not consume an attempt and merely enabling it does not dispatch', async t => {
+test('disabling reinvestment leaves no growth actions even with obsolete payout settings', async t => {
   const database = postgresFixture(t);
-  const book = await growthFixture(t, { GLORIFIER_AUTO_PAYOUT_ENABLED:'true', GLORIFIER_AUTO_REINVEST_ENABLED:'false' });
+  const book = await growthFixture(t, { GLORIFIER_AUTO_PAYOUT_ENABLED:'true', GLORIFIER_AUTO_REINVEST_ENABLED:'false',
+    GLORIFIER_AUTO_PAYOUT_METHOD:'bank', GLORIFIER_AUTO_PAYOUT_DESTINATION:'fixture' });
   await book(10000);
-  await runAutonomousGrowthCycle({allowPayoutRequest:true});
-  assert.deepEqual(database.rows('SELECT id FROM glorifier_growth_actions'),[]);
-  process.env.GLORIFIER_AUTO_PAYOUT_METHOD = 'bank';
-  process.env.GLORIFIER_AUTO_PAYOUT_DESTINATION = 'fixture';
   await runAutonomousGrowthCycle();
   assert.deepEqual(database.rows('SELECT id FROM glorifier_growth_actions'),[]);
-});
-
-test('lost payout audit acknowledgement is durable and refuses later duplicate attempts', async t => {
-  const { database } = await reviewedDatabase(t);
-  const book = await growthFixture(t, { GLORIFIER_AUTO_PAYOUT_ENABLED:'true', GLORIFIER_AUTO_PAYOUT_METHOD:'bank',
-    GLORIFIER_AUTO_PAYOUT_DESTINATION:'fixture', GLORIFIER_AUTO_REINVEST_ENABLED:'false' });
-  await book(10000);
-  database.rejects = sql => sql.includes('UPDATE glorifier_growth_actions');
-  await assert.rejects(runAutonomousGrowthCycle({allowPayoutRequest:true}), /connection lost/);
-  database.rejects = () => false;
-  assert.equal(database.rows('SELECT amount_minor FROM payout_requests').length,1);
-  assert.equal(database.rows('SELECT status FROM glorifier_growth_actions')[0].status,'requested');
-  const held = (await getAutonomousGrowthStatus('owner-uid')).actions[0];
-  assert.equal(held.status,'reconciliation_required');
-  assert.equal(held.recordedStatus,'requested');
-  await book(1000);
-  database.daysLater=4;
-  await runAutonomousGrowthCycle({allowPayoutRequest:true});
-  assert.equal(database.rows('SELECT amount_minor FROM payout_requests').length,1);
-  assert.equal(database.rows('SELECT status FROM glorifier_growth_actions').length,1);
+  assert.deepEqual(database.rows('SELECT id FROM payout_requests'),[]);
 });

@@ -159,6 +159,48 @@ test('isolated PostgreSQL keeps unbound and reused claims pending and excludes u
     assert.equal((await getAvailablePayoutBalance('earner')).availableMinor, 0);
     assert.ok((await getRevenueSummary())[0].knownNetLowerBoundMinor < 0);
 
+    // Real row-lock concurrency: case-preserving trim variants of one claim are
+    // recorded exactly once and never book revenue or move the bounty stage.
+    const { initializeGithubBountyPipeline, recordVerifiedBountyPayout } = await import('./github-bounty-pipeline');
+    await initializeGithubBountyPipeline();
+    await pool.query(`INSERT INTO github_bounty_opportunities(id,source_url,repository,issue_number,title,stage)
+      VALUES('bounty-fixture','https://example.test/issue/1','fixture/project',1,'fixture','ACCEPTED')`);
+    const claim = { id:'bounty-fixture', userReference:'earner', paymentReference:'BOUNTY-1',
+      evidenceUrl:'https://example.test/claim', amount:5, currency:'USD', actor:'fixture' };
+    const padded = { ...claim, userReference:' earner ', paymentReference:' BOUNTY-1 ', evidenceUrl:' https://example.test/claim ' };
+    const ledgerCount = (await pool.query('SELECT COUNT(*)::int AS count FROM revenue_ledger')).rows[0].count;
+    const bountyResults = await Promise.all([recordVerifiedBountyPayout(claim), recordVerifiedBountyPayout(padded)]);
+    assert.ok(bountyResults.every(result => result.economicTruth === 'NOT_VERIFIED' && !result.ledgerInserted));
+    assert.deepEqual(bountyResults.map(result => [result.userReference,result.paymentReference,result.evidenceUrl]),
+      [[claim.userReference,claim.paymentReference,claim.evidenceUrl],[claim.userReference,claim.paymentReference,claim.evidenceUrl]]);
+    const retained = (await pool.query("SELECT stage,evidence FROM github_bounty_opportunities WHERE id='bounty-fixture'")).rows[0];
+    assert.equal(retained.stage,'ACCEPTED');
+    assert.equal(retained.evidence.length,1);
+    assert.equal((await pool.query('SELECT COUNT(*)::int AS count FROM revenue_ledger')).rows[0].count,ledgerCount);
+
+    // Stale automatic payout configuration cannot reserve funds in the real database.
+    const growthSettings = { GLORIFIER_OWNER_UID:'fixture-growth', PAYOUT_OWNER_USER_REFERENCE:'fixture-growth',
+      GLORIFIER_AUTO_PAYOUT_ENABLED:'true', GLORIFIER_AUTO_PAYOUT_METHOD:'bank',
+      GLORIFIER_AUTO_PAYOUT_DESTINATION:'fixture', GLORIFIER_AUTO_PAYOUT_MIN_USD:'1',
+      GLORIFIER_AUTO_REINVEST_ENABLED:'true', GLORIFIER_AUTO_REINVEST_RATE_PCT:'20' };
+    const previousGrowth = Object.fromEntries(Object.keys(growthSettings).map(name=>[name,process.env[name]]));
+    Object.assign(process.env,growthSettings);
+    try {
+      const { runAutonomousGrowthCycle, getAutonomousGrowthStatus } = await import('./autonomous-growth');
+      await recordRevenueEvent({eventId:'fixture-growth-earned', provider:'fixture', providerTransactionId:'GROWTH-1',
+        userReference:'fixture-growth',currency:'USD',amountMinor:10000,status:'paid',metadata:{...receipt,feeMinor:0}});
+      await Reflect.apply(runAutonomousGrowthCycle, undefined, [{ allowPayoutRequest:true }]);
+      const growth = await getAutonomousGrowthStatus('fixture-growth');
+      assert.equal(growth.policy.autoPayoutRequest,false);
+      assert.equal(growth.setAsideUsd,20);
+      assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM payout_requests WHERE user_reference='fixture-growth'")).rows[0].count,0);
+      assert.deepEqual(growth.actions.map(action=>action.actionType), ['reinvestment_plan']);
+    } finally {
+      for (const [name,value] of Object.entries(previousGrowth)) {
+        if (value===undefined) delete process.env[name]; else process.env[name]=value;
+      }
+    }
+
     // A fresh pool must reject schema drift before attempting any DDL. Only this
     // disposable fixture is altered; production must use separately reviewed repair.
     const driftPool = new Pool({ connectionString });

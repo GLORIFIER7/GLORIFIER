@@ -35,7 +35,7 @@ const modules = {
 };
 globalThis.__discoveryRegression = (name, args) => {
   calls.push(name);
-  if (name === 'runAutonomousGrowthCycle') growthCalls.push(args[0]);
+  if (name === 'runAutonomousGrowthCycle') growthCalls.push(args);
   if (failingStages.has(name) || (discoveryStageFailure && ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'].includes(name))) {
     throw new Error(stageFailureMessage);
   }
@@ -417,6 +417,6 @@ test('new scheduled growth planning is explicitly enabled and cannot request pay
     assert.deepEqual(growthCalls, []);
     process.env.GLORIFIER_AUTO_REINVEST_ENABLED = 'true';
     await runGlorifierDaemonCycle('scheduled');
-    assert.deepEqual(growthCalls, [{ allowPayoutRequest: false }]);
+    assert.deepEqual(growthCalls, [[]], 'planner receives no payout option');
   } finally { if (previous === undefined) delete process.env.GLORIFIER_AUTO_REINVEST_ENABLED; else process.env.GLORIFIER_AUTO_REINVEST_ENABLED = previous; }
 });

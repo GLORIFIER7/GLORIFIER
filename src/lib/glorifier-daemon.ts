@@ -116,7 +116,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
       ['reinvestment-plan', async () => {
         if (process.env.GLORIFIER_AUTO_REINVEST_ENABLED !== 'true') return { status: 'not-enabled' };
         // Newly scheduled work never reserves a payout or dispatches its AI council.
-        return runAutonomousGrowthCycle({ allowPayoutRequest: false });
+        return runAutonomousGrowthCycle();
       }],
       ['autopilot-mission-recovery', async () => ({
         persistence: getAutopilotMissionControlStatus(),

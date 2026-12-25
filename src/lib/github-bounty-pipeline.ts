@@ -140,7 +140,10 @@ export async function advanceGithubBountyStage(input: { id: string; stage: Bount
  */
 export async function recordVerifiedBountyPayout(input: { id:string; userReference:string; amount:number; currency:string; paymentReference:string; evidenceUrl:string; actor:string }) {
   if (!Number.isFinite(input.amount) || input.amount <= 0 || !Number.isSafeInteger(Math.round(input.amount * 100))) throw new Error('Claimed payout amount must be positive and bounded.');
-  if (!input.userReference.trim() || !input.paymentReference.trim() || !input.evidenceUrl.trim()) throw new Error('User reference, payment reference and evidence URL are required.');
+  const userReference = input.userReference.trim();
+  const paymentReference = input.paymentReference.trim();
+  const evidenceUrl = input.evidenceUrl.trim();
+  if (!userReference || !paymentReference || !evidenceUrl) throw new Error('User reference, payment reference and evidence URL are required.');
   const currency=input.currency.toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Currency must be an ISO 4217 uppercase code');
   await initializeGithubBountyPipeline();
@@ -149,14 +152,22 @@ export async function recordVerifiedBountyPayout(input: { id:string; userReferen
     await client.query('BEGIN');
     const r = await client.query('SELECT * FROM github_bounty_opportunities WHERE id=$1 FOR UPDATE',[input.id]);
     if (!r.rows[0] || !['ACCEPTED','PAYMENT_PENDING'].includes(r.rows[0].stage)) throw new Error('Payout requires accepted work.');
-    const claim={type:'settlement-claim', paymentReference:input.paymentReference, evidenceUrl:input.evidenceUrl,
-      userReference:input.userReference, amount:input.amount, currency, actor:input.actor, verification:'not-provider-bound'};
+    const claim={type:'settlement-claim', paymentReference, evidenceUrl,
+      userReference, amount:input.amount, currency, actor:input.actor, verification:'not-provider-bound'};
     const evidence=Array.isArray(r.rows[0].evidence)?r.rows[0].evidence:[];
-    const duplicate=evidence.some((entry: Record<string, unknown>) => Object.entries(claim).every(([key,value])=>entry[key]===value));
+    // Compare the same canonical strings against historical claims without rewriting their audit bytes.
+    const normalizedFields = new Set(['paymentReference','evidenceUrl','userReference']);
+    const duplicate = evidence.some((entry: Record<string, unknown> | null) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+      return Object.entries(claim).every(([key,value]) => {
+        const existing = entry[key];
+        return (normalizedFields.has(key) && typeof existing === 'string' ? existing.trim() : existing) === value;
+      });
+    });
     if (!duplicate) await client.query('UPDATE github_bounty_opportunities SET evidence=evidence || $2::jsonb WHERE id=$1',[input.id,JSON.stringify([claim])]);
     await client.query('COMMIT');
     return { status:r.rows[0].stage as BountyStage, economicTruth:'NOT_VERIFIED', verificationHold:'An authoritative receipt must bind the payout to this bounty and earner',
-      amount:input.amount,currency,paymentReference:input.paymentReference,evidenceUrl:input.evidenceUrl,actor:input.actor,revenueLedgerEventId:null,ledgerInserted:false };
+      amount:input.amount,currency,userReference,paymentReference,evidenceUrl,actor:input.actor,revenueLedgerEventId:null,ledgerInserted:false };
   } catch(error) {
     try { await client.query('ROLLBACK'); } catch {}
     throw error;

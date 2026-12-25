@@ -4,6 +4,7 @@ import { aiOrchestrator } from './ai/orchestrator';
 import { getBountyRevenueSummary, recordBountyRevenueEvent } from './bounty-revenue';
 import { recordBrandObservation } from './brand-monitor';
 import { postgresFixture } from './db/postgres.fixture';
+import { getPostgresPool } from './db/postgres';
 import { advanceGithubBountyStage, discoverGithubBounties, listGithubBountyOpportunities, recordVerifiedBountyPayout } from './github-bounty-pipeline';
 import { initializeRevenueLedger, recordRevenueEvent } from './revenue/engine';
 import { advanceMonetizationOpportunity, addMonetizationEvidence, createMonetizationOpportunity, getMonetizationSprintSnapshot, listMonetizationSprintOpportunities } from './monetization-sprint';
@@ -235,6 +236,40 @@ test('one unverified bounty claim is retained once, and an interrupted write lea
   assert.equal(held.stage,'ACCEPTED');
   assert.equal(held.evidence.filter((entry: {type:string})=>entry.type==='settlement-claim').length,1);
   assert.equal(fixture.rows('SELECT event_id FROM revenue_ledger').length, 0);
+});
+
+test('whitespace variants of a bounty claim are idempotent and stay unverified', async t => {
+  const { fixture, id } = await acceptedBounty(t);
+  await initializeRevenueLedger();
+  const claim = { id, userReference: 'owner-uid', amount: 250, currency: 'USD',
+    paymentReference: 'PAYMENT-1', evidenceUrl: 'https://example.test/receipt', actor: 'fixture' };
+  const padded = { ...claim, userReference: ' owner-uid  ', paymentReference: '\tPAYMENT-1 ', evidenceUrl: ' https://example.test/receipt\n' };
+  const first = await recordVerifiedBountyPayout(padded);
+  assert.equal(first.paymentReference, claim.paymentReference);
+  const repeated = await recordVerifiedBountyPayout(claim);
+  const third = await recordVerifiedBountyPayout(padded);
+  assert.equal(repeated.economicTruth, 'NOT_VERIFIED');
+  assert.deepEqual([third.userReference, third.paymentReference, third.evidenceUrl],
+    [claim.userReference, claim.paymentReference, claim.evidenceUrl]);
+  const [held] = await listGithubBountyOpportunities();
+  assert.equal(held.stage, 'ACCEPTED');
+  const claims = held.evidence.filter((entry: {type:string}) => entry.type === 'settlement-claim');
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].verification, 'not-provider-bound');
+  assert.equal(claims[0].userReference, claim.userReference);
+  assert.equal(claims[0].evidenceUrl, claim.evidenceUrl);
+
+  // An old payout claim's historical bytes remain untouched, but its logical identity
+  // still matches a newly normalized retry. Distinct case-sensitive claims stay distinct.
+  const old = { ...claims[0], paymentReference: '  LEGACY-1 ', userReference: ' owner-uid ', evidenceUrl: ' https://example.test/legacy ' };
+  await getPostgresPool().query('UPDATE github_bounty_opportunities SET evidence=evidence || $2::jsonb WHERE id=$1', [id, JSON.stringify([old])]);
+  await recordVerifiedBountyPayout({ ...claim, paymentReference: 'LEGACY-1', evidenceUrl: 'https://example.test/legacy' });
+  const [legacy] = await listGithubBountyOpportunities();
+  assert.deepEqual(legacy.evidence.filter((entry: {type:string})=>entry.type==='settlement-claim'), [claims[0], old]);
+  await recordVerifiedBountyPayout({ ...claim, paymentReference: 'legacy-1', evidenceUrl: 'https://example.test/legacy' });
+  const [distinct] = await listGithubBountyOpportunities();
+  assert.equal(distinct.evidence.filter((entry: {type:string})=>entry.type==='settlement-claim').length,3);
+  assert.deepEqual(fixture.rows('SELECT event_id FROM revenue_ledger'), []);
 });
 
 test('manual bounty claims do not prove received net money', async (t) => {

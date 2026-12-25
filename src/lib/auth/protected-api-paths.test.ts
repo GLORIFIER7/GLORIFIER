@@ -505,6 +505,11 @@ void test('authentication policy snapshots cannot modify later private or public
   assert.deepEqual(getPublicAutonomousAuthenticationVerificationSnapshot().repairPolicy, expected);
 });
 
+void test('miner startup observes rejection without blocking unrelated daemon initialization', () => {
+  assert.match(server, /void startAgentMinerDaemon\(\)\?\.catch\(error => \{[\s\S]*?initial observation deferred/);
+  assert.doesNotMatch(server, /await startAgentMinerDaemon\(/);
+});
+
 void test('legacy and federated A2A task reads remain requester-scoped', () => {
   assert.match(
     server,

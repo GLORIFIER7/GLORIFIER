@@ -4626,7 +4626,10 @@ async function startServer() {
       console.warn('[OpportunityDiscovery] daemon init deferred:', error);
     }
     try {
-      await startAgentMinerDaemon();
+      // Start the timer without holding unrelated daemons behind the first database observation.
+      void startAgentMinerDaemon()?.catch(error => {
+        console.warn('[AgentMiner] initial observation deferred:', error);
+      });
       console.log('[AgentMiner] 24/7 Agent Miner daemon initialized.');
     } catch (error) {
       console.warn('[AgentMiner] daemon init deferred:', error);
