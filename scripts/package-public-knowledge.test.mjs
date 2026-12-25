@@ -79,6 +79,17 @@ test('build emits only approved files and integrates the site-specific root site
     'User-agent: *\nSitemap: https://glorifier.pages.dev/sitemap.xml\n');
 });
 
+test('the product on sale can be reached from every public entry point', async () => {
+  const [store, project, app, readme] = await Promise.all(['public/store/index.html','public/project.html','src/App.tsx','README.md']
+    .map(name => readFile(new URL('../'+name,import.meta.url),'utf8')));
+  assert.ok(store.includes('class="buy" href="https://glorifier.gumroad.com/l/github-actions-starter-kit"'));
+  assert.ok(project.includes('href="store/"'));
+  assert.ok(app.includes('href={`${import.meta.env.BASE_URL}store/`}'));
+  assert.ok(readme.includes('](https://glorifier.pages.dev/store/)'));
+  assert.match(pkg.buildRootSitemap(false), /<loc>https:\/\/glorifier\.pages\.dev\/store\/<\/loc>/);
+  assert.match(pkg.buildRootSitemap(true), /<loc>https:\/\/glorifier7\.github\.io\/GLORIFIER\/store\/<\/loc>/);
+});
+
 test('Cloudflare media rules and vocabulary anchors agree with the canonical catalog', async () => {
   const assets = pkg.packagePublicKnowledge(catalog,vocab);
   const headers = await readFile(new URL('../public/_headers',import.meta.url),'utf8');
