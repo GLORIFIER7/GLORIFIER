@@ -221,7 +221,7 @@ test('the backend initializer registers the schemas and bounded readiness retry'
 
 test('the sprint panel shows the sprint, balance, requests and reinvestment plan that the server sends', async () => {
   const server = await readSource('server.ts');
-  assert.match(server, /getAutonomousGrowthStatus\(userReference\),\s*\]\);\s*res\.json\(\{ ok: true, balance, requests, growth \}\);/);
+  assert.match(server, /getAutonomousGrowthStatus\(userReference\),\s*getFundingStatus\(\),\s*\]\);\s*res\.json\(\{ ok: true, balance, requests, growth, funding \}\);/);
   assert.match(server, /const sprint = await getMonetizationSprintSnapshot\(.*\);\s*return res\.json\(\{ok:true, version:sprint\.version, sprint,/);
   const panel = await readSource('src/components/MonetizationSprint.tsx');
   assert.match(panel, /setSnapshot\(sprintPayload\.sprint\)/);

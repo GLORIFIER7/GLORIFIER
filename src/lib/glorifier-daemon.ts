@@ -5,6 +5,7 @@ import { runInternetDiscoveryFabricCycle } from './internet-discovery-fabric';
 import { runModelNetworkDiscovery } from './model-network';
 import { synchronizeAIWebNetwork } from './ai-web-network';
 import { runAutonomousGrowthCycle } from './autonomous-growth';
+import { importGumroadSales } from './revenue/gumroad';
 import { getAutopilotMissionControlStatus, getAutopilotMissionStore, recoverAutopilotMissionsIfAvailable } from './autopilot-mission-control';
 import { createAutopilotObservationMission } from './autopilot-observation-intake';
 import { getAutopilotOrchestrationStatus, processNextAutopilotMission } from './autopilot-orchestrator';
@@ -23,6 +24,7 @@ const DISCOVERY_STAGES = new Set([
   'internet-discovery-world-graph',
   'model-network-discovery',
   'ai-web-network-index',
+  'gumroad-sales-import',
 ]);
 // The agent miner can resolve while its writes fail in the background, so only
 // these stages show that the re-index actually reached the database.
@@ -113,6 +115,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
       ['internet-discovery-world-graph', () => runInternetDiscoveryFabricCycle('glorifier-daemon', { captureMode })],
       ['model-network-discovery', () => runModelNetworkDiscovery('glorifier-daemon')],
       ['ai-web-network-index', () => synchronizeAIWebNetwork('glorifier-daemon')],
+      ['gumroad-sales-import', () => importGumroadSales()],
       ['reinvestment-plan', async () => {
         if (process.env.GLORIFIER_AUTO_REINVEST_ENABLED !== 'true') return { status: 'not-enabled' };
         // Newly scheduled work never reserves a payout or dispatches its AI council.

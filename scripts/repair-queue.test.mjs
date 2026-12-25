@@ -1,0 +1,311 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildRepairIntake } from './governed-repair-intake.mjs';
+import { MARKER, QUEUE_LABEL, REPOSITORY, githubClient, plainText, readOpen, run } from './repair-queue.mjs';
+
+const MAIN = 'a'.repeat(40);
+const OLD = 'b'.repeat(40);
+const LIVE = 'c'.repeat(40);
+const NOW = '2026-12-25T18:00:00.000Z';
+const at = hour => `2026-12-25T${String(hour).padStart(2, '0')}:00:00Z`;
+let nextRun = 1;
+const result = (conclusion, hour, event = 'push', extra = {}) => ({
+  id: nextRun++, head_branch: 'main', head_sha: MAIN, head_repository: { full_name: REPOSITORY },
+  status: 'completed', conclusion, event, created_at: at(hour), ...extra,
+});
+
+/** A small GitHub: workflows with their runs, one list of issues, and a record of every write. */
+function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, issues = [], broken }) {
+  const writes = [];
+  const rows = Object.entries(workflows).map(([file, runs], index) => ({
+    id: index + 1, name: file.replace('.yml', ''), path: `.github/workflows/${file}`, state: 'active', runs,
+  }));
+  const api = async (path, { method = 'GET', body } = {}) => {
+    const url = new URL(`https://x${path}`);
+    if (broken && url.pathname.includes(broken)) throw new Error('GitHub answered 500');
+    if (method !== 'GET') {
+      writes.push({ method, path, body });
+      if (path === '/issues') {
+        const made = { ...body, number: 7, state: 'open', user: { login: 'github-actions[bot]' } };
+        issues.push(made);
+        return made;
+      }
+      if (method === 'PATCH') Object.assign(issues.find(item => path === `/issues/${item.number}`), body);
+      return {};
+    }
+    const paged = items => items.slice((url.searchParams.get('page') - 1) * 100, url.searchParams.get('page') * 100);
+    if (url.pathname === '/actions/workflows') return { workflows: paged(rows) };
+    if (url.pathname === '/commits/main') return { sha: MAIN };
+    if (url.pathname.endsWith('/status')) return { statuses: paged(statuses) };
+    if (url.pathname.endsWith('/check-runs')) return { check_runs: paged(checks.map(item => ({ status: 'completed', ...item }))) };
+    if (url.pathname.startsWith('/compare/')) return { ahead_by: 133 };
+    if (url.pathname === '/issues') return issues;
+    if (url.pathname.startsWith('/contents/')) return { sha: files[`${url.pathname.split('/').at(-1)}@${url.searchParams.get('ref')}`] ?? 'same' };
+    const job = /^\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
+    if (job) return { jobs: paged(jobs[job[1]] ?? [{ name: 'build', conclusion: 'failure', steps: [{ name: 'Test', conclusion: 'failure' }] }]) };
+    const workflow = /^\/actions\/workflows\/(\d+)\/runs$/.exec(url.pathname);
+    if (workflow) {
+      const [event, status] = ['event', 'status'].map(name => url.searchParams.get(name));
+      if (!['completed', 'success', 'failure', 'timed_out'].includes(status)) throw new Error(`GitHub answered 422 to status=${status}`);
+      const all = rows[workflow[1] - 1].runs.filter(item => (!event || item.event === event) && [item.status, item.conclusion].includes(status))
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      return { total_count: all.length, workflow_runs: all.slice(0, Number(url.searchParams.get('per_page'))) };
+    }
+    throw new Error(`the test has no answer for ${path}`);
+  };
+  const check = (options = {}) => run({ api, fetchLive: async () => ({ git: { commit: LIVE } }), hasFile: () => true, now: NOW, ...options });
+  return { api, check, writes, issues, rows };
+}
+const names = items => items.map(item => item.name);
+
+test('finds a failure that the last 50 runs of the repository no longer show', async () => {
+  const failed = result('failure', 1);
+  const noise = Array.from({ length: 50 }, (_, index) => result('startup_failure', 2 + (index % 10), 'issue_comment'));
+  const { check } = github({ workflows: { 'solana.yml': [failed], 'comments.yml': noise } });
+
+  // The older intake reads one window of 50 runs.
+  const intakeSees = runs => buildRepairIntake({
+    repository: REPOSITORY, observedAt: NOW, pulls: [], actionRunId: '1', actionRunAttempt: '1',
+    runs: runs.map(item => ({ databaseId: item.id, workflowName: 'x', headBranch: 'main', status: item.status, conclusion: item.conclusion, event: item.event, createdAt: item.created_at })),
+  }).candidates.some(item => item.reference === String(failed.id));
+  assert.equal(intakeSees([failed]), true);
+  assert.equal(intakeSees([...noise, failed].slice(0, 50)), false);
+
+  const { queue } = await check();
+  assert.deepEqual(names(queue.open), ['solana']);
+  assert.equal(queue.open[0].where, 'build → Test');
+});
+
+test('looks past runs that comments start when they fill the whole page of one workflow', async () => {
+  const noise = Array.from({ length: 40 }, () => result('startup_failure', 12, 'issue_comment'));
+  const { check } = github({ workflows: { 'review.yml': [...noise, result('failure', 3)] } });
+  assert.deepEqual(names((await check()).queue.open), ['review']);
+});
+
+test('looks past runs started by hand when they fill the whole page of one workflow', async () => {
+  const byHand = Array.from({ length: 40 }, () => result('failure', 12, 'workflow_dispatch'));
+  const { check } = github({ workflows: { 'deploy.yml': [...byHand, result('failure', 3)] } });
+  const { queue } = await check();
+  assert.deepEqual([names(queue.open), names(queue.byHand)], [['deploy'], []]);
+});
+
+test('says how many workflows have no result on main', async () => {
+  const world = github({ workflows: { 'broken.yml': [result('failure', 3)], 'new.yml': [], 'cancelled.yml': [result('cancelled', 3)] } });
+  await world.check();
+  assert.match(world.issues[0].body, /: 3 workflows and outside checks\. 2 of them have no result on main yet/);
+});
+
+test('counts each run once when it looks past the first page, also one that could not start', async () => {
+  const cancelled = Array.from({ length: 40 }, () => result('cancelled', 12, 'workflow_dispatch'));
+  const { check } = github({ workflows: { 'broken.yml': [...cancelled, result('startup_failure', 9), result('failure', 8), result('success', 7)] } });
+  const [item] = (await check()).queue.open;
+  assert.deepEqual([item.name, item.failedRuns, item.since, item.atLeast], ['broken', 2, at(8), false]);
+});
+
+test('looks past skipped runs when they fill the whole page of one workflow', async () => {
+  const skipped = Array.from({ length: 40 }, () => result('skipped', 12, 'workflow_run'));
+  const { check } = github({ workflows: {
+    'recover.yml': [...skipped, result('timed_out', 3, 'workflow_run'), result('success', 2, 'workflow_run')],
+    'fine.yml': [...skipped, result('success', 3, 'workflow_run'), result('failure', 2, 'workflow_run')],
+  } });
+  assert.deepEqual(names((await check()).queue.open), ['recover']);
+});
+
+test('counts the failures since the last pass and names the first one', async () => {
+  const { check } = github({ workflows: { 'ci.yml': [result('failure', 9), result('failure', 8), result('cancelled', 7), result('failure', 6), result('success', 5), result('failure', 1)] } });
+  const [item] = (await check()).queue.open;
+  assert.deepEqual([item.failedRuns, item.since, item.atLeast, item.required], [3, at(6), false, true]);
+});
+
+test('results from branches, forks and pull requests never count', async () => {
+  const { check } = github({ workflows: { 'ci.yml': [
+    result('failure', 9, 'push', { head_branch: 'feature' }), result('failure', 9, 'pull_request'),
+    result('failure', 9, 'push', { head_repository: { full_name: 'someone/GLORIFIER' } }), result('success', 2),
+  ] } });
+  assert.deepEqual((await check()).queue.open, []);
+});
+
+test('a run started by hand can prove a repair but cannot break main', async () => {
+  const { check } = github({ workflows: {
+    'broken-by-hand.yml': [result('failure', 9, 'workflow_dispatch'), result('success', 5)],
+    'repaired-by-hand.yml': [result('success', 9, 'workflow_dispatch'), result('failure', 5)],
+    'only-by-hand.yml': [result('failure', 9, 'workflow_dispatch')],
+  } });
+  const { queue } = await check();
+  assert.deepEqual(names(queue.open), []);
+  assert.deepEqual(names(queue.byHand), ['only-by-hand']);
+});
+
+test('a failure from before the workflow file changed waits for its next run', async () => {
+  const { check } = github({
+    workflows: { 'changed.yml': [result('failure', 5, 'push', { head_sha: OLD })], 'same.yml': [result('failure', 5, 'push', { head_sha: OLD })] },
+    files: { [`changed.yml@${OLD}`]: 'before', [`changed.yml@${MAIN}`]: 'after' },
+  });
+  const { queue } = await check();
+  assert.deepEqual([names(queue.open), names(queue.changed)], [['same'], ['changed']]);
+});
+
+test('one missed timed run is watched, two in a row are a defect', async () => {
+  const { check } = github({ workflows: {
+    'once.yml': [result('failure', 9, 'schedule'), result('success', 8, 'schedule')],
+    'twice.yml': [result('failure', 9, 'schedule'), result('failure', 8, 'schedule'), result('success', 7, 'schedule')],
+  } });
+  const { queue } = await check();
+  assert.deepEqual([names(queue.open), names(queue.watching)], [['twice'], ['once']]);
+});
+
+test('a timed job that failed once is not watched for longer than two days', async () => {
+  const world = github({ workflows: { 'weekly.yml': [result('failure', 9, 'schedule'), result('success', 8, 'schedule')] } });
+  const seen = async now => { const { queue } = await world.check({ now }); return [names(queue.open), names(queue.watching)]; };
+  assert.deepEqual(await seen('2026-12-27T08:59:00.000Z'), [[], ['weekly']]);
+  assert.deepEqual(await seen('2026-12-27T09:00:00.000Z'), [['weekly'], []]);
+});
+
+test('jobs that never got a machine are kept apart, except for a check that merging needs', async () => {
+  const sdk = result('failure', 9);
+  const codeql = result('failure', 9);
+  const never = [{ name: 'macos', conclusion: 'cancelled', steps: [] }, { name: 'linux', conclusion: 'success', steps: [] }];
+  const { check } = github({ workflows: { 'native-sdk.yml': [sdk], 'codeql.yml': [codeql] }, jobs: { [sdk.id]: never, [codeql.id]: never } });
+  const { queue } = await check();
+  assert.deepEqual([names(queue.open), names(queue.waiting)], [['codeql'], ['native-sdk']]);
+});
+
+test('lists failing checks from outside GitHub Actions and remembers when each was first seen', async () => {
+  const world = github({
+    workflows: { 'ci.yml': [result('success', 1)] },
+    statuses: [{ context: 'Railway', state: 'success' }, { context: 'Mastra Deploy (production)', state: 'failure' }],
+    checks: [{ name: 'Workers Builds: glorifier', conclusion: 'failure', app: { slug: 'cloudflare' } }, { name: 'test', conclusion: 'failure', app: { slug: 'github-actions' } }],
+  });
+  assert.deepEqual(names((await world.check()).queue.open), ['Mastra Deploy (production)', 'Workers Builds: glorifier']);
+  const later = await world.check({ now: '2026-12-26T18:00:00.000Z' });
+  assert.equal(later.queue.open[0].since, NOW);
+});
+
+test('an outside check that failed stays on the list while it runs on the newest commit', async () => {
+  const statuses = [{ context: 'Deploy', state: 'failure' }, { context: 'Slow but fine', state: 'pending' }];
+  const checks = [{ name: 'Scan', conclusion: 'failure', app: { slug: 'other' } }, { name: 'Gone', conclusion: 'failure', app: { slug: 'other' } }];
+  const { check, writes } = github({ workflows: { 'ci.yml': [result('success', 1)] }, statuses, checks });
+  assert.deepEqual(names((await check()).queue.open), ['Deploy', 'Scan', 'Gone']);
+
+  statuses[0].state = 'pending';
+  Object.assign(checks[0], { status: 'in_progress', conclusion: null });
+  checks.pop();
+  writes.length = 0;
+  assert.deepEqual(names((await check()).queue.open).sort(), ['Deploy', 'Scan']);
+  statuses[0].state = 'failure';
+  await check();
+  assert.deepEqual(writes.map(item => item.method), ['PATCH', 'PATCH'], 'the same failure is not announced again');
+
+  statuses[0].state = 'success';
+  Object.assign(checks[0], { status: 'completed', conclusion: 'success' });
+  assert.deepEqual((await check()).queue.open, []);
+});
+
+test('reads past the first 100 workflows, jobs, checks and statuses', async () => {
+  const failed = result('failure', 5);
+  const passing = Array.from({ length: 100 }, (_, index) => [`ok-${index}.yml`, [result('success', 1)]]);
+  const ok = Array.from({ length: 100 }, (_, index) => ({ name: `ok ${index}`, context: `ok ${index}`, state: 'success', conclusion: 'success' }));
+  const { check } = github({
+    workflows: { ...Object.fromEntries(passing), 'last.yml': [failed] },
+    jobs: { [failed.id]: [...ok, { name: 'job 101', conclusion: 'failure', steps: [] }] },
+    statuses: [...ok, { context: 'Status 101', state: 'failure' }],
+    checks: [...ok, { name: 'Check 101', conclusion: 'failure', app: { slug: 'other' } }],
+  });
+  const { queue } = await check();
+  assert.deepEqual(names(queue.open), ['last', 'Status 101', 'Check 101']);
+  assert.equal(queue.open[0].where, 'job 101');
+});
+
+test('opens one issue, updates it in place, comments only on new failures, then closes and reopens it', async () => {
+  const history = [result('failure', 5)];
+  const other = [result('success', 1)];
+  const { check, writes, issues, rows } = github({ workflows: { 'a.yml': history, 'b.yml': other } });
+  const step = async () => { writes.length = 0; const { outcome } = await check(); return [outcome, writes.map(item => `${item.method} ${item.path}`)]; };
+
+  assert.deepEqual(await step(), ['opened #7', ['POST /labels', 'POST /issues']]);
+  assert.deepEqual(issues[0].labels, [QUEUE_LABEL]);
+  assert.deepEqual(await step(), ['updated #7, open, 0 new', ['PATCH /issues/7']]);
+
+  rows[1].runs.push(result('failure', 6));
+  assert.deepEqual(await step(), ['updated #7, open, 1 new', ['POST /issues/7/comments', 'PATCH /issues/7']]);
+  assert.match(writes[0].body.body, /\*\*b\*\*/);
+  assert.doesNotMatch(writes[0].body.body, /\*\*a\*\*/);
+
+  for (const row of rows) row.runs.push(result('success', 10));
+  assert.deepEqual(await step(), ['updated #7, closed, 0 new', ['PATCH /issues/7']]);
+  assert.equal(issues[0].state, 'closed');
+
+  rows[0].runs.push(result('failure', 11));
+  assert.deepEqual(await step(), ['updated #7, open, 1 new', ['POST /issues/7/comments', 'PATCH /issues/7']]);
+  assert.equal(issues[0].state, 'open');
+});
+
+test('a new failure is announced on the next run when its comment could not be posted', async () => {
+  const { api, check, writes, rows } = github({ workflows: { 'a.yml': [result('failure', 5)], 'b.yml': [result('success', 1)] } });
+  await check();
+  rows[1].runs.push(result('failure', 6));
+  const noComments = async (path, options) => {
+    if (path.endsWith('/comments')) throw new Error('GitHub answered 502');
+    return api(path, options);
+  };
+  await assert.rejects(run({ api: noComments, fetchLive: async () => null, hasFile: () => true, now: NOW }), /502/);
+  writes.length = 0;
+  assert.equal((await check()).outcome, 'updated #7, open, 1 new');
+  assert.match(writes[0].body.body, /\*\*b\*\*/);
+});
+
+test('writes nothing when all is well and there is no list yet', async () => {
+  const { check, writes } = github({ workflows: { 'ci.yml': [result('success', 1)] } });
+  assert.equal((await check()).outcome, 'nothing to report');
+  assert.deepEqual(writes, []);
+});
+
+test('a failed read never writes, so it cannot close the list', async () => {
+  for (const broken of ['/actions/workflows', '/runs', '/check-runs', '/issues']) {
+    const { check, writes } = github({ workflows: { 'ci.yml': [result('failure', 1)] }, broken });
+    await assert.rejects(check(), /GitHub answered 500/);
+    assert.deepEqual(writes, []);
+  }
+  const { check, writes } = github({ workflows: { 'ci.yml': [result('failure', 1)] } });
+  await assert.rejects(check({ hasFile: () => false }), /no workflow of this checkout/);
+  assert.deepEqual(writes, []);
+});
+
+test('never adopts an issue that someone else opened to look like the list', async () => {
+  const copy = { number: 3, body: `${MARKER}\n<!-- open:{} -->`, user: { login: 'someone' }, state: 'open' };
+  const { check, writes } = github({ workflows: { 'ci.yml': [result('failure', 1)] }, issues: [copy] });
+  assert.equal((await check()).outcome, 'opened #7');
+  assert.equal(writes.some(item => item.path.startsWith('/issues/3')), false);
+});
+
+test('says how far the public API is behind, and says so when it cannot tell', async () => {
+  const { check, issues } = github({ workflows: { 'ci.yml': [result('failure', 1)] } });
+  await check();
+  assert.match(issues[0].body, /133 commits behind main/);
+  await check({ fetchLive: async () => { throw new Error('offline'); } });
+  assert.match(issues[0].body, /could not be read/);
+});
+
+test('names cannot carry links, mentions or markup into the issue', () => {
+  assert.equal(plainText('CI <img src=x> @owner [a](http://b) `x` | *y*\n## z'), 'CI img src x owner a (http://b) x y z');
+  assert.deepEqual(readOpen('<!-- open:{"workflow:ci.yml":"2026-12-25T05:00:00Z","<b>":"2026-12-25T05:00:00Z","check:x":"soon"} -->'), { 'workflow:ci.yml': '2026-12-25T05:00:00Z' });
+  assert.deepEqual(readOpen('<!-- open:{broken} -->'), {});
+});
+
+test('a gateway error is read again once, and a write is never sent twice', async () => {
+  const answers = [];
+  const calls = [];
+  const request = async (url, { method }) => { calls.push(method); return new Response('{}', { status: answers.shift() }); };
+  const api = githubClient({ token: 'test', request, pause: 0 });
+  const outcome = async (statuses, ...call) => {
+    answers.splice(0, answers.length, ...statuses);
+    calls.length = 0;
+    const settled = await api(...call).then(() => 'ok', error => error.message);
+    return [settled, calls.length];
+  };
+  assert.deepEqual(await outcome([502, 200], '/x?y=1'), ['ok', 2]);
+  assert.deepEqual(await outcome([502, 503], '/x?y=1'), ['GitHub answered 503 to GET /x', 2]);
+  assert.deepEqual(await outcome([500], '/x'), ['GitHub answered 500 to GET /x', 1]);
+  assert.deepEqual(await outcome([502, 200], '/issues', { method: 'POST', body: {} }), ['GitHub answered 502 to POST /issues', 1]);
+  assert.deepEqual(await outcome([422], '/labels', { method: 'POST', body: {}, allow: [422] }), ['ok', 1]);
+});

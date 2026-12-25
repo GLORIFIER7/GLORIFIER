@@ -67,6 +67,7 @@ import { PaymentRefusedError } from './src/lib/payments/paypal';
 import { initializeMonetizationTables, createCheckout, captureCheckout, getSubscription, recordPayPalReversal } from './src/lib/revenue/monetization';
 import { validateSpecialistCouncilInput } from './src/lib/ai/specialist-council';
 import { aiRequestsLeft, reserveAiRequest } from './src/lib/revenue/ai-credits';
+import { getFundingStatus } from './src/lib/revenue/gumroad';
 import { getAutonomousGrowthStatus } from './src/lib/autonomous-growth';
 import { initializePayoutRegistry, createPayoutRequest, getAvailablePayoutBalance, listPayoutRequests } from './src/lib/payouts';
 import { LINUX_PHILOSOPHY_ARCHITECTURE } from './src/lib/governance/linux-philosophy';
@@ -478,12 +479,13 @@ app.get('/api/payouts', requireOwner, async (req: Request, res: Response) => {
     if (!authenticatedUid || userReference !== authenticatedUid) {
       return res.status(403).json({ ok: false, error: 'Payout balance access is limited to the authenticated owner account.' });
     }
-    const [balance, requests, growth] = await Promise.all([
+    const [balance, requests, growth, funding] = await Promise.all([
       getAvailablePayoutBalance(userReference),
       listPayoutRequests(userReference),
       getAutonomousGrowthStatus(userReference),
+      getFundingStatus(),
     ]);
-    res.json({ ok: true, balance, requests, growth });
+    res.json({ ok: true, balance, requests, growth, funding });
   } catch (error: any) {
     res.status(503).json({ ok: false, error: 'Payout data unavailable' });
   }

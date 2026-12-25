@@ -29,6 +29,7 @@ const modules = {
   './model-network': 'runModelNetworkDiscovery',
   './ai-web-network': 'synchronizeAIWebNetwork',
   './autonomous-growth': 'runAutonomousGrowthCycle',
+  './revenue/gumroad': 'importGumroadSales',
   './autopilot-mission-control': 'getAutopilotMissionControlStatus getAutopilotMissionStore recoverAutopilotMissionsIfAvailable',
   './autopilot-observation-intake': 'createAutopilotObservationMission',
   './autopilot-orchestrator': 'getAutopilotOrchestrationStatus processNextAutopilotMission',
@@ -36,7 +37,7 @@ const modules = {
 globalThis.__discoveryRegression = (name, args) => {
   calls.push(name);
   if (name === 'runAutonomousGrowthCycle') growthCalls.push(args);
-  if (failingStages.has(name) || (discoveryStageFailure && ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'].includes(name))) {
+  if (failingStages.has(name) || (discoveryStageFailure && ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork', 'importGumroadSales'].includes(name))) {
     throw new Error(stageFailureMessage);
   }
   if (name === 'createAutopilotObservationMission') observations.push(args[1]);
@@ -252,7 +253,7 @@ test('while the fabric timer runs, daemon cycles reuse a fresh fabric pass but a
 });
 
 test('automatic cycles re-index registries at most once per discovery interval; governed stages still run', async () => {
-  const discoveryStages = ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork'];
+  const discoveryStages = ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork', 'importGumroadSales'];
   const governedStages = ['recoverAutopilotMissionsIfAvailable', 'processNextAutopilotMission'];
   const count = names => names.map(name => calls.filter(call => call === name).length);
   const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
@@ -262,20 +263,20 @@ test('automatic cycles re-index registries at most once per discovery interval; 
     delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS; // default: 30 minutes
     calls.length = 0;
     const skipped = await runGlorifierDaemonCycle('scheduled');
-    assert.deepEqual(count(discoveryStages), [0, 0, 0, 0]);
+    assert.deepEqual(count(discoveryStages), [0, 0, 0, 0, 0]);
     assert.deepEqual(count(governedStages), [1, 1]);
     assert.equal(skipped.discoveryCadenceMs, 30 * 60 * 1000);
     assert.ok(skipped.lastDiscoveryRunAt);
 
     calls.length = 0;
     await runGlorifierDaemonCycle('authorized-request');
-    assert.deepEqual(count(discoveryStages), [1, 1, 1, 1], 'explicit requests always re-index');
+    assert.deepEqual(count(discoveryStages), [1, 1, 1, 1, 1], 'explicit requests always re-index');
     assert.deepEqual(count(governedStages), [1, 1]);
 
     process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = 'not-a-number';
     calls.length = 0;
     await runGlorifierDaemonCycle('scheduled');
-    assert.deepEqual(count(discoveryStages), [0, 0, 0, 0], 'invalid values fall back to the default cadence');
+    assert.deepEqual(count(discoveryStages), [0, 0, 0, 0, 0], 'invalid values fall back to the default cadence');
   } finally {
     if (previous === undefined) delete process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
     else process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = previous;
@@ -298,6 +299,7 @@ test('a re-index pass whose discovery stages all failed is retried on the next a
     assert.equal(count(), 1, 'the due re-index was attempted');
     assert.equal(failed.state, 'DEGRADED');
     assert.equal(failed.lastDiscoveryRunAt, recorded, 'a failed pass is not recorded');
+    assert.ok(failed.components.find(item => item.name === 'gumroad-sales-import').lastError, 'a failed sales import is reported');
     discoveryStageFailure = false;
 
     // The very next automatic cycle retries instead of waiting another interval.

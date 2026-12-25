@@ -582,6 +582,7 @@ export default function App() {
             <span>Privacy policy target ε={policy.globalEpsilon} (runtime enforcement not verified)</span>
             <span>CCPA / GDPR compliance: NOT VERIFIED by this interface</span>
           </div>
+          <a className="text-slate-200 underline underline-offset-4" href={`${import.meta.env.BASE_URL}store/`}>Buy the GitHub Actions starter kit</a>
           <span className="text-[11px]">© 2026 GLORIFIER Services Advertising Company</span>
         </div>
       </footer>

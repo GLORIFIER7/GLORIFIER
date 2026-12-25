@@ -60,7 +60,7 @@ export function buildRootSitemap(githubPages) {
   const home = githubPages ? 'https://glorifier7.github.io/GLORIFIER/' : new URL('/', root).href;
   return '<?xml version="1.0" encoding="UTF-8"?>\n' +
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
-    ['project.html', 'knowledge/', 'knowledge/vocab/'].map(path =>
+    ['project.html', 'store/', 'knowledge/', 'knowledge/vocab/'].map(path =>
       '  <url><loc>' + new URL(path, home).href + '</loc></url>').join('\n') +
     '\n</urlset>\n';
 }

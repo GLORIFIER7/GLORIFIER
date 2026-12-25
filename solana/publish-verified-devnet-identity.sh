@@ -242,6 +242,18 @@ STAGED_FILES=(
 [[ "${#STAGED_FILES[@]}" -gt 0 ]]
 git add "${STAGED_FILES[@]}"
 git diff --cached --check
+
+# A newer run number and time are not a new fact. When main already records every verified fact,
+# there is nothing to publish, and this run's evidence stays in the uploaded artifact.
+IDENTITY=solana/canonical-devnet-identity.json
+facts() { jq -S 'del(.verification_run_id, .verification_run_url, .verified_at)'; }
+if [[ -z "$(git diff --cached --name-only -- . ":!${IDENTITY}" ":!solana/verified-publication.json")" ]] \
+  && [[ "$(git show "origin/main:${IDENTITY}" | facts)" == "$(facts < "${IDENTITY}")" ]]; then
+  echo "Main already records this verified identity, so there is nothing new to publish."
+  echo "PUBLICATION_STATUS=ALREADY_PUBLISHED" >> "${GITHUB_OUTPUT:-/dev/null}"
+  exit 0
+fi
+
 git commit -m "chore(solana): publish verified GLR devnet identity"
 
 PUSH_OK=false
