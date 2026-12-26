@@ -63,7 +63,7 @@ jobs:
           umask 077
           mkdir "$RUNNER_TEMP/glorifier-reviewed-publisher"
           cat > "$RUNNER_TEMP/glorifier-reviewed-publisher/publisher.mjs" <<'PUBLISHER_JS'
-          import {createHash, createSign} from 'node:crypto';
+          import {createHash, createPrivateKey, createSign} from 'node:crypto';
           import {readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, lstatSync, readdirSync} from 'node:fs';
           import {tmpdir} from 'node:os';
           import {join, dirname} from 'node:path';
@@ -153,7 +153,7 @@ jobs:
            }finally{rmSync(dir,{recursive:true,force:true});}
           }
           function checkManifest(cfg,m){if(!m||!same(m.cfg,cfg)||!Array.isArray(m.files)||!same(m.files.map(f=>f.path),cfg.paths)||m.files.some(f=>!sha(f.before)||!sha(f.after)||f.before===f.after||typeof f.contents!=='string'||f.contents.length>700000||blob(Buffer.from(f.contents,'base64'))!==f.after))throw Error('Invalid prepared manifest');}
-          function jwtFor(pem){const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url');const now=Math.floor(Date.now()/1000);const message=enc({alg:'RS256',typ:'JWT'})+'.'+enc({iss:String(APP),iat:now-30,exp:now+540});return message+'.'+createSign('RSA-SHA256').update(message).sign(pem).toString('base64url');}
+          export function jwtFor(pem){let key;try{key=createPrivateKey(pem);}catch{key=null;}if(!(key?.asymmetricKeyType==='rsa'&&key.asymmetricKeyDetails?.modulusLength>=2048))throw Error('APP_KEY_POLICY_DENIED');const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url');const now=Math.floor(Date.now()/1000);const message=enc({alg:'RS256',typ:'JWT'})+'.'+enc({iss:String(APP),iat:now-30,exp:now+540});return message+'.'+createSign('RSA-SHA256').update(message).sign(key).toString('base64url');}
           async function checkRegularMode(api,token,commit,path,expectedBlob){
            const c=await api(R+'/git/commits/'+commit,token);if(c?.sha!==commit||!sha(c.tree?.sha))throw Error('Incomplete tree evidence');
            let tree=c.tree.sha;const parts=path.split('/');
