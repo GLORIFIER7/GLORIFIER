@@ -132,16 +132,32 @@ export async function verifyProvenanceChain(limit = 1000) {
   const events = (await listProvenanceEvents(limit)).sort((a, b) => a.sequence - b.sequence);
   let previousHash: string | null = events[0]?.previousHash || null;
   const failures: Array<{ id: string; sequence: number; reason: string }> = [];
+  let previousSequence: number | undefined;
   for (const event of events) {
+    const failure = (reason: string) => failures.push({ id: event.id, sequence: event.sequence, reason });
+    if (!Number.isSafeInteger(event.sequence) || event.sequence < 1) failure('invalid_sequence');
+    if (event.sequence === 1 && event.previousHash !== null) failure('genesis_previous_hash_invalid');
+    if (previousSequence === undefined && event.sequence > 1) {
+      if (event.previousHash === null) failure('missing_window_predecessor');
+      else if (!/^[a-f0-9]{64}$/.test(event.previousHash)) failure('invalid_window_predecessor');
+    }
+    if (previousSequence !== undefined && event.sequence !== previousSequence + 1) failure('sequence_discontinuity');
     const { eventHash, ...base } = event;
     const recalculated = hashEvent(base);
     if (event.previousHash !== previousHash) failures.push({ id: event.id, sequence: event.sequence, reason: 'previous_hash_mismatch' });
     if (eventHash !== recalculated) failures.push({ id: event.id, sequence: event.sequence, reason: 'event_hash_mismatch' });
     previousHash = eventHash;
+    previousSequence = event.sequence;
   }
   return {
     ok: failures.length === 0,
     checked: events.length,
+    // A mismatch-free window is not independent proof of the chain, its
+    // historical completeness, or the truth of the recorded claims.
+    scope: events.length === 0 ? 'empty' as const
+      : events[0].sequence === 1 ? 'genesis-start' as const : 'recent-window' as const,
+    firstCheckedSequence: events[0]?.sequence ?? null,
+    independentlyAnchored: false as const,
     failures,
     latestSequence: events.at(-1)?.sequence || 0,
     latestHash: events.at(-1)?.eventHash || null
