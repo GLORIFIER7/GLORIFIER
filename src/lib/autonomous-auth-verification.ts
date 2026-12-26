@@ -12,6 +12,7 @@ type AutonomousVerificationSnapshot = {
   };
   binance: {
     authentication: 'verified' | 'failed' | 'not-tested';
+    restrictedLocation: boolean;
     safeForReadOnly: boolean;
     evidenceRecorded: boolean;
     evidenceId: string | null;
@@ -26,6 +27,8 @@ type AutonomousVerificationSnapshot = {
 };
 
 const INTERVAL_MS = 10 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const AUTOMATIC_REASONS = new Set(['global-fabric', 'startup', 'scheduled']);
 let timer: NodeJS.Timeout | null = null;
 let running = false;
 let inFlight: Promise<void> | null = null;
@@ -36,6 +39,7 @@ let authInitialization: 'verified' | 'failed' | 'not-attempted' = 'not-attempted
 let authError: string | null = null;
 let lastBinance: AutonomousVerificationSnapshot['binance'] = {
   authentication: 'not-tested',
+  restrictedLocation: false,
   safeForReadOnly: false,
   evidenceRecorded: false,
   evidenceId: null,
@@ -43,6 +47,57 @@ let lastBinance: AutonomousVerificationSnapshot['binance'] = {
   error: null,
   checkedAt: null
 };
+let lastBinanceReport = { text: '', at: 0 };
+
+/** A server's location doesn't change between cycles, so the timer asks again once a day. */
+function shouldAskBinance(reason: string): boolean {
+  if (!lastBinance.restrictedLocation || !AUTOMATIC_REASONS.has(reason)) return true;
+  return Date.now() - Date.parse(lastBinance.checkedAt ?? '') >= DAY_MS;
+}
+
+/** Says what changed, and repeats an unchanged answer once a day instead of every cycle. */
+function reportBinance(write: (message: string) => void, text: string): void {
+  if (text === lastBinanceReport.text && Date.now() - lastBinanceReport.at < DAY_MS) return;
+  lastBinanceReport = { text, at: Date.now() };
+  write(`[AutonomousVerification] ${text}`);
+}
+
+async function verifyBinance(): Promise<void> {
+  try {
+    const result = await verifyBinanceReadOnlyConnection();
+    lastBinance = {
+      authentication: result.authentication,
+      restrictedLocation: result.restrictedLocation,
+      safeForReadOnly: result.safeForReadOnly,
+      evidenceRecorded: result.evidenceRecorded,
+      evidenceId: result.evidenceId,
+      errorCode: result.authenticationErrorCode,
+      error: result.authenticationError,
+      checkedAt: result.checkedAt
+    };
+
+    if (result.restrictedLocation) {
+      reportBinance(console.warn, 'Binance does not serve the place this server runs in, so its key was not tested. Asking again in a day.');
+    } else if (result.authentication === 'verified' && result.safeForReadOnly && result.evidenceRecorded) {
+      reportBinance(console.log, 'Binance read-only authentication and evidence verified.');
+    } else {
+      reportBinance(console.warn, `Binance verification remains unverified: authentication ${result.authentication}, ` +
+        `safeForReadOnly ${result.safeForReadOnly}, evidenceRecorded ${result.evidenceRecorded}, errorCode ${result.authenticationErrorCode}.`);
+    }
+  } catch (error) {
+    lastBinance = {
+      authentication: 'failed',
+      restrictedLocation: false,
+      safeForReadOnly: false,
+      evidenceRecorded: false,
+      evidenceId: null,
+      errorCode: null,
+      error: error instanceof Error ? error.message : String(error),
+      checkedAt: new Date().toISOString()
+    };
+    reportBinance(console.warn, `Binance verification cycle failed: ${lastBinance.error}`);
+  }
+}
 
 export async function runAutonomousAuthenticationVerification(reason = 'manual') {
   if (inFlight) return inFlight;
@@ -61,40 +116,7 @@ export async function runAutonomousAuthenticationVerification(reason = 'manual')
       console.warn('[AutonomousVerification] Firebase backend initialization failed:', authError);
     }
 
-    try {
-      const result = await verifyBinanceReadOnlyConnection();
-      lastBinance = {
-        authentication: result.authentication,
-        safeForReadOnly: result.safeForReadOnly,
-        evidenceRecorded: result.evidenceRecorded,
-        evidenceId: result.evidenceId,
-        errorCode: result.authenticationErrorCode,
-        error: result.authenticationError,
-        checkedAt: result.checkedAt
-      };
-
-      if (result.authentication === 'verified' && result.safeForReadOnly && result.evidenceRecorded) {
-        console.log('[AutonomousVerification] Binance read-only authentication and evidence verified.');
-      } else {
-        console.warn('[AutonomousVerification] Binance verification remains unverified:', {
-          authentication: result.authentication,
-          safeForReadOnly: result.safeForReadOnly,
-          evidenceRecorded: result.evidenceRecorded,
-          errorCode: result.authenticationErrorCode
-        });
-      }
-    } catch (error) {
-      lastBinance = {
-        authentication: 'failed',
-        safeForReadOnly: false,
-        evidenceRecorded: false,
-        evidenceId: null,
-        errorCode: null,
-        error: error instanceof Error ? error.message : String(error),
-        checkedAt: new Date().toISOString()
-      };
-      console.warn('[AutonomousVerification] Binance verification cycle failed:', lastBinance.error);
-    }
+    if (shouldAskBinance(reason)) await verifyBinance();
 
     nextRunAt = new Date(Date.now() + INTERVAL_MS).toISOString();
     console.log('[AutonomousVerification] cycle complete:', { reason, cycleCount, lastRunAt, nextRunAt });
@@ -181,6 +203,7 @@ export function getPublicAutonomousAuthenticationVerificationSnapshot(): PublicA
     },
     binance: {
       authentication: lastBinance.authentication,
+      restrictedLocation: lastBinance.restrictedLocation,
       safeForReadOnly: lastBinance.safeForReadOnly,
       evidenceRecorded: lastBinance.evidenceRecorded,
       evidenceId: null,

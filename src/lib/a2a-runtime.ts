@@ -3,8 +3,11 @@ import { AmbiguousProviderExecutionError, completionEvidence, describeCompletion
 import { getPostgresPool } from './db/postgres';
 import type { AIResponse } from './ai/types';
 import { listAgentCards, routeAgentCapability } from './agent-runtime';
+import { A2A_UNKNOWN_OUTCOME_ERROR } from './a2a-v1';
 
 export type A2ATaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'blocked' | 'degraded' | 'canceled';
+/** A list filter tells apart the blocked tasks that may have run; `blocked` alone means refused. */
+export type A2ATaskStatusFilter = A2ATaskStatus | 'unknown-outcome';
 export type A2AProtocol = 'A2A' | 'MCP' | 'GLORIFIER-A2A-v1';
 
 export interface A2ATask {
@@ -538,7 +541,7 @@ export interface A2ATaskPageRequest {
   pageSize: number;
   pageToken?: string;
   contextId?: string;
-  statuses?: A2ATaskStatus[];
+  statuses?: A2ATaskStatusFilter[];
   statusTimestampAfter?: string;
 }
 
@@ -553,7 +556,7 @@ interface A2ATaskPageCursor {
   version: 1;
   requesterAgentId: string;
   contextId: string | null;
-  statuses: A2ATaskStatus[] | null;
+  statuses: A2ATaskStatusFilter[] | null;
   statusTimestampAfter: string | null;
   updatedAt: string;
   id: string;
@@ -571,7 +574,7 @@ function decodeA2ATaskPageCursor(token: string, request: A2ATaskPageRequest): A2
   if (!token || token.length > 2048) throw new A2AInvalidPageTokenError();
   try {
     const decoded = JSON.parse(Buffer.from(token, 'base64url').toString('utf8')) as Partial<A2ATaskPageCursor>;
-    const knownStatuses: A2ATaskStatus[] = ['queued', 'running', 'completed', 'failed', 'blocked', 'degraded', 'canceled'];
+    const knownStatuses: A2ATaskStatusFilter[] = ['queued', 'running', 'completed', 'failed', 'blocked', 'unknown-outcome', 'degraded', 'canceled'];
     if (decoded.version !== 1 || typeof decoded.requesterAgentId !== 'string' ||
         typeof decoded.updatedAt !== 'string' || !Number.isFinite(Date.parse(decoded.updatedAt)) ||
         typeof decoded.id !== 'string' || !decoded.id ||
@@ -603,6 +606,9 @@ function encodeA2ATaskPageCursor(task: A2ATask, request: A2ATaskPageRequest): st
   return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
 }
 
+const filterStatus = (task: A2ATask): A2ATaskStatusFilter =>
+  task.status === 'blocked' && task.error === A2A_UNKNOWN_OUTCOME_ERROR ? 'unknown-outcome' : task.status;
+
 /**
  * List tasks with authenticated requester scoping and stable cursor pagination.
  * Cursors are bound to the requester and filters; durable queries apply those
@@ -612,7 +618,7 @@ const listMemoryTaskPage = (request: A2ATaskPageRequest, normalizedRequest: A2AT
   const matching = [...memoryTasks.values()]
     .filter((task) => task.requesterAgentId === requester)
     .filter((task) => !request.contextId || (task.parentTaskId || task.id) === request.contextId)
-    .filter((task) => !normalizedRequest.statuses || normalizedRequest.statuses.includes(task.status))
+    .filter((task) => !normalizedRequest.statuses || normalizedRequest.statuses.includes(filterStatus(task)))
     .filter((task) => !statusAfter || Date.parse(task.updatedAt) >= Date.parse(statusAfter))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id));
   const totalSize = matching.length;
@@ -638,8 +644,9 @@ const buildTaskPageFilters = (request: A2ATaskPageRequest, normalizedRequest: A2
     filters.push(`COALESCE(parent_task_id, id) = $${filterParams.length}`);
   }
   if (normalizedRequest.statuses?.length) {
-    filterParams.push(normalizedRequest.statuses);
-    filters.push(`status = ANY($${filterParams.length}::text[])`);
+    filterParams.push(normalizedRequest.statuses, A2A_UNKNOWN_OUTCOME_ERROR);
+    filters.push(`CASE WHEN status = 'blocked' AND error = $${filterParams.length} THEN 'unknown-outcome' ELSE status END
+                  = ANY($${filterParams.length - 1}::text[])`);
   }
   if (statusAfter) {
     filterParams.push(statusAfter);
@@ -698,7 +705,7 @@ const listPostgresTaskPage = async (request: A2ATaskPageRequest, normalizedReque
 
 const normalizedRequesterId = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 
-const normalizedTaskStatuses = (statuses?: A2ATaskStatus[]): A2ATaskStatus[] | undefined =>
+const normalizedTaskStatuses = (statuses?: A2ATaskStatusFilter[]): A2ATaskStatusFilter[] | undefined =>
   statuses ? [...new Set(statuses)].sort((left, right) => left.localeCompare(right)) : undefined;
 
 const normalizeTaskPageRequest = (request: A2ATaskPageRequest): A2ATaskPageRequest => {
@@ -1100,7 +1107,7 @@ const recordProviderFailure = async (
  * retry. Reuse the existing claimed task row as the reconciliation fence.
  */
 const quarantineAmbiguousExecution = async (task: A2ATask): Promise<A2ATask> => {
-  const reason = 'Provider execution outcome is unknown; reconciliation required before any new dispatch.';
+  const reason = A2A_UNKNOWN_OUTCOME_ERROR;
   const updatedAt = new Date().toISOString();
   if (process.env.DATABASE_URL) {
     const written = await getPostgresPool().query(

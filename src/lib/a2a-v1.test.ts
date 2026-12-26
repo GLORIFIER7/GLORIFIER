@@ -6,6 +6,7 @@ import {
   buildA2AAgentCard,
   createA2AJsonRpcHandler,
   toA2ATask,
+  A2A_UNKNOWN_OUTCOME_ERROR,
   type A2ATaskLike,
   type A2ACreateTaskInput,
 } from './a2a-v1';
@@ -759,6 +760,33 @@ await test('A2A task status maps failures and governance blocks without exposing
   assert.equal(toA2ATask(baseTask({ status: 'failed', error: 'provider unavailable' })).status.state, 'TASK_STATE_FAILED');
   assert.equal(toA2ATask(baseTask({ status: 'blocked' })).status.state, 'TASK_STATE_REJECTED');
   assert.equal(toA2ATask(baseTask({ status: 'degraded' })).status.state, 'TASK_STATE_WORKING');
+});
+
+await test('A2A never calls a task rejected when it may have run', async () => {
+  // Rejected tells a caller that nothing ran, so it may send the same work twice.
+  const unknown = toA2ATask(baseTask({ status: 'blocked', error: A2A_UNKNOWN_OUTCOME_ERROR }));
+  assert.equal(unknown.status.state, 'TASK_STATE_FAILED');
+  assert.equal(unknown.status.message.parts[0].text,
+    'The outcome of this task is unknown and it may have run. Check before sending it again.');
+  assert.ok(!JSON.stringify(unknown).includes(A2A_UNKNOWN_OUTCOME_ERROR), 'the internal note stays internal');
+  assert.deepEqual(unknown.artifacts, []);
+
+  // The list filters have to agree with the state that a task shows.
+  const asked: Record<string, unknown> = {};
+  let state = '';
+  const handler = createA2AJsonRpcHandler({
+    requesterAgentId: 'verified-user-unknown-outcome',
+    createTask: () => { throw new Error('unexpected task admission'); },
+    getTask: () => null,
+    listTasks: (input) => {
+      asked[state] = input.statuses;
+      return { tasks: [], nextPageToken: '', pageSize: input.pageSize, totalSize: 0 };
+    },
+  });
+  for (state of ['TASK_STATE_FAILED', 'TASK_STATE_REJECTED']) {
+    assert.equal((await handler({ jsonrpc: '2.0', id: state, method: 'ListTasks', params: { status: state } })).error, undefined);
+  }
+  assert.deepEqual(asked, { TASK_STATE_FAILED: ['failed', 'unknown-outcome'], TASK_STATE_REJECTED: ['blocked'] });
 });
 
 await test('A2A JSON-RPC waits for durable creation and reports persistence failures', async () => {

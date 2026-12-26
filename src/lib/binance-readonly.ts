@@ -22,6 +22,16 @@ type BinanceAccountStatus = { data?: string };
 type BinanceSpotAccount = { balances?: Array<{ asset: string; free: string; locked: string }>; accountType?: string; canTrade?: boolean; canWithdraw?: boolean; canDeposit?: boolean; };
 type BinanceApiError = { code?: number; msg?: string };
 
+/**
+ * Binance refuses whole countries with HTTP 451 (error code 0) before it looks at the key,
+ * so this answer says where the server runs and nothing about the credentials.
+ */
+export function isBinanceLocationRefusal(error: unknown): boolean {
+  const failure = (error ?? {}) as { status?: unknown; code?: unknown; message?: unknown };
+  return failure.status === 451 ||
+    (failure.code === 0 && /restricted location/i.test(String(failure.message ?? '')));
+}
+
 function credentials() {
   const apiKey = process.env.BINANCE_API_KEY?.trim();
   const apiSecret = process.env.BINANCE_API_SECRET?.trim();
@@ -93,6 +103,7 @@ export async function verifyBinanceReadOnlyConnection() {
     authentication: 'not-tested' as 'not-tested' | 'verified' | 'failed',
     authenticationErrorCode: null as number | null,
     authenticationError: null as string | null,
+    restrictedLocation: false,
     permissions: {
       reading: false,
       withdrawals: false,
@@ -181,7 +192,8 @@ export async function verifyBinanceReadOnlyConnection() {
     }
 
   } catch (error) {
-    result.authentication = 'failed';
+    result.restrictedLocation = isBinanceLocationRefusal(error);
+    result.authentication = result.restrictedLocation ? 'not-tested' : 'failed';
     const safeError = error as Error & { code?: number };
     result.authenticationErrorCode = typeof safeError.code === 'number' ? safeError.code : null;
     result.authenticationError = safeError.message || 'Binance authentication failed';

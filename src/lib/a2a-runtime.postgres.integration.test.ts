@@ -13,6 +13,8 @@ import {
   getA2ATaskForRequesterProtocol,
   getA2ATaskForIdempotencyKeyForProtocol,
   initializeA2ARuntime,
+  listA2ATaskPageForProtocol,
+  type A2ATaskStatusFilter,
 } from './a2a-runtime.ts';
 import { initializeAIWebNetwork, synchronizeAIWebNetwork } from './ai-web-network.ts';
 import {
@@ -212,6 +214,12 @@ test('PostgreSQL admits one concurrent dispatch and does not reclaim a quarantin
     assert.equal(readback?.status, 'blocked');
     assert.equal(readback?.attempts, 1);
     assert.equal((await executeA2ATask(stale, run)).status, 'blocked');
+    // It may have run, so the lists show it among failed tasks and not among refused ones.
+    const listed = async (statuses: A2ATaskStatusFilter[]) =>
+      (await listA2ATaskPageForProtocol({ requesterAgentId: owner, pageSize: 10, statuses })).tasks.map(item => item.id);
+    assert.deepEqual(await listed(['failed', 'unknown-outcome']), [task.id]);
+    assert.deepEqual(await listed(['blocked']), []);
+    assert.deepEqual(await listed(['failed']), []);
     await assert.rejects(() => executeA2ATask({ ...stale, requesterAgentId: 'wrong-fixture-owner' }, run), /requester/);
     assert.equal(dispatches, 1);
   });

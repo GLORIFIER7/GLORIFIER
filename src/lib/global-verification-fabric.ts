@@ -57,7 +57,7 @@ async function runCycle(reason: string, captureMode: CaptureMode, reuseFreshAuto
     }
 
     try {
-      await runAutonomousAuthenticationVerification('global-fabric');
+      await runAutonomousAuthenticationVerification(automatic ? 'global-fabric' : 'authorized-request');
     } catch (error) {
       errors.push(stageError('authentication-verification', error));
     }
