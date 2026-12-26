@@ -21,6 +21,7 @@ import { AUTOPILOT_WRITE_FILES, AUTOPILOT_WRITE_PREFIXES, isAllowedAutopilotWrit
 import { hasGithubAppWriteConfiguration, type GithubAppWriterIdentity } from './github-app-auth';
 import {
   AUTOPILOT_ANALYSIS_REQUESTER,
+  MAX_PARALLEL_READ_STEPS,
   autopilotAnalysisIdempotencyKey,
   claimNextAutopilotMission,
   recordAutopilotMissionPlan,
@@ -985,7 +986,6 @@ export async function processNextAutopilotMission(
     }> = [];
 
     // Bound only independent read-only graph work; all repository mutations stay serial.
-    const MAX_PARALLEL_READ_STEPS = 2;
     while (true) {
       const currentMission = await store.get(planned.id);
       if (!currentMission) throw new Error('Autopilot mission disappeared during graph execution.');
