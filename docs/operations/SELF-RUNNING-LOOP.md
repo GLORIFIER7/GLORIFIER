@@ -98,8 +98,9 @@ Gemini answer customers too, and what they type must not go to a free project.
   another model or provider.
 - **What it can't see:** Google has no way to ask for the tier of a key. A free project can only start to cost
   money when its owner sets up billing for it. Remove the variable before doing that.
-- **What it is worth:** the answers go to the log and the stored agent tasks. The jobs send no live data, so an
-  answer can't report a finding about GLORIFIER, and nothing acts on it. This is not the repair loop above.
+- **What it is worth:** both answers go to the orchestrator's log, and the first job's is also stored as an agent
+  task. The jobs send no live data, so an answer can't report a finding about GLORIFIER, and nothing acts on it.
+  This is not the repair loop above.
 
 ## Brand monitoring
 

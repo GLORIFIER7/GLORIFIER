@@ -9,7 +9,8 @@ export const STANDING_GEMINI_MAX_OUTPUT_TOKENS = 2048;
 const CONFIRMATION_VARIABLE = 'GLORIFIER_GEMINI_FREE_TIER_CONFIRMED';
 const CONFIRMATION_DAYS = 30;
 const SLOT_HOURS = 4;
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 /**
  * What scripts/permanent-orchestrator.mjs asks for, word for word. Google may read and reuse what a
@@ -59,7 +60,7 @@ export function standingGeminiTierProblem(env: NodeJS.ProcessEnv = process.env, 
   const real = !Number.isNaN(confirmed.getTime()) && confirmed.toISOString().startsWith(date);
   const age = now.getTime() - confirmed.getTime();
   // The date is the owner's, whose day can begin up to 14 hours before the UTC day.
-  if (!real || age < -DAY_MS) return `${CONFIRMATION_VARIABLE} must hold the last four characters of the key and a past date, like "AbCd 2026-12-26"`;
+  if (!real || age < -14 * HOUR_MS) return `${CONFIRMATION_VARIABLE} must hold the last four characters of the key and a past date, like "AbCd 2026-12-26"`;
   if (!env.GEMINI_API_KEY?.trim().endsWith(ending)) return 'the key on this server is not the one whose Free tier was confirmed';
   return age <= CONFIRMATION_DAYS * DAY_MS ? null
     : `the Free tier was last confirmed on ${date}; check it again and update ${CONFIRMATION_VARIABLE}`;
@@ -70,7 +71,7 @@ export function standingGeminiTierProblem(env: NodeJS.ProcessEnv = process.env, 
  * or a second instance can't ask again. A request that fails still counts. Without the database it throws.
  */
 export async function takeStandingGeminiSlot(mission: StandingGeminiMission, now = new Date()): Promise<{ taken: boolean; nextSlotAt: string }> {
-  const slotMs = SLOT_HOURS * 60 * 60 * 1000;
+  const slotMs = SLOT_HOURS * HOUR_MS;
   const nextSlotAt = new Date((Math.floor(now.getTime() / slotMs) + 1) * slotMs).toISOString();
   const inputTokenUpperBound = estimateRepositoryInputTokenUpperBound(standingGeminiMessages(mission));
   try {

@@ -537,7 +537,7 @@ test('free Gemini gets the fixed texts of the two standing jobs and nothing else
 test('without a recent confirmation for this very key no standing job reaches Gemini', async (t) => {
   const { connect, sent } = await freeGemini(t);
   for (const [value, reason] of [
-    ['true', /must hold/], ['2026-12-26', /must hold/], ['AbCd 2026-13-01', /must hold/], ['AbCd 2026-12-28', /must hold/], ['AbCd 2026-11-31', /must hold/],
+    ['true', /must hold/], ['2026-12-26', /must hold/], ['AbCd 2026-13-01', /must hold/], ['AbCd 2026-12-27', /must hold/], ['AbCd 2026-11-31', /must hold/],
     ['WxYz 2026-12-26', /not the one/], ['AbCd 2026-11-25', /last confirmed on 2026-11-25/],
   ] as const) {
     process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED = value;
@@ -548,7 +548,8 @@ test('without a recent confirmation for this very key no standing job reaches Ge
   }
   assert.equal(connect.mock.callCount(), 0, 'nothing is counted for a request that is not sent');
 
-  // The owner's day starts before the UTC day.
+  // The owner's day starts up to 14 hours before the UTC day: from now on it can be December 27 somewhere.
+  t.mock.timers.setTime(Date.parse('2026-12-26T10:00:00Z'));
   process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED = 'AbCd 2026-12-27';
   const reservation = await reserveStandingGeminiMission('agent-runtime');
   assert.equal(reservation.status, 'reserved');

@@ -8,6 +8,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { normalizeBrokerPolicyContext } from '../src/lib/ai/broker-policy-context.mjs';
 import * as completion from '../src/lib/ai/completion.ts';
@@ -75,7 +76,7 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
     randomUUID,
     aiOrchestrator: { collaborate: async (_messages, ids) => ids.map((id) => answers[id]).filter(Boolean) },
     isInternalServiceRequest: (req) => req.internal === true,
-    isStandingGeminiRequest: (mission, body) => mission === standing.mission && body === standing.body,
+    isStandingGeminiRequest: (mission, body) => mission === standing.mission && isDeepStrictEqual(body, standing.body),
     reserveStandingGeminiMission: async (mission) => standing.reserve(mission),
     isOwner: () => false,
     resolveAgentTaskRequester: (_uid, requester) => requester,
@@ -247,7 +248,7 @@ test('a standing job set to free Gemini never reaches another provider', async (
     const routes = (reservation) => aiRoutes({ openai }, undefined, (provider) => dispatched.push(provider), {
       mission, body, reserve: (asked) => { assert.equal(asked, mission); reservations++; return reservation(); },
     });
-    const ask = (reservation) => routes(() => reservation)(path, body, true);
+    const ask = (reservation) => routes(() => reservation)(path, { ...body }, true);
 
     const nextRunAt = '2026-12-26T12:00:00.000Z';
     assert.deepEqual(await ask({ status: 'not-due', nextRunAt }), { status: 200, body: { ok: true, status: 'not-due', nextRunAt } }, path);
@@ -268,7 +269,7 @@ test('a standing job set to free Gemini never reaches another provider', async (
 
     // A customer with the same text, and the orchestrator with another one, are answered as before.
     assert.equal(reservations, 5, path);
-    for (const [sent, internal] of [[body, false], [{ ...body }, true]]) {
+    for (const [sent, internal] of [[body, false], [{ ...body, input: 'anything more' }, true]]) {
       dispatched.length = 0;
       assert.equal((await routes(() => assert.fail('not a standing job'))(path, sent, internal)).status, 200, path);
       assert.ok(dispatched.includes('openai'), path);
