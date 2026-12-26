@@ -55,6 +55,12 @@ test('accepts a valid, pinned skill package without granting runtime authority',
   assert.equal(result.canonicalFilePaths[0], 'SKILL.md');
 });
 
+test('accepts only skill names that the Agent Skills format allows', () => {
+  const nameErrors = (name: string) => validateSkillCandidate(validCandidate({ name })).errors.filter((error) => error.includes('skill slug'));
+  for (const name of ['a', 'pdf', 'pdf-processing', 'a1-b2-c3', 'x'.repeat(64)]) assert.deepEqual(nameErrors(name), [], name);
+  for (const name of ['pdf--processing', 'a---b', '-pdf', 'pdf-', '-', 'PDF', 'pdf_tools', 'x'.repeat(65)]) assert.equal(nameErrors(name).length, 1, name);
+});
+
 test('rejects non-string root file digests without throwing', () => {
   const result = validateSkillCandidate(validCandidate({
     files: [packageFile('SKILL.md', skillMd, { sha256: 42 })]

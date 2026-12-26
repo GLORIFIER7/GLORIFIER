@@ -103,7 +103,7 @@ test('the timer asks a refusing Binance once a day, and logs an unchanged answer
     for (let cycle = 0; cycle < 3; cycle += 1) await runAutonomousAuthenticationVerification('global-fabric');
     assert.equal(seen.requests, 3);
     assert.equal(seen.warnings.length, 1);
-    assert.match(seen.warnings[0], /authentication failed.*errorCode -2015/);
+    assert.match(seen.warnings[0], /authentication failed.*errorCode -2015, error "Invalid API-key, IP, or permissions for action\."/);
 
     answer = () => Response.json(LOCATION_REFUSAL, { status: 451 });
     for (let cycle = 0; cycle < 143; cycle += 1) {
