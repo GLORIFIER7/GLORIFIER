@@ -27,6 +27,8 @@ const is={
   workerId:v=>typeof v==='string'&&/^github-run-\d{1,20}$/.test(v),
   repository:v=>v===repo,
   checkIds:v=>Array.isArray(v)&&v.length<=20&&v.every(n=>Number.isSafeInteger(n)&&n>0),
+  evidenceRef:v=>typeof v==='string'&&
+    /^https:\/\/github\.com\/GLORIFIER7\/GLORIFIER\/(pull\/[1-9]\d{0,9}|commit\/[a-f0-9]{40})$/.test(v),
 };
 const dispatcherFields={phase:is.label,recipeId:is.label,grantId:is.grantId,base:is.sha,head:is.sha,pr:is.count,
   digest:is.hex64,attempts:is.count,mergeSha:is.sha};
@@ -49,6 +51,7 @@ function pick(source,fields,path,omitted){
   return out;
 }
 
+const isObject=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const byCodeUnit=(a,b)=>(a<b?-1:a>b?1:0);
 
 export function canonical(value){
@@ -75,25 +78,40 @@ function codexAttribution(row,admission){
 
 export function buildReceipt(row,admission){
   if(!row||typeof row!=='object'||!is.missionId(row.id)||row.requester!==owner)throw Error('RECEIPT_READBACK_DENIED');
-  const omitted=new Set(),p=row.dispatcher??{};
-  const {provenance:events,...flat}=p&&typeof p==='object'&&!Array.isArray(p)?p:{};
+  const omitted=new Set();
+  // A stored container of the wrong type is withheld whole, so it is named whole.
+  const typed=(value,ok,path,empty)=>{
+    if(ok(value))return value;
+    if(value!=null)omitted.add(path);
+    return empty;
+  };
+  const {provenance:stored,...flat}=typed(row.dispatcher,isObject,'dispatcher',{});
   const dispatcher=pick(flat,dispatcherFields,'dispatcher.',omitted);
   // Keep the last five events, but name each by its position in the stored array.
-  const all=Array.isArray(events)?events:[],start=Math.max(0,all.length-5);
+  const all=typed(stored,Array.isArray,'dispatcher.provenance',[]),start=Math.max(0,all.length-5);
+  if(start>0)omitted.add(`dispatcher.provenance[0..${start-1}]`);
   const provenance=all.slice(start).map((event,offset)=>{
-    const i=start+offset;
-    const picked=pick(Object.fromEntries(Object.entries(event??{}).filter(([k])=>k!=='candidateVerification')),eventFields,`dispatcher.provenance[${i}].`,omitted);
-    if(event?.candidateVerification!==undefined)picked.candidateVerification=pick(event.candidateVerification,candidateFields,`dispatcher.provenance[${i}].candidateVerification.`,omitted);
+    const path=`dispatcher.provenance[${start+offset}]`;
+    if(!isObject(event)){omitted.add(path);return {};}
+    const {candidateVerification:checks,...fields}=event;
+    const picked=pick(fields,eventFields,path+'.',omitted);
+    if(checks!==undefined){
+      if(!isObject(checks))omitted.add(path+'.candidateVerification');
+      picked.candidateVerification=pick(checks,candidateFields,path+'.candidateVerification.',omitted);
+    }
     return picked;
   });
-  const evidenceRefs=(Array.isArray(row.evidenceRefs)?row.evidenceRefs:[]).filter(v=>typeof v==='string'&&
-    /^https:\/\/github\.com\/GLORIFIER7\/GLORIFIER\/(pull\/[1-9]\d{0,9}|commit\/[a-f0-9]{40})$/.test(v));
+  const evidenceRefs=typed(row.evidenceRefs,Array.isArray,'evidenceRefs',[]).filter((ref,i)=>{
+    if(is.evidenceRef(ref))return true;
+    omitted.add(`evidenceRefs[${i}]`);
+    return false;
+  });
   const attribution=codexAttribution(row,admission);
   const receipt={schemaVersion:1,repository:repo,missionId:row.id,requester:row.requester,...attribution,
-    status:typeof row.status==='string'&&is.label(row.status)?row.status:null,
-    version:is.count(row.version)?row.version:null,
-    verificationState:is.label(row.verificationState)?row.verificationState:null,
-    updatedAt:is.time(row.updatedAt)?row.updatedAt:null,
+    status:typed(row.status,is.label,'status',null),
+    version:typed(row.version,is.count,'version',null),
+    verificationState:typed(row.verificationState,is.label,'verificationState',null),
+    updatedAt:typed(row.updatedAt,is.time,'updatedAt',null),
     dispatcher:{...dispatcher,provenance},evidenceRefs,omitted:[...omitted].sort(byCodeUnit)};
   const text=canonical(receipt);
   return {receipt,receiptCanonical:text,receiptSha256:createHash('sha256').update(text).digest('hex')};

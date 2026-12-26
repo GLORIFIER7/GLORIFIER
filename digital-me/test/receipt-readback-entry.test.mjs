@@ -39,7 +39,7 @@ test('receipt keeps only allow-listed, format-checked fields and lists what was 
   assert.deepEqual(receipt.dispatcher.provenance[2].checkIds,[1,2,3,4,5,6]);
   assert.equal(receipt.dispatcher.provenance[0].candidateVerification.independentVerifierPassed,true);
   assert.deepEqual(receipt.evidenceRefs,['https://github.com/GLORIFIER7/GLORIFIER/pull/1452','https://github.com/GLORIFIER7/GLORIFIER/commit/'+merge]);
-  assert.deepEqual(receipt.omitted,['dispatcher.note','dispatcher.provenance[0].candidateVerification.log','dispatcher.provenance[2].error']);
+  assert.deepEqual(receipt.omitted,['dispatcher.note','dispatcher.provenance[0].candidateVerification.log','dispatcher.provenance[2].error','evidenceRefs[2]']);
   assert.equal(receiptCanonical,canonical(receipt));
   assert.equal(receiptSha256,createHash('sha256').update(receiptCanonical).digest('hex'));
   assert.equal(buildReceipt(row()).receiptSha256,receiptSha256,'stable hash');
@@ -89,7 +89,73 @@ test('withheld provenance fields are named by their stored position',()=>{
   r.dispatcher.provenance=[extra,extra,extra,...r.dispatcher.provenance];
   const {receipt}=buildReceipt(r);
   assert.equal(receipt.dispatcher.provenance.length,5);
-  assert.deepEqual(receipt.omitted,['dispatcher.note','dispatcher.provenance[3].candidateVerification.log','dispatcher.provenance[5].error']);
+  assert.deepEqual(receipt.omitted,['dispatcher.note','dispatcher.provenance[0..0]','dispatcher.provenance[3].candidateVerification.log',
+    'dispatcher.provenance[5].error','evidenceRefs[2]']);
+});
+
+// A mission record with nothing to withhold, so `omitted` starts empty.
+const cleanRow=()=>{
+  const r=row();
+  r.evidenceRefs.pop();delete r.dispatcher.note;
+  delete r.dispatcher.provenance[0].candidateVerification.log;delete r.dispatcher.provenance[2].error;
+  return r;
+};
+
+test('nothing the receipt covers is withheld without being named',()=>{
+  assert.deepEqual(buildReceipt(cleanRow()).receipt.omitted,[]);
+  for(const [change,named] of [
+    [r=>{r.evidenceRefs.splice(1,0,'https://github.com/other/repo/pull/1');},'evidenceRefs[1]'],
+    [r=>{r.evidenceRefs='https://evil.example/x';},'evidenceRefs'],
+    [r=>{r.status='done; DROP';},'status'],
+    [r=>{r.version='6';},'version'],
+    [r=>{r.verificationState=['verified'];},'verificationState'],
+    [r=>{r.updatedAt='2026-12-14T09:47:01.123+00:00';},'updatedAt'],
+    [r=>{r.dispatcher='merged';},'dispatcher'],
+    [r=>{r.dispatcher.provenance={0:'CLAIMED'};},'dispatcher.provenance'],
+    [r=>{r.dispatcher.provenance.unshift(...Array(5).fill(r.dispatcher.provenance[0]));},'dispatcher.provenance[0..2]'],
+    [r=>{r.dispatcher.provenance[1]=null;},'dispatcher.provenance[1]'],
+    [r=>{r.dispatcher.provenance[1]='SIGNED';},'dispatcher.provenance[1]'],
+    [r=>{r.dispatcher.provenance[0].candidateVerification='failed';},'dispatcher.provenance[0].candidateVerification'],
+  ]){
+    const r=cleanRow();change(r);
+    const {receipt,receiptCanonical}=buildReceipt(r);
+    assert.deepEqual(receipt.omitted,[named]);
+    for(const hidden of ['other/repo','evil.example','DROP','+00:00'])assert.ok(!receiptCanonical.includes(hidden),hidden);
+  }
+});
+
+test('absent fields are shown as null or empty, not reported as withheld',()=>{
+  const {receipt}=buildReceipt({id,requester:'github:32674233'});
+  assert.deepEqual(receipt.omitted,[]);
+  assert.deepEqual([receipt.status,receipt.version,receipt.verificationState,receipt.updatedAt],[null,null,null,null]);
+  assert.deepEqual([receipt.dispatcher,receipt.evidenceRefs],[{provenance:[]},[]]);
+});
+
+// Public receipt from owner-dispatched readback run 49554964220 (issue #1034). Its
+// digest is already under review, so a complete record must keep hashing to it.
+test('the published first-mission receipt keeps its digest',()=>{
+  const suffix='ed532218589acb456cdb35e5ccc65223985a5f658705e2261314d305d1457260';
+  const missionId='mission-coding-'+suffix,recipeId='scheduler-evidence-exact-name',grantId='digital-me-grant-'+suffix;
+  const source='c4257907866cffa37d206594ba98be2739589b54',signed='fb994285b1ff4e3bca12460d3a753110c0761bf3';
+  const merged='12d0903ef807519e294bb4a7afe28270e3618e6d',manifest='d56fa5ae71e7e3f0a75135adc6a3647f01f88d9e3baf724433e40d7697e7dead';
+  const event=(phase,outcome,at,run,extra)=>({schemaVersion:1,missionId,repository:'GLORIFIER7/GLORIFIER',base:source,recipeId,grantId,
+    workerId:'github-run-'+run,attempt:1,maximumCostMicrousd:0,phase,outcome,at,...extra});
+  const {receipt,receiptSha256}=buildReceipt({id:missionId,requester:'github:32674233',status:'completed',version:5,
+    verificationState:'pending-external-evidence',updatedAt:'2026-12-14T09:36:25.052Z',
+    evidenceRefs:['pull/1452','commit/'+signed,'commit/'+merged].map(ref=>'https://github.com/GLORIFIER7/GLORIFIER/'+ref),
+    dispatcher:{phase:'merged-reconciled',attempts:1,recipeId,grantId,base:source,head:signed,pr:1452,digest:manifest,mergeSha:merged,provenance:[
+      event('preparing','CLAIMED','2026-12-14T09:26:47.412Z','49253387984'),
+      event('publishing','CANDIDATE_VERIFIED','2026-12-14T09:26:51.357Z','49253387984',{candidateDigest:manifest,
+        candidateVerification:{baselinePassed:true,redReproduced:true,greenPassed:true,independentVerifierPassed:true}}),
+      event('awaiting-review','SIGNED_DRAFT_VERIFIED','2026-12-14T09:27:26.142Z','49253387984',{candidateDigest:manifest,
+        pr:1452,head:signed,signatureVerified:true,ciJobsCreated:true}),
+      event('merged-reconciled','PROTECTED_MERGE_RECONCILED','2026-12-14T09:36:25.052Z','49255855183',{candidateDigest:manifest,
+        pr:1452,head:signed,mergeSha:merged,mainSha:merged,mergedAt:'2026-12-14T09:35:47Z',reviewerId:32674233,
+        checkIds:[151532831275,151531947707,151531946959,151531946353,151531946696,151531946066],
+        protectedSourceVerified:true,repairRuntimeVerified:true}),
+    ]}});
+  assert.deepEqual(receipt.omitted,[]);
+  assert.equal(receiptSha256,'81d659bf45e0d464a347e06b35e6f34981ab39bf2cc74f7381618b6efe179a79');
 });
 
 test('connection is pinned to the dispatcher login, host and TLS',()=>{
