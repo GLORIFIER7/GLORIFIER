@@ -228,8 +228,9 @@ def test_prs_sharing_a_head_sha_publish_one_conservative_status(monkeypatch):
     assert counts["success"] == 0
     assert len(published) == 1
     assert published[0][0:2] == ("a" * 40, "failure")
-    assert "review policy" in published[0][2]
-    assert "has a review blocker" not in published[0][2]
+    assert published[0][2] == (
+        "At least one PR sharing this commit failed AI review policy checks; see the run summary."
+    )
 
 
 def test_unsupported_derived_state_fails_closed_without_aborting_sweep(monkeypatch):
