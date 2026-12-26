@@ -107,6 +107,7 @@ function discoveryFixture(t: TestContext) {
   const fixture = Object.assign(database, {
     developerWork: [] as Issue[],
     bounties: [] as Issue[],
+    huggingFaceModels: [] as { id: string }[],
     githubQueries: [] as string[],
     letTimePass: () => { database.exec("UPDATE glorifier_discovery_findings SET updated_at=datetime('now', '-1 hour')"); },
     opportunities: () => database.rows('SELECT title, scientist_id, metadata, evidence_refs FROM monetization_opportunities ORDER BY rowid'),
@@ -114,7 +115,7 @@ function discoveryFixture(t: TestContext) {
   });
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
     const url = new URL(String(input));
-    if (url.host !== 'api.github.com') return Response.json([]);
+    if (url.host !== 'api.github.com') return Response.json(url.pathname === '/api/models' ? fixture.huggingFaceModels : []);
     const query = String(url.searchParams.get('q'));
     fixture.githubQueries.push(query);
     if (query.includes('bounty')) return Response.json({ items: fixture.bounties });
@@ -194,6 +195,23 @@ test('an interrupted finding without paid work is closed, so later cycles are no
 
   fixture.developerWork = [unpaid(1)];
   assert.deepEqual((await run24x7OpportunityDiscoveryCycle('fixture')).errors, []);
+});
+
+test('an opportunity that cites a whole source does not keep its interrupted findings open', async (t) => {
+  const fixture = discoveryFixture(t);
+  // Hugging Face sends no link, so every item carries the address of the source.
+  fixture.huggingFaceModels = [{ id: 'example/first' }, { id: 'example/second' }];
+  fixture.rejects = (sql) => sql.startsWith('UPDATE glorifier_discovery_findings');
+  await run24x7OpportunityDiscoveryCycle('fixture');
+  fixture.rejects = () => false;
+  const [first, second] = fixture.rows('SELECT id, url FROM glorifier_discovery_findings ORDER BY rowid');
+  assert.equal(first.url, second.url);
+  await createMonetizationOpportunity({ title: 'Made by an earlier version', scientistId: 'data-scientist', evidenceRefs: [String(first.url), `discovery:${first.id}`] });
+
+  fixture.letTimePass();
+  const closed = await run24x7OpportunityDiscoveryCycle('fixture');
+  assert.deepEqual(fixture.statuses(), ['observed', 'observed-noncommercial'], 'only the cited finding is left to reconcile');
+  assert.deepEqual(closed.errors, [`huggingface-models: interrupted finding requires reconciliation: ${first.id}`]);
 });
 
 test('three failures in a row end a source for this cycle, and a success in between starts the count again', async (t) => {
