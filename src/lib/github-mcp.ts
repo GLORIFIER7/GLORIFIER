@@ -1386,7 +1386,24 @@ const parseMcpBatch = (request: Request, messages: unknown[], text: string): Par
     return { response: rpcError(null, -32600, `JSON-RPC batch exceeds ${MAX_BATCH_MESSAGES} messages.`, 400) };
   }
   const texts = batchElementTexts(text);
-  return { batch: messages.map((message, index) => parseMcpMessage(message, texts[index])) };
+  const batch = messages.map((message, index) => parseMcpMessage(message, texts[index]));
+  // A valid request or notification cannot declare a different revision than
+  // the batch transport. Preserve per-member errors for malformed objects and
+  // IDs, and check the whole envelope before quota reservation or dispatch.
+  if (batch.some(member => {
+    if ('response' in member) return false;
+    const { message } = member;
+    if (message.jsonrpc !== '2.0' || typeof message.method !== 'string' ||
+        (Object.hasOwn(message, 'id') && !isJsonRpcId(message.id))) return false;
+    const params = isRecord(message.params) ? message.params : {};
+    const metadata = isRecord(params._meta) ? params._meta : {};
+    const declaredVersion = metadata[REQUEST_PROTOCOL_VERSION_META_KEY];
+    return typeof declaredVersion === 'string' && declaredVersion.trim() !== '' &&
+      declaredVersion.trim() !== BATCH_PROTOCOL_VERSION;
+  })) {
+    return { response: rpcError(null, -32600, 'Invalid JSON-RPC request.', 400) };
+  }
+  return { batch };
 };
 
 const parseMcpRequest = async (request: Request): Promise<ParsedMcpRequest> => {
