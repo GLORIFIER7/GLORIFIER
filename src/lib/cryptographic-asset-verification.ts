@@ -107,7 +107,10 @@ export async function verifyAssetCryptographicProof(proof: CryptographicAssetPro
   let signatureValid = false;
   try {
     const publicKey = crypto.createPublicKey(proof.publicKeyPem);
-    signatureValid = crypto.verify(null, Buffer.from(message), publicKey, Buffer.from(proof.signatureBase64, 'base64'));
+    // With a null digest, crypto.verify follows the key's own type. Without this check any
+    // RSA or EC key, of any length, would pass and be recorded as Ed25519.
+    signatureValid = publicKey.asymmetricKeyType === 'ed25519' &&
+      crypto.verify(null, Buffer.from(message), publicKey, Buffer.from(proof.signatureBase64, 'base64'));
   } catch {
     signatureValid = false;
   }
@@ -117,7 +120,9 @@ export async function verifyAssetCryptographicProof(proof: CryptographicAssetPro
   }
 
   const payloadHash = crypto.createHash('sha256').update(message).digest('hex');
-  await db.query('UPDATE asset_crypto_challenges SET used_at=NOW() WHERE id=$1 AND used_at IS NULL', [proof.challengeId]);
+  const consumed = await db.query('UPDATE asset_crypto_challenges SET used_at=NOW() WHERE id=$1 AND used_at IS NULL', [proof.challengeId]);
+  // A concurrent proof may have consumed the challenge since it was read above.
+  if (consumed.rowCount !== 1) return { ok: false, status: 'not-verified', reason: 'Cryptographic challenge has already been consumed.' };
 
   const evidence = await recordAssetEvidence({
     assetAccountId: challenge.asset_account_id,
