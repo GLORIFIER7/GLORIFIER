@@ -108,6 +108,42 @@ def _stub_sweep_inputs(monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
 
 
+@pytest.mark.parametrize(
+    ("failures", "age", "expected"),
+    [
+        (
+            ["Missing a formal AI review from codeant-ai[bot] on the current head commit."],
+            900,
+            ("failure", "Timed out waiting for both current-head AI reviews."),
+        ),
+        (
+            ["amazon-q-developer[bot] reported an explicit blocker in its current-head review."],
+            1,
+            ("failure", "A current-head AI review blocker or invalid review state exists."),
+        ),
+        (
+            ["Missing a formal AI review from codeant-ai[bot] on the current head commit."],
+            899,
+            ("pending", "Waiting for both current-head AI reviews (15-minute deadline)."),
+        ),
+    ],
+)
+def test_single_pr_status_preserves_the_specific_evidence_reason(monkeypatch, failures, age, expected):
+    _stub_sweep_inputs(monkeypatch)
+    monkeypatch.setattr(publisher, "_fetch_policy_evidence", lambda *args: failures)
+    monkeypatch.setattr(publisher, "_commit_age_seconds", lambda *args: age)
+    published = []
+    monkeypatch.setattr(
+        publisher, "_publish_status",
+        lambda repo, token, sha, state, description, target_url: published.append((state, description)),
+    )
+
+    counts = publisher.sweep_open_pull_requests("example/repo", "token")
+
+    assert counts[expected[0]] == 2
+    assert published == [expected, expected]
+
+
 def test_status_publish_failure_for_one_head_does_not_abort_other_heads(monkeypatch):
     _stub_sweep_inputs(monkeypatch)
     published = []
@@ -192,6 +228,10 @@ def test_prs_sharing_a_head_sha_publish_one_conservative_status(monkeypatch):
     assert counts["success"] == 0
     assert len(published) == 1
     assert published[0][0:2] == ("a" * 40, "failure")
+    assert published[0][2] == (
+        "2 PRs share this head SHA; At least one PR sharing this commit failed AI review "
+        "policy checks; see the run summary."
+    )
 
 
 def test_unsupported_derived_state_fails_closed_without_aborting_sweep(monkeypatch):
