@@ -1,4 +1,5 @@
 import {createSign} from 'node:crypto';
+import {appSigningKey} from './app-signing-key.mjs';
 const repo='GLORIFIER7/GLORIFIER',root='/repos/'+repo,app=5876036;
 const permissions=Object.freeze({contents:'write',pull_requests:'write'});
 const deny=()=>{throw Error('DISPATCHER_APP_SCOPE_DENIED');};
@@ -18,7 +19,7 @@ export async function withDispatcherApp(pem,fn,fetcher=fetch){
     check(typeof pem==='string'&&pem.length>0&&typeof fn==='function');
     const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),now=Math.floor(Date.now()/1000);
     const msg=enc({alg:'RS256',typ:'JWT'})+'.'+enc({iss:String(app),iat:now-30,exp:now+540});
-    const jwt=msg+'.'+createSign('RSA-SHA256').update(msg).sign(pem).toString('base64url');
+    const jwt=msg+'.'+createSign('RSA-SHA256').update(msg).sign(appSigningKey(pem)).toString('base64url');
     const api=request(jwt,fetcher),i=await api(root+'/installation');
     if(!i)throw Error('DISPATCHER_APP_SCOPE_DENIED');
     check(i.app_id===app&&i.account?.login==='GLORIFIER7'&&i.repository_selection==='selected'&&Number.isSafeInteger(i.id)&&i.id>0&&Object.entries(permissions).every(([k,v])=>i.permissions?.[k]===v));
