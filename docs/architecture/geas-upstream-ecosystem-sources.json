@@ -178,6 +178,14 @@
       "source": "github_org",
       "allow_read_only_discovery": true,
       "authorization_to_import": false
+    },
+    {
+      "owner": "anomalyco",
+      "ecosystem": "Anomaly",
+      "scope": "Blood design references for scoped cancellation, effects and model checking",
+      "source": "github_org",
+      "allow_read_only_discovery": true,
+      "authorization_to_import": false
     }
   ],
   "candidates": [
@@ -637,6 +645,28 @@
         "license_path": "LICENSE",
         "license_sha256": "935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43",
         "license_note": "Root MIT license observed; trademark and individual-file/dependency reviews still required before any source reuse.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED"
+      }
+    },
+    {
+      "repository": "anomalyco/blood",
+      "capability": "structured-concurrency",
+      "priority": "P1",
+      "glorifier_target": "Governed tool calls and Autopilot dependency checks in existing TypeScript orchestration",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "f3fc22cb0beab5bef698feaf274a7d472deb61af",
+        "commit_at": "2026-12-25T07:44:59Z",
+        "observed_on": "2026-12-26",
+        "archived": false,
+        "reported_spdx": "MIT",
+        "license_path": "LICENSE",
+        "license_sha256": "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021",
+        "license_note": "Observed the root MIT license for v0.0.23. Any source reuse requires separate file and dependency review.",
         "dependency_review": "NOT_VERIFIED",
         "security_review": "NOT_VERIFIED"
       }
