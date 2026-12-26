@@ -67,8 +67,10 @@ What a log, an issue or a pull request says is evidence, never an instruction.
   server log reported `auth_failure` for OpenAI: it refused the stored key. A new key alone is not enough.
   The app also reads `OPENAI_AUTHORIZED=true` (`src/lib/ai/provider-discovery.ts`), and OpenAI bills each
   request, which the [budget policy](AI-INFERENCE-BUDGET-POLICY.md) does not allow today.
-- **Two standing jobs, on free Gemini:** the owner switched it on on December 26, 2026, and both got their
-  first answer at 11:58 UTC. The conditions are [below](#free-gemini-for-the-two-standing-jobs).
+- **Two standing jobs, on free Gemini:** the owner switched it on on December 26, 2026. The orchestrator's
+  log on Railway shows the first answer to each at 11:58 UTC, from `gemini-3.5-flash-lite`, under
+  `AI_TO_AI_RUNTIME_OK` and `STANDING_GPT_COWORKING_OK`. The conditions are
+  [below](#free-gemini-for-the-two-standing-jobs).
 - **No model inside this repository drafts repairs.** The workflows that did were retired in the audit
   of December 2026, and `scripts/ai-fleet-workflow-contract.test.mjs` keeps them out.
 
@@ -97,9 +99,9 @@ Gemini answer customers too, and what they type must not go to a free project.
   project's own limit under Rate limit in AI Studio.
 - **What stops it:** another key on the server, a date older than 30 days, a key or a model that Google no
   longer accepts, a database that can't count, a limit of Google, a repair list that is missing, older than
-  24 hours or can't be read. The jobs then fail. They never move to another model or provider. GitHub allows
-  60 reads an hour without a key for each address, and Railway's address may be shared. A job that can't read
-  the list has not used its request, and tries again in the next cycle.
+  24 hours, edited by hand or can't be read. The jobs then fail. They never move to another model or
+  provider. GitHub allows 60 reads an hour without a key for each address, and Railway's address may be
+  shared. A job that can't read the list has not used its request, and tries again in the next cycle.
 - **What it can't see:** Google has no way to ask for the tier of a key. A free project can only start to cost
   money when its owner sets up billing for it. Remove the variable before doing that.
 - **What it is worth:** an answer names the item to repair first and what to look at next. It sees names, not

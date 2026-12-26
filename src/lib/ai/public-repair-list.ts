@@ -1,24 +1,43 @@
 /** The one issue that scripts/repair-queue.mjs keeps: what fails on main. */
 const LIST_URL = 'https://api.github.com/repos/GLORIFIER7/GLORIFIER/issues?labels=repair-queue&state=all&per_page=100';
 const MARKER = '<!-- glorifier-repair-queue/v1 -->';
-const MAX_AGE_HOURS = 24;
+const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_LINES = 40;
-const MAX_LINE_LENGTH = 300;
 
 interface ListedIssue { body?: string | null; pull_request?: unknown; user?: { login?: string } | null }
 
-/** One line as people read it, without its links and marks. Spaces go first, so that no pattern scans them twice. */
-const plainLine = (line: string): string => line.replace(/\s+/g, ' ')
-  .replace(/:? ?\[[^\][]*\]\([^()]*\)\.?/g, '')
-  .replace(/[^\p{L}\p{N} .,:;/_()#+→—-]/gu, '')
-  .trim().slice(0, MAX_LINE_LENGTH);
+// The names of workflows, jobs, steps and outside checks are the only free words in the list. They hold no < or >.
+const NAME = '[\\p{L}\\p{N} .,:/_()+—-]{1,100}';
+const PLACE = '[\\p{L}\\p{N} .,:;/_()+→—-]{1,420}';
+const LINK = 'https://github\\.com/GLORIFIER7/GLORIFIER/[\\w/.-]+';
+const UTC = '\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC';
+/** Every line that scripts/repair-queue.mjs can write into the list. */
+const LINE_SHAPES = [
+  'Nothing\\.',
+  '## To fix: \\d+',
+  '## (?:Failed once, waiting for the next timed run|Never got a machine|Changed and then skipped, not proven fixed)',
+  '## (?:Changed since it failed, not run again yet|Started by hand only, failed last time)',
+  `- \\*\\*${NAME}\\*\\*: \\[last result\\]\\(${LINK}\\)`,
+  [`(?:\\d+\\.|-) \\*\\*${NAME}\\*\\*(?: \\(required for merging\\))?: failing (?:now|since ${UTC})`,
+    `(?:, (?:at least )?\\d+ failed runs?)?\\.(?: Breaks at: ${PLACE}\\.)?`,
+    '(?: It changed after that, and its newer run was skipped\\. The reason is not checked, so a repair is not proven\\.)?',
+    `(?: Fix proposed in #\\d+(?:, #\\d+)*\\.)? \\[Newest result\\]\\(${LINK}\\)\\. Item: \`(?:workflow|check):[\\w./ :()-]{1,140}\`\\.`,
+    '(?: GitHub had no free machine, so a code change does not help\\.)?'].join(''),
+].map((shape) => new RegExp(`^${shape}$`, 'u'));
+
+/** One line of the list as people read it, without its link and marks. */
+function plainLine(line: string): string {
+  if (!LINE_SHAPES.some((shape) => shape.test(line))) throw new Error('the list of failed checks holds a line that its workflow does not write');
+  return line.replace(/:? \[[^\][]*\]\([^()]*\)\.?/, '').replace(/[*`]/g, '');
+}
 
 /**
  * GLORIFIER's list of failed checks, short enough to send to a model.
  *
  * It is asked for without a key, so GitHub answers only with what anyone can read. That is what allows it
- * to go to a free Google project, which may read and reuse it. It throws when there is no such list, or
- * when the list is too old to say what fails now.
+ * to go to a free Google project, which may read and reuse it. It throws when there is no such list, when
+ * the list is too old to say what fails now, or when it holds anything but the lines of its workflow, so
+ * an edited issue can't pass another text to a model.
  */
 export async function readPublicRepairList(now = new Date(), request: typeof fetch = fetch): Promise<string> {
   const response = await request(LIST_URL, {
@@ -31,14 +50,15 @@ export async function readPublicRepairList(now = new Date(), request: typeof fet
   // Anyone can write an issue that looks like the list. Only the one of the workflow counts.
   const body = Array.isArray(issues) ? (issues as ListedIssue[]).find((issue) => !issue.pull_request
     && issue.user?.login === 'github-actions[bot]' && issue.body?.startsWith(MARKER))?.body : undefined;
-  const [checked, date, time] = /^Checked (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC on .+$/m.exec(body ?? '') ?? [];
+  const [checked, date, time] = /^Checked (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC on [a-f0-9]{7}: \d+ workflows and outside checks\.(?: \d+ of them have no result on main yet, so this list cannot say if they work\.)?$/m.exec(body ?? '') ?? [];
   const from = body?.indexOf('## To fix') ?? -1;
   const to = body?.indexOf('\n## What is live') ?? -1;
   if (!body || !checked || from < 0 || to < from) throw new Error('GitHub shows no list of failed checks');
-  if (!(now.getTime() - Date.parse(`${date}T${time}:00Z`) <= MAX_AGE_HOURS * 60 * 60 * 1000)) {
-    throw new Error(`the list of failed checks is from ${date} ${time} UTC, too old to say what fails now`);
+  const age = now.getTime() - Date.parse(`${date}T${time}:00Z`);
+  if (Number.isNaN(age) || age < 0 || age > MAX_AGE_MS) {
+    throw new Error(`the list of failed checks is dated ${date} ${time} UTC, so it does not say what fails now`);
   }
-  const lines = body.slice(from, to).split('\n').map(plainLine).filter(Boolean);
+  const lines = body.slice(from, to).split('\n').filter((line) => line.trim()).map(plainLine);
   const more = lines.length - MAX_LINES;
-  return [plainLine(checked), ...lines.slice(0, MAX_LINES), ...(more > 0 ? [`${more} more lines are left out.`] : [])].join('\n');
+  return [checked, ...lines.slice(0, MAX_LINES), ...(more > 0 ? [`${more} more lines are left out.`] : [])].join('\n');
 }

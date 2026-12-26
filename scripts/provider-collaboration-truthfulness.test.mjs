@@ -15,7 +15,7 @@ import * as completion from '../src/lib/ai/completion.ts';
 import { isIndependentComputeFallbackAllowed, normalizeSavedModelPreference } from '../src/lib/ai/model-selection.ts';
 import { readPublicRepairList } from '../src/lib/ai/public-repair-list.ts';
 import { extractGreedyBracedText } from '../src/lib/linear-string.ts';
-import { buildQueue, renderIssue } from './repair-queue.mjs';
+import { REPOSITORY, buildQueue, renderIssue } from './repair-queue.mjs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
@@ -285,28 +285,38 @@ test('a standing job set to free Gemini never reaches another provider', async (
   }
 });
 
-test('free Gemini reads the repair list that the workflow really writes', async () => {
+test('free Gemini reads every line that the repair list workflow really writes, and no links', async () => {
   const now = '2026-12-26T06:39:48.000Z';
-  const url = 'https://github.com/x/y/actions/runs/1';
-  const failing = { state: 'failing', event: 'push', since: '2026-12-25T14:27:00Z', failedRuns: 3, url };
+  const failing = { state: 'failing', event: 'push', since: '2026-12-25T14:27:00Z', failedRuns: 3, url: `https://github.com/${REPOSITORY}/actions/runs/1` };
   const list = (results) => {
-    const queue = buildQueue({ sha: 'a'.repeat(40), live: { known: true, commit: 'c'.repeat(40), behind: 2 }, repairs: new Map([['workflow:ci.yml', [12]]]), now, results });
+    const queue = buildQueue({ sha: 'a'.repeat(40), live: { known: true, commit: 'c'.repeat(40), behind: 2 }, repairs: new Map([['workflow:ci.yml', [12, 15]]]), now, results });
     const answer = Response.json([{ user: { login: 'github-actions[bot]' }, body: renderIssue(queue) }]);
     return readPublicRepairList(new Date('2026-12-26T12:00:00Z'), async () => answer);
   };
   assert.equal(await list([
-    { ...failing, key: 'workflow:ci.yml', path: '.github/workflows/ci.yml', name: 'CI', where: 'test → unit tests' },
+    { ...failing, key: 'workflow:ci.yml', path: '.github/workflows/ci.yml', name: 'CI', atLeast: true, where: 'test → unit tests; build and 2 more' },
+    { key: 'check:Deploy (production)', name: 'Deploy (production)', state: 'failing', outside: true, url: `https://github.com/${REPOSITORY}/commit/${'a'.repeat(40)}` },
+    { ...failing, key: 'workflow:timed.yml', name: 'Timed', event: 'schedule', failedRuns: 1, where: 'the run did not start' },
+    { ...failing, key: 'workflow:queued.yml', name: 'Queued', neverStarted: true, where: 'build' },
     { ...failing, key: 'workflow:brand.yml', name: 'Brand', changed: true, skipped: true, where: 'monitor' },
     { ...failing, key: 'workflow:tck.yml', name: 'A2A TCK — staging', changed: true },
-    { key: 'workflow:fine.yml', name: 'Fine', state: 'passing' },
+    { ...failing, key: 'workflow:hand.yml', name: 'By hand', event: 'workflow_dispatch' },
+    { key: 'workflow:new.yml', name: 'New', state: 'unknown' },
   ]), [
-    'Checked 2026-12-26 06:39 UTC on aaaaaaa: 4 workflows and outside checks.',
-    '## To fix: 1',
-    '1. CI (required for merging): failing since 2026-12-25 14:27 UTC, 3 failed runs. Breaks at: test → unit tests. Fix proposed in #12. Item: workflow:ci.yml.',
+    'Checked 2026-12-26 06:39 UTC on aaaaaaa: 8 workflows and outside checks. 1 of them have no result on main yet, so this list cannot say if they work.',
+    '## To fix: 2',
+    '1. CI (required for merging): failing since 2026-12-25 14:27 UTC, at least 3 failed runs. Breaks at: test → unit tests; build and 2 more. Fix proposed in #12, #15. Item: workflow:ci.yml.',
+    '2. Deploy (production): failing now. Item: check:Deploy (production).',
+    '## Failed once, waiting for the next timed run',
+    '- Timed: failing since 2026-12-25 14:27 UTC, 1 failed run. Breaks at: the run did not start. Item: workflow:timed.yml.',
+    '## Never got a machine',
+    '- Queued: failing since 2026-12-25 14:27 UTC, 3 failed runs. Breaks at: build. Item: workflow:queued.yml. GitHub had no free machine, so a code change does not help.',
     '## Changed and then skipped, not proven fixed',
     '- Brand: failing since 2026-12-25 14:27 UTC, 3 failed runs. Breaks at: monitor. It changed after that, and its newer run was skipped. The reason is not checked, so a repair is not proven. Item: workflow:brand.yml.',
     '## Changed since it failed, not run again yet',
     '- A2A TCK — staging',
+    '## Started by hand only, failed last time',
+    '- By hand',
   ].join('\n'));
   assert.match(await list([]), /\n## To fix: 0\nNothing\.$/);
   const long = (await list(Array.from({ length: 60 }, (_, index) => ({ ...failing, key: `workflow:${index}.yml`, name: `Job ${index}` })))).split('\n');
