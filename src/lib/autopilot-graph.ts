@@ -56,7 +56,7 @@ export function normalizeAutopilotGraph<T extends AutopilotGraphNode>(
   const nodes = input.map((node, index): NormalizedAutopilotGraphNode<T> => {
     const id = node.id.trim();
     const rawDependencies = hasExplicitDependencies
-      ? (node.dependsOn ?? [])
+      ? (node.dependsOn === undefined ? [] : node.dependsOn)
       : (index === 0 ? [] : [input[index - 1].id.trim()]);
 
     if (!Array.isArray(rawDependencies) || rawDependencies.length > MAX_DEPENDENCIES_PER_NODE) {
