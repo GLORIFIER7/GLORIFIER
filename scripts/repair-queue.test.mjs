@@ -15,7 +15,7 @@ const result = (conclusion, hour, event = 'push', extra = {}) => ({
 });
 
 /** A small GitHub: workflows with their runs, one list of issues, and a record of every write. */
-function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, issues = [], pulls = [], broken }) {
+function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, lastChange = {}, issues = [], pulls = [], broken }) {
   const writes = [];
   const rows = Object.entries(workflows).map(([file, runs], index) => ({
     id: index + 1, name: file.replace('.yml', ''), path: `.github/workflows/${file}`, state: 'active', runs,
@@ -40,6 +40,10 @@ function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, 
     if (url.pathname.endsWith('/check-runs')) return { check_runs: paged(checks.map(item => ({ status: 'completed', ...item }))) };
     if (url.pathname.startsWith('/compare/')) return { ahead_by: 133 };
     if (url.pathname === '/issues') return issues;
+    if (url.pathname === '/commits') {
+      const date = lastChange[url.searchParams.get('path').split('/').at(-1)];
+      return date ? [{ commit: { committer: { date } } }] : [];
+    }
     if (url.pathname === '/pulls' && url.searchParams.get('state') === 'open') return paged(pulls);
     if (url.pathname.startsWith('/contents/')) return { sha: files[`${url.pathname.split('/').at(-1)}@${url.searchParams.get('ref')}`] ?? 'same' };
     const job = /^\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
@@ -47,7 +51,7 @@ function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, 
     const workflow = /^\/actions\/workflows\/(\d+)\/runs$/.exec(url.pathname);
     if (workflow) {
       const [event, status] = ['event', 'status'].map(name => url.searchParams.get(name));
-      if (!['completed', 'success', 'failure', 'timed_out'].includes(status)) throw new Error(`GitHub answered 422 to status=${status}`);
+      if (!['completed', 'success', 'failure', 'timed_out', 'skipped'].includes(status)) throw new Error(`GitHub answered 422 to status=${status}`);
       const all = rows[workflow[1] - 1].runs.filter(item => (!event || item.event === event) && [item.status, item.conclusion].includes(status))
         .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
       return { total_count: all.length, workflow_runs: all.slice(0, Number(url.searchParams.get('per_page'))) };
@@ -146,6 +150,50 @@ test('a failure from before the workflow file changed waits for its next run', a
   assert.deepEqual([names(queue.open), names(queue.changed)], [['same'], ['changed']]);
 });
 
+test('a skipped run proves neither a repair nor that the owner switched the workflow off', async () => {
+  const failed = event => [result('failure', 10, event, { head_sha: OLD }), result('failure', 9, event, { head_sha: OLD })];
+  const changed = name => ({ [`${name}@${OLD}`]: 'before', [`${name}@${MAIN}`]: 'after' });
+  const { check, issues } = github({
+    files: { ...changed('skipped.yml'), ...changed('ci.yml'), ...changed('waits.yml'), ...changed('between.yml') },
+    lastChange: { 'skipped.yml': at(13), 'ci.yml': at(13), 'waits.yml': at(13), 'between.yml': at(13) },
+    workflows: {
+      // Runs started by comments fill the first page, so the skipped run is not on it.
+      'skipped.yml': [...Array.from({ length: 40 }, () => result('skipped', 17, 'issue_comment')), result('skipped', 16, 'schedule'), ...failed('schedule')],
+      // The same for a check that main requires.
+      'ci.yml': [result('skipped', 16), ...failed('push')],
+      // The same failures and the same skipped run, but nobody changed the workflow.
+      'hidden.yml': [result('skipped', 16, 'schedule'), ...failed('schedule')],
+      // Changed too, and no timed run has come since. A skipped comment run says nothing.
+      'waits.yml': [result('skipped', 17, 'issue_comment'), ...failed('schedule')],
+      // GitHub skipped a run after the failure, but the file changed once more after that.
+      'between.yml': [result('skipped', 12, 'schedule'), ...failed('schedule')],
+    },
+  });
+  const { queue } = await check();
+  assert.deepEqual(names(queue.skipped), ['skipped']);
+  assert.deepEqual(names(queue.open), ['ci', 'hidden']);
+  assert.deepEqual(names(queue.changed), ['waits', 'between']);
+  const [{ body }] = issues;
+  const history = 'failing since 2026-12-25 09:00 UTC, at least 2 failed runs. Breaks at: build → Test. It changed after that, and its newer run was skipped. The reason is not checked, so a repair is not proven.';
+  assert.ok(body.includes(`## Changed and then skipped, not proven fixed\n\n- **skipped**: ${history}`), body);
+  assert.ok(body.includes(`1. **ci** (required for merging): ${history}`), body);
+  assert.doesNotMatch(body, /switche[sd] (?:it )?(?:off|on)|owner/i);
+});
+
+test('skipped runs cost the same few requests, however many there are', async () => {
+  const asked = async skipped => {
+    const world = github({
+      files: { [`busy.yml@${OLD}`]: 'before', [`busy.yml@${MAIN}`]: 'after' }, lastChange: { 'busy.yml': at(20) },
+      workflows: { 'busy.yml': [...Array.from({ length: skipped }, (_, index) => result('skipped', 12, 'push', { head_sha: String(index).padStart(40, '0') })), result('failure', 5, 'push', { head_sha: OLD })] },
+    });
+    let requests = 0;
+    const { queue } = await world.check({ api: (...call) => { requests += 1; return world.api(...call); } });
+    assert.deepEqual(names(queue.changed), ['busy']);
+    return requests;
+  };
+  assert.equal(await asked(25), await asked(1));
+});
+
 test('one missed timed run is watched, two in a row are a defect', async () => {
   const { check } = github({ workflows: {
     'once.yml': [result('failure', 9, 'schedule'), result('success', 8, 'schedule')],
@@ -178,8 +226,11 @@ test('lists failing checks from outside GitHub Actions and remembers when each w
     checks: [{ name: 'Workers Builds: glorifier', conclusion: 'failure', app: { slug: 'cloudflare' } }, { name: 'test', conclusion: 'failure', app: { slug: 'github-actions' } }],
   });
   assert.deepEqual(names((await world.check()).queue.open), ['Mastra Deploy (production)', 'Workers Builds: glorifier']);
+  // The check is new on every commit, so its first look can't tell since when it fails.
+  assert.match(world.issues[0].body, /\*\*Mastra Deploy \(production\)\*\*: failing now\./);
   const later = await world.check({ now: '2026-12-26T18:00:00.000Z' });
   assert.equal(later.queue.open[0].since, NOW);
+  assert.match(world.issues[0].body, /\*\*Mastra Deploy \(production\)\*\*: failing since 2026-12-25 18:00 UTC\./);
 });
 
 test('an outside check that failed stays on the list while it runs on the newest commit', async () => {

@@ -94,6 +94,19 @@ async function changedSince(api, path, runSha, mainSha) {
   return then?.sha !== now?.sha;
 }
 
+/**
+ * Whether GitHub skipped an automatic run after the file last changed on main.
+ * A skipped run ran nothing. It does not say why, so it proves neither a repair nor the owner's choice.
+ */
+async function skippedSinceChange(api, runsOf, path, mainSha) {
+  const [[change], ...pages] = await Promise.all([
+    api(`/commits?sha=${mainSha}&path=${path}&per_page=1`), ...['push', 'schedule'].map(event => runsOf('skipped', event)),
+  ]);
+  const changedAt = Date.parse(change?.commit?.committer?.date);
+  return pages.flatMap(page => page.workflow_runs).some(run => run.head_branch === 'main'
+    && run.head_repository?.full_name === REPOSITORY && Date.parse(run.created_at) >= changedAt);
+}
+
 async function readWorkflow(api, workflow, mainSha) {
   const runsOf = (status, event = '') => api(`/actions/workflows/${workflow.id}/runs?branch=main&status=${status}`
     + `&exclude_pull_requests=true&per_page=${PAGE}${event && `&event=${event}`}`);
@@ -124,6 +137,8 @@ async function readWorkflow(api, workflow, mainSha) {
     state: 'failing',
     event: newest.event,
     changed,
+    // Without a change, the failure itself still stands.
+    skipped: changed && await skippedSinceChange(api, runsOf, workflow.path, mainSha),
     since: streak.at(-1).created_at,
     failedRuns: streak.length,
     // Without a passing run on the page, the failures may go back further.
@@ -197,14 +212,18 @@ export async function collect({ api, fetchLive, hasFile = existsSync }) {
 
 export function buildQueue({ sha, results, live, repairs, firstSeen = {}, now }) {
   const unknown = results.filter(item => item.state === 'unknown').length;
-  const queue = { sha, live, now, checked: results.length, unknown, open: [], watching: [], waiting: [], changed: [], byHand: [] };
+  const queue = { sha, live, now, checked: results.length, unknown, open: [], watching: [], waiting: [], skipped: [], changed: [], byHand: [] };
   for (const item of results) {
     // An outside check that failed before and still runs on the newest commit has not passed yet.
     if (item.state !== 'failing' && !(item.state === 'pending' && item.key in firstSeen)) continue;
     const entry = {
       ...item, required: REQUIRED.has(item.path), since: item.since ?? firstSeen[item.key] ?? now, repairs: [...(repairs.get(item.key) ?? [])],
+      // An outside check shows its result on one commit only. Until the list has seen it once, nobody knows how old the failure is.
+      firstLook: !item.since && !firstSeen[item.key],
     };
-    if (entry.changed) queue.changed.push(entry);
+    // A skipped run repairs nothing, so a check that main requires stays under "To fix".
+    if (entry.skipped) (entry.required ? queue.open : queue.skipped).push(entry);
+    else if (entry.changed) queue.changed.push(entry);
     else if (entry.event === BY_HAND) queue.byHand.push(entry);
     else if (entry.required) queue.open.push(entry);
     else if (entry.neverStarted) queue.waiting.push(entry);
@@ -221,8 +240,8 @@ export function buildQueue({ sha, results, live, repairs, firstSeen = {}, now })
 const day = iso => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
 const line = item => {
   const count = item.failedRuns ? `, ${item.atLeast ? 'at least ' : ''}${item.failedRuns} failed ${item.failedRuns === 1 ? 'run' : 'runs'}` : '';
-  return `**${item.name}**${item.required ? ' (required for merging)' : ''}: failing since ${day(item.since)}${count}.`
-    + `${item.where ? ` Breaks at: ${item.where}.` : ''}${item.repairs.length ? ` Fix proposed in ${item.repairs.map(number => `#${number}`).join(', ')}.` : ''} [Newest result](${item.url}). Item: \`${item.key}\`.`;
+  return `**${item.name}**${item.required ? ' (required for merging)' : ''}: ${item.firstLook ? 'failing now' : `failing since ${day(item.since)}`}${count}.`
+    + `${item.where ? ` Breaks at: ${item.where}.` : ''}${item.skipped ? ' It changed after that, and its newer run was skipped. The reason is not checked, so a repair is not proven.' : ''}${item.repairs.length ? ` Fix proposed in ${item.repairs.map(number => `#${number}`).join(', ')}.` : ''} [Newest result](${item.url}). Item: \`${item.key}\`.`;
 };
 
 export function renderIssue(queue) {
@@ -237,6 +256,7 @@ export function renderIssue(queue) {
     ...(queue.open.length ? queue.open.map((item, index) => `${index + 1}. ${line(item)}`) : ['Nothing.']),
     ...section('Failed once, waiting for the next timed run', queue.watching, item => `- ${line(item)}`),
     ...section('Never got a machine', queue.waiting, item => `- ${line(item)} GitHub had no free machine, so a code change does not help.`),
+    ...section('Changed and then skipped, not proven fixed', queue.skipped, item => `- ${line(item)}`),
     ...section('Changed since it failed, not run again yet', queue.changed, item => `- **${item.name}**: [last result](${item.url})`),
     ...section('Started by hand only, failed last time', queue.byHand, item => `- **${item.name}**: [last result](${item.url})`),
     '',

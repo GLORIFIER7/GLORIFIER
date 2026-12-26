@@ -1,9 +1,11 @@
 name: GLORIFIER Digital Me — owner-reviewed GCEF repair publisher
 on:
+  # No issue_comment trigger. Review bots comment all day, and the repository's Actions rule refuses the
+  # runs that they start, so each comment left a red run here. The timed run reads the owner's approval
+  # comments on issue 1034, and the owner can start a run by hand. The steps and the script below still
+  # know comments, so that a later change can bring the trigger back.
   schedule:
     - cron: "17 * * * *"
-  issue_comment:
-    types: [created]
   workflow_dispatch:
     inputs:
       expected_main:
@@ -41,7 +43,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   reviewed-gcef:
-    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && inputs.confirm_reviewed == true) || (github.event_name == 'schedule' && vars.DIGITAL_ME_AUTO_DISPATCH == 'true') || (github.event_name == 'issue_comment' && vars.DIGITAL_ME_AUTO_DISPATCH == 'true' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && github.event.comment.user.id == 32674233 && github.event.issue.number == 1034 && github.event.issue.pull_request == null && startsWith(github.event.comment.body, '/glorifier publish-gcef ')))
+    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7' && inputs.confirm_reviewed == true) || (github.event_name == 'schedule' && vars.DIGITAL_ME_AUTO_DISPATCH == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: digital-me-publish
