@@ -79,10 +79,10 @@ function codexAttribution(row,admission){
 export function buildReceipt(row,admission){
   if(!row||typeof row!=='object'||!is.missionId(row.id)||row.requester!==owner)throw Error('RECEIPT_READBACK_DENIED');
   const omitted=new Set();
-  // A stored container of the wrong type is withheld whole, so it is named whole.
+  // A stored container of the wrong type is withheld whole, so it is named whole. A stored null counts, as in pick.
   const typed=(value,ok,path,empty)=>{
     if(ok(value))return value;
-    if(value!=null)omitted.add(path);
+    if(value!==undefined)omitted.add(path);
     return empty;
   };
   const {provenance:stored,...flat}=typed(row.dispatcher,isObject,'dispatcher',{});

@@ -115,6 +115,8 @@ test('nothing the receipt covers is withheld without being named',()=>{
     [r=>{r.dispatcher='merged';},'dispatcher'],
     [r=>{r.dispatcher.provenance={0:'CLAIMED'};},'dispatcher.provenance'],
     [r=>{r.dispatcher.provenance.unshift(...Array(5).fill(r.dispatcher.provenance[0]));},'dispatcher.provenance[0..2]'],
+    ...['status','version','verificationState','updatedAt','dispatcher','evidenceRefs'].map(field=>[r=>{r[field]=null;},field]),
+    [r=>{r.dispatcher.provenance=null;},'dispatcher.provenance'],
     [r=>{r.dispatcher.provenance[1]=null;},'dispatcher.provenance[1]'],
     [r=>{r.dispatcher.provenance[1]='SIGNED';},'dispatcher.provenance[1]'],
     [r=>{r.dispatcher.provenance[0].candidateVerification='failed';},'dispatcher.provenance[0].candidateVerification'],
