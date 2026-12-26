@@ -21,7 +21,7 @@ import {
   AUTOPILOT_ANALYSIS_REQUESTER, autopilotAnalysisIdempotencyKey, claimAutopilotMissionStep,
   claimNextAutopilotMission, createAutopilotMission, getAutopilotMissionStore,
   initializeAutopilotMissionControl, recordAutopilotMissionFailure, recordAutopilotMissionPlan,
-  recoverAutopilotMissionsWithSafeRetry,
+  recoverAutopilotMissionsWithSafeRetry, type AutopilotActionEffect, type AutopilotMission,
 } from './autopilot-mission-control.ts';
 import { initializeModelNetwork, runModelNetworkDiscovery } from './model-network.ts';
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './ai/provider-discovery.ts';
@@ -460,6 +460,81 @@ test('PostgreSQL fairly rotates a bounded batch past 100 nonretryable quarantine
     [requester],
   );
   assert.equal(unsafe.rows[0].count, 100);
+});
+
+test('PostgreSQL step claims preserve read capacity and exclusive mutations across competing snapshots', { timeout: 20_000 }, async (t) => {
+  await initializeAutopilotMissionControl();
+  const store = getAutopilotMissionStore();
+  assert.ok(store);
+  const now = '2025-04-01T08:00:00.000Z';
+  const worker = 'step-claim-fixture-worker';
+  const cases: Array<{ effects: AutopilotActionEffect[]; initialRead: boolean; deniedReason: string }> = [
+    { effects: ['read-only', 'read-only', 'read-only'], initialRead: true, deniedReason: 'read-only-capacity-reached' },
+    { effects: ['read-only', 'reversible'], initialRead: false, deniedReason: 'exclusive-step-required' },
+  ];
+
+  for (const { effects, initialRead, deniedReason } of cases) {
+    const mission = await createAutopilotMission(store, {
+      requester: newOwner(), idempotencyKey: randomUUID(), objective: 'claim concurrency fixture; no external execution', now,
+    });
+    missionIds.add(mission.id);
+    // Other tests leave queued fixtures in the same disposable database. Claim only this mission.
+    const lease = await claimNextAutopilotMission(store, worker, 120_000, now, [mission.id]);
+    assert.equal(lease?.id, mission.id);
+    await recordAutopilotMissionPlan(store, mission.id, lease!.version, worker, effects.map((effect, index) => ({
+      id: 'step-' + index,
+      capability: effect === 'read-only' ? 'github.read_file' : 'github.update_file',
+      objective: 'fixture only; no external execution',
+      effect,
+      dependsOn: [],
+    })), now);
+    const claim = (index: number): ReturnType<typeof claimAutopilotMissionStep> =>
+      claimAutopilotMissionStep(store, mission.id, 'step-' + index, worker, undefined, now);
+    if (initialRead) assert.equal((await claim(0)).claimed, true);
+    const before: AutopilotMission | null = await store.get(mission.id);
+    assert.ok(before);
+
+    // Coordinate real PostgreSQL reads so both contenders see the same version.
+    // The actual PostgreSQL store.save UPDATE/CAS is never mocked.
+    const read = store.get.bind(store);
+    let arrivals = 0;
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const deadline = setTimeout(release, 5_000);
+    const hook = t.mock.method(store, 'get', async (id: string) => {
+      const snapshot = await read(id);
+      if (++arrivals === 2) release();
+      await barrier;
+      assert.equal(arrivals, 2, 'both real database reads must reach the barrier');
+      assert.equal(snapshot?.version, before.version, 'both contenders must observe the same persisted version');
+      return snapshot;
+    });
+    try {
+      const outcomes = await Promise.allSettled([claim(initialRead ? 1 : 0), claim(initialRead ? 2 : 1)]);
+      assert.equal(outcomes.filter(result => result.status === 'fulfilled' && result.value.claimed).length, 1);
+      assert.equal(outcomes.filter(result =>
+        result.status === 'rejected' && /changed concurrently/.test(String(result.reason))).length, 1);
+    } finally {
+      clearTimeout(deadline);
+      release();
+      hook.mock.restore();
+    }
+
+    const persisted: AutopilotMission | null = await store.get(mission.id);
+    assert.ok(persisted);
+    assert.equal(persisted.version, before.version + 1, 'exactly one competing CAS commits');
+    const running: AutopilotMission["steps"] = persisted.steps.filter(step => step.status === 'running');
+    assert.equal(running.length, initialRead ? 2 : 1);
+    assert.ok(running.every(step => step.attemptCount === 1));
+    if (initialRead) assert.ok(running.every(step => step.effect === 'read-only'));
+    const loser = persisted.steps.findIndex(step => step.status === 'pending');
+    assert.ok(loser >= 0);
+    assert.equal(persisted.steps[loser].attemptCount ?? 0, 0);
+    const denied = await claim(loser);
+    assert.equal(denied.claimed, false);
+    assert.equal(denied.reason, deniedReason);
+    assert.deepEqual(await store.get(mission.id), persisted, 'denial does not change durable state');
+  }
 });
 
 test('PostgreSQL refreshes AI Web Network links on every sync, including links without a capability', { timeout: 60_000 }, async (t) => {

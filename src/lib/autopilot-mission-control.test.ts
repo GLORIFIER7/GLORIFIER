@@ -1225,3 +1225,110 @@ test('new dependency-graph plans report the six-node cap separately from legacy 
     /New dependency graphs are limited to 6 steps; legacy sequential missions may contain up to 30 steps\./,
   );
 });
+
+const claimFixtureTime = '2026-11-18T06:00:00.000Z';
+const claimFixtureWorker = 'concurrency-worker';
+
+async function claimFixture(effects: AutopilotMission['steps'][number]['effect'][]) {
+  class ClaimFixtureStore extends MemoryMissionStore {
+    saveCalls = 0;
+    override async save(mission: AutopilotMission, expectedVersion: number) {
+      this.saveCalls += 1;
+      return super.save(mission, expectedVersion);
+    }
+  }
+  const store = new ClaimFixtureStore();
+  const mission = await createAutopilotMission(store, {
+    requester: 'claim-fixture-owner',
+    idempotencyKey: 'claim-concurrency-fixture',
+    objective: 'Exercise bounded persisted claims without executing any tool.',
+    now: claimFixtureTime,
+  });
+  const leased = await claimNextAutopilotMission(store, claimFixtureWorker, 60_000, claimFixtureTime);
+  assert.ok(leased);
+  await recordAutopilotMissionPlan(store, mission.id, leased.version, claimFixtureWorker, effects.map((effect, index) => ({
+    id: 'step-' + index,
+    capability: effect === 'read-only' ? 'github.read_file' : 'github.update_file',
+    objective: 'Fixture only.',
+    effect,
+    dependsOn: [],
+  })), claimFixtureTime);
+  return {
+    store, mission,
+    claim: (index: number, approval?: AutopilotMission['steps'][number]['approval']) =>
+      claimAutopilotMissionStep(store, mission.id, 'step-' + index, claimFixtureWorker, approval, claimFixtureTime),
+    async denyWithoutSave(index: number, expectedReason: string, approval?: AutopilotMission['steps'][number]['approval']) {
+      const before = await store.get(mission.id);
+      const saveCalls = store.saveCalls;
+      const result = await claimAutopilotMissionStep(store, mission.id, 'step-' + index, claimFixtureWorker, approval, claimFixtureTime);
+      assert.equal(result.claimed, false);
+      assert.equal(result.reason, expectedReason);
+      assert.equal(store.saveCalls, saveCalls, 'denied claim must not call save');
+      assert.deepEqual(result.mission, before);
+      assert.deepEqual(await store.get(mission.id), before, 'denial must not change version, attempts, or other fields');
+    },
+  };
+}
+
+test('persisted claims cap independent reads at two until a running claim settles', async () => {
+  const { store, mission, claim, denyWithoutSave } = await claimFixture(['read-only', 'read-only', 'read-only']);
+  assert.equal((await claim(0)).claimed, true);
+  const second = await claim(1);
+  assert.equal(second.claimed, true);
+  await denyWithoutSave(2, 'read-only-capacity-reached');
+  await completeAutopilotMissionStep(store, mission.id, 'step-0', second.mission.version, claimFixtureWorker, ['fixture-read'], claimFixtureTime);
+  assert.equal((await claim(2)).claimed, true);
+});
+
+test('a persisted running read excludes independent mutation claims', async () => {
+  const { claim, denyWithoutSave } = await claimFixture(['read-only', 'reversible']);
+  assert.equal((await claim(0)).claimed, true);
+  await denyWithoutSave(1, 'exclusive-step-required');
+});
+
+test('a persisted running mutation excludes independent reads and other mutations', async () => {
+  const { claim, denyWithoutSave } = await claimFixture(['reversible', 'read-only', 'reversible']);
+  assert.equal((await claim(0)).claimed, true);
+  await denyWithoutSave(1, 'exclusive-step-required');
+  await denyWithoutSave(2, 'exclusive-step-required');
+});
+
+test('competing read claims cannot exceed capacity across optimistic version conflicts', async () => {
+  const { store, mission, claim, denyWithoutSave } = await claimFixture(['read-only', 'read-only', 'read-only']);
+  assert.equal((await claim(0)).claimed, true);
+  const outcomes = await Promise.allSettled([claim(1), claim(2)]);
+  assert.equal(outcomes.filter(result => result.status === 'fulfilled' && result.value.claimed).length, 1);
+  assert.equal(outcomes.filter(result => result.status === 'rejected' && /changed concurrently/.test(String(result.reason))).length, 1);
+  const persisted = await store.get(mission.id);
+  assert.ok(persisted);
+  assert.equal(persisted.steps.filter(step => step.status === 'running').length, 2);
+  const remaining = persisted.steps.findIndex(step => step.status === 'pending');
+  assert.ok(remaining >= 0);
+  await denyWithoutSave(remaining, 'read-only-capacity-reached');
+});
+
+
+test('human approval does not bypass exclusive admission for an irreversible step', async () => {
+  const approval = { approvedBy: 'fixture-human', approvedAt: claimFixtureTime };
+  const first = await claimFixture(['read-only', 'irreversible']);
+  assert.equal((await first.claim(0)).claimed, true);
+  await first.denyWithoutSave(1, 'human-approval-required');
+  await first.denyWithoutSave(1, 'exclusive-step-required', approval);
+
+  const second = await claimFixture(['irreversible', 'read-only']);
+  assert.equal((await second.claim(0, approval)).claimed, true);
+  await second.denyWithoutSave(1, 'exclusive-step-required');
+});
+
+test('competing read and mutation claims cannot both commit the same idle version', async () => {
+  const { store, mission, claim, denyWithoutSave } = await claimFixture(['read-only', 'reversible']);
+  const outcomes = await Promise.allSettled([claim(0), claim(1)]);
+  assert.equal(outcomes.filter(result => result.status === 'fulfilled' && result.value.claimed).length, 1);
+  assert.equal(outcomes.filter(result => result.status === 'rejected' && /changed concurrently/.test(String(result.reason))).length, 1);
+  const persisted = await store.get(mission.id);
+  assert.ok(persisted);
+  assert.equal(persisted.steps.filter(step => step.status === 'running').length, 1);
+  const remaining = persisted.steps.findIndex(step => step.status === 'pending');
+  assert.ok(remaining >= 0);
+  await denyWithoutSave(remaining, 'exclusive-step-required');
+});

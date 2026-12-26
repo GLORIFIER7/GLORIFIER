@@ -157,3 +157,23 @@ test('T3 Code is revision pinned, source-review-only and cannot authorize import
   assert.equal(row.runtime_verified, false);
   assert.equal(evaluateAdoptionGate(row).approved, false);
 });
+
+test('Blood is a pinned design reference and provides no runtime authority', () => {
+  const owner = findRegisteredOwner('anomalyco', config.source_organizations);
+  assert.ok(owner, 'Anomaly review-only discovery owner must exist');
+  assert.equal(owner.allow_read_only_discovery, true);
+  assert.equal(owner.authorization_to_import, false);
+  const row = config.candidates.find((candidate) => candidate.repository === 'anomalyco/blood');
+  assert.ok(row, 'Blood review-only candidate must exist');
+  assert.ok(row.upstream_observation, 'Blood pin provenance must exist');
+  assert.equal(row.adoption_status, 'REVIEW_ONLY');
+  assert.equal(row.source_code_imported, false);
+  assert.equal(row.license_cleared, false);
+  assert.equal(row.runtime_verified, false);
+  assert.equal(row.upstream_observation.revision, 'f3fc22cb0beab5bef698feaf274a7d472deb61af');
+  assert.equal(row.upstream_observation.license_sha256, 'b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021');
+  assert.equal(row.upstream_observation.reported_spdx, 'MIT');
+  assert.equal(row.upstream_observation.dependency_review, 'NOT_VERIFIED');
+  assert.equal(row.upstream_observation.security_review, 'NOT_VERIFIED');
+  assert.equal(evaluateAdoptionGate(row).approved, false);
+});
