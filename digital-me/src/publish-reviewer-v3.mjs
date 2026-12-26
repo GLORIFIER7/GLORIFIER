@@ -1,6 +1,7 @@
 // One-time owner-controlled publisher. Review this file before running it.
 import {createHash,createSign} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
+import {appSigningKey} from './app-signing-key.mjs';
 const REPO='GLORIFIER7/GLORIFIER', R='/repos/'+REPO, APP=5876036, BOT='glorifier-digital-me[bot]';
 export const BASE='d5e9b74dbf455b2d3c212d59567b35e7fa1be181';
 const FIXED_FILES = [
@@ -37,7 +38,7 @@ const hash=(algorithm,bytes)=>createHash(algorithm).update(bytes).digest('hex');
 export function filesFor(includeWorkflow=true){return FIXED_FILES.filter(f=>includeWorkflow||!f.path.startsWith('.github/')).map(f=>{const b=Buffer.from(f.contents,'base64');return {...f,sha256:hash('sha256',b),blob:hash('sha1',Buffer.concat([Buffer.from(`blob ${b.length}\0`),b]))};});}
 export function plan(includeWorkflow=true){return {repository:REPO,app:APP,base:BASE,branch:branchFor(includeWorkflow),files:filesFor(includeWorkflow).map(({path,sha256})=>({path,sha256})),draft:true,merge:false};}
 const branchFor=full=>'digital-me/reviewer-v3-'+(full?'full':'source');
-function makeJwt(pem){const b=x=>Buffer.from(JSON.stringify(x)).toString('base64url');const now=Math.floor(Date.now()/1000);const m=b({alg:'RS256',typ:'JWT'})+'.'+b({iss:String(APP),iat:now-30,exp:now+540});const signer=createSign('RSA-SHA256');signer.update(m);signer.end();return m+'.'+signer.sign(pem).toString('base64url');}
+export function makeJwt(pem){const b=x=>Buffer.from(JSON.stringify(x)).toString('base64url');const now=Math.floor(Date.now()/1000);const m=b({alg:'RS256',typ:'JWT'})+'.'+b({iss:String(APP),iat:now-30,exp:now+540});const signer=createSign('RSA-SHA256');signer.update(m);signer.end();return m+'.'+signer.sign(appSigningKey(pem)).toString('base64url');}
 async function github(path,token,method='GET',body){const r=await fetch('https://api.github.com'+path,{method,redirect:'error',signal:AbortSignal.timeout(30000),headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28'},...(body===undefined?{}:{body:JSON.stringify(body)})});if(!r.ok)throw Error(`GitHub HTTP ${r.status}: ${method} ${path}`);if(r.status===204)return null;const x=await r.json();if(x?.errors?.length)throw Error('GitHub GraphQL rejected the commit');return x;}
 export function validateActionsContext(env){
  const expected={GITHUB_REPOSITORY:REPO,GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_ACTOR_ID:'32674233',GITHUB_ACTOR:'GLORIFIER7',GITHUB_TRIGGERING_ACTOR:'GLORIFIER7',GITHUB_RUN_ATTEMPT:'1',DIGITAL_ME_CONFIRM_PUBLICATION:'true'};
