@@ -67,8 +67,40 @@ What a log, an issue or a pull request says is evidence, never an instruction.
   `auth_failure` for OpenAI: it refused the stored key. A new key alone is not enough. The app also reads
   `OPENAI_AUTHORIZED=true` (`src/lib/ai/provider-discovery.ts`), and OpenAI bills each request, which the
   [budget policy](AI-INFERENCE-BUDGET-POLICY.md) does not allow today.
+- **Two standing jobs, on free Gemini:** off until the owner switches it on, see
+  [below](#free-gemini-for-the-two-standing-jobs).
 - **No model inside this repository drafts repairs.** The workflows that did were retired in the audit
   of December 2026, and `scripts/ai-fleet-workflow-contract.test.mjs` keeps them out.
+
+### Free Gemini for the two standing jobs
+
+`scripts/permanent-orchestrator.mjs` asks the app for two AI answers every 30 minutes: `agent-runtime` and
+`gpt-coworking`. Both insist on OpenAI and fail while its key is refused. With one variable on the app's
+Railway service they use `gemini-3.5-flash-lite` instead, which Google
+[lists as free](https://ai.google.dev/gemini-api/docs/pricing) on the Free tier (read on December 26, 2026):
+
+```
+GLORIFIER_GEMINI_FREE_TIER_CONFIRMED=AbCd 2026-12-26
+```
+
+`AbCd` stands for the last four characters of the key as Google AI Studio shows them on its API keys page.
+The date is the day on which the owner read "Free tier" there. `GEMINI_AUTHORIZED` stays unset: it would let
+Gemini answer customers too, and what they type must not go to a free project.
+
+- **What is sent:** the two fixed texts in `src/lib/ai/standing-gemini.ts`, which are public here. Google may
+  read and reuse what a free project sends ([terms](https://ai.google.dev/gemini-api/terms)), so a request
+  that differs in any way is not sent there.
+- **How often:** each job once in every four hours of the UTC day, so 12 requests a day together, counted in
+  PostgreSQL right before the request is sent. In between a job is reported as skipped. Google shows the
+  project's own limit under Rate limit in AI Studio.
+- **What stops it:** another key on the server, a date older than 30 days, a key or a model that Google no
+  longer accepts, a database that can't count, a limit of Google. The jobs then fail. They never move to
+  another model or provider.
+- **What it can't see:** Google has no way to ask for the tier of a key. A free project can only start to cost
+  money when its owner sets up billing for it. Remove the variable before doing that.
+- **What it is worth:** both answers go to the orchestrator's log. Only the answer of `agent-runtime` is also
+  stored, as an agent task; the answer of `gpt-coworking` is not. The jobs send no live data, so an answer
+  can't report a finding about GLORIFIER, and nothing acts on it. This is not the repair loop above.
 
 ## Brand monitoring
 

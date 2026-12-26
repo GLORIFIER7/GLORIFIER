@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   estimateRepositoryInputTokenUpperBound,
+  isRepositoryProviderDayUsed,
   reserveRepositoryProviderRequest,
   type RepositoryProviderUsageLimits
 } from './repository-provider-budget.ts';
@@ -211,4 +212,15 @@ test('uses PostgreSQL server time and explicit UTC boundaries for quota windows'
   assert.equal(reservations.length, 2);
   assert.ok(reservations.every(call => /date_trunc\(\$2, CURRENT_TIMESTAMP AT TIME ZONE 'UTC'\) AT TIME ZONE 'UTC'/.test(call.sql)));
   assert.ok(reservations.every(call => !call.values?.some(value => value instanceof Date || (typeof value === 'string' && /T\d{2}:\d{2}:\d{2}\.\d{3}Z/.test(value)))));
+});
+
+test('reads whether the requests of the UTC day are used up without counting one', async () => {
+  for (const [rowCount, expected] of [[1, true], [0, false]] as const) {
+    const pool = fakePool([{ rowCount }]);
+    assert.equal(await isRepositoryProviderDayUsed('gemini', 20, pool), expected);
+    assert.equal(pool.calls.length, 1);
+    assert.match(pool.calls[0].sql, /^SELECT .*window_kind = 'day'.*date_trunc\('day', CURRENT_TIMESTAMP AT TIME ZONE 'UTC'\) AT TIME ZONE 'UTC'/);
+    assert.deepEqual(pool.calls[0].values, ['gemini', 20]);
+    assert.equal(pool.released, true);
+  }
 });

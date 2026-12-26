@@ -8,6 +8,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { normalizeBrokerPolicyContext } from '../src/lib/ai/broker-policy-context.mjs';
 import * as completion from '../src/lib/ai/completion.ts';
@@ -17,7 +18,7 @@ import { extractGreedyBracedText } from '../src/lib/linear-string.ts';
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
 /** Call the real AI routes of server.ts with scripted provider answers; nothing leaves the process. */
-function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () => {}) {
+function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () => {}, standing = {}) {
   const server = read('../server.ts');
   const section = (start, end) => {
     const from = server.indexOf(start);
@@ -32,7 +33,9 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
       'function incompleteExecutionFields(',
       'function settledExecutionDiagnostics(',
       'function unavailableOrIncompleteLabel(',
+      'async function standingGeminiRun(',
       'async function runModelExecution(',
+      'async function runIntelligenceModel(',
       'async function handlePatentAttorneyScientistRequest(',
       'async function handleComplianceScientistRequest(',
     ].map((start) => section(start, '\n}\n')),
@@ -51,6 +54,7 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
       "app.post('/api/ai/work-together-gpt'",
       "app.post('/api/ai/collaborate'",
       "app.post('/api/compute/task'",
+      "app.post('/api/agents/tasks'",
     ].map((start) => section(start, '\n});\n')),
   ].join('\n');
   const routes = new Map();
@@ -71,6 +75,16 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
     gpt247State: { enabled: false, cyclesCompleted: 0 },
     randomUUID,
     aiOrchestrator: { collaborate: async (_messages, ids) => ids.map((id) => answers[id]).filter(Boolean) },
+    isInternalServiceRequest: (req) => req.internal === true,
+    isStandingGeminiRequest: (mission, body) => mission === standing.mission && isDeepStrictEqual(body, standing.body),
+    planStandingGeminiMission: async (mission) => standing.plan(mission),
+    isOwner: () => false,
+    resolveAgentTaskRequester: (_uid, requester) => requester,
+    createAgentTask: standing.createAgentTask ?? (async (task) => ({ id: 'task', ...task })),
+    requireAgentTaskUpdate: async (_id, patch) => patch,
+    updateAgentTask: async (_id, patch) => patch,
+    withAgentTaskHeartbeat: (_id, run) => run(),
+    agentTaskInferencePatch: ({ text }) => ({ status: 'completed', result: { artifact: text } }),
     executeComputeTask: async () => answers.compute ?? { status: 'failed', error: 'no compute resource' },
     executeThroughProviderRegistry: async ({ requiredProvider = 'openai' }) => {
       onDispatch(requiredProvider);
@@ -88,13 +102,13 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
     },
   }, { contextCodeGeneration: { strings: false, wasm: false } });
 
-  return async (path, body = {}) => {
+  return async (path, body = {}, internal = false) => {
     const result = { status: 200, body: undefined };
     const response = {
       status(code) { result.status = code; return response; },
       json(data) { result.body = JSON.parse(JSON.stringify(data)); return response; },
     };
-    await routes.get(path)({ body, query: {} }, response);
+    await routes.get(path)({ body, internal, query: {} }, response);
     assert.deepEqual(errors, [], path);
     return result;
   };
@@ -220,6 +234,53 @@ test('quota is reserved once per dispatch, after validation, and a refusal stops
   await ready('/api/ai/work-together-gpt');
   assert.equal(attempts - before, 1);
   assert.deepEqual(dispatched.sort(), ['gemini', 'openai']);
+});
+
+test('a standing job set to free Gemini never reaches another provider', async () => {
+  const jobs = [
+    ['agent-runtime', '/api/agents/tasks', { capability: 'synthesis', objective: 'fixture' }],
+    ['gpt-coworking', '/api/ai/work-together-gpt', { taskPrompt: 'fixture' }],
+  ];
+  const openai = { model: 'gpt-asked', text: 'a paid answer' };
+  for (const [mission, path, body] of jobs) {
+    const dispatched = [];
+    let plans = 0;
+    const routes = (plan, more) => aiRoutes({ openai }, undefined, (provider) => dispatched.push(provider), {
+      mission, body, plan: (asked) => { assert.equal(asked, mission); plans++; return plan(); }, ...more,
+    });
+    const ask = (plan, more) => routes(() => plan, more)(path, { ...body }, true);
+
+    const nextRunAt = '2026-12-26T12:00:00.000Z';
+    assert.deepEqual(await ask({ status: 'not-due', nextRunAt }), { status: 200, body: { ok: true, status: 'not-due', nextRunAt } }, path);
+    const blocked = await ask({ status: 'blocked', reason: 'the reason' });
+    assert.equal(blocked.status, 503, path);
+    assert.match(blocked.body.error, /the reason/, path);
+    const uncounted = await routes(() => { throw new Error('database unavailable'); })(path, body, true);
+    assert.equal(uncounted.status, 503, path);
+
+    let runs = 0;
+    const ready = (response) => ({ status: 'ready', run: async () => { runs++; return { errors: ['gemini: refused'], response, provider: 'gemini' }; } });
+    const answered = await ask(ready({ provider: 'gemini', model: 'free-model', text: 'a free answer' }));
+    assert.equal(answered.status, 200, path);
+    assert.match(JSON.stringify(answered.body), /a free answer/, path);
+    assert.equal((await ask(ready(undefined))).status, 503, path);
+    assert.equal(runs, 2, path);
+    if (mission === 'agent-runtime') {
+      const unsaved = await ask(ready(undefined), { createAgentTask: async () => { throw new Error('database unavailable'); } });
+      assert.equal(unsaved.status, 503, path);
+      assert.equal(runs, 2, 'a task that is not stored must not use up the free request');
+    }
+    assert.deepEqual(dispatched, [], path);
+
+    // A customer with the same text, and the orchestrator with another one, are answered as before.
+    const planned = plans;
+    for (const [sent, internal] of [[body, false], [{ ...body, input: 'anything more' }, true]]) {
+      dispatched.length = 0;
+      assert.equal((await routes(() => assert.fail('not a standing job'))(path, sent, internal)).status, 200, path);
+      assert.ok(dispatched.includes('openai'), path);
+    }
+    assert.equal(plans, planned, path);
+  }
 });
 
 test('AI answers report the requested model and the model the provider says answered', async () => {
@@ -391,6 +452,20 @@ test('a configured milestone flag is skipped, not a successful cycle or revenue 
   assert.deepEqual(cycle.failedMissions, []);
   assert.deepEqual(cycle.skippedMissions, ['specialist-council']);
   assert.match(cycle.evidenceScope, /not independent mission acceptance/);
+});
+
+test('a job that waits for its next free run is skipped, not failed or done', { timeout: 20_000 }, async (t) => {
+  const notDue = { status: 200, body: { ok: true, status: 'not-due', nextRunAt: '2026-12-26T12:00:00.000Z' } };
+  const cycle = await firstSupervisorCycle(t, [], { '/api/agents/tasks': notDue, '/api/ai/work-together-gpt': notDue });
+  assert.equal(cycle.event, 'AUTONOMOUS_CYCLE_PARTIAL');
+  assert.deepEqual(cycle.failedMissions, []);
+  assert.deepEqual(cycle.skippedMissions, ['agent-runtime', 'gpt-coworking']);
+
+  const unclear = await firstSupervisorCycle(t, [], {
+    '/api/agents/tasks': { ...notDue, status: 202 },
+    '/api/ai/work-together-gpt': { ...notDue, body: { ...notDue.body, ok: false } },
+  });
+  assert.deepEqual(unclear.failedMissions, ['agent-runtime', 'gpt-coworking']);
 });
 
 test('success:false and an explicit error body cannot be called successful', { timeout: 20_000 }, async (t) => {

@@ -1,8 +1,8 @@
 # GLORIFIER AI inference budget policy
 
-**Policy status:** Adopted in PR #895; runtime source merged in PR #896; response-parsing and inference-opt-in follow-up tests are in Draft PR #897. Production inference remains disabled.  
+**Policy status:** Adopted in PR #895; runtime source merged in PR #896; response-parsing and inference-opt-in follow-up tests are in Draft PR #897. Production inference remains disabled, except for the two standing jobs of control 11 while the owner has them switched on.  
 **Monthly paid-inference budget:** USD 0.00  
-**Permitted mode:** Cloudflare Workers AI only, on a verified Workers Free plan, with fail-closed behavior  
+**Permitted mode:** Cloudflare Workers AI only, on a verified Workers Free plan, with fail-closed behavior; the one exception is control 11  
 **Authority:** Human owner retains approval for any budget increase, paid-provider use, or external data-egress expansion.
 
 ## Non-negotiable controls
@@ -17,6 +17,8 @@
 8. Cloudflare documents a 10,000 Neurons/day Workers AI free allocation, resetting at 00:00 UTC. On Workers Free, usage beyond that daily free allocation requires an upgrade; it must not be enabled on Workers Paid because overage usage can be billed. Treat the account-wide Cloudflare Free limit as the hard cap and fail closed when the service reports quota exhaustion. Do not add a paid fallback.
 9. The model's published token rates are usage accounting, not a waiver of the Neurons cap. The binding adapter limits prompts to 8,000 characters and outputs to 512 tokens. Do not run local Workers AI inference smoke tests or production inference from this automation. Mocked unit tests, local builds, and configuration validation are allowed. Cloudflare notes that local Workers AI development can also consume account usage.
 10. Never log credentials, prompt contents, or sensitive business payloads for budget accounting. Record provider/model, usage units, timestamp, quota decision, and outcome only where safe.
+
+11. One exception to control 5, off by default: the two standing jobs of the orchestrator may use the Gemini API on its Free tier after the owner has confirmed the tier of the key. The server's key must end in the same four characters. The code can't see a later change of the tier, so the owner switches this off before setting up billing for the key's project; after 30 days without a new confirmation it stops by itself. The model is pinned, the texts are fixed and public, 12 requests a day are the ceiling, and no other provider is asked. The conditions and the switch are in [the self-improvement loop](SELF-RUNNING-LOOP.md#free-gemini-for-the-two-standing-jobs). This control allows no other use of Gemini.
 
 ## Runtime implementation status
 
