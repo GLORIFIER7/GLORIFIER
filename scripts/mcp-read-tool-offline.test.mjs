@@ -404,6 +404,72 @@ test('invalid batch members fail alone and keep exact request-ID checks', async 
   ]);
 });
 
+test('batch revision is bound to every declared member before quota or upstream reads', async (t) => {
+  const limiter = { limit: t.mock.fn(async () => ({ success: true })) };
+  const upstream = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ full_name: 'GLORIFIER7/GLORIFIER', private: false }));
+  const declared = version => ({
+    ...readCall('declared'),
+    params: { name: 'github_get_repository', arguments: {}, _meta: { 'io.modelcontextprotocol/protocolVersion': version } },
+  });
+  for (const header of [undefined, '2025-03-26']) {
+    for (const version of ['2025-06-18', '2025-11-25', '2026-07-28', 'unknown-version']) {
+      const response = await githubMcpRoute(batchRequest([readCall('valid'), declared(version)], header), limiter);
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).error.code, -32600);
+    }
+    const notification = {
+      jsonrpc: '2.0', method: 'notifications/initialized',
+      params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } },
+    };
+    const response = await githubMcpRoute(batchRequest([readCall('valid'), notification], header), limiter);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, -32600);
+  }
+  assert.equal(limiter.limit.mock.callCount(), 0);
+  assert.equal(upstream.mock.callCount(), 0);
+  const accepted = await githubMcpRoute(batchRequest([declared('2025-03-26')]), limiter);
+  assert.equal(accepted.status, 200);
+  assert.equal(limiter.limit.mock.callCount(), 1);
+  assert.equal(upstream.mock.callCount(), 1);
+});
+
+test('malformed batch members cannot assert a protocol revision for valid siblings', async (t) => {
+  const limiter = { limit: t.mock.fn(async () => ({ success: true })) };
+  const upstream = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ full_name: 'GLORIFIER7/GLORIFIER', private: false }));
+  const conflicting = message => ({
+    ...message,
+    params: { ...message.params, _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } },
+  });
+  const malformed = [
+    conflicting({ ...readCall('bad-jsonrpc'), jsonrpc: '1.0' }),
+    conflicting({ ...readCall('bad-method'), method: 1 }),
+    conflicting(readCall(null)),
+  ];
+  // The number rounds to a safe integer in JSON.parse; the exact source token
+  // still makes it an invalid request ID and ineligible to assert a revision.
+  const fractionalId = JSON.stringify(conflicting(readCall('fractional-id')))
+    .replace('"id":"fractional-id"', '"id":1.0000000000000001');
+  // Even an accepted response with stray metadata is not a client request.
+  const reply = conflicting({ jsonrpc: '2.0', id: 'server-reply', result: {} });
+  for (const header of [undefined, '2025-03-26']) {
+    const body = `[${[...malformed.map(message => JSON.stringify(message)), fractionalId,
+      JSON.stringify(reply), JSON.stringify(readCall('valid'))].join(',')}]`;
+    const response = await githubMcpRoute(batchRequest(body, header), limiter);
+    assert.equal(response.status, 200);
+    const replies = await response.json();
+    assert.deepEqual(replies.map(message => [message.id, message.error?.code]), [
+      ['bad-jsonrpc', -32600], ['bad-method', -32600], [null, -32600], [null, -32600],
+      ['valid', undefined],
+    ]);
+    assert.notEqual(replies.at(-1).result?.isError, true);
+    assert.ok(replies.at(-1).result?.content);
+  }
+  assert.equal(limiter.limit.mock.callCount(), 2);
+  assert.equal(upstream.mock.callCount(), 2);
+});
+
 test('batches stay bounded and stay invalid outside the 2025-03-26 revision', async (t) => {
   const limiter = { limit: t.mock.fn(async () => ({ success: true })) };
   const upTo = count => Array.from({ length: count }, (_, index) => ping(index));
@@ -420,11 +486,12 @@ test('batches stay bounded and stay invalid outside the 2025-03-26 revision', as
     assert.equal(body.error.code, -32600);
   }
   // Modern requests need their own headers, so a batch cannot smuggle one in.
-  const [smuggled] = await (await githubMcpRoute(batchRequest([{
+  const smuggled = await githubMcpRoute(batchRequest([{
     ...readCall('modern'),
     params: { name: 'github_get_repository', _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } },
-  }]), limiter)).json();
-  assert.equal(smuggled.error.code, -32020);
+  }]), limiter);
+  assert.equal(smuggled.status, 400);
+  assert.equal((await smuggled.json()).error.code, -32600);
   assert.equal(limiter.limit.mock.callCount(), 0);
 });
 
