@@ -8,6 +8,7 @@ const observed = [];
 const calls = [];
 const discoveryModes = [];
 const probeModes = [];
+const authenticationReasons = [];
 let probeBarrier;
 let discoveryBarrier;
 let providerFailure = false;
@@ -42,6 +43,7 @@ globalThis.__discoveryRegression = (name, args) => {
   }
   if (name === 'createAutopilotObservationMission') observations.push(args[1]);
   if (Object.hasOwn(stageCalls, name)) stageCalls[name] += 1;
+  if (name === 'runAutonomousAuthenticationVerification') authenticationReasons.push(args[0]);
   if (name === 'reconcileIntegrationControlPlane' && integrationFailure) throw new Error('offline integration fixture failure');
   if (name === 'discoverGlobalProviders') {
     observed.push(args[0]);
@@ -228,9 +230,11 @@ test('authorized verification receives full capture even during an automatic pro
   const automatic = runGlobalVerificationFabricNow('glorifier-daemon', 'automatic');
   await entered.promise;
   const manual = runGlobalVerificationFabricNow('authorized-request');
+  authenticationReasons.length = 0;
   release.resolve();
   await Promise.all([automatic, manual]);
   assert.deepEqual(probeModes, ['automatic', 'full']);
+  assert.deepEqual(authenticationReasons, ['global-fabric', 'authorized-request'], 'a check that a person asked for says so');
 });
 
 test('while the fabric timer runs, daemon cycles reuse a fresh fabric pass but authorized captures do not', async () => {

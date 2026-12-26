@@ -78,6 +78,15 @@ test('a refusal of the server location is not reported as a bad key', async () =
     assert.equal(result.evidenceRecorded, false);
     assert.match(result.authenticationError ?? '', /restricted location/, 'the dashboard reads this text');
   });
+  // The same refusal under another status, and a code 0 that says something else.
+  await withBinance(() => Response.json(LOCATION_REFUSAL, { status: 403 }), async () => {
+    assert.equal((await verifyBinanceReadOnlyConnection()).restrictedLocation, true);
+  });
+  await withBinance(() => Response.json({ code: 0, msg: 'Internal error.' }, { status: 500 }), async () => {
+    const result = await verifyBinanceReadOnlyConnection();
+    assert.equal(result.restrictedLocation, false);
+    assert.equal(result.authentication, 'failed');
+  });
   await withBinance(() => Response.json({ code: -2015, msg: 'Invalid API-key, IP, or permissions for action.' }, { status: 401 }), async () => {
     const result = await verifyBinanceReadOnlyConnection();
     assert.equal(result.restrictedLocation, false);
