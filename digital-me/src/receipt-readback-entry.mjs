@@ -181,14 +181,21 @@ export async function runReceiptReadback(env,overrides={}){
   return {status:'RECEIPT_READBACK',...base,...buildReceipt(found.payload,admission)};
 }
 
-if(process.argv[1]===fileURLToPath(import.meta.url)){
-  try{
-    const result=await runReceiptReadback(process.env);
-    console.log(JSON.stringify(result));
-    if(process.env.GITHUB_STEP_SUMMARY&&result.receipt)appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+// The log already holds the receipt when the summary is written, so a summary that
+// fails gets its own label and never turns the same run into a denial.
+export function reportReadback(result,summaryPath,{log=console.log,warn=console.error}={}){
+  log(JSON.stringify(result));
+  if(summaryPath&&result.receipt)try{
+    appendFileSync(summaryPath,
       '## Digital Me receipt readback (read-only)\n\nsource `'+result.sourceSha+'`, run '+result.runId+'\n\nreceipt SHA-256 `'+
       result.receiptSha256+'` (over the canonical JSON below)\n\n```json\n'+result.receiptCanonical+'\n```\n');
-    if(result.status!=='RECEIPT_READBACK')process.exitCode=1;
+  }catch{warn(JSON.stringify({status:'RECEIPT_SUMMARY_NOT_WRITTEN',readOnly:true}));}
+  return result.status==='RECEIPT_READBACK';
+}
+
+if(process.argv[1]===fileURLToPath(import.meta.url)){
+  try{
+    if(!reportReadback(await runReceiptReadback(process.env),process.env.GITHUB_STEP_SUMMARY))process.exitCode=1;
   }catch{
     // Fixed label only; never echo an error message, which could carry a secret.
     console.error(JSON.stringify({status:'RECEIPT_READBACK_DENIED',readOnly:true,fullyVerified:false}));

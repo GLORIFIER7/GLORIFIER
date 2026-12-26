@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
-import {buildReceipt,canonical,readbackConnectionOptions,readbackHost,readbackRole,runReceiptReadback} from '../src/receipt-readback-entry.mjs';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {buildReceipt,canonical,readbackConnectionOptions,readbackHost,readbackRole,reportReadback,runReceiptReadback} from '../src/receipt-readback-entry.mjs';
 import * as codexAdmission from '../src/dispatcher-codex-standing-scope.mjs';
 import {recipeId as codexRecipeId,recipePaths as codexRecipePaths} from '../src/dispatcher-scheduler-evidence-recipe.mjs';
 
@@ -163,6 +165,24 @@ test('connection is pinned to the dispatcher login, host and TLS',()=>{
   for(const bad of [url.replace(readbackRole,'other'),url.replace(readbackHost,'evil.example'),url.replace('/glorifier','/other'),
     url+'&sslrootcert=x',url.replace('postgresql:','http:'),url.replace('p%40ss','p%ZZ'),'not a url',''])
     assert.throws(()=>readbackConnectionOptions(bad),/RECEIPT_READBACK_DENIED/);
+});
+
+test('a summary that cannot be written leaves the printed receipt standing',()=>{
+  const report=(result,path)=>{
+    const said=[],warned=[];
+    const ok=reportReadback(result,path,{log:v=>said.push(JSON.parse(v)),warn:v=>warned.push(JSON.parse(v))});
+    return {ok,said,warned};
+  };
+  const result={status:'RECEIPT_READBACK',sourceSha:merge,runId:'1',...buildReceipt(row())};
+  const dir=mkdtempSync(join(tmpdir(),'receipt-readback-'));
+  try{
+    const file=join(dir,'summary.md');
+    assert.deepEqual(report(result,file),{ok:true,said:[result],warned:[]});
+    assert.ok(readFileSync(file,'utf8').includes(result.receiptSha256));
+    // A folder can't be appended to. The run must not call the same receipt denied.
+    assert.deepEqual(report(result,dir),{ok:true,said:[result],warned:[{status:'RECEIPT_SUMMARY_NOT_WRITTEN',readOnly:true}]});
+  }finally{rmSync(dir,{recursive:true});}
+  assert.equal(report({status:'RECEIPT_NOT_FOUND'},undefined).ok,false);
 });
 
 test('workflow is owner-dispatched, read-only and exposes only the dispatcher login',()=>{
