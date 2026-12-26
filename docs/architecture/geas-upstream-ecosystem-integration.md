@@ -125,16 +125,20 @@ This contract has offline evidence only. Fixture tests cover stdio frame and out
 ## Blood scoped cancellation and model checks
 
 The review pins [Blood v0.0.23](https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af)
-and the digest of its root MIT license in the source registry. The following changes
-are independent proposals for existing TypeScript orchestration. Rust remains the
-default for new core infrastructure. No upstream implementation or toolchain is needed.
+and the digest of its root MIT license in the source registry. This registry change
+records a review-only reference, not implementation or runtime evidence. The scoped
+cancellation and graph adaptations are separate signed draft proposals, both subject
+to exact-head CI and independent review. Rust remains the default for new core
+infrastructure. No upstream implementation or toolchain is needed.
 
 ### Governed tool calls
 
 Blood's [service declarations](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/docs/guide/effects.md)
 and [scoped tasks](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/docs/guide/concurrency.md)
-inform the boundary in `src/lib/ai/agent-harness-tool-gate.ts`.
-The gate separates authority reads from writes to the replay ledger and quota store.
+inform the proposed boundary in [the separate cancellation candidate (#1546)](https://github.com/GLORIFIER7/GLORIFIER/pull/1546)
+(`src/lib/ai/agent-harness-tool-gate.ts`). The following contract describes that
+candidate, not the registry-only revision. It separates authority reads from writes
+to the replay ledger and quota store.
 Store adapters and hooks can accept an optional second argument, an operation-specific
 `AbortSignal`. Handlers continue to receive their signal through the existing context.
 A timeout or parent cancellation signals the child and allows up to 50 ms of additional
@@ -157,20 +161,24 @@ use local stores. Live Digital Me wiring needs separate review and evidence.
 ### Autopilot dispatch
 
 Blood's [model conformance tests](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/verify/conform.blood)
-inspire an independent four-task model in `src/lib/autopilot-graph.test.ts`. Two reads
-feed a join, alongside an independent task. The model varies both remaining effects
+inspire an independent four-task model in [the separate graph candidate (#1547)](https://github.com/GLORIFIER7/GLORIFIER/pull/1547)
+(`src/lib/autopilot-graph.test.ts`). These test results belong to that candidate,
+not the registry-only revision. Two reads feed a join, alongside an independent task. The model varies both remaining effects
 and concurrency limits of one and two. It explores 7,449 distinct state and setting
 pairs, checking release of prerequisites, capacity, exclusive writes and progress
-when idle. A failure includes the sequence of transitions. These bounds cover the
+when idle or read capacity remains and the next ready task is read-only. A ready
+mutation intentionally waits for active readers to drain. A failure includes the sequence of transitions. These bounds cover the
 pure wave selector only. They give no assurance about database leases or physical
 task termination.
 
-The graph normalizer rejects an explicit `dependsOn: null`. Omitting all dependency
+The graph candidate's normalizer rejects an explicit `dependsOn: null`. Omitting all dependency
 lists retains legacy sequential order. An explicit empty array still declares a root.
 
 ### Offline verification
 
-Run each relevant suite from the repository root with Node 24.12 or later.
+Run each relevant suite from the repository root on its corresponding candidate
+revision with Node 24.12 or later; the registry-only change runs the discovery suite.
+A passing discovery suite establishes no cancellation or graph implementation.
 
 ```sh
 node --test src/lib/ai/agent-harness-tool-gate.test.ts
