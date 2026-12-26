@@ -4,6 +4,7 @@ import {
   normalizeAutopilotGraph,
   getReadyAutopilotGraphWave,
   type AutopilotGraphNode,
+  type AutopilotGraphNodeStatus,
 } from './autopilot-graph.ts';
 
 const node = (id: string, dependsOn?: string[], effect: 'read-only' | 'reversible' = 'read-only'): AutopilotGraphNode => ({
@@ -30,6 +31,13 @@ test('preserves legacy plan order when no explicit dependencies were supplied', 
   const graph = normalizeAutopilotGraph([node('first'), node('second'), node('third')]);
 
   assert.deepEqual(graph.map((step) => step.dependsOn), [[], ['first'], ['second']]);
+});
+
+test('null dependencies cannot turn a legacy sequence into parallel roots', () => {
+  const malformed = JSON.parse('[{"id":"inspect","effect":"read-only"},{"id":"verify","effect":"read-only","dependsOn":null}]');
+  assert.throws(() => getReadyAutopilotGraphWave(malformed, new Map()), /invalid dependency list/);
+  const legacy = [node('inspect'), { ...node('verify'), dependsOn: undefined }];
+  assert.deepEqual(getReadyAutopilotGraphWave(legacy, new Map()).map(step => step.id), ['inspect']);
 });
 
 test('rejects missing, duplicate, and self-referential dependencies', () => {
@@ -166,4 +174,55 @@ test('mutating work waits until an in-flight read-only wave has drained', () => 
   ]);
 
   assert.deepEqual(getReadyAutopilotGraphWave(graph, statuses, 2), []);
+});
+
+test('bounded wave model checks partial claims, join barriers and exclusive effects', () => {
+  let checked = 0;
+  const effects = ['read-only', 'reversible', 'irreversible', undefined] as const;
+  for (const limit of [1, 2]) for (const side of effects) for (const join of effects) {
+    const graph: AutopilotGraphNode[] = [
+      { id: 'join', dependsOn: ['a', 'b'], effect: join },
+      node('a', []), node('b', []), { id: 'side', dependsOn: [], effect: side },
+    ];
+    const seen = new Set<string>();
+
+    // Explore all legal single claims and settlements independently of scheduler order.
+    // For each status vector the first trace reaching it suffices to replay a failure.
+    function visit(state: Map<string, AutopilotGraphNodeStatus>, trace: string[]) {
+      const key = [...state.values()].join(',');
+      if (seen.has(key)) return;
+      seen.add(key);
+      const replay = `limit=${limit}, side=${side}, join=${join}, trace=${trace.join(' ')}`;
+      const running = graph.filter(step => state.get(step.id) === 'running');
+      const ready = graph.filter(step => state.get(step.id) === 'pending' &&
+        (step.id !== 'join' || (state.get('a') === 'completed' && state.get('b') === 'completed')));
+      const legal = ready.filter(step => running.length === 0 || (running.length < limit &&
+        step.effect === 'read-only' && running.every(task => task.effect === 'read-only')));
+
+      const wave = getReadyAutopilotGraphWave(graph, state, limit);
+      const ids = new Set(wave.map(step => step.id));
+      assert.equal(ids.size, wave.length, replay);
+      assert.ok(wave.every(step => legal.some(task => task.id === step.id && task.effect === step.effect)), replay);
+      assert.ok(running.length + wave.length <= limit, replay);
+      if (wave.length > 1) assert.ok(wave.every(step => step.effect === 'read-only'), replay);
+      // Do not starve ready reads when a slot is free, except when a ready
+      // mutation has priority and must wait for the existing reads to drain.
+      // In this fixed graph the ready order is the input order: join, a, b, side.
+      const mustProgress = ready.length > 0 && (running.length === 0 ||
+        (running.length < limit && running.every(task => task.effect === 'read-only') &&
+          ready[0].effect === 'read-only'));
+      if (mustProgress) assert.ok(wave.length > 0, replay);
+      if (running.length > 0 && ready[0]?.effect !== 'read-only') assert.equal(wave.length, 0, replay);
+
+      for (const { id } of legal) visit(new Map(state).set(id, 'running'), [...trace, `start(${id})`]);
+      for (const { id } of running) {
+        for (const result of ['completed', 'blocked', 'failed', 'reconciliation-required'] as const) {
+          visit(new Map(state).set(id, result), [...trace, `${result}(${id})`]);
+        }
+      }
+    }
+    visit(new Map(graph.map(step => [step.id, 'pending' as const])), []);
+    checked += seen.size;
+  }
+  assert.equal(checked, 7_449, 'all reachable configurations of the four-node model');
 });
