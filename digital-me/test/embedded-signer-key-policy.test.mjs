@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createPublicKey,generateKeyPairSync,verify} from 'node:crypto';
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -13,6 +13,10 @@ import {pathToFileURL} from 'node:url';
 const base=new URL('../../.github/workflows/',import.meta.url);
 const signers=[
   {workflow:'gcef-reviewed-repair.yml',signer:'appJwt',source:'PUBLISHER_JS',tests:'PUBLISHER_TEST',copies:1},
+  {workflow:'digital-me-publish-frontend-repair.yml',signer:'makeJwt',source:'PUBLISHER_JS',tests:'PUBLISHER_TEST',copies:2},
+  {workflow:'digital-me-publish-reviewed-patch.yml',signer:'jwtFor',source:'PUBLISHER_JS',tests:'PUBLISHER_TEST',copies:1},
+  {workflow:'digital-me-reviewed-proposal.yml',signer:'jwt',source:'PUBLISHER_JS',tests:'PUBLISHER_TEST',copies:1},
+  {workflow:'digital-me-signed-repair-promotion.yml',signer:'jwt',source:'PROMOTION_JS',tests:'PROMOTION_TEST',copies:1},
 ];
 const workflow=name=>readFileSync(new URL(name,base),'utf8');
 
@@ -62,3 +66,7 @@ for(const {workflow:name,signer,source,tests,copies} of signers){
     }
   });
 }
+test('every workflow that signs with a private key is covered above',()=>{
+  const signing=readdirSync(base).filter(name=>/\.ya?ml$/.test(name)&&/\bcreateSign\s*\(/.test(workflow(name)));
+  assert.deepEqual(signing.sort(),signers.map(s=>s.workflow).sort());
+});
