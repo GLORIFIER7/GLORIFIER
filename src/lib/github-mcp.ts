@@ -1480,6 +1480,12 @@ const enforceMcpToolRateLimit = async (
   }
 };
 
+// This server never sends requests, so a JSON-RPC response has nothing to
+// correlate with. The transport asks for 202 without a body, as for a notification.
+const isJsonRpcReply = (message: McpMessage): boolean =>
+  message.jsonrpc === '2.0' && !Object.hasOwn(message, 'method') &&
+  (Object.hasOwn(message, 'result') || Object.hasOwn(message, 'error'));
+
 const dispatchMcpMessage = async (
   request: Request,
   message: McpMessage,
@@ -1487,16 +1493,11 @@ const dispatchMcpMessage = async (
   readToken?: string,
   fixtures?: McpConformanceFixtures,
 ): Promise<Response> => {
+  if (isJsonRpcReply(message)) return emptyNotificationResponse();
   const rateLimitFailure = await enforceMcpToolRateLimit(request, message, rateLimiter);
   if (rateLimitFailure) return rateLimitFailure;
   return handleJsonRpc(request, message, readToken, fixtures);
 };
-
-// This server never sends requests, so a batched JSON-RPC response has nothing
-// to correlate with and, like a notification, gets no reply.
-const isJsonRpcReply = (message: McpMessage): boolean =>
-  message.jsonrpc === '2.0' && !Object.hasOwn(message, 'method') &&
-  (Object.hasOwn(message, 'result') || Object.hasOwn(message, 'error'));
 
 const handleMcpBatch = async (
   request: Request,
@@ -1512,7 +1513,6 @@ const handleMcpBatch = async (
   const replies = await Promise.all(batch.map(async (member): Promise<unknown> => {
     if ('response' in member) return member.response.json();
     const { message } = member;
-    if (isJsonRpcReply(message)) return undefined;
     // Each member passes the same quota and protocol checks as a single message.
     const response = message.method === 'initialize' && isJsonRpcId(message.id)
       ? rpcError(message.id, -32600, 'initialize must not be part of a JSON-RPC batch.')

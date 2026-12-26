@@ -347,6 +347,24 @@ test('a batch of only notifications or responses is accepted without a body', as
   }
 });
 
+test('a single JSON-RPC response is accepted without a body in every revision', async (t) => {
+  // The transport wants 202 or an HTTP error, never 200 with a JSON-RPC error.
+  const limiter = { limit: t.mock.fn(async () => ({ success: true })) };
+  for (const version of [undefined, '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28']) {
+    for (const reply of [{ id: 1, result: {} }, { id: 'x', error: { code: -1, message: 'x' } }]) {
+      const response = await githubMcpRoute(batchRequest({ jsonrpc: '2.0', ...reply }, version), limiter);
+      assert.equal(response.status, 202);
+      assert.equal(await response.text(), '');
+    }
+  }
+  // A message that names a method is a request, whatever else it holds.
+  const request = await (await githubMcpRoute(batchRequest({ ...ping(3), result: {} }), limiter)).json();
+  assert.deepEqual(request, pong(3));
+  const neither = await (await githubMcpRoute(batchRequest({ jsonrpc: '2.0', id: 4 }), limiter)).json();
+  assert.equal(neither.error.code, -32600);
+  assert.equal(limiter.limit.mock.callCount(), 0);
+});
+
 test('batched tool calls each consume quota under the caller key and never open a stream', async (t) => {
   let remaining = 2;
   const limit = t.mock.fn(async () => ({ success: remaining-- > 0 }));
