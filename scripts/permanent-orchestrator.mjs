@@ -163,6 +163,17 @@ function isStandingMissionSuccess(response, body, mission) {
   }
 }
 
+/** The free Gemini allowance lets each job run once in four hours; the cycles in between have nothing to do. */
+function nextRunOf(response, body) {
+  if (!response.ok) return undefined;
+  try {
+    const parsed = JSON.parse(body);
+    return parsed?.status === 'not-due' && typeof parsed.nextRunAt === 'string' ? parsed.nextRunAt : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function standingSpecialistMission() {
   if (REVENUE_MILESTONE_VERIFIED) {
     log('STANDING_REVENUE_MISSION_SKIPPED', {
@@ -213,6 +224,11 @@ async function standingAgentRuntimeMission() {
       signal: AbortSignal.timeout(10 * 60_000),
     });
     const body = await response.text();
+    const nextRunAt = nextRunOf(response, body);
+    if (nextRunAt) {
+      log('AI_TO_AI_RUNTIME_NOT_DUE', { nextRunAt });
+      return 'skipped';
+    }
     if (!isStandingMissionSuccess(response, body, 'agent-runtime')) throw new Error(describeFailedResponse(response.status, body));
     log('AI_TO_AI_RUNTIME_OK', { response: body.slice(-4000) });
     return true;
@@ -238,6 +254,11 @@ async function standingGptCoWorkingMission() {
       signal: AbortSignal.timeout(10 * 60_000),
     });
     const body = await response.text();
+    const nextRunAt = nextRunOf(response, body);
+    if (nextRunAt) {
+      log('STANDING_GPT_COWORKING_NOT_DUE', { nextRunAt });
+      return 'skipped';
+    }
     if (!isStandingMissionSuccess(response, body, 'gpt-coworking')) throw new Error(describeFailedResponse(response.status, body));
     log('STANDING_GPT_COWORKING_OK', {
       mission: '24/7 continuous provider-neutral AI collaboration; use whichever eligible intelligence providers are available.',

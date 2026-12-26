@@ -4,6 +4,7 @@ import { OpenAICompatibleProvider } from './providers/openai-compatible';
 import type { AIProvider, AIProviderId, ProviderRegistryEntry } from './types';
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification, type DiscoveredProvider } from './provider-discovery';
 import { withLangSmithTrace } from '../observability/langsmith';
+import { STANDING_GEMINI_MAX_OUTPUT_TOKENS, STANDING_GEMINI_MODEL, standingGeminiMessages, standingGeminiTierProblem, takeStandingGeminiSlot, type StandingGeminiMission } from './standing-gemini';
 import { completionEvidence, describeCompletion, IncompleteProviderResponseError, isIncompleteProviderResponseError, type AICompletion } from './completion';
 
 const compatibleProviders = [
@@ -293,6 +294,16 @@ const tryProvider = async (
   const model = request.model ?? normalizeRequestedModel(provider.models()[0]);
   if (!model || request.signal?.aborted || !isProviderReadyForInference(provider, model, request.capability)) return undefined;
 
+  return dispatchOnce(provider, model, request, state);
+};
+
+/** Enter the adapter exactly once and classify what came back. Callers select and authorize first. */
+const dispatchOnce = async (
+  provider: AIProvider,
+  model: string,
+  request: ProviderExecutionRequest,
+  state: ProviderExecutionState,
+): Promise<import('./types').AIResponse | undefined> => {
   const recordVerification = captureProviderInferenceVerification(provider.id);
   if (provider.id === 'nvidia' && !recordVerification) return undefined;
 
@@ -492,3 +503,48 @@ export const executeThroughProviderRegistry = async (
   if (response) return buildExecutionResult(response.provider, response, state);
   return state.incomplete ? buildExecutionResult(state.incomplete.provider, undefined, state) : noResponse();
 });
+
+/** Why the standing jobs can't use free Gemini right now, or null. */
+const standingGeminiProblem = (): string | null => {
+  const entry = getGlobalProviderDiscoverySnapshot().find(({ id }) => id === 'gemini');
+  return standingGeminiTierProblem()
+    ?? (entry?.availability !== 'available' || !entry.authenticated ? `the latest check of the key says ${entry?.availability ?? 'unknown'}` : null)
+    ?? (isProviderModelEligible(getProvider('gemini'), STANDING_GEMINI_MODEL, entry?.models) ? null : `Google does not list ${STANDING_GEMINI_MODEL} for the key`)
+    ?? (isCoolingDown('gemini') ? 'waiting after a failed request' : null);
+};
+
+export type StandingGeminiReservation =
+  | { status: 'blocked'; reason: string }
+  | { status: 'not-due'; nextRunAt: string }
+  | { status: 'reserved'; run: () => Promise<ProviderExecutionResult> };
+
+/**
+ * The one way to Gemini without GEMINI_AUTHORIZED, which would also open it to what customers type.
+ * It takes no text and no model from the caller, and has no other provider to fall back to.
+ */
+export const reserveStandingGeminiMission = async (mission: StandingGeminiMission): Promise<StandingGeminiReservation> => {
+  const reason = standingGeminiProblem();
+  if (reason) return { status: 'blocked', reason };
+  const { taken, nextSlotAt } = await takeStandingGeminiSlot(mission);
+  if (!taken) return { status: 'not-due', nextRunAt: nextSlotAt };
+
+  const request: ProviderExecutionRequest = {
+    messages: standingGeminiMessages(mission),
+    model: STANDING_GEMINI_MODEL,
+    requiredProvider: 'gemini',
+    maxTokens: STANDING_GEMINI_MAX_OUTPUT_TOKENS,
+    temperature: 0.2,
+  };
+  let pending = true;
+  return {
+    status: 'reserved',
+    run: () => withProviderRegistryTrace(request, async () => {
+      const state = createProviderExecutionState();
+      const problem = pending ? standingGeminiProblem() : 'this reservation is already used';
+      pending = false;
+      if (problem) state.errors.push(`gemini: ${problem}`);
+      const response = problem ? undefined : await dispatchOnce(getProvider('gemini'), STANDING_GEMINI_MODEL, request, state);
+      return buildExecutionResult(response || state.incomplete ? 'gemini' : 'provider-registry-exhausted', response, state);
+    }),
+  };
+};

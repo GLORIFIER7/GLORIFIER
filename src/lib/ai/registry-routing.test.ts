@@ -1,8 +1,13 @@
 import { Pool } from 'pg';
 import assert from 'node:assert/strict';
-import { after, before, test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { after, before, test, type TestContext } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { AIOrchestrator } from './orchestrator.ts';
-import { executeThroughProviderRegistry, getProviderCircuitStatus } from './registry.ts';
+import { GeminiProvider } from './providers/gemini.ts';
+import { executeThroughProviderRegistry, getProviderCircuitStatus, reserveStandingGeminiMission } from './registry.ts';
+import { isStandingGeminiRequest, takeStandingGeminiSlot, type StandingGeminiMission } from './standing-gemini.ts';
+import type { AIRequest } from './types.ts';
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './provider-discovery.ts';
 import { IncompleteProviderResponseError } from './completion.ts';
 import { snapshotProviderMetrics } from './metrics.ts';
@@ -13,6 +18,7 @@ const envKeys = [
   'XAI_API_KEY', 'MISTRAL_API_KEY', 'DEEPSEEK_API_KEY', 'QWEN_API_KEY', 'NVIDIA_API_KEY', 'GROQ_API_KEY',
   'TOGETHER_API_KEY', 'FIREWORKS_API_KEY', 'OPENROUTER_API_KEY', 'HF_TOKEN', 'LLMSRELAY_API_KEY',
   'OLLAMA_AUTH_TOKEN', 'LANGSMITH_TRACING',
+  'GEMINI_MODEL', 'GEMINI_AUTHORIZED', 'GLORIFIER_GEMINI_FREE_TIER_CONFIRMED', 'DATABASE_URL',
 ] as const;
 const originalEnv = new Map(envKeys.map((key) => [key, process.env[key]] as const));
 const originalFetch = globalThis.fetch;
@@ -461,4 +467,136 @@ test('NVIDIA only verifies the exact configuration that dispatched the successfu
       else process.env[key] = value;
     });
   }
+});
+
+const standingJobs: StandingGeminiMission[] = ['agent-runtime', 'gpt-coworking'];
+
+/** A key that works, the owner's date, a clock, and the counting rows of PostgreSQL in memory. */
+async function freeGemini(t: TestContext, models = ['gemini-3.1-pro-preview', 'gemini-3.5-flash-lite']) {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-26T09:00:00Z') });
+  const normalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = normalFetch;
+    for (const key of ['GEMINI_API_KEY', 'GEMINI_MODEL', 'DATABASE_URL', 'GLORIFIER_GEMINI_FREE_TIER_CONFIRMED']) delete process.env[key];
+  });
+  globalThis.fetch = (async (input, init) => String(input) === 'https://generativelanguage.googleapis.com/v1beta/models'
+    ? Response.json({ models: models.map((model) => ({ name: `models/${model}` })) })
+    : normalFetch(input, init)) as typeof fetch;
+  process.env.GEMINI_API_KEY = 'test-gemini-key-AbCd';
+  process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+  process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED = 'AbCd 2026-12-26';
+  const used = new Set<string>();
+  const connect = t.mock.method(Pool.prototype, 'connect', async () => ({
+    release() {},
+    async query(sql: string, values?: unknown[]) {
+      if (!sql.startsWith('INSERT')) return { rowCount: 0 };
+      assert.equal(values?.[3], 1, 'one request is the whole allowance of a slot');
+      const window = [values?.[0], values?.[1], new Date().toISOString().slice(0, values?.[1] === 'day' ? 10 : 16)].join(' ');
+      return { rowCount: used.has(window) ? 0 : (used.add(window), 1) };
+    },
+  }) as never);
+  const sent: AIRequest[] = [];
+  const generate = t.mock.method(GeminiProvider.prototype, 'generate', async (request: AIRequest) => {
+    sent.push(request);
+    return { provider: 'gemini' as const, model: String(request.model), text: 'answer' };
+  });
+  await discoverGlobalProviders('standing-gemini-test', { persistConnections: false });
+  return { connect, generate, sent };
+}
+
+test('free Gemini gets the fixed texts of the two standing jobs and nothing else', async (t) => {
+  const source = readFileSync(new URL('../../../scripts/permanent-orchestrator.mjs', import.meta.url), 'utf8');
+  // A model chosen for other uses must not decide what a free job runs on.
+  process.env.GEMINI_MODEL = 'gemini-3.1-pro-preview';
+  const { sent } = await freeGemini(t);
+  for (const [job, url] of [['agent-runtime', 'AGENT_TASK_URL'], ['gpt-coworking', 'WORK_TOGETHER_GPT_URL']] as const) {
+    const from = source.indexOf('JSON.stringify({', source.indexOf(`fetch(${url},`)) + 'JSON.stringify('.length;
+    const body = JSON.parse(JSON.stringify(runInNewContext(`(${source.slice(from, source.indexOf('}),', from) + 1)})`)));
+    assert.equal(isStandingGeminiRequest(job, body), true, 'the supervisor sends exactly this request');
+    assert.equal(isStandingGeminiRequest(job, { ...body, input: 'anything more' }), false);
+    assert.equal(isStandingGeminiRequest(job, body, {}), false, 'off until the owner confirms the tier');
+
+    const reservation = await reserveStandingGeminiMission(job);
+    assert.equal(reservation.status, 'reserved');
+    if (reservation.status !== 'reserved') return;
+    assert.equal((await reservation.run()).response?.text, 'answer');
+    assert.equal((await reservation.run()).executionOutcome, 'not-dispatched', 'one reservation is one request');
+    const request = sent.at(-1);
+    assert.equal(request?.model, 'gemini-3.5-flash-lite');
+    assert.equal(request?.maxTokens, 2048);
+    assert.deepEqual(request?.messages.map(({ role }) => role), ['system', 'user']);
+    assert.equal(request?.messages[1].content, body.objective ?? body.taskPrompt);
+  }
+  assert.equal(sent.length, 2);
+
+  const other = await executeThroughProviderRegistry({ requiredProvider: 'gemini', messages });
+  assert.equal(other.executionOutcome, 'not-dispatched', 'what customers type stays away from free Gemini');
+  assert.equal(sent.length, 2);
+});
+
+test('without a recent confirmation for this very key no standing job reaches Gemini', async (t) => {
+  const { connect, sent } = await freeGemini(t);
+  for (const [value, reason] of [
+    ['true', /must hold/], ['2026-12-26', /must hold/], ['AbCd 2026-13-01', /must hold/], ['AbCd 2026-12-28', /must hold/],
+    ['WxYz 2026-12-26', /not the one/], ['AbCd 2026-11-25', /last confirmed on 2026-11-25/],
+  ] as const) {
+    process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED = value;
+    const reservation = await reserveStandingGeminiMission('agent-runtime');
+    assert.equal(reservation.status, 'blocked', value);
+    assert.match(JSON.stringify(reservation), reason);
+    assert.doesNotMatch(JSON.stringify(reservation), /test-gemini-key/);
+  }
+  assert.equal(connect.mock.callCount(), 0, 'nothing is counted for a request that is not sent');
+
+  // The owner's day starts before the UTC day.
+  process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED = 'AbCd 2026-12-27';
+  const reservation = await reserveStandingGeminiMission('agent-runtime');
+  assert.equal(reservation.status, 'reserved');
+  if (reservation.status !== 'reserved') return;
+  delete process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED;
+  assert.equal((await reservation.run()).executionOutcome, 'not-dispatched', 'taking the confirmation away stops a job that is about to start');
+  assert.deepEqual(sent, []);
+});
+
+test('each standing job asks free Gemini at most six times a day', async (t) => {
+  await freeGemini(t);
+  const first = await reserveStandingGeminiMission('agent-runtime');
+  assert.equal(first.status, 'reserved');
+  assert.deepEqual(await reserveStandingGeminiMission('agent-runtime'), { status: 'not-due', nextRunAt: '2026-12-26T12:00:00.000Z' });
+
+  t.mock.timers.setTime(Date.parse('2026-12-27T00:00:00Z'));
+  const runs = { 'agent-runtime': 0, 'gpt-coworking': 0 };
+  for (let cycle = 0; cycle < 48; cycle++) {
+    for (const job of standingJobs) if ((await takeStandingGeminiSlot(job)).taken) runs[job]++;
+    t.mock.timers.setTime(Date.now() + 30 * 60_000);
+  }
+  assert.deepEqual(runs, { 'agent-runtime': 6, 'gpt-coworking': 6 });
+});
+
+test('a standing job is not sent when the model is gone, the count is unavailable or Google refuses', async (t) => {
+  const { connect, generate, sent } = await freeGemini(t, ['gemini-3.1-pro-preview']);
+  const gone = await reserveStandingGeminiMission('agent-runtime');
+  assert.equal(gone.status, 'blocked');
+  assert.match(JSON.stringify(gone), /does not list gemini-3\.5-flash-lite/);
+  t.mock.reset();
+
+  const again = await freeGemini(t);
+  again.connect.mock.mockImplementation(async () => { throw new Error('database unavailable'); });
+  await assert.rejects(reserveStandingGeminiMission('agent-runtime'), /database unavailable/);
+  assert.deepEqual([...sent, ...again.sent], []);
+  t.mock.reset();
+
+  const refused = await freeGemini(t);
+  refused.generate.mock.mockImplementation(async () => { throw new Error('429 RESOURCE_EXHAUSTED'); });
+  const posts = () => providerRequests.filter(({ method }) => method === 'POST').length;
+  const before = posts();
+  const reservation = await reserveStandingGeminiMission('agent-runtime');
+  assert.equal(reservation.status, 'reserved');
+  if (reservation.status !== 'reserved') return;
+  const result = await reservation.run();
+  assert.equal(result.response, undefined);
+  assert.deepEqual(result.attemptedProviders, ['gemini']);
+  assert.equal(posts(), before, 'Meta is connected and authorized here, and is still not asked');
+  assert.equal((await reserveStandingGeminiMission('gpt-coworking')).status, 'blocked', 'it waits after a refusal');
+  assert.equal(connect.mock.callCount() + generate.mock.callCount(), 0);
 });

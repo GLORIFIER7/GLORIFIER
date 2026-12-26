@@ -24,6 +24,9 @@ interface RepositoryProviderBudgetPool {
 
 const POSTGRES_INTEGER_MAX = 2_147_483_647;
 
+/** The allowance of a window is used up; the request was not counted and must not be sent. */
+export class RepositoryProviderQuotaExhaustedError extends Error {}
+
 const isPositiveInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 
@@ -103,7 +106,7 @@ export async function reserveRepositoryProviderRequest({
         [providerId, kind, reservedTokens, maxRequests, maxTokens]
       );
       if ((result.rowCount ?? result.rows?.length ?? 0) !== 1) {
-        throw new Error('Repository provider ' + providerId + ' free ' + kind + ' quota is exhausted; provider execution was blocked.');
+        throw new RepositoryProviderQuotaExhaustedError('Repository provider ' + providerId + ' free ' + kind + ' quota is exhausted; provider execution was blocked.');
       }
     };
 
