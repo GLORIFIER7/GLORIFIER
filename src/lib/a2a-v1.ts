@@ -1,4 +1,4 @@
-import type { A2ATask } from './a2a-runtime';
+import type { A2ATask, A2ATaskStatusFilter } from './a2a-runtime';
 import { classifyA2APartMedia } from './a2a-message-media.ts';
 
 export const A2A_PROTOCOL_VERSION = '1.0' as const;
@@ -22,6 +22,12 @@ export const A2A_OAUTH_TOKEN_PATH = '/api/a2a/oauth/token' as const;
 export const A2A_OAUTH_REGISTRATION_PATH = '/api/a2a/oauth/register' as const;
 export const A2A_MACHINE_SCOPE = 'a2a:tasks' as const;
 export const A2A_MAX_MESSAGE_TEXT_CHARS = 20_000;
+/**
+ * What the runtime records on a blocked task that it sent to a provider and got no answer for.
+ * Every other blocked task was refused before it ran.
+ */
+export const A2A_UNKNOWN_OUTCOME_ERROR =
+  'Provider execution outcome is unknown; reconciliation required before any new dispatch.';
 
 export interface A2AAgentSkill {
   id: string;
@@ -89,7 +95,7 @@ export interface A2AListTasksInput {
   pageSize: number;
   pageToken?: string;
   contextId?: string;
-  statuses?: A2ATaskLike['status'][];
+  statuses?: A2ATaskStatusFilter[];
   statusTimestampAfter?: string;
 }
 
@@ -267,6 +273,10 @@ function statusFor(task: A2ATaskLike): {
     case 'failed':
       return { state: 'TASK_STATE_FAILED', message: 'The task failed.' };
     case 'blocked':
+      // Rejected means "never ran", and a caller may then send the work again.
+      if (task.error === A2A_UNKNOWN_OUTCOME_ERROR) {
+        return { state: 'TASK_STATE_FAILED', message: 'The outcome of this task is unknown and it may have run. Check before sending it again.' };
+      }
       return { state: 'TASK_STATE_REJECTED', message: 'The task was blocked by GLORIFIER governance.' };
     case 'canceled':
       return { state: 'TASK_STATE_CANCELED', message: 'The task was canceled before execution.' };
@@ -559,11 +569,11 @@ const validateListFilters = (id: RpcId, params: JsonRecord): A2AJsonRpcResponse 
   return undefined;
 };
 
-const listStatusMap: Readonly<Record<string, A2ATaskLike['status'][]>> = {
+const listStatusMap: Readonly<Record<string, A2ATaskStatusFilter[]>> = {
   TASK_STATE_SUBMITTED: ['queued'],
   TASK_STATE_WORKING: ['running', 'degraded'],
   TASK_STATE_COMPLETED: ['completed'],
-  TASK_STATE_FAILED: ['failed'],
+  TASK_STATE_FAILED: ['failed', 'unknown-outcome'],
   TASK_STATE_REJECTED: ['blocked'],
   TASK_STATE_CANCELED: ['canceled'],
 };

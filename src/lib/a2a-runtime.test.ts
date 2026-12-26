@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { a2aExecutorResultFromRegistry, createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictError, A2AInvalidPageTokenError, executeA2ATask, getA2AProtocolManifest, listA2ATasks, listA2ATaskPageForProtocol, getA2ATaskForRequesterProtocol, cancelA2ATaskForRequesterProtocol, type A2ATask } from './a2a-runtime.ts';
+import { a2aExecutorResultFromRegistry, createA2ATask, createA2ATaskWithIdempotency, A2AIdempotencyConflictError, A2AInvalidPageTokenError, executeA2ATask, getA2AProtocolManifest, listA2ATasks, listA2ATaskPageForProtocol, getA2ATaskForRequesterProtocol, cancelA2ATaskForRequesterProtocol, type A2ATask, type A2ATaskStatusFilter } from './a2a-runtime.ts';
 import { test } from 'node:test';
 import { PassThrough, Writable } from 'node:stream';
 import { CodexStdioAdapter } from './ai/codex-stdio-adapter.ts';
@@ -850,6 +850,18 @@ await test('ambiguous dispatch fences the existing A2A task and stale queued cal
       assert.equal(attemptedReplay.status, 'blocked');
       assert.deepEqual(events, ['claim', 'handoff', 'dispatch', 'quarantine']);
     } finally { query.mock.restore(); }
+  });
+});
+
+await test('a task with an unknown outcome is listed as failed, never as refused', async () => {
+  await withA2ATestEnvironment(async () => {
+    const requesterAgentId = 'unknown-outcome-list-fixture';
+    const task = createA2ATask({ requesterAgentId, capability: 'research', objective: 'List a lost provider answer', maxAttempts: 1 });
+    assert.equal((await executeA2ATask(task, async () => { throw new AmbiguousProviderExecutionError(); })).status, 'blocked');
+    const listed = async (statuses: A2ATaskStatusFilter[]) =>
+      (await listA2ATaskPageForProtocol({ requesterAgentId, pageSize: 10, statuses })).tasks.map((item) => item.id);
+    assert.deepEqual(await listed(['failed', 'unknown-outcome']), [task.id]);
+    assert.deepEqual(await listed(['blocked']), []);
   });
 });
 
