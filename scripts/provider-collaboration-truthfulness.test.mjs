@@ -319,6 +319,8 @@ test('free Gemini reads every line that the repair list workflow really writes, 
     '- By hand',
   ].join('\n'));
   assert.match(await list([]), /\n## To fix: 0\nNothing\.$/);
+  const wide = await list([{ ...failing, key: `workflow:${'k'.repeat(130)}`, name: 'n'.repeat(100), where: 'w'.repeat(400) }]);
+  assert.equal(Math.max(...wide.split('\n').map((line) => line.length)), 600);
   const long = (await list(Array.from({ length: 60 }, (_, index) => ({ ...failing, key: `workflow:${index}.yml`, name: `Job ${index}` })))).split('\n');
   assert.deepEqual([long.length, long.at(-1)], [42, '21 more lines are left out.']);
 });

@@ -3,6 +3,7 @@ const LIST_URL = 'https://api.github.com/repos/GLORIFIER7/GLORIFIER/issues?label
 const MARKER = '<!-- glorifier-repair-queue/v1 -->';
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_LINES = 40;
+const MAX_LINE_LENGTH = 600;
 
 interface ListedIssue { body?: string | null; pull_request?: unknown; user?: { login?: string } | null }
 
@@ -28,7 +29,7 @@ const LINE_SHAPES = [
 /** One line of the list as people read it, without its link and marks. */
 function plainLine(line: string): string {
   if (!LINE_SHAPES.some((shape) => shape.test(line))) throw new Error('the list of failed checks holds a line that its workflow does not write');
-  return line.replace(/:? \[[^\][]*\]\([^()]*\)\.?/, '').replace(/[*`]/g, '');
+  return line.replace(/:? \[[^\][]*\]\([^()]*\)\.?/, '').replace(/[*`]/g, '').slice(0, MAX_LINE_LENGTH);
 }
 
 /**
@@ -54,8 +55,10 @@ export async function readPublicRepairList(now = new Date(), request: typeof fet
   const from = body?.indexOf('## To fix') ?? -1;
   const to = body?.indexOf('\n## What is live') ?? -1;
   if (!body || !checked || from < 0 || to < from) throw new Error('GitHub shows no list of failed checks');
-  const age = now.getTime() - Date.parse(`${date}T${time}:00Z`);
-  if (Number.isNaN(age) || age < 0 || age > MAX_AGE_MS) {
+  const at = new Date(`${date}T${time}:00Z`);
+  const age = now.getTime() - at.getTime();
+  // JavaScript reads February 30 as March 2, so the date must come back as it was written.
+  if (Number.isNaN(age) || !at.toISOString().startsWith(`${date}T${time}`) || age < 0 || age > MAX_AGE_MS) {
     throw new Error(`the list of failed checks is dated ${date} ${time} UTC, so it does not say what fails now`);
   }
   const lines = body.slice(from, to).split('\n').filter((line) => line.trim()).map(plainLine);

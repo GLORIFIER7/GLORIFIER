@@ -99,7 +99,7 @@ Gemini answer customers too, and what they type must not go to a free project.
   project's own limit under Rate limit in AI Studio.
 - **What stops it:** another key on the server, a date older than 30 days, a key or a model that Google no
   longer accepts, a database that can't count, a limit of Google, a repair list that is missing, older than
-  24 hours, edited by hand or can't be read. The jobs then fail. They never move to another model or
+  24 hours, holds other lines or can't be read. The jobs then fail. They never move to another model or
   provider. GitHub allows 60 reads an hour without a key for each address, and Railway's address may be
   shared. A job that can't read the list has not used its request, and tries again in the next cycle.
 - **What it can't see:** Google has no way to ask for the tier of a key. A free project can only start to cost
