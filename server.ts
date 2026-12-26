@@ -15,7 +15,7 @@ import { verifySolanaGLRTransfer } from './src/lib/glr-solana-verifier';
 import { aiOrchestrator, runSpecialistCouncil, specialistRoles, isStandingMissionRequestAuthorized, SpecialistCouncilIncompleteError, SpecialistCouncilInputError } from './src/lib/ai';
 import { initializeRepositoryProviderBudget } from './src/lib/ai/repository-provider-budget';
 import { executeThroughProviderRegistry, reserveStandingGeminiMission, type StandingGeminiReservation } from './src/lib/ai/registry';
-import { isStandingGeminiRequest } from './src/lib/ai/standing-gemini';
+import { isStandingGeminiRequest, type StandingGeminiMission } from './src/lib/ai/standing-gemini';
 import { completionEvidence, describeServedModel, executionCompletionDiagnostics, servedModelEvidence, type AICompletion } from './src/lib/ai/completion';
 import { DEFAULT_MODEL_COUNCIL_TIMEOUT_MS, resolveModelCouncilParticipants } from './src/lib/ai/model-council-routing.mjs';
 import { executeModelCouncilRequest } from './src/lib/ai/model-council-execution.mjs';
@@ -896,11 +896,23 @@ function incompleteExecutionFields(execution: { executionStatus: string; partial
 
 type ModelExecutionResult = Awaited<ReturnType<typeof runModelExecution>>;
 
-/** A standing job that didn't run. Never answered by another provider: that one could cost money. */
-function standingGeminiNotRun(res: Response, reservation: Exclude<StandingGeminiReservation, { status: 'reserved' }>) {
-  return reservation.status === 'not-due'
-    ? res.json({ ok: true, ...reservation })
-    : res.status(503).json({ ok: false, error: `Free Gemini is not used: ${reservation.reason}.` });
+/**
+ * How to run a standing job on free Gemini: undefined when this is any other request, null when the
+ * answer is already sent. No other provider steps in, because that one could cost money.
+ */
+async function standingGeminiRun(mission: StandingGeminiMission, req: Request, res: Response) {
+  if (!isInternalServiceRequest(req) || !isStandingGeminiRequest(mission, req.body)) return undefined;
+  let reservation: StandingGeminiReservation;
+  try {
+    reservation = await reserveStandingGeminiMission(mission);
+  } catch (error) {
+    apiError(res, 503, 'Free Gemini usage could not be counted', error);
+    return null;
+  }
+  if (reservation.status === 'reserved') return reservation.run;
+  if (reservation.status === 'not-due') res.json({ ok: true, ...reservation });
+  else res.status(503).json({ ok: false, error: `Free Gemini is not used: ${reservation.reason}.` });
+  return null;
 }
 
 /**
@@ -1923,10 +1935,10 @@ ${codeOrContext ? `\nCode / System Context:\n\`\`\`\n${codeOrContext}\n\`\`\`` :
 ${conversationHistory.length > 0 ? `\nPrior Session Notes:\n${JSON.stringify(conversationHistory.slice(-3))}` : ''}`;
 
     if (!await reserveAiRequest(req, res)) return;
-    if (isInternalServiceRequest(req) && isStandingGeminiRequest('gpt-coworking', req.body)) {
-      const reservation = await reserveStandingGeminiMission('gpt-coworking');
-      if (reservation.status !== 'reserved') return standingGeminiNotRun(res, reservation);
-      const { response, completion, errors } = await reservation.run();
+    const runOnFreeGemini = await standingGeminiRun('gpt-coworking', req, res);
+    if (runOnFreeGemini === null) return;
+    if (runOnFreeGemini) {
+      const { response, completion, errors } = await runOnFreeGemini();
       if (!response) {
         return res.status(503).json({ error: 'Free Gemini gave no usable answer; no other provider was asked.', providerErrors: errors, ...(completion ? completionEvidence(completion) : {}) });
       }
@@ -3125,15 +3137,8 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
   // Approval-only records do not dispatch. Refuse an unfunded immediate task before
   // persisting it, so a quota denial cannot leave executable work in the queue.
   if (!approvalRequired && !await reserveAiRequest(req, res)) return;
-  let standingGemini: StandingGeminiReservation | undefined;
-  if (internalServiceRequest && isStandingGeminiRequest('agent-runtime', req.body)) {
-    try {
-      standingGemini = await reserveStandingGeminiMission('agent-runtime');
-    } catch (error) {
-      return apiError(res, 503, 'Free Gemini usage could not be counted', error);
-    }
-    if (standingGemini.status !== 'reserved') return standingGeminiNotRun(res, standingGemini);
-  }
+  const runOnFreeGemini = await standingGeminiRun('agent-runtime', req, res);
+  if (runOnFreeGemini === null) return;
   let task;
   try {
     task = await createAgentTask({ capability, objective, input, requester, connectionId: connectionId ? String(connectionId) : undefined, approvalRequired });
@@ -3188,7 +3193,7 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
     result = await withAgentTaskHeartbeat(task.id, () => runIntelligenceModel(preferredProvider, prompt, {
       jsonMode: false,
       includeIncomplete: true,
-      ...(standingGemini?.status === 'reserved' ? { run: standingGemini.run } : {}),
+      run: runOnFreeGemini,
       systemInstruction: 'You are an autonomous AI specialist in the GLORIFIER A2A network. Produce high-fidelity, verified, evidence-backed artifacts.'
     }));
   } catch (error) {

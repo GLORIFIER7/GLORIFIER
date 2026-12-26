@@ -165,10 +165,10 @@ function isStandingMissionSuccess(response, body, mission) {
 
 /** The free Gemini allowance lets each job run once in four hours; the cycles in between have nothing to do. */
 function nextRunOf(response, body) {
-  if (!response.ok) return undefined;
+  if (response.status !== 200) return undefined;
   try {
     const parsed = JSON.parse(body);
-    return parsed?.status === 'not-due' && typeof parsed.nextRunAt === 'string' ? parsed.nextRunAt : undefined;
+    return parsed?.ok === true && parsed.status === 'not-due' && typeof parsed.nextRunAt === 'string' ? parsed.nextRunAt : undefined;
   } catch {
     return undefined;
   }

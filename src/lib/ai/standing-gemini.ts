@@ -54,9 +54,12 @@ export function isStandingGeminiRequest(mission: StandingGeminiMission, body: un
  */
 export function standingGeminiTierProblem(env: NodeJS.ProcessEnv = process.env, now = new Date()): string | null {
   const [, ending = '', date = ''] = /^([\w-]{4})\s+(\d{4}-\d{2}-\d{2})$/.exec(env[CONFIRMATION_VARIABLE]?.trim() ?? '') ?? [];
-  const age = now.getTime() - Date.parse(date);
+  const confirmed = new Date(date);
+  // JavaScript reads November 31 as December 1, which would make an old date a day younger.
+  const real = !Number.isNaN(confirmed.getTime()) && confirmed.toISOString().startsWith(date);
+  const age = now.getTime() - confirmed.getTime();
   // The date is the owner's, whose day can begin up to 14 hours before the UTC day.
-  if (Number.isNaN(age) || age < -DAY_MS) return `${CONFIRMATION_VARIABLE} must hold the last four characters of the key and a past date, like "AbCd 2026-12-26"`;
+  if (!real || age < -DAY_MS) return `${CONFIRMATION_VARIABLE} must hold the last four characters of the key and a past date, like "AbCd 2026-12-26"`;
   if (!env.GEMINI_API_KEY?.trim().endsWith(ending)) return 'the key on this server is not the one whose Free tier was confirmed';
   return age <= CONFIRMATION_DAYS * DAY_MS ? null
     : `the Free tier was last confirmed on ${date}; check it again and update ${CONFIRMATION_VARIABLE}`;

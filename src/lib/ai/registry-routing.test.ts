@@ -537,7 +537,7 @@ test('free Gemini gets the fixed texts of the two standing jobs and nothing else
 test('without a recent confirmation for this very key no standing job reaches Gemini', async (t) => {
   const { connect, sent } = await freeGemini(t);
   for (const [value, reason] of [
-    ['true', /must hold/], ['2026-12-26', /must hold/], ['AbCd 2026-13-01', /must hold/], ['AbCd 2026-12-28', /must hold/],
+    ['true', /must hold/], ['2026-12-26', /must hold/], ['AbCd 2026-13-01', /must hold/], ['AbCd 2026-12-28', /must hold/], ['AbCd 2026-11-31', /must hold/],
     ['WxYz 2026-12-26', /not the one/], ['AbCd 2026-11-25', /last confirmed on 2026-11-25/],
   ] as const) {
     process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED = value;
@@ -574,8 +574,9 @@ test('each standing job asks free Gemini at most six times a day', async (t) => 
 });
 
 test('a standing job is not sent when the model is gone, the count is unavailable or Google refuses', async (t) => {
-  const { connect, generate, sent } = await freeGemini(t, ['gemini-3.1-pro-preview']);
+  const { connect, sent } = await freeGemini(t, ['gemini-3.1-pro-preview']);
   const gone = await reserveStandingGeminiMission('agent-runtime');
+  assert.equal(connect.mock.callCount(), 0);
   assert.equal(gone.status, 'blocked');
   assert.match(JSON.stringify(gone), /does not list gemini-3\.5-flash-lite/);
   t.mock.reset();
@@ -598,5 +599,5 @@ test('a standing job is not sent when the model is gone, the count is unavailabl
   assert.deepEqual(result.attemptedProviders, ['gemini']);
   assert.equal(posts(), before, 'Meta is connected and authorized here, and is still not asked');
   assert.equal((await reserveStandingGeminiMission('gpt-coworking')).status, 'blocked', 'it waits after a refusal');
-  assert.equal(connect.mock.callCount() + generate.mock.callCount(), 0);
+  assert.equal(refused.generate.mock.callCount(), 1, 'one request, and no second try');
 });
