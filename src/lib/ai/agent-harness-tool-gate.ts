@@ -85,9 +85,9 @@ export interface GovernedToolHookInput {
   readonly args: unknown;
 }
 
-export type GovernedPreToolHook = (input: GovernedToolHookInput) =>
+export type GovernedPreToolHook = (input: GovernedToolHookInput, signal?: AbortSignal) =>
   Promise<{ decision: 'deny'; reason: string } | null | undefined> | { decision: 'deny'; reason: string } | null | undefined;
-export type GovernedPostToolHook = (input: GovernedToolHookInput & { result: unknown }) =>
+export type GovernedPostToolHook = (input: GovernedToolHookInput & { result: unknown }, signal?: AbortSignal) =>
   Promise<{ result: unknown } | null | undefined> | { result: unknown } | null | undefined;
 
 export type GovernedToolEventType =
@@ -142,11 +142,12 @@ export interface GovernedToolOutcome {
 
 export interface GovernedToolGateDependencies {
   readonly catalog: readonly GovernedToolDefinition<any, any>[];
-  resolveGrant(call: GovernedToolCall): Promise<GovernedToolGrant | null>;
-  resolveSessionPrincipal(sessionId: string): Promise<string | null>;
+  /** Store signals are local to one operation. Cancellation never proves a write was rolled back. */
+  resolveGrant(call: GovernedToolCall, signal?: AbortSignal): Promise<GovernedToolGrant | null>;
+  resolveSessionPrincipal(sessionId: string, signal?: AbortSignal): Promise<string | null>;
   /** Must return true at most once per callId, across processes, for the lifetime of the ledger. */
-  claimCall(callId: string): Promise<boolean>;
-  consumeQuota(input: { principal: string; missionId: string; tool: string }): Promise<boolean>;
+  claimCall(callId: string, signal?: AbortSignal): Promise<boolean>;
+  consumeQuota(input: { principal: string; missionId: string; tool: string }, signal?: AbortSignal): Promise<boolean>;
   now?: () => number;
   /** Deadline for each call to a trusted store (ledger, owner, grant, quota). Default 10 s, at most 120 s. */
   storeTimeoutMs?: number;
@@ -313,28 +314,52 @@ function grantDenial(grant: GovernedToolGrant | null, call: GovernedToolCall, to
 class AttemptTimeout extends Error {}
 class AttemptCancelled extends Error {}
 
-/** Runs work against a deadline and an optional cancellation signal; it cannot stop the work itself. */
-async function withinDeadline<T>(work: () => Promise<T> | T, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+// Give cooperative cleanup one short window. A stalled adapter cannot hold the gate forever.
+// As with the main timer, this requires an event loop that can make progress.
+const CLEANUP_GRACE_MS = 50;
+
+async function withinDeadline<T>(
+  work: (signal: AbortSignal) => Promise<T> | T,
+  timeoutMs: number,
+  parent?: AbortSignal,
+): Promise<T> {
+  if (parent?.aborted) throw new AttemptCancelled();
+  const child = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let removeAbortListener = () => {};
+  let detach = () => {};
   const stop = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new AttemptTimeout()), timeoutMs);
-    if (!signal) return;
-    const onAbort = () => { clearTimeout(timer); reject(new AttemptCancelled()); };
-    if (signal.aborted) { onAbort(); return; }
-    signal.addEventListener('abort', onAbort, { once: true });
-    removeAbortListener = () => signal.removeEventListener('abort', onAbort);
+    const interrupt = (error: AttemptCancelled | AttemptTimeout) => {
+      // Latch the cause before an adapter's abort listener can settle its work.
+      reject(error);
+      child.abort();
+    };
+    timer = setTimeout(() => interrupt(new AttemptTimeout()), timeoutMs);
+    if (!parent) return;
+    const onAbort = () => interrupt(new AttemptCancelled());
+    parent.addEventListener('abort', onAbort, { once: true });
+    detach = () => parent.removeEventListener('abort', onAbort);
   });
-  stop.catch(() => {});
+  const pending = Promise.resolve().then(() => {
+    // An abort can arrive after scheduling but before the callback actually starts.
+    if (parent?.aborted) throw new AttemptCancelled();
+    return work(child.signal);
+  });
   try {
-    // Recheck inside the scheduled callback: racing a rejected promise does not stop work that was already queued.
-    return await Promise.race([Promise.resolve().then(() => {
-      if (signal?.aborted) throw new AttemptCancelled();
-      return work();
-    }), stop]);
+    return await Promise.race([pending, stop]);
+  } catch (error) {
+    // Preserve the original outcome even if cleanup fails or returns a late success.
+    child.abort();
+    if (error instanceof AttemptCancelled || error instanceof AttemptTimeout) {
+      clearTimeout(timer);
+      await Promise.race([
+        pending.then(() => {}, () => {}),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, CLEANUP_GRACE_MS); }),
+      ]);
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
-    removeAbortListener();
+    detach();
   }
 }
 
@@ -359,6 +384,7 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
   }
 
   async function execute(callInput: GovernedToolCall, options: { signal?: AbortSignal } = {}): Promise<GovernedToolOutcome> {
+    const parentSignal = options.signal;
     const requestedAt = new Date(now()).toISOString();
     const fields = readExact(callInput, CALL_KEYS);
     const raw = fields ?? {};
@@ -386,6 +412,7 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     }
     let grantId: string | null = null;
     let attempts = 0;
+    let unresolvedStoreWrite = false;
 
     const eventBase = (type: GovernedToolEventType, reason: string | null, attempt = attempts): GovernedToolEvent => ({
       type, at: new Date(now()).toISOString(), callId: call.callId, sessionId: call.sessionId, missionId: call.missionId,
@@ -402,7 +429,7 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
         tool: call.tool, target: call.target, grantId, status, reason, attempts, argsSha256,
         resultSha256: hasResult ? extra.resultSha256 ?? null : null,
         resultWithheld: extra.resultWithheld === true,
-        reconciliationRequired: extra.reconciliationRequired === true,
+        reconciliationRequired: unresolvedStoreWrite || extra.reconciliationRequired === true,
         costMicrousd: 0 as const,
         requestedAt, finishedAt: new Date(now()).toISOString(),
       };
@@ -418,13 +445,23 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
 
     const cancelled = (reason = 'cancelled-before-attempt', reconciliationRequired = false) =>
       finish('cancelled', reason, { reconciliationRequired });
-    // Every trusted-store call runs under a deadline and the caller's cancellation signal.
-    const store = <T>(work: () => Promise<T>) => withinDeadline(work, storeTimeoutMs, options.signal);
+    const store = <T>(work: (signal: AbortSignal) => Promise<T>) => withinDeadline(work, storeTimeoutMs, parentSignal);
+    // Only ledger claims and quota reservations mutate storage. Arm the flag at dispatch,
+    // then clear it only for a definitive reply that won the race. No late callback can clear it.
+    const writeStore = async (work: (signal: AbortSignal) => Promise<boolean>) => {
+      const accepted = await store((signal) => {
+        unresolvedStoreWrite = true;
+        return work(signal);
+      });
+      if (typeof accepted !== 'boolean') throw new Error('Invalid store acknowledgement.');
+      unresolvedStoreWrite = false;
+      return accepted;
+    };
 
     if (!callIdOk) return deny('invalid-call');
     // Claim the call id before any other check so a denied, malformed or failed call can never be replayed.
     let claimed = false;
-    try { claimed = await store(() => dependencies.claimCall(call.callId)) === true; } catch (error) {
+    try { claimed = await writeStore((signal) => dependencies.claimCall(call.callId, signal)); } catch (error) {
       return error instanceof AttemptCancelled ? cancelled() : deny('claim-failed');
     }
     if (!claimed) return deny('duplicate-call');
@@ -447,13 +484,13 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
 
     const authorize = async (): Promise<string | null> => {
       let owner: string | null = null;
-      try { owner = await store(() => dependencies.resolveSessionPrincipal(call.sessionId)); } catch (error) {
+      try { owner = await store((signal) => dependencies.resolveSessionPrincipal(call.sessionId, signal)); } catch (error) {
         return error instanceof AttemptCancelled ? CANCELLED : 'session-lookup-failed';
       }
       if (owner === null || owner === undefined) return 'unknown-session';
       if (owner !== call.principal) return 'principal-mismatch';
       let grant: GovernedToolGrant | null = null;
-      try { grant = await store(() => dependencies.resolveGrant(call)); } catch (error) {
+      try { grant = await store((signal) => dependencies.resolveGrant(call, signal)); } catch (error) {
         return error instanceof AttemptCancelled ? CANCELLED : 'grant-lookup-failed';
       }
       const denial = grantDenial(grant, call, tool, now());
@@ -476,7 +513,7 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
     for (const hook of preHooks) {
       let verdict: Awaited<ReturnType<GovernedPreToolHook>>;
       try {
-        verdict = await withinDeadline(() => hook(hookInput()), tool.timeoutMs, options.signal);
+        verdict = await withinDeadline((signal) => hook(hookInput(), signal), tool.timeoutMs, parentSignal);
       } catch (error) {
         if (error instanceof AttemptCancelled) return finish('cancelled', 'cancelled-before-attempt');
         return deny(error instanceof AttemptTimeout ? 'pre-hook-timeout' : 'pre-hook-error');
@@ -490,7 +527,7 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
 
     while (attempts < tool.maxAttempts) {
       const afterAttempt = attempts > 0 && !tool.idempotent;
-      if (options.signal?.aborted) return finish('cancelled', 'cancelled-before-attempt', { reconciliationRequired: afterAttempt });
+      if (parentSignal?.aborted) return finish('cancelled', 'cancelled-before-attempt', { reconciliationRequired: afterAttempt });
       // Authority and quota are checked immediately before every attempt, the first included:
       // a grant revoked, an owner changed or a quota spent while hooks ran stops the call.
       const denial = await authorize();
@@ -498,11 +535,12 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
       if (denial) return finish('denied', denial, { reconciliationRequired: afterAttempt });
       let quotaOk = false;
       try {
-        quotaOk = await store(() => dependencies.consumeQuota({ principal: call.principal, missionId: call.missionId, tool: call.tool })) === true;
+        quotaOk = await writeStore((signal) => dependencies.consumeQuota({
+          principal: call.principal, missionId: call.missionId, tool: call.tool,
+        }, signal));
       } catch (error) {
         if (error instanceof AttemptCancelled) return cancelled('cancelled-before-attempt', afterAttempt);
-        // The store may still have consumed quota after the deadline, so the reservation is unknown.
-        return finish('denied', 'quota-lookup-failed', { reconciliationRequired: true });
+        return deny('quota-lookup-failed');
       }
       if (!quotaOk) return finish('denied', 'quota-exhausted', { reconciliationRequired: afterAttempt });
       // Authority is read once more after quota, which can take up to the store deadline, so a grant that
@@ -511,20 +549,20 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
       if (finalDenial === CANCELLED) return cancelled('cancelled-before-attempt', afterAttempt);
       if (finalDenial) return finish('denied', finalDenial, { reconciliationRequired: afterAttempt });
       // A cancellation that arrived while quota was being consumed still stops the attempt.
-      if (options.signal?.aborted) return cancelled('cancelled-before-attempt', afterAttempt);
+      if (parentSignal?.aborted) return cancelled('cancelled-before-attempt', afterAttempt);
       attempts += 1;
       emit(eventBase('tool.attempt.started', null));
 
-      const controller = new AbortController();
-      const context: GovernedToolContext = Object.freeze({
-        signal: controller.signal, callId: call.callId, sessionId: call.sessionId, missionId: call.missionId,
-        principal: call.principal, target: call.target, attempt: attempts, sessionState,
-      });
       let result: unknown;
       try {
-        result = await withinDeadline(() => tool.handler(structuredClone(call.args), context), tool.timeoutMs, options.signal);
+        result = await withinDeadline((signal) => {
+          const context: GovernedToolContext = Object.freeze({
+            signal, callId: call.callId, sessionId: call.sessionId, missionId: call.missionId,
+            principal: call.principal, target: call.target, attempt: attempts, sessionState,
+          });
+          return tool.handler(structuredClone(call.args), context);
+        }, tool.timeoutMs, parentSignal);
       } catch (error) {
-        controller.abort();
         // An attempt that did not settle may still be running, so it is never retried and always needs reconciliation.
         if (error instanceof AttemptCancelled) return finish('cancelled', 'cancelled-during-attempt', { reconciliationRequired: true });
         if (error instanceof AttemptTimeout) return finish('timed-out', 'attempt-timed-out', { reconciliationRequired: true });
@@ -535,7 +573,7 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
       try {
         for (const hook of postHooks) {
           const current = result;
-          const transformed = await withinDeadline(() => hook({ ...hookInput(), result: structuredClone(current) }), tool.timeoutMs, options.signal);
+          const transformed = await withinDeadline((signal) => hook({ ...hookInput(), result: structuredClone(current) }, signal), tool.timeoutMs, parentSignal);
           if (transformed && Object.hasOwn(transformed, 'result')) result = transformed.result;
         }
       } catch {
