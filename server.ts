@@ -14,7 +14,7 @@ import { verifyBnbGLRTransfer } from './src/lib/glr-bnb-verifier';
 import { verifySolanaGLRTransfer } from './src/lib/glr-solana-verifier';
 import { aiOrchestrator, runSpecialistCouncil, specialistRoles, isStandingMissionRequestAuthorized, SpecialistCouncilIncompleteError, SpecialistCouncilInputError } from './src/lib/ai';
 import { initializeRepositoryProviderBudget } from './src/lib/ai/repository-provider-budget';
-import { executeThroughProviderRegistry, reserveStandingGeminiMission, type StandingGeminiReservation } from './src/lib/ai/registry';
+import { executeThroughProviderRegistry, planStandingGeminiMission, type StandingGeminiPlan } from './src/lib/ai/registry';
 import { isStandingGeminiRequest, type StandingGeminiMission } from './src/lib/ai/standing-gemini';
 import { completionEvidence, describeServedModel, executionCompletionDiagnostics, servedModelEvidence, type AICompletion } from './src/lib/ai/completion';
 import { DEFAULT_MODEL_COUNCIL_TIMEOUT_MS, resolveModelCouncilParticipants } from './src/lib/ai/model-council-routing.mjs';
@@ -902,16 +902,16 @@ type ModelExecutionResult = Awaited<ReturnType<typeof runModelExecution>>;
  */
 async function standingGeminiRun(mission: StandingGeminiMission, req: Request, res: Response) {
   if (!isInternalServiceRequest(req) || !isStandingGeminiRequest(mission, req.body)) return undefined;
-  let reservation: StandingGeminiReservation;
+  let plan: StandingGeminiPlan;
   try {
-    reservation = await reserveStandingGeminiMission(mission);
+    plan = await planStandingGeminiMission(mission);
   } catch (error) {
     apiError(res, 503, 'Free Gemini usage could not be counted', error);
     return null;
   }
-  if (reservation.status === 'reserved') return reservation.run;
-  if (reservation.status === 'not-due') res.json({ ok: true, ...reservation });
-  else res.status(503).json({ ok: false, error: `Free Gemini is not used: ${reservation.reason}.` });
+  if (plan.status === 'ready') return plan.run;
+  if (plan.status === 'not-due') res.json({ ok: true, ...plan });
+  else res.status(503).json({ ok: false, error: `Free Gemini is not used: ${plan.reason}.` });
   return null;
 }
 

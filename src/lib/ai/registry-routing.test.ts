@@ -5,7 +5,7 @@ import { after, before, test, type TestContext } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { AIOrchestrator } from './orchestrator.ts';
 import { GeminiProvider } from './providers/gemini.ts';
-import { executeThroughProviderRegistry, getProviderCircuitStatus, reserveStandingGeminiMission } from './registry.ts';
+import { executeThroughProviderRegistry, getProviderCircuitStatus, planStandingGeminiMission } from './registry.ts';
 import { isStandingGeminiRequest, takeStandingGeminiSlot, type StandingGeminiMission } from './standing-gemini.ts';
 import type { AIRequest } from './types.ts';
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './provider-discovery.ts';
@@ -489,9 +489,12 @@ async function freeGemini(t: TestContext, models = ['gemini-3.1-pro-preview', 'g
   const connect = t.mock.method(Pool.prototype, 'connect', async () => ({
     release() {},
     async query(sql: string, values?: unknown[]) {
-      if (!sql.startsWith('INSERT')) return { rowCount: 0 };
-      assert.equal(values?.[3], 1, 'one request is the whole allowance of a slot');
-      const window = [values?.[0], values?.[1], new Date().toISOString().slice(0, values?.[1] === 'day' ? 10 : 16)].join(' ');
+      const reads = sql.startsWith('SELECT');
+      if (!reads && !sql.startsWith('INSERT')) return { rowCount: 0 };
+      assert.equal(values?.[reads ? 1 : 3], 1, 'one request is the whole allowance of a slot');
+      const kind = reads ? 'day' : values?.[1];
+      const window = [values?.[0], kind, new Date().toISOString().slice(0, kind === 'day' ? 10 : 16)].join(' ');
+      if (reads) return { rowCount: used.has(window) ? 1 : 0 };
       return { rowCount: used.has(window) ? 0 : (used.add(window), 1) };
     },
   }) as never);
@@ -501,7 +504,7 @@ async function freeGemini(t: TestContext, models = ['gemini-3.1-pro-preview', 'g
     return { provider: 'gemini' as const, model: String(request.model), text: 'answer' };
   });
   await discoverGlobalProviders('standing-gemini-test', { persistConnections: false });
-  return { connect, generate, sent };
+  return { connect, generate, sent, used };
 }
 
 test('free Gemini gets the fixed texts of the two standing jobs and nothing else', async (t) => {
@@ -516,11 +519,11 @@ test('free Gemini gets the fixed texts of the two standing jobs and nothing else
     assert.equal(isStandingGeminiRequest(job, { ...body, input: 'anything more' }), false);
     assert.equal(isStandingGeminiRequest(job, body, {}), false, 'off until the owner confirms the tier');
 
-    const reservation = await reserveStandingGeminiMission(job);
-    assert.equal(reservation.status, 'reserved');
-    if (reservation.status !== 'reserved') return;
-    assert.equal((await reservation.run()).response?.text, 'answer');
-    assert.equal((await reservation.run()).executionOutcome, 'not-dispatched', 'one reservation is one request');
+    const plan = await planStandingGeminiMission(job);
+    assert.equal(plan.status, 'ready');
+    if (plan.status !== 'ready') return;
+    assert.equal((await plan.run()).response?.text, 'answer');
+    assert.equal((await plan.run()).executionOutcome, 'not-dispatched', 'one plan is one request');
     const request = sent.at(-1);
     assert.equal(request?.model, 'gemini-3.5-flash-lite');
     assert.equal(request?.maxTokens, 2048);
@@ -535,40 +538,44 @@ test('free Gemini gets the fixed texts of the two standing jobs and nothing else
 });
 
 test('without a recent confirmation for this very key no standing job reaches Gemini', async (t) => {
-  const { connect, sent } = await freeGemini(t);
+  const { connect, sent, used } = await freeGemini(t);
   for (const [value, reason] of [
     ['true', /must hold/], ['2026-12-26', /must hold/], ['AbCd 2026-13-01', /must hold/], ['AbCd 2026-12-27', /must hold/], ['AbCd 2026-11-31', /must hold/],
     ['WxYz 2026-12-26', /not the one/], ['AbCd 2026-11-25', /last confirmed on 2026-11-25/],
   ] as const) {
     process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED = value;
-    const reservation = await reserveStandingGeminiMission('agent-runtime');
-    assert.equal(reservation.status, 'blocked', value);
-    assert.match(JSON.stringify(reservation), reason);
-    assert.doesNotMatch(JSON.stringify(reservation), /test-gemini-key/);
+    const plan = await planStandingGeminiMission('agent-runtime');
+    assert.equal(plan.status, 'blocked', value);
+    assert.match(JSON.stringify(plan), reason);
+    assert.doesNotMatch(JSON.stringify(plan), /test-gemini-key/);
   }
   assert.equal(connect.mock.callCount(), 0, 'nothing is counted for a request that is not sent');
 
   // The owner's day starts up to 14 hours before the UTC day: from now on it can be December 27 somewhere.
   t.mock.timers.setTime(Date.parse('2026-12-26T10:00:00Z'));
   process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED = 'AbCd 2026-12-27';
-  const reservation = await reserveStandingGeminiMission('agent-runtime');
-  assert.equal(reservation.status, 'reserved');
-  if (reservation.status !== 'reserved') return;
+  const plan = await planStandingGeminiMission('agent-runtime');
+  assert.equal(plan.status, 'ready');
+  if (plan.status !== 'ready') return;
   delete process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED;
-  assert.equal((await reservation.run()).executionOutcome, 'not-dispatched', 'taking the confirmation away stops a job that is about to start');
-  assert.deepEqual(sent, []);
+  assert.equal((await plan.run()).executionOutcome, 'not-dispatched', 'taking the confirmation away stops a job that is about to start');
+  assert.deepEqual([sent, [...used]], [[], []]);
 });
 
 test('each standing job asks free Gemini at most six times a day', async (t) => {
-  await freeGemini(t);
-  const first = await reserveStandingGeminiMission('agent-runtime');
-  assert.equal(first.status, 'reserved');
-  assert.deepEqual(await reserveStandingGeminiMission('agent-runtime'), { status: 'not-due', nextRunAt: '2026-12-26T12:00:00.000Z' });
+  const { sent, used } = await freeGemini(t);
+  const plans = [await planStandingGeminiMission('agent-runtime'), await planStandingGeminiMission('agent-runtime')];
+  assert.equal(used.size, 0, 'a caller that stops before the request leaves the slot free');
+  // Two servers start the same job at once: the count lets one of them ask.
+  const [first, second] = await Promise.all(plans.map((plan) => plan.status === 'ready' ? plan.run() : assert.fail(plan.status)));
+  assert.deepEqual([first.executionOutcome, second.executionOutcome, sent.length], ['completed', 'not-dispatched', 1]);
+  assert.match(second.errors.join(), /already used/);
+  assert.deepEqual(await planStandingGeminiMission('agent-runtime'), { status: 'not-due', nextRunAt: '2026-12-26T12:00:00.000Z' });
 
   t.mock.timers.setTime(Date.parse('2026-12-27T00:00:00Z'));
   const runs = { 'agent-runtime': 0, 'gpt-coworking': 0 };
   for (let cycle = 0; cycle < 48; cycle++) {
-    for (const job of standingJobs) if ((await takeStandingGeminiSlot(job)).taken) runs[job]++;
+    for (const job of standingJobs) if (await takeStandingGeminiSlot(job)) runs[job]++;
     t.mock.timers.setTime(Date.now() + 30 * 60_000);
   }
   assert.deepEqual(runs, { 'agent-runtime': 6, 'gpt-coworking': 6 });
@@ -576,15 +583,20 @@ test('each standing job asks free Gemini at most six times a day', async (t) => 
 
 test('a standing job is not sent when the model is gone, the count is unavailable or Google refuses', async (t) => {
   const { connect, sent } = await freeGemini(t, ['gemini-3.1-pro-preview']);
-  const gone = await reserveStandingGeminiMission('agent-runtime');
+  const gone = await planStandingGeminiMission('agent-runtime');
   assert.equal(connect.mock.callCount(), 0);
   assert.equal(gone.status, 'blocked');
   assert.match(JSON.stringify(gone), /does not list gemini-3\.5-flash-lite/);
   t.mock.reset();
 
   const again = await freeGemini(t);
+  const uncounted = await planStandingGeminiMission('agent-runtime');
   again.connect.mock.mockImplementation(async () => { throw new Error('database unavailable'); });
-  await assert.rejects(reserveStandingGeminiMission('agent-runtime'), /database unavailable/);
+  await assert.rejects(planStandingGeminiMission('agent-runtime'), /database unavailable/);
+  t.mock.method(console, 'error', () => {});
+  assert.equal(uncounted.status, 'ready');
+  if (uncounted.status !== 'ready') return;
+  assert.match((await uncounted.run()).errors.join(), /could not be counted/);
   assert.deepEqual([...sent, ...again.sent], []);
   t.mock.reset();
 
@@ -592,13 +604,13 @@ test('a standing job is not sent when the model is gone, the count is unavailabl
   refused.generate.mock.mockImplementation(async () => { throw new Error('429 RESOURCE_EXHAUSTED'); });
   const posts = () => providerRequests.filter(({ method }) => method === 'POST').length;
   const before = posts();
-  const reservation = await reserveStandingGeminiMission('agent-runtime');
-  assert.equal(reservation.status, 'reserved');
-  if (reservation.status !== 'reserved') return;
-  const result = await reservation.run();
+  const plan = await planStandingGeminiMission('agent-runtime');
+  assert.equal(plan.status, 'ready');
+  if (plan.status !== 'ready') return;
+  const result = await plan.run();
   assert.equal(result.response, undefined);
   assert.deepEqual(result.attemptedProviders, ['gemini']);
   assert.equal(posts(), before, 'Meta is connected and authorized here, and is still not asked');
-  assert.equal((await reserveStandingGeminiMission('gpt-coworking')).status, 'blocked', 'it waits after a refusal');
+  assert.equal((await planStandingGeminiMission('gpt-coworking')).status, 'blocked', 'it waits after a refusal');
   assert.equal(refused.generate.mock.callCount(), 1, 'one request, and no second try');
 });

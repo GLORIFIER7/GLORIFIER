@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { RepositoryProviderQuotaExhaustedError, estimateRepositoryInputTokenUpperBound, reserveRepositoryProviderRequest } from './repository-provider-budget';
+import { RepositoryProviderQuotaExhaustedError, estimateRepositoryInputTokenUpperBound, isRepositoryProviderDayUsed, reserveRepositoryProviderRequest } from './repository-provider-budget';
 import type { AIMessage } from './types';
 
 /** Google lists this model as free of charge for input and output on the Free tier (checked December 26, 2026). */
@@ -66,17 +66,31 @@ export function standingGeminiTierProblem(env: NodeJS.ProcessEnv = process.env, 
     : `the Free tier was last confirmed on ${date}; check it again and update ${CONFIRMATION_VARIABLE}`;
 }
 
+/** Each job may ask once in every four hours of the UTC day, so a slot has its own row for each day. */
+function currentSlot(mission: StandingGeminiMission, now: Date) {
+  const slot = Math.floor(now.getTime() / (SLOT_HOURS * HOUR_MS));
+  return {
+    providerId: `gemini-standing-${mission}-${slot % (24 / SLOT_HOURS)}`,
+    nextSlotAt: new Date((slot + 1) * SLOT_HOURS * HOUR_MS).toISOString(),
+  };
+}
+
+/** When the job may ask again, or null while it still may in this slot. Counts nothing; without the database it throws. */
+export async function nextStandingGeminiSlot(mission: StandingGeminiMission, now = new Date()): Promise<string | null> {
+  const { providerId, nextSlotAt } = currentSlot(mission, now);
+  return await isRepositoryProviderDayUsed(providerId, 1) ? nextSlotAt : null;
+}
+
 /**
- * One request for each job in every four hours of the UTC day, counted in PostgreSQL so that a restart
- * or a second instance can't ask again. A request that fails still counts. Without the database it throws.
+ * Uses the job's slot, right before its request is sent, or returns false when it is already used. It is
+ * counted in PostgreSQL, so a restart or a second instance can't ask again. A request that fails still
+ * counts. Without the database it throws.
  */
-export async function takeStandingGeminiSlot(mission: StandingGeminiMission, now = new Date()): Promise<{ taken: boolean; nextSlotAt: string }> {
-  const slotMs = SLOT_HOURS * HOUR_MS;
-  const nextSlotAt = new Date((Math.floor(now.getTime() / slotMs) + 1) * slotMs).toISOString();
+export async function takeStandingGeminiSlot(mission: StandingGeminiMission, now = new Date()): Promise<boolean> {
   const inputTokenUpperBound = estimateRepositoryInputTokenUpperBound(standingGeminiMessages(mission));
   try {
     await reserveRepositoryProviderRequest({
-      providerId: `gemini-standing-${mission}-${Math.floor(now.getUTCHours() / SLOT_HOURS)}`,
+      providerId: currentSlot(mission, now).providerId,
       limits: {
         requestsPerMinute: 1,
         requestsPerDay: 1,
@@ -86,9 +100,9 @@ export async function takeStandingGeminiSlot(mission: StandingGeminiMission, now
       },
       inputTokenUpperBound,
     });
-    return { taken: true, nextSlotAt };
+    return true;
   } catch (error) {
-    if (error instanceof RepositoryProviderQuotaExhaustedError) return { taken: false, nextSlotAt };
+    if (error instanceof RepositoryProviderQuotaExhaustedError) return false;
     throw error;
   }
 }

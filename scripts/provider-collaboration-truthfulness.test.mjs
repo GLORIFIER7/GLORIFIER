@@ -77,10 +77,10 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
     aiOrchestrator: { collaborate: async (_messages, ids) => ids.map((id) => answers[id]).filter(Boolean) },
     isInternalServiceRequest: (req) => req.internal === true,
     isStandingGeminiRequest: (mission, body) => mission === standing.mission && isDeepStrictEqual(body, standing.body),
-    reserveStandingGeminiMission: async (mission) => standing.reserve(mission),
+    planStandingGeminiMission: async (mission) => standing.plan(mission),
     isOwner: () => false,
     resolveAgentTaskRequester: (_uid, requester) => requester,
-    createAgentTask: async (task) => ({ id: 'task', ...task }),
+    createAgentTask: standing.createAgentTask ?? (async (task) => ({ id: 'task', ...task })),
     requireAgentTaskUpdate: async (_id, patch) => patch,
     updateAgentTask: async (_id, patch) => patch,
     withAgentTaskHeartbeat: (_id, run) => run(),
@@ -244,11 +244,11 @@ test('a standing job set to free Gemini never reaches another provider', async (
   const openai = { model: 'gpt-asked', text: 'a paid answer' };
   for (const [mission, path, body] of jobs) {
     const dispatched = [];
-    let reservations = 0;
-    const routes = (reservation) => aiRoutes({ openai }, undefined, (provider) => dispatched.push(provider), {
-      mission, body, reserve: (asked) => { assert.equal(asked, mission); reservations++; return reservation(); },
+    let plans = 0;
+    const routes = (plan, more) => aiRoutes({ openai }, undefined, (provider) => dispatched.push(provider), {
+      mission, body, plan: (asked) => { assert.equal(asked, mission); plans++; return plan(); }, ...more,
     });
-    const ask = (reservation) => routes(() => reservation)(path, { ...body }, true);
+    const ask = (plan, more) => routes(() => plan, more)(path, { ...body }, true);
 
     const nextRunAt = '2026-12-26T12:00:00.000Z';
     assert.deepEqual(await ask({ status: 'not-due', nextRunAt }), { status: 200, body: { ok: true, status: 'not-due', nextRunAt } }, path);
@@ -259,22 +259,27 @@ test('a standing job set to free Gemini never reaches another provider', async (
     assert.equal(uncounted.status, 503, path);
 
     let runs = 0;
-    const reserved = (response) => ({ status: 'reserved', run: async () => { runs++; return { errors: ['gemini: refused'], response, provider: 'gemini' }; } });
-    const answered = await ask(reserved({ provider: 'gemini', model: 'free-model', text: 'a free answer' }));
+    const ready = (response) => ({ status: 'ready', run: async () => { runs++; return { errors: ['gemini: refused'], response, provider: 'gemini' }; } });
+    const answered = await ask(ready({ provider: 'gemini', model: 'free-model', text: 'a free answer' }));
     assert.equal(answered.status, 200, path);
     assert.match(JSON.stringify(answered.body), /a free answer/, path);
-    assert.equal((await ask(reserved(undefined))).status, 503, path);
+    assert.equal((await ask(ready(undefined))).status, 503, path);
     assert.equal(runs, 2, path);
+    if (mission === 'agent-runtime') {
+      const unsaved = await ask(ready(undefined), { createAgentTask: async () => { throw new Error('database unavailable'); } });
+      assert.equal(unsaved.status, 503, path);
+      assert.equal(runs, 2, 'a task that is not stored must not use up the free request');
+    }
     assert.deepEqual(dispatched, [], path);
 
     // A customer with the same text, and the orchestrator with another one, are answered as before.
-    assert.equal(reservations, 5, path);
+    const planned = plans;
     for (const [sent, internal] of [[body, false], [{ ...body, input: 'anything more' }, true]]) {
       dispatched.length = 0;
       assert.equal((await routes(() => assert.fail('not a standing job'))(path, sent, internal)).status, 200, path);
       assert.ok(dispatched.includes('openai'), path);
     }
-    assert.equal(reservations, 5, path);
+    assert.equal(plans, planned, path);
   }
 });
 

@@ -4,7 +4,7 @@ import { OpenAICompatibleProvider } from './providers/openai-compatible';
 import type { AIProvider, AIProviderId, ProviderRegistryEntry } from './types';
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification, type DiscoveredProvider } from './provider-discovery';
 import { withLangSmithTrace } from '../observability/langsmith';
-import { STANDING_GEMINI_MAX_OUTPUT_TOKENS, STANDING_GEMINI_MODEL, standingGeminiMessages, standingGeminiTierProblem, takeStandingGeminiSlot, type StandingGeminiMission } from './standing-gemini';
+import { STANDING_GEMINI_MAX_OUTPUT_TOKENS, STANDING_GEMINI_MODEL, nextStandingGeminiSlot, standingGeminiMessages, standingGeminiTierProblem, takeStandingGeminiSlot, type StandingGeminiMission } from './standing-gemini';
 import { completionEvidence, describeCompletion, IncompleteProviderResponseError, isIncompleteProviderResponseError, type AICompletion } from './completion';
 
 const compatibleProviders = [
@@ -513,20 +513,21 @@ const standingGeminiProblem = (): string | null => {
     ?? (isCoolingDown('gemini') ? 'waiting after a failed request' : null);
 };
 
-export type StandingGeminiReservation =
+export type StandingGeminiPlan =
   | { status: 'blocked'; reason: string }
   | { status: 'not-due'; nextRunAt: string }
-  | { status: 'reserved'; run: () => Promise<ProviderExecutionResult> };
+  | { status: 'ready'; run: () => Promise<ProviderExecutionResult> };
 
 /**
  * The one way to Gemini without GEMINI_AUTHORIZED, which would also open it to what customers type.
- * It takes no text and no model from the caller, and has no other provider to fall back to.
+ * It takes no text and no model from the caller, and has no other provider to fall back to. The slot is
+ * used by run(), right before the request, so a caller that stops before that leaves it free.
  */
-export const reserveStandingGeminiMission = async (mission: StandingGeminiMission): Promise<StandingGeminiReservation> => {
+export const planStandingGeminiMission = async (mission: StandingGeminiMission): Promise<StandingGeminiPlan> => {
   const reason = standingGeminiProblem();
   if (reason) return { status: 'blocked', reason };
-  const { taken, nextSlotAt } = await takeStandingGeminiSlot(mission);
-  if (!taken) return { status: 'not-due', nextRunAt: nextSlotAt };
+  const nextRunAt = await nextStandingGeminiSlot(mission);
+  if (nextRunAt) return { status: 'not-due', nextRunAt };
 
   const request: ProviderExecutionRequest = {
     messages: standingGeminiMessages(mission),
@@ -535,13 +536,19 @@ export const reserveStandingGeminiMission = async (mission: StandingGeminiMissio
     maxTokens: STANDING_GEMINI_MAX_OUTPUT_TOKENS,
     temperature: 0.2,
   };
-  let pending = true;
+  const slotProblem = async () => {
+    try {
+      return await takeStandingGeminiSlot(mission) ? null : 'the request of this time slot is already used';
+    } catch (error) {
+      console.error('[StandingGemini] The request could not be counted and is not sent:', error);
+      return 'the request could not be counted';
+    }
+  };
   return {
-    status: 'reserved',
+    status: 'ready',
     run: () => withProviderRegistryTrace(request, async () => {
       const state = createProviderExecutionState();
-      const problem = pending ? standingGeminiProblem() : 'this reservation is already used';
-      pending = false;
+      const problem = standingGeminiProblem() ?? await slotProblem();
       if (problem) state.errors.push(`gemini: ${problem}`);
       const response = problem ? undefined : await dispatchOnce(getProvider('gemini'), STANDING_GEMINI_MODEL, request, state);
       return buildExecutionResult(response || state.incomplete ? 'gemini' : 'provider-registry-exhausted', response, state);

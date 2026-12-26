@@ -91,16 +91,16 @@ Gemini answer customers too, and what they type must not go to a free project.
   read and reuse what a free project sends ([terms](https://ai.google.dev/gemini-api/terms)), so a request
   that differs in any way is not sent there.
 - **How often:** each job once in every four hours of the UTC day, so 12 requests a day together, counted in
-  PostgreSQL. In between a job is reported as skipped. Google shows the project's own limit under Rate limit
-  in AI Studio.
+  PostgreSQL right before the request is sent. In between a job is reported as skipped. Google shows the
+  project's own limit under Rate limit in AI Studio.
 - **What stops it:** another key on the server, a date older than 30 days, a key or a model that Google no
   longer accepts, a database that can't count, a limit of Google. The jobs then fail. They never move to
   another model or provider.
 - **What it can't see:** Google has no way to ask for the tier of a key. A free project can only start to cost
   money when its owner sets up billing for it. Remove the variable before doing that.
-- **What it is worth:** both answers go to the orchestrator's log, and the first job's is also stored as an agent
-  task. The jobs send no live data, so an answer can't report a finding about GLORIFIER, and nothing acts on it.
-  This is not the repair loop above.
+- **What it is worth:** both answers go to the orchestrator's log. Only the answer of `agent-runtime` is also
+  stored, as an agent task; the answer of `gpt-coworking` is not. The jobs send no live data, so an answer
+  can't report a finding about GLORIFIER, and nothing acts on it. This is not the repair loop above.
 
 ## Brand monitoring
 

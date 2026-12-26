@@ -125,6 +125,27 @@ export async function reserveRepositoryProviderRequest({
   }
 }
 
+/**
+ * Whether the provider's requests of this UTC day are used up. It counts nothing, so a caller can skip
+ * work that could not be sent. Only reserveRepositoryProviderRequest decides whether a request may go.
+ */
+export async function isRepositoryProviderDayUsed(
+  providerId: string,
+  requestsPerDay: number,
+  pool = getPostgresPool() as unknown as RepositoryProviderBudgetPool
+): Promise<boolean> {
+  const client = await pool.connect();
+  try {
+    const result = await client.query(
+      `SELECT 1 FROM glorifier_repository_provider_usage WHERE provider_id = $1 AND window_kind = 'day' AND window_started_at = date_trunc('day', CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND requests_used >= $2`,
+      [providerId, requestsPerDay]
+    );
+    return (result.rowCount ?? result.rows?.length ?? 0) > 0;
+  } finally {
+    client.release();
+  }
+}
+
 /** Conservative byte-based upper bound prevents large prompts from bypassing a token cap. */
 export function estimateRepositoryInputTokenUpperBound(messages: readonly { role: string; content: string }[]): number {
   if (!Array.isArray(messages) || messages.length === 0) throw new Error('Repository contribution messages are required.');
