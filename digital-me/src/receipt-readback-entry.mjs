@@ -39,15 +39,20 @@ const eventFields={schemaVersion:is.count,missionId:is.missionId,repository:is.r
   repairRuntimeVerified:is.bool};
 const candidateFields={baselinePassed:is.bool,redReproduced:is.bool,greenPassed:is.bool,independentVerifierPassed:is.bool};
 
-// Keep a field only when it passes its format check; anything else is dropped and
-// listed by name in `omitted`, so the reviewer can see that something was withheld.
-function pick(source,fields,path,omitted){
+// Preserve fixed historical omission labels for known schema fields. Unknown keys
+// may contain confidential text, so publish only their count at the known path.
+function pick(source,fields,path,omitted,knownOmissions=[]){
   const out={};
   if(!source||typeof source!=='object'||Array.isArray(source))return out;
+  let unknownFields=0;
   for(const [key,value] of Object.entries(source)){
-    if(Object.hasOwn(fields,key)&&fields[key](value))out[key]=Array.isArray(value)?[...value]:value;
-    else omitted.add(path+key);
+    if(Object.hasOwn(fields,key)){
+      if(fields[key](value))out[key]=Array.isArray(value)?[...value]:value;
+      else omitted.add(path+key);
+    }else if(knownOmissions.includes(key))omitted.add(path+key);
+    else unknownFields++;
   }
+  if(unknownFields)omitted.add(path+'unknownFields:'+unknownFields);
   return out;
 }
 
@@ -86,7 +91,7 @@ export function buildReceipt(row,admission){
     return empty;
   };
   const {provenance:stored,...flat}=typed(row.dispatcher,isObject,'dispatcher',{});
-  const dispatcher=pick(flat,dispatcherFields,'dispatcher.',omitted);
+  const dispatcher=pick(flat,dispatcherFields,'dispatcher.',omitted,['note','codexScope']);
   // Keep the last five events, but name each by its position in the stored array.
   const all=typed(stored,Array.isArray,'dispatcher.provenance',[]),start=Math.max(0,all.length-5);
   if(start>0)omitted.add(`dispatcher.provenance[0..${start-1}]`);
@@ -94,10 +99,10 @@ export function buildReceipt(row,admission){
     const path=`dispatcher.provenance[${start+offset}]`;
     if(!isObject(event)){omitted.add(path);return {};}
     const {candidateVerification:checks,...fields}=event;
-    const picked=pick(fields,eventFields,path+'.',omitted);
+    const picked=pick(fields,eventFields,path+'.',omitted,['error']);
     if(checks!==undefined){
       if(!isObject(checks))omitted.add(path+'.candidateVerification');
-      picked.candidateVerification=pick(checks,candidateFields,path+'.candidateVerification.',omitted);
+      picked.candidateVerification=pick(checks,candidateFields,path+'.candidateVerification.',omitted,['log']);
     }
     return picked;
   });
