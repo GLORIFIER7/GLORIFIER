@@ -47,6 +47,24 @@ test('receipt keeps only allow-listed, format-checked fields and lists what was 
   assert.equal(buildReceipt(row()).receiptSha256,receiptSha256,'stable hash');
 });
 
+test('unrecognized field names are counted without copying confidential names or values into the receipt',()=>{
+  const r=row();
+  const hiddenValues=['fixture-dispatcher-value-one','fixture-dispatcher-value-two','fixture-event-value','fixture-check-value'];
+  r.dispatcher['synthetic-private-dispatcher-marker']=hiddenValues[0];
+  r.dispatcher['synthetic-private-second-marker']=hiddenValues[1];
+  r.dispatcher.provenance[0]['synthetic-private-event-marker']=hiddenValues[2];
+  r.dispatcher.provenance[0].candidateVerification['synthetic-private-check-marker']=hiddenValues[3];
+  const {receipt,receiptCanonical}=buildReceipt(r);
+  assert.ok(!receiptCanonical.includes('synthetic-private-'));
+  for(const value of hiddenValues)assert.ok(!receiptCanonical.includes(value),value);
+  assert.deepEqual(receipt.omitted,[
+    'dispatcher.note','dispatcher.provenance[0].candidateVerification.log',
+    'dispatcher.provenance[0].candidateVerification.unknownFields:1',
+    'dispatcher.provenance[0].unknownFields:1','dispatcher.provenance[2].error',
+    'dispatcher.unknownFields:2','evidenceRefs[2]',
+  ]);
+});
+
 test('a malformed value is withheld, never printed',()=>{
   const r=row();r.dispatcher.mergeSha='not a sha; DROP TABLE';r.dispatcher.provenance[1].head='<script>';
   const {receipt}=buildReceipt(r);
