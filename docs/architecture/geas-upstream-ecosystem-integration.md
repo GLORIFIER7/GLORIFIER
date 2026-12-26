@@ -1,10 +1,10 @@
 # GEAS upstream ecosystem discovery and selective integration
 
-**Baseline observed:** 2026-11-21. **Pin expansion observed:** 2026-12-21. **Scope:** An extensible source registry and a **read-only** repository discovery tool. **Status:** Proposed implementation in a review branch; NOT VERIFIED in GLORIFIER production.
+**Baseline observed:** 2026-11-21. **Pin expansion observed:** 2026-12-26. **Scope:** An extensible source registry and a **read-only** repository discovery tool. **Status:** Proposed implementation in a review branch; NOT VERIFIED in GLORIFIER production.
 
 ## Outcome and limitations
 
-The committed registry currently identifies **22 GitHub organizations** with **40 curated review-only candidates**. The 2026-11-21 baseline had 17 organizations spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with 35 candidates.
+The committed registry currently identifies **23 GitHub organizations** with **41 curated review-only candidates**. The 2026-11-21 baseline had 17 organizations spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with 35 candidates.
 
 The first incremental expansion adds the other four review-only sources for
 portable telemetry, supply-chain provenance, schema contracts, and embedded
@@ -17,6 +17,10 @@ executed. SQLite remains a reference within the existing #1468 lane.
 The subsequent T3 Code review pins its source and observed MIT root license.
 See [T3 Code assimilation](t3code-capability-adoption.md) for the native
 Digital Me instance-routing proposal and the explicitly deferred runtime gates.
+
+The 2026-12-26 review adds [Blood v0.0.23](#blood-scoped-cancellation-and-model-checks)
+from Anomaly. The read-only discovery list now includes the public organization
+`anomalyco`. Only `anomalyco/blood` is a new candidate.
 
 This is **not** an inventory of every public repository on the internet. Public repositories can be created, deleted, moved, archived, made private, or restricted at any time. GitHub is not the entire internet, and official organizations are not automatically exhaustive of a vendor's projects. No attempt was made to scrape private or restricted content, download model weights, mirror source, or bypass rate limits.
 
@@ -66,6 +70,7 @@ handoff to avoid reprocessing identical evidence; no new scheduler is needed.
 | Meta Llama models and recipes: P1/P2 | Model provenance, policy registry and provider-neutral evaluation | Llama model licenses and use policies are separate from many code licenses; **no weights imported** |
 | MCP TypeScript SDK/servers, A2A spec/SDKs: P1/P2 | Existing MCP and A2A conformance and least-privilege tools | Conformance requires external tests and identity/security evidence, not just copied sample code |
 | Hugging Face, vLLM, Ollama and LangGraph: P1/P2 | Optional local inference, workflow patterns, model/runtime performance | Local inference still needs hardware/resources; never assert zero financial or compute cost from repository availability |
+| Blood P1 | Scope cancellation to one operation and check scheduling against a finite model | No Blood imports, compiler, runtime, native migration or automatic execution |
 | T3 Code: P1 | Environment- and workspace-scoped coding-agent routing, receipt settlement, adapter capability boundaries | No T3 runtime, remote service, copied interface, credential sharing, or automatic provider installation |
 | Anthropic Claude Code/SDK/action: P1/P2 | Existing pinned Claude workflow and specialist review | Continue the separate Anthropic assessment in draft [PR #955](https://github.com/GLORIFIER7/GLORIFIER/pull/955); don't overwrite or duplicate that PR |
 
@@ -116,3 +121,70 @@ Upstream: [OpenAI Codex at a48588f0e9468c1d84fd1f66a01c6b0a6c44476b](https://git
 First native slice, drafted against signed main commit `91aa01afb22bf66838a00fe403202ca334577112` and reconciled onto signed main `f030b6759b6766a56ad07ac8122e7ad4d2975f5d`: the existing agent harness accepts a provider-neutral AbortSignal; it fences pre-aborted turns and rechecks after approval persistence before entering the runner. The runner receives that signal to opt into cooperative interruption. A late abort does not hide completed work, and abort acknowledgement is not proof of rollback. There is no automatic retry, process kill, or change to approval checks. Existing tool authorization, state persistence and reconciliation continue to apply.
 
 This contract has offline evidence only. Fixture tests cover stdio frame and output limits, consumer backpressure refusal, malformed or unattributed output, interrupt acknowledgement, cooperative harness cancellation, and recovery in a new OS process (`src/lib/ai/codex-stdio-adapter.test.ts`, `src/lib/ai/agent-harness.test.ts`, `src/lib/a2a-runtime.postgres.integration.test.ts`). They use synthetic peers and disposable databases. Live provider execution, sandbox containment, provider-side cancellation, multi-agent handoff and production recovery remain NOT VERIFIED. Continue the existing GEAS/Autopilot and Claude Code assimilation lanes; do not introduce another ledger or orchestration service.
+
+## Blood scoped cancellation and model checks
+
+The review pins [Blood v0.0.23](https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af)
+and the digest of its root MIT license in the source registry. This registry change
+records a review-only reference, not implementation or runtime evidence. The scoped
+cancellation and graph adaptations are separate signed draft proposals, both subject
+to exact-head CI and independent review. Rust remains the default for new core
+infrastructure. No upstream implementation or toolchain is needed.
+
+### Governed tool calls
+
+Blood's [service declarations](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/docs/guide/effects.md)
+and [scoped tasks](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/docs/guide/concurrency.md)
+inform the proposed boundary in [the separate cancellation candidate (#1546)](https://github.com/GLORIFIER7/GLORIFIER/pull/1546)
+(`src/lib/ai/agent-harness-tool-gate.ts`). The following contract describes that
+candidate, not the registry-only revision. It separates authority reads from writes
+to the replay ledger and quota store.
+Store adapters and hooks can accept an optional second argument, an operation-specific
+`AbortSignal`. Handlers continue to receive their signal through the existing context.
+A timeout or parent cancellation signals the child and allows up to 50 ms of additional
+event-loop time for cleanup. A late result cannot change the receipt or launch a retry.
+
+| Interruption point | Receipt behavior |
+| --- | --- |
+| Before the store operation starts, or during an authority read | No uncertain store write is recorded |
+| After claim or quota dispatch without a definitive boolean reply | Require reconciliation even if the handler never started |
+| Explicit refusal from the ledger or quota store | Deny as duplicate or exhausted, with no ambiguity for that write |
+| During a handler attempt | Require reconciliation, including for an idempotent tool |
+| During a post-hook after a successful handler | Preserve completion and withhold the result |
+
+Adapters must honor the signal and return a promise covering their work. A blocked
+event loop, detached work or a remote commit can outlive the deadline. Check the
+authoritative ledger before deciding how to resolve an uncertain operation. The gate
+does not refund quota, replay a call, grant authority or isolate processes. Its tests
+use local stores. Live Digital Me wiring needs separate review and evidence.
+
+### Autopilot dispatch
+
+Blood's [model conformance tests](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/verify/conform.blood)
+inspire an independent four-task model in [the separate graph candidate (#1547)](https://github.com/GLORIFIER7/GLORIFIER/pull/1547)
+(`src/lib/autopilot-graph.test.ts`). These test results belong to that candidate,
+not the registry-only revision. Two reads feed a join, alongside an independent task. The model varies both remaining effects
+and concurrency limits of one and two. It explores 7,449 distinct state and setting
+pairs, checking release of prerequisites, capacity, exclusive writes and progress
+when idle or read capacity remains and the next ready task is read-only. A ready
+mutation intentionally waits for active readers to drain. A failure includes the sequence of transitions. These bounds cover the
+pure wave selector only. They give no assurance about database leases or physical
+task termination.
+
+The graph candidate's normalizer rejects an explicit `dependsOn: null`. Omitting all dependency
+lists retains legacy sequential order. An explicit empty array still declares a root.
+
+### Offline verification
+
+Run each relevant suite from the repository root on its corresponding candidate
+revision with Node 24.12 or later; the registry-only change runs the discovery suite.
+A passing discovery suite establishes no cancellation or graph implementation.
+
+```sh
+node --test src/lib/ai/agent-harness-tool-gate.test.ts
+node --test src/lib/autopilot-graph.test.ts
+node --test scripts/geas-upstream-discovery.test.mjs
+```
+
+Review each change against its exact head with the existing repository checks.
+Reverting any one proposal requires no data migration or credential changes.
