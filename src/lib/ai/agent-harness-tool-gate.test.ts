@@ -619,3 +619,153 @@ test('event sink failures do not change outcomes; gate overhead is measured offl
   console.log(`governed tool gate: ${iterations} offline calls, mean ${meanMicroseconds.toFixed(1)} µs per call (fake handler, no network)`);
   assert.ok(Number.isFinite(meanMicroseconds));
 });
+
+test('cancellation at every store boundary only flags uncertain writes for reconciliation', async () => {
+  // Owner and grant are read at admission, before quota and at the final dispatch fence.
+  const plan = ['claim', 'owner', 'grant', 'owner', 'grant', 'quota', 'owner', 'grant', 'handler'];
+  for (const [stop, stage] of plan.entries()) {
+    const parent = new AbortController();
+    const trace: string[] = [];
+    let interrupted: AbortSignal | undefined;
+    let signalledImmediately = false;
+    const step = async <T>(name: string, signal: AbortSignal | undefined, result: T): Promise<T> => {
+      trace.push(name);
+      if (trace.length === stop + 1) {
+        interrupted = signal;
+        parent.abort(SECRET);
+        signalledImmediately = signal?.aborted === true;
+        // The store may commit even after cancellation. Its late value must not restart the call.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      return result;
+    };
+    const { gate, events } = harness({
+      tools: [fakeTool({ maxAttempts: 3, handler: (_, ctx) => step('handler', ctx.signal, SECRET) })],
+      overrides: {
+        claimCall: (_, signal) => step('claim', signal, true),
+        resolveSessionPrincipal: (_, signal) => step('owner', signal, 'github:32674233'),
+        resolveGrant: (_, signal) => step('grant', signal, grantFor()),
+        consumeQuota: (_, signal) => step('quota', signal, true),
+      },
+    });
+    const outcome = await gate.execute(call(), { signal: parent.signal });
+    const label = 'stop at ' + trace.join(' / ');
+    assert.deepEqual(trace, plan.slice(0, stop + 1), label);
+    assert.equal(outcome.status, 'cancelled', label);
+    assert.equal(outcome.receipt.attempts, stage === 'handler' ? 1 : 0, label);
+    assert.equal(outcome.receipt.reconciliationRequired, ['claim', 'quota', 'handler'].includes(stage), label);
+    assert.equal(signalledImmediately, true, label);
+    assert.notEqual(interrupted, parent.signal, label);
+    assert.notEqual(interrupted?.reason, SECRET, label);
+    assert.equal(outcome.receipt.resultSha256, null, label);
+    assert.equal(events.filter((event) => event.type === 'tool.cancelled').length, 1, label);
+    assert.ok(!JSON.stringify([events, outcome]).includes(SECRET), label);
+  }
+});
+
+test('cancelling before a store write starts leaves no uncertain reservation', async () => {
+  let started = false;
+  const parent = new AbortController();
+  const { gate } = harness({ overrides: { claimCall: async () => { started = true; return true; } } });
+  const pending = gate.execute(call(), { signal: parent.signal });
+  parent.abort();
+  const outcome = await pending;
+  assert.equal(outcome.status, 'cancelled');
+  assert.equal(started, false);
+  assert.equal(outcome.receipt.reconciliationRequired, false);
+});
+
+test('a terminal event follows cooperative cleanup even when cleanup rejects', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const order: string[] = [];
+  const parent = new AbortController();
+  const { gate } = harness({
+    tools: [fakeTool({
+      maxAttempts: 3,
+      handler: async (_, context) => {
+        order.push('dispatch');
+        const stopping = new Promise<void>((resolve) => context.signal.addEventListener('abort', () => resolve(), { once: true }));
+        parent.abort();
+        await stopping;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        order.push('cleaned');
+        throw new Error(SECRET);
+      },
+    })],
+    overrides: { onEvent: (event) => { if (event.type === 'tool.cancelled') order.push('receipt'); } },
+  });
+  const outcome = await gate.execute(call(), { signal: parent.signal });
+  assert.deepEqual(order, ['dispatch', 'cleaned', 'receipt']);
+  assert.equal(outcome.status, 'cancelled');
+  assert.equal(outcome.receipt.reconciliationRequired, true);
+  assert.equal(outcome.receipt.attempts, 1);
+});
+
+test('an interrupted ledger write has a bounded cleanup window and cannot release a late result', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let child: AbortSignal | undefined;
+  let finish!: (value: boolean) => void;
+  let runs = 0;
+  const { gate, events } = harness({
+    tools: [fakeTool({ handler: async () => ++runs })],
+    overrides: {
+      storeTimeoutMs: 10,
+      claimCall: (_, signal) => new Promise<boolean>((resolve) => { child = signal; finish = resolve; }),
+    },
+  });
+  const pending = gate.execute(call());
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(10);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(child?.aborted, true);
+  assert.equal(events.length, 0);
+  t.mock.timers.tick(50);
+  const outcome = await pending;
+  assert.equal(outcome.reason, 'claim-failed');
+  assert.equal(outcome.receipt.reconciliationRequired, true);
+  finish(true);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(runs, 0);
+  assert.deepEqual(events.map((event) => event.type), ['tool.denied']);
+});
+
+test('a lost or malformed store acknowledgement is distinct from an explicit refusal', async () => {
+  for (const key of ['claimCall', 'consumeQuota'] as const) {
+    for (const reply of ['lost', 'malformed', 'refused'] as const) {
+      const { gate } = harness({ overrides: { [key]: async () => {
+        if (reply === 'lost') throw new Error(SECRET);
+        if (reply === 'malformed') return null as unknown as boolean;
+        return false;
+      } } });
+      const outcome = await gate.execute(call());
+      assert.equal(outcome.status, 'denied');
+      assert.equal(outcome.receipt.attempts, 0);
+      assert.equal(outcome.receipt.reconciliationRequired, reply !== 'refused', key + ' ' + reply);
+    }
+  }
+});
+
+test('scoped hook cancellation blocks dispatch or withholds an already completed result', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const phase of ['before', 'after']) {
+    const parent = new AbortController();
+    let cleaned = false;
+    let calls = 0;
+    const cancel = async (_input: unknown, signal?: AbortSignal) => {
+      parent.abort();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      cleaned = signal?.aborted === true;
+      return null;
+    };
+    const { gate } = harness({
+      tools: [fakeTool({ handler: async () => { calls++; return SECRET; } })],
+      overrides: phase === 'before' ? { preToolUse: [cancel] } : { postToolUse: [cancel] },
+    });
+    const outcome = await gate.execute(call(), { signal: parent.signal });
+    assert.equal(cleaned, true);
+    assert.equal(calls, phase === 'before' ? 0 : 1);
+    assert.equal(outcome.status, phase === 'before' ? 'cancelled' : 'completed');
+    assert.equal(outcome.receipt.resultWithheld, phase === 'after');
+    assert.equal(Object.hasOwn(outcome, 'result'), false);
+  }
+});
