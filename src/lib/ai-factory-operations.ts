@@ -1,4 +1,4 @@
-import { getConnectedProviders, isProviderReadyForInference, normalizeRequestedModel } from './ai/registry';
+import { getConnectedProviders, getProviderCircuitStatus, isProviderReadyForInference, normalizeRequestedModel } from './ai/registry';
 import { getNVIDIAArchitectureSnapshot, getNVIDIAArchitecturePolicy } from './nvidia-architecture';
 
 export type FactorySignalStatus = 'verified' | 'configured' | 'unavailable' | 'not-configured';
@@ -58,18 +58,16 @@ function configuredSignal(
   };
 }
 
-/** The provider and model that a request would reach now, by the same check that guards every dispatch. */
+/** Where a request that names no provider would go now. Mirrors the choice in executeThroughProviderRegistry. */
 function readyAgentRuntime(): FactoryOperationsSnapshot['agentRuntime'] {
-  const ready = getConnectedProviders().flatMap((provider) => {
+  const coolingDown = new Set(getProviderCircuitStatus().filter((entry) => entry.circuit === 'cooldown').map((entry) => entry.id));
+  for (const provider of getConnectedProviders()) {
     const model = normalizeRequestedModel(provider.models()[0]);
-    return model && isProviderReadyForInference(provider, model) ? [{ id: provider.id, name: provider.name, model }] : [];
-  });
-  const preferred = ready.find((provider) => provider.id === 'nvidia') ?? ready[0];
-  return {
-    provider: preferred?.name ?? null,
-    model: preferred?.model ?? null,
-    status: preferred ? 'available' : 'unavailable',
-  };
+    if (model && !coolingDown.has(provider.id) && isProviderReadyForInference(provider, model)) {
+      return { provider: provider.name, model, status: 'available' };
+    }
+  }
+  return { provider: null, model: null, status: 'unavailable' };
 }
 
 export function getAIFactoryOperationsSnapshot(): FactoryOperationsSnapshot {

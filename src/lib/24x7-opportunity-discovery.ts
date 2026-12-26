@@ -50,7 +50,10 @@ function textOf(x: any): string { return [x?.title, x?.name, x?.description, x?.
 
 
 const AMOUNT = /\$\s?\d+(?:[,.]\d+)*|\b\d+(?:\.\d+)?\s?(?:usd|usdc|usdt|eth|btc)\b/gi;
-const PAY_WORD = /\b(?:bount(?:y|ies)|rewards?|rewarded|paid|pays|pay|payment|payout|prize|compensation|compensated)\b/i;
+const PAY_WORDS = '(?:bount(?:y|ies)|rewards?|rewarded|paid|pays|pay|payment|payout|prize|compensation|compensated)';
+const PAY_WORD = new RegExp(`\\b${PAY_WORDS}\\b`, 'i');
+/** "No reward" and "nobody is paid" offer nothing. Up to two words may stand in between. */
+const DENIED_PAY = new RegExp(`\\b(?:no|not|never|nobody|without|isn't|aren't|won't|don't|doesn't)(?:\\s+\\w+){0,2}\\s+${PAY_WORDS}\\b`, 'gi');
 /** How far, in characters, the word that offers money may stand from the amount. */
 const PAY_WORD_REACH = 80;
 
@@ -59,7 +62,7 @@ const PAY_WORD_REACH = 80;
  * the first argument of a shell script, or what a service costs.
  */
 function offersMoney(text: string): boolean {
-  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, ' ');
+  const prose = text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g, ' ').replace(DENIED_PAY, ' ');
   if (/\b(?:paid bounty|cash reward|funded bounty)\b/i.test(prose)) return true;
   return [...prose.matchAll(AMOUNT)].some((amount) => PAY_WORD.test(
     prose.slice(Math.max(0, amount.index - PAY_WORD_REACH), amount.index + amount[0].length + PAY_WORD_REACH)));

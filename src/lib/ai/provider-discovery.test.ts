@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { Pool } from 'pg';
 import { discoverGlobalProviders, getGlobalProviderDiscoveryPolicy, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification } from './provider-discovery.ts';
+import { executeThroughProviderRegistry } from './registry.ts';
 import { getAIFactoryOperationsSnapshot } from '../ai-factory-operations.ts';
 
 const environmentKeys = [
@@ -695,10 +696,16 @@ test('the factory status names the model that a request would reach, not the fir
       else process.env[key] = value;
     }
   });
-  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) =>
-    new URL(input instanceof Request ? input.url : String(input)).hostname === 'generativelanguage.googleapis.com'
+  let nvidiaAnswers = false;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname.includes(':generateContent')) return Response.json({ error: { code: 503, message: 'overloaded' } }, { status: 503 });
+    return url.hostname === 'generativelanguage.googleapis.com'
       ? Response.json({ models: [{ name: 'models/gemini-2.5-flash-preview-tts' }, { name: 'models/gemini-3.1-flash-lite' }] })
-      : Response.json({ error: 'rejected' }, { status: 401 }));
+      : nvidiaAnswers && url.hostname === 'nvidia.example.test'
+        ? Response.json({ data: [{ id: 'nvidia/test-model' }] })
+        : Response.json({ error: 'rejected' }, { status: 401 });
+  });
   const agentRuntime = async () => {
     await discoverGlobalProviders('factory-status-test', { persistConnections: false });
     return getAIFactoryOperationsSnapshot().agentRuntime;
@@ -711,4 +718,12 @@ test('the factory status names the model that a request would reach, not the fir
   assert.deepEqual(await agentRuntime(), { provider: null, model: null, status: 'unavailable' });
   process.env.GEMINI_AUTHORIZED = 'true';
   assert.deepEqual(await agentRuntime(), { provider: 'Google Gemini', model: 'gemini-3.1-flash-lite', status: 'available' });
+
+  // NVIDIA comes later in the registry, so a request would still go to Gemini. After a failure Gemini is skipped for a while.
+  process.env.NVIDIA_AUTHORIZED = 'true';
+  nvidiaAnswers = true;
+  assert.equal((await agentRuntime()).provider, 'Google Gemini');
+  const failed = await executeThroughProviderRegistry({ messages: [{ role: 'user', content: 'x' }], requiredProvider: 'gemini' });
+  assert.deepEqual([failed.response, failed.executionOutcome], [undefined, 'unconfirmed']);
+  assert.equal((await agentRuntime()).provider, 'NVIDIA NIM / Nemotron');
 });
