@@ -32,6 +32,7 @@ The server does not expose GitHub write, merge, deployment, secret, or credentia
 - A supplied `Origin` must match the request origin. Requests without an `Origin` header are accepted.
 - Tool calls pass through the Cloudflare `MCP_RATE_LIMITER` binding. The checked-in Wrangler configuration specifies 10 calls per 60 seconds. A rate-limiter service error fails closed with `503`.
 - Legacy JSON-RPC methods include `initialize`, `ping`, `tools/list`, and `tools/call`. Modern methods include `server/discover`, `tools/list`, and `tools/call`. Modern unknown methods return HTTP `404` with JSON-RPC `-32601`; version/header failures return HTTP `400` with protocol-specific errors. Notifications return `202`.
+- JSON-RPC batches are accepted only for `2025-03-26` (also the default when `MCP-Protocol-Version` is absent), because that revision requires servers to receive them. A batch holds at most 10 messages, each tool call consumes its own quota, `initialize` is refused inside a batch, and replies come back as one JSON array. Every other revision still rejects arrays with `400`.
 - The endpoint returns JSON responses. It does not implement a server-sent-events GET stream or session state; GET is intentionally rejected.
 
 ### Protocol-version qualification

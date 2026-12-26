@@ -295,6 +295,117 @@ test('both revisions return method errors for ID-bearing notification-named requ
   assert.equal(limiter.limit.mock.callCount(), 0);
 });
 
+// 2025-03-26 requires servers to receive JSON-RPC batches. Later revisions removed them.
+const batchRequest = (body, version, extraHeaders = {}) => new Request('https://preview.example.test/mcp', {
+  method: 'POST',
+  headers: {
+    'content-type': 'application/json',
+    accept: 'application/json, text/event-stream',
+    ...(version ? { 'MCP-Protocol-Version': version } : {}),
+    ...extraHeaders,
+  },
+  body: typeof body === 'string' ? body : JSON.stringify(body),
+});
+const ping = id => ({ jsonrpc: '2.0', id, method: 'ping' });
+const pong = id => ({ jsonrpc: '2.0', id, result: {} });
+const readCall = id => ({
+  jsonrpc: '2.0', id, method: 'tools/call',
+  params: { name: 'github_get_repository', arguments: {}, _meta: { progressToken: id } },
+});
+
+test('the negotiated 2025-03-26 revision answers a mixed batch in one JSON array', async (t) => {
+  const limiter = { limit: t.mock.fn(async () => ({ success: true })) };
+  for (const version of [undefined, '2025-03-26']) {
+    const response = await githubMcpRoute(batchRequest([
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      ping('a'),
+      { jsonrpc: '2.0', id: 'b', method: 'tools/list' },
+      { jsonrpc: '2.0', id: 'server-side', result: {} },
+      { jsonrpc: '2.0', id: 'c', method: 'missing/method' },
+    ], version), limiter);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^application\/json/);
+    const [first, second, third, ...rest] = await response.json();
+    assert.deepEqual(first, pong('a'));
+    assert.equal(second.id, 'b');
+    assert.equal(second.result.tools.length, 4);
+    assert.equal(third.id, 'c');
+    assert.equal(third.error.code, -32601);
+    assert.deepEqual(rest, [], 'notifications and responses get no reply');
+  }
+  assert.equal(limiter.limit.mock.callCount(), 0);
+});
+
+test('a batch of only notifications or responses is accepted without a body', async () => {
+  for (const batch of [
+    [{ jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', method: 'notifications/cancelled' }],
+    [{ jsonrpc: '2.0', id: 1, result: {} }, { jsonrpc: '2.0', id: 2, error: { code: -1, message: 'x' } }],
+  ]) {
+    const response = await githubMcpRoute(batchRequest(batch), rateLimiter);
+    assert.equal(response.status, 202);
+    assert.equal(await response.text(), '');
+  }
+});
+
+test('batched tool calls each consume quota under the caller key and never open a stream', async (t) => {
+  let remaining = 2;
+  const limit = t.mock.fn(async () => ({ success: remaining-- > 0 }));
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ full_name: 'GLORIFIER7/GLORIFIER' }));
+  const response = await githubMcpRoute(
+    batchRequest([readCall('one'), readCall('two'), readCall('three')], undefined, { 'cf-connecting-ip': '192.0.2.10' }),
+    { limit },
+  );
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^application\/json/);
+  const replies = await response.json();
+  assert.deepEqual(replies.map(reply => reply.id), ['one', 'two', 'three']);
+  assert.equal(replies.filter(reply => reply.result?.content).length, 2);
+  assert.deepEqual(replies.filter(reply => reply.error).map(reply => reply.error.code), [-32029]);
+  assert.deepEqual(limit.mock.calls.map(call => call.arguments[0]), Array(3).fill({ key: '192.0.2.10' }));
+  assert.equal(fetch.mock.callCount(), 2, 'a limited member must not reach GitHub');
+
+  const closed = await (await githubMcpRoute(batchRequest([ping(1), readCall(2)]), undefined)).json();
+  assert.deepEqual(closed[0], pong(1));
+  assert.equal(closed[1].error.code, -32003, 'a missing quota binding still fails closed');
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('invalid batch members fail alone and keep exact request-ID checks', async () => {
+  const response = await githubMcpRoute(batchRequest(
+    '[7, {"jsonrpc":"2.0","id":1.0000000000000001,"method":"ping"}, {"jsonrpc":"2.0","id":null,"method":"ping"},'
+    + '{"jsonrpc":"2.0","id":4,"method":"initialize"}, {"jsonrpc":"2.0","method":"ping","params":{"id":[1,"],{"]},"id":5}]',
+  ), rateLimiter);
+  assert.equal(response.status, 200);
+  const replies = await response.json();
+  assert.deepEqual(replies.map(reply => [reply.id, reply.error?.code]), [
+    [null, -32600], [null, -32600], [null, -32600], [4, -32600], [5, undefined],
+  ]);
+});
+
+test('batches stay bounded and stay invalid outside the 2025-03-26 revision', async (t) => {
+  const limiter = { limit: t.mock.fn(async () => ({ success: true })) };
+  const upTo = count => Array.from({ length: count }, (_, index) => ping(index));
+  assert.equal((await githubMcpRoute(batchRequest(upTo(10)), limiter)).status, 200);
+  const rejected = [
+    batchRequest([]), batchRequest(upTo(11)),
+    ...['2025-06-18', '2025-11-25', '2026-07-28'].map(version => batchRequest([readCall('x')], version)),
+  ];
+  for (const request of rejected) {
+    const response = await githubMcpRoute(request, limiter);
+    assert.equal(response.status, 400);
+    const body = await response.json();
+    assert.equal(body.id, null);
+    assert.equal(body.error.code, -32600);
+  }
+  // Modern requests need their own headers, so a batch cannot smuggle one in.
+  const [smuggled] = await (await githubMcpRoute(batchRequest([{
+    ...readCall('modern'),
+    params: { name: 'github_get_repository', _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } },
+  }]), limiter)).json();
+  assert.equal(smuggled.error.code, -32020);
+  assert.equal(limiter.limit.mock.callCount(), 0);
+});
+
 function makeVersionedRequest(version, method, params = {}, withId = true) {
   const headers = {
     'content-type': 'application/json',
