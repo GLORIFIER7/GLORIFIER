@@ -229,7 +229,8 @@ def test_prs_sharing_a_head_sha_publish_one_conservative_status(monkeypatch):
     assert len(published) == 1
     assert published[0][0:2] == ("a" * 40, "failure")
     assert published[0][2] == (
-        "At least one PR sharing this commit failed AI review policy checks; see the run summary."
+        "2 PRs share this head SHA; At least one PR sharing this commit failed AI review "
+        "policy checks; see the run summary."
     )
 
 
