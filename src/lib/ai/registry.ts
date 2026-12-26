@@ -5,6 +5,7 @@ import type { AIProvider, AIProviderId, ProviderRegistryEntry } from './types';
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification, type DiscoveredProvider } from './provider-discovery';
 import { withLangSmithTrace } from '../observability/langsmith';
 import { STANDING_GEMINI_MAX_OUTPUT_TOKENS, STANDING_GEMINI_MODEL, nextStandingGeminiSlot, standingGeminiMessages, standingGeminiTierProblem, takeStandingGeminiSlot, type StandingGeminiMission } from './standing-gemini';
+import { readPublicRepairList } from './public-repair-list';
 import { completionEvidence, describeCompletion, IncompleteProviderResponseError, isIncompleteProviderResponseError, type AICompletion } from './completion';
 
 const compatibleProviders = [
@@ -520,17 +521,25 @@ export type StandingGeminiPlan =
 
 /**
  * The one way to Gemini without GEMINI_AUTHORIZED, which would also open it to what customers type.
- * It takes no text and no model from the caller, and has no other provider to fall back to. The slot is
- * used by run(), right before the request, so a caller that stops before that leaves it free.
+ * It takes no text and no model from the caller, and has no other provider to fall back to. Without the
+ * public list of failed checks there is nothing to ask. The slot is used by run(), right before the
+ * request, so a caller that stops before that leaves it free.
  */
 export const planStandingGeminiMission = async (mission: StandingGeminiMission): Promise<StandingGeminiPlan> => {
   const reason = standingGeminiProblem();
   if (reason) return { status: 'blocked', reason };
   const nextRunAt = await nextStandingGeminiSlot(mission);
   if (nextRunAt) return { status: 'not-due', nextRunAt };
+  let publicList: string;
+  try {
+    publicList = await readPublicRepairList();
+  } catch (error) {
+    return { status: 'blocked', reason: error instanceof Error ? error.message : String(error) };
+  }
 
+  const messages = standingGeminiMessages(mission, publicList);
   const request: ProviderExecutionRequest = {
-    messages: standingGeminiMessages(mission),
+    messages,
     model: STANDING_GEMINI_MODEL,
     requiredProvider: 'gemini',
     maxTokens: STANDING_GEMINI_MAX_OUTPUT_TOKENS,
@@ -538,7 +547,7 @@ export const planStandingGeminiMission = async (mission: StandingGeminiMission):
   };
   const slotProblem = async () => {
     try {
-      return await takeStandingGeminiSlot(mission) ? null : 'the request of this time slot is already used';
+      return await takeStandingGeminiSlot(mission, messages) ? null : 'the request of this time slot is already used';
     } catch (error) {
       console.error('[StandingGemini] The request could not be counted and is not sent:', error);
       return 'the request could not be counted';
