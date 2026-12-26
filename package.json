@@ -199,7 +199,7 @@
     "cross-env": "^10.1.0",
     "playwright": "^1.66.1",
     "@playwright/test": "^1.65.2",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "picomatch": "file:vendor/picomatch"
   },
   "publishConfig": {
