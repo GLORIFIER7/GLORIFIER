@@ -205,7 +205,14 @@ test('bounded wave model checks partial claims, join barriers and exclusive effe
       assert.ok(wave.every(step => legal.some(task => task.id === step.id && task.effect === step.effect)), replay);
       assert.ok(running.length + wave.length <= limit, replay);
       if (wave.length > 1) assert.ok(wave.every(step => step.effect === 'read-only'), replay);
-      if (!running.length && ready.length) assert.ok(wave.length > 0, replay);
+      // Do not starve ready reads when a slot is free, except when a ready
+      // mutation has priority and must wait for the existing reads to drain.
+      // In this fixed graph the ready order is the input order: join, a, b, side.
+      const mustProgress = ready.length > 0 && (running.length === 0 ||
+        (running.length < limit && running.every(task => task.effect === 'read-only') &&
+          ready[0].effect === 'read-only'));
+      if (mustProgress) assert.ok(wave.length > 0, replay);
+      if (running.length > 0 && ready[0]?.effect !== 'read-only') assert.equal(wave.length, 0, replay);
 
       for (const { id } of legal) visit(new Map(state).set(id, 'running'), [...trace, `start(${id})`]);
       for (const { id } of running) {
