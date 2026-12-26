@@ -1484,7 +1484,8 @@ const enforceMcpToolRateLimit = async (
 // correlate with. The transport asks for 202 without a body, as for a notification.
 const isJsonRpcReply = (message: McpMessage): boolean =>
   message.jsonrpc === '2.0' && !Object.hasOwn(message, 'method') &&
-  (Object.hasOwn(message, 'result') || Object.hasOwn(message, 'error'));
+  (isJsonRpcId(message.id) || message.id === null) &&
+  Object.hasOwn(message, 'result') !== Object.hasOwn(message, 'error');
 
 const dispatchMcpMessage = async (
   request: Request,

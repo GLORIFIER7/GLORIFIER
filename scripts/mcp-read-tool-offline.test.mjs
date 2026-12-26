@@ -360,8 +360,12 @@ test('a single JSON-RPC response is accepted without a body in every revision', 
   // A message that names a method is a request, whatever else it holds.
   const request = await (await githubMcpRoute(batchRequest({ ...ping(3), result: {} }), limiter)).json();
   assert.deepEqual(request, pong(3));
-  const neither = await (await githubMcpRoute(batchRequest({ jsonrpc: '2.0', id: 4 }), limiter)).json();
-  assert.equal(neither.error.code, -32600);
+  const error = { code: -1, message: 'x' };
+  assert.equal((await githubMcpRoute(batchRequest({ jsonrpc: '2.0', id: null, error }), limiter)).status, 202);
+  for (const malformed of [{ id: 4 }, { result: {} }, { id: 4, result: {}, error }, { id: {}, result: {} }]) {
+    const reply = await (await githubMcpRoute(batchRequest({ jsonrpc: '2.0', ...malformed }), limiter)).json();
+    assert.equal(reply.error.code, -32600, JSON.stringify(malformed));
+  }
   assert.equal(limiter.limit.mock.callCount(), 0);
 });
 
