@@ -3907,7 +3907,9 @@ app.get('/api/governance/provenance/architecture', (_req: Request, res: Response
   return res.json({ ok: true, architecture: getProvenanceArchitecture() });
 });
 
-app.get('/api/governance/provenance/events', requireAuthentication, async (req: Request, res: Response) => {
+// System-wide provenance records and verification details share the existing
+// privileged write boundary; they are not scoped to a requesting user.
+app.get('/api/governance/provenance/events', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const limit = Number(req.query.limit || 100);
     return res.json({ ok: true, events: await listProvenanceEvents(Number.isFinite(limit) ? limit : 100) });
@@ -3916,7 +3918,7 @@ app.get('/api/governance/provenance/events', requireAuthentication, async (req: 
   }
 });
 
-app.get('/api/governance/provenance/verify', requireAuthentication, async (_req: Request, res: Response) => {
+app.get('/api/governance/provenance/verify', requireOwnerOrInternalService, async (_req: Request, res: Response) => {
   try {
     return res.json({ ok: true, verification: await verifyProvenanceChain() });
   } catch (error) {
