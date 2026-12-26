@@ -73,7 +73,7 @@ jobs:
           mkdir "$RUNNER_TEMP/gcef-reviewed-publisher"
           cd "$RUNNER_TEMP/gcef-reviewed-publisher"
           cat > publisher.mjs <<'PUBLISHER_JS'
-          import {createHash,createSign} from 'node:crypto';
+          import {createHash,createPrivateKey,createSign} from 'node:crypto';
           import {pathToFileURL} from 'node:url';
           import {appendFileSync} from 'node:fs';
           const REPO='GLORIFIER7/GLORIFIER', ROOT='/repos/'+REPO, APP_ID=5876036, BOT='glorifier-digital-me[bot]', QUEUE=1034;
@@ -280,7 +280,7 @@ jobs:
            const r=await fetch('https://api.github.com'+path,{method,redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28'},...(body===undefined?{}:{body:JSON.stringify(body)})});
            ensure(r.ok,'GITHUB_HTTP_'+r.status);if(r.status===204)return null;const data=await r.json();ensure(!data?.errors?.length,'GITHUB_GRAPHQL_DENIED');return data;
           }
-          function appJwt(pem){const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),now=Math.floor(Date.now()/1000);const message=encode({alg:'RS256',typ:'JWT'})+'.'+encode({iss:String(APP_ID),iat:now-30,exp:now+540});return message+'.'+createSign('RSA-SHA256').update(message).sign(pem).toString('base64url');}
+          export function appJwt(pem){let key;try{key=createPrivateKey(pem);}catch{key=null;}ensure(key?.asymmetricKeyType==='rsa'&&key.asymmetricKeyDetails?.modulusLength>=2048,'APP_KEY_POLICY_DENIED');const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),now=Math.floor(Date.now()/1000);const message=encode({alg:'RS256',typ:'JWT'})+'.'+encode({iss:String(APP_ID),iat:now-30,exp:now+540});return message+'.'+createSign('RSA-SHA256').update(message).sign(key).toString('base64url');}
           async function main(){
            const token=process.env.GITHUB_TOKEN;ensure(token,'READ_TOKEN_REQUIRED');
            if(process.argv[2]==='select'){
