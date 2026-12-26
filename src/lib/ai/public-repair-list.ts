@@ -51,7 +51,7 @@ export async function readPublicRepairList(now = new Date(), request: typeof fet
   // Anyone can write an issue that looks like the list. Only the one of the workflow counts.
   const body = Array.isArray(issues) ? (issues as ListedIssue[]).find((issue) => !issue.pull_request
     && issue.user?.login === 'github-actions[bot]' && issue.body?.startsWith(MARKER))?.body : undefined;
-  const [checked, date, time] = /^Checked (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC on [a-f0-9]{7}: \d+ workflows and outside checks\.(?: \d+ of them have no result on main yet, so this list cannot say if they work\.)?$/m.exec(body ?? '') ?? [];
+  const [checked, date, time] = /^Checked (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC on [a-f0-9]{7}: \d{1,5} workflows and outside checks\.(?: \d{1,5} of them have no result on main yet, so this list cannot say if they work\.)?$/m.exec(body ?? '') ?? [];
   const from = body?.indexOf('## To fix') ?? -1;
   const to = body?.indexOf('\n## What is live') ?? -1;
   if (!body || !checked || from < 0 || to < from) throw new Error('GitHub shows no list of failed checks');
