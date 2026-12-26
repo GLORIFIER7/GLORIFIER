@@ -469,19 +469,36 @@ test('NVIDIA only verifies the exact configuration that dispatched the successfu
   }
 });
 
+const listUrl = 'https://api.github.com/repos/GLORIFIER7/GLORIFIER/issues?labels=repair-queue&state=all&per_page=100';
+const repairIssue = (checked = '2026-12-26 06:39', login = 'github-actions[bot]') => ({
+  user: { login },
+  body: `<!-- glorifier-repair-queue/v1 -->\nIntroduction.\n\n## To fix: 1\n\n1. **CI** (required for merging): failing since 2026-12-26 05:00 UTC. Breaks at: test → unit. [Newest result](https://github.com/x/y/actions/runs/1). Item: \`workflow:ci.yml\`.\n\n## What is live\n\nNot part of the list.\n\nChecked ${checked} UTC on abcdef1: 100 workflows and outside checks.\n`,
+});
+const publicList = [
+  'Checked 2026-12-26 06:39 UTC on abcdef1: 100 workflows and outside checks.',
+  '## To fix: 1',
+  '1. CI (required for merging): failing since 2026-12-26 05:00 UTC. Breaks at: test → unit. Item: workflow:ci.yml.',
+].join('\n');
+
 const standingJobs: StandingGeminiMission[] = ['agent-runtime', 'gpt-coworking'];
 
-/** A key that works, the owner's date, a clock, and the counting rows of PostgreSQL in memory. */
-async function freeGemini(t: TestContext, models = ['gemini-3.1-pro-preview', 'gemini-3.5-flash-lite']) {
+/** A key that works, the owner's date, a clock, the public list, and the counting rows of PostgreSQL in memory. */
+async function freeGemini(t: TestContext, models = ['gemini-3.1-pro-preview', 'gemini-3.5-flash-lite'], list = () => Response.json([repairIssue()])) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-26T09:00:00Z') });
   const normalFetch = globalThis.fetch;
   t.after(() => {
     globalThis.fetch = normalFetch;
     for (const key of ['GEMINI_API_KEY', 'GEMINI_MODEL', 'DATABASE_URL', 'GLORIFIER_GEMINI_FREE_TIER_CONFIRMED']) delete process.env[key];
   });
-  globalThis.fetch = (async (input, init) => String(input) === 'https://generativelanguage.googleapis.com/v1beta/models'
-    ? Response.json({ models: models.map((model) => ({ name: `models/${model}` })) })
-    : normalFetch(input, init)) as typeof fetch;
+  globalThis.fetch = (async (input, init) => {
+    if (String(input) === listUrl) {
+      assert.equal(new Headers(init?.headers).has('authorization'), false, 'without a key GitHub shows only what is public');
+      return list();
+    }
+    return String(input) === 'https://generativelanguage.googleapis.com/v1beta/models'
+      ? Response.json({ models: models.map((model) => ({ name: `models/${model}` })) })
+      : normalFetch(input, init);
+  }) as typeof fetch;
   process.env.GEMINI_API_KEY = 'test-gemini-key-AbCd';
   process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
   process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED = 'AbCd 2026-12-26';
@@ -507,7 +524,7 @@ async function freeGemini(t: TestContext, models = ['gemini-3.1-pro-preview', 'g
   return { connect, generate, sent, used };
 }
 
-test('free Gemini gets the fixed texts of the two standing jobs and nothing else', async (t) => {
+test('free Gemini gets the two fixed jobs with the public list of failed checks, and nothing else', async (t) => {
   const source = readFileSync(new URL('../../../scripts/permanent-orchestrator.mjs', import.meta.url), 'utf8');
   // A model chosen for other uses must not decide what a free job runs on.
   process.env.GEMINI_MODEL = 'gemini-3.1-pro-preview';
@@ -528,7 +545,7 @@ test('free Gemini gets the fixed texts of the two standing jobs and nothing else
     assert.equal(request?.model, 'gemini-3.5-flash-lite');
     assert.equal(request?.maxTokens, 2048);
     assert.deepEqual(request?.messages.map(({ role }) => role), ['system', 'user']);
-    assert.equal(request?.messages[1].content, body.objective ?? body.taskPrompt);
+    assert.equal(request?.messages[1].content, `${body.objective ?? body.taskPrompt}\n\nThe public list of failed checks:\n${publicList}`);
   }
   assert.equal(sent.length, 2);
 
@@ -575,10 +592,30 @@ test('each standing job asks free Gemini at most six times a day', async (t) => 
   t.mock.timers.setTime(Date.parse('2026-12-27T00:00:00Z'));
   const runs = { 'agent-runtime': 0, 'gpt-coworking': 0 };
   for (let cycle = 0; cycle < 48; cycle++) {
-    for (const job of standingJobs) if (await takeStandingGeminiSlot(job)) runs[job]++;
+    for (const job of standingJobs) if (await takeStandingGeminiSlot(job, messages)) runs[job]++;
     t.mock.timers.setTime(Date.now() + 30 * 60_000);
   }
   assert.deepEqual(runs, { 'agent-runtime': 6, 'gpt-coworking': 6 });
+});
+
+test('a standing job without a readable, recent list asks nobody and keeps its slot', async (t) => {
+  for (const [list, reason] of [
+    [() => new Response('rate limit', { status: 403 }), /GitHub answered 403/],
+    [() => Response.json([]), /no list/],
+    [() => Response.json({ message: 'moved' }), /no list/],
+    [() => Response.json([repairIssue(undefined, 'someone-else')]), /no list/],
+    [() => Response.json([{ ...repairIssue(), pull_request: {} }]), /no list/],
+    [() => Response.json([repairIssue('2026-12-25 08:59')]), /from 2026-12-25 08:59 UTC, too old/],
+    [() => Response.json([repairIssue('2026-13-45 08:59')]), /too old/],
+  ] as const) {
+    const { sent, used } = await freeGemini(t, undefined, list);
+    const plan = await planStandingGeminiMission('agent-runtime');
+    assert.equal(plan.status, 'blocked');
+    assert.match(JSON.stringify(plan), reason);
+    assert.deepEqual([sent, [...used]], [[], []]);
+    t.mock.reset();
+    t.mock.timers.reset();
+  }
 });
 
 test('a standing job is not sent when the model is gone, the count is unavailable or Google refuses', async (t) => {

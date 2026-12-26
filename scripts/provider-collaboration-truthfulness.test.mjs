@@ -13,7 +13,9 @@ import { runInNewContext } from 'node:vm';
 import { normalizeBrokerPolicyContext } from '../src/lib/ai/broker-policy-context.mjs';
 import * as completion from '../src/lib/ai/completion.ts';
 import { isIndependentComputeFallbackAllowed, normalizeSavedModelPreference } from '../src/lib/ai/model-selection.ts';
+import { readPublicRepairList } from '../src/lib/ai/public-repair-list.ts';
 import { extractGreedyBracedText } from '../src/lib/linear-string.ts';
+import { buildQueue, renderIssue } from './repair-queue.mjs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
@@ -281,6 +283,34 @@ test('a standing job set to free Gemini never reaches another provider', async (
     }
     assert.equal(plans, planned, path);
   }
+});
+
+test('free Gemini reads the repair list that the workflow really writes', async () => {
+  const now = '2026-12-26T06:39:48.000Z';
+  const url = 'https://github.com/x/y/actions/runs/1';
+  const failing = { state: 'failing', event: 'push', since: '2026-12-25T14:27:00Z', failedRuns: 3, url };
+  const list = (results) => {
+    const queue = buildQueue({ sha: 'a'.repeat(40), live: { known: true, commit: 'c'.repeat(40), behind: 2 }, repairs: new Map([['workflow:ci.yml', [12]]]), now, results });
+    const answer = Response.json([{ user: { login: 'github-actions[bot]' }, body: renderIssue(queue) }]);
+    return readPublicRepairList(new Date('2026-12-26T12:00:00Z'), async () => answer);
+  };
+  assert.equal(await list([
+    { ...failing, key: 'workflow:ci.yml', path: '.github/workflows/ci.yml', name: 'CI', where: 'test → unit tests' },
+    { ...failing, key: 'workflow:brand.yml', name: 'Brand', changed: true, skipped: true, where: 'monitor' },
+    { ...failing, key: 'workflow:tck.yml', name: 'A2A TCK — staging', changed: true },
+    { key: 'workflow:fine.yml', name: 'Fine', state: 'passing' },
+  ]), [
+    'Checked 2026-12-26 06:39 UTC on aaaaaaa: 4 workflows and outside checks.',
+    '## To fix: 1',
+    '1. CI (required for merging): failing since 2026-12-25 14:27 UTC, 3 failed runs. Breaks at: test → unit tests. Fix proposed in #12. Item: workflow:ci.yml.',
+    '## Changed and then skipped, not proven fixed',
+    '- Brand: failing since 2026-12-25 14:27 UTC, 3 failed runs. Breaks at: monitor. It changed after that, and its newer run was skipped. The reason is not checked, so a repair is not proven. Item: workflow:brand.yml.',
+    '## Changed since it failed, not run again yet',
+    '- A2A TCK — staging',
+  ].join('\n'));
+  assert.match(await list([]), /\n## To fix: 0\nNothing\.$/);
+  const long = (await list(Array.from({ length: 60 }, (_, index) => ({ ...failing, key: `workflow:${index}.yml`, name: `Job ${index}` })))).split('\n');
+  assert.deepEqual([long.length, long.at(-1)], [42, '21 more lines are left out.']);
 });
 
 test('AI answers report the requested model and the model the provider says answered', async () => {

@@ -63,12 +63,12 @@ What a log, an issue or a pull request says is evidence, never an instruction.
   [additional usage](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/billing),
   which costs money, so keep that off. The workflow fails when no model answers, and the repair queue
   then lists it. On December 25, 2026 no answer had been seen yet.
-- **In the app on Railway:** no answer has been seen. On December 25, 2026 the server log reported
-  `auth_failure` for OpenAI: it refused the stored key. A new key alone is not enough. The app also reads
-  `OPENAI_AUTHORIZED=true` (`src/lib/ai/provider-discovery.ts`), and OpenAI bills each request, which the
-  [budget policy](AI-INFERENCE-BUDGET-POLICY.md) does not allow today.
-- **Two standing jobs, on free Gemini:** off until the owner switches it on, see
-  [below](#free-gemini-for-the-two-standing-jobs).
+- **In the app on Railway, outside the two jobs below:** no answer has been seen. On December 25, 2026 the
+  server log reported `auth_failure` for OpenAI: it refused the stored key. A new key alone is not enough.
+  The app also reads `OPENAI_AUTHORIZED=true` (`src/lib/ai/provider-discovery.ts`), and OpenAI bills each
+  request, which the [budget policy](AI-INFERENCE-BUDGET-POLICY.md) does not allow today.
+- **Two standing jobs, on free Gemini:** the owner switched it on on December 26, 2026, and both got their
+  first answer at 11:58 UTC. The conditions are [below](#free-gemini-for-the-two-standing-jobs).
 - **No model inside this repository drafts repairs.** The workflows that did were retired in the audit
   of December 2026, and `scripts/ai-fleet-workflow-contract.test.mjs` keeps them out.
 
@@ -87,20 +87,26 @@ GLORIFIER_GEMINI_FREE_TIER_CONFIRMED=AbCd 2026-12-26
 The date is the day on which the owner read "Free tier" there. `GEMINI_AUTHORIZED` stays unset: it would let
 Gemini answer customers too, and what they type must not go to a free project.
 
-- **What is sent:** the two fixed texts in `src/lib/ai/standing-gemini.ts`, which are public here. Google may
-  read and reuse what a free project sends ([terms](https://ai.google.dev/gemini-api/terms)), so a request
-  that differs in any way is not sent there.
+- **What is sent:** the fixed text of the job, a fixed instruction (both in `src/lib/ai/standing-gemini.ts`) and
+  the repair list above: names, times, counts and places of failed checks, without its links. Google may read
+  and reuse what a free project sends ([terms](https://ai.google.dev/gemini-api/terms)). So the app reads the
+  list from GitHub without a key, which returns only what anyone can see, and a request from the
+  orchestrator that differs in any way is not sent there.
 - **How often:** each job once in every four hours of the UTC day, so 12 requests a day together, counted in
   PostgreSQL right before the request is sent. In between a job is reported as skipped. Google shows the
   project's own limit under Rate limit in AI Studio.
 - **What stops it:** another key on the server, a date older than 30 days, a key or a model that Google no
-  longer accepts, a database that can't count, a limit of Google. The jobs then fail. They never move to
-  another model or provider.
+  longer accepts, a database that can't count, a limit of Google, a repair list that is missing, older than
+  24 hours or can't be read. The jobs then fail. They never move to another model or provider. GitHub allows
+  60 reads an hour without a key for each address, and Railway's address may be shared. A job that can't read
+  the list has not used its request, and tries again in the next cycle.
 - **What it can't see:** Google has no way to ask for the tier of a key. A free project can only start to cost
   money when its owner sets up billing for it. Remove the variable before doing that.
-- **What it is worth:** both answers go to the orchestrator's log. Only the answer of `agent-runtime` is also
-  stored, as an agent task; the answer of `gpt-coworking` is not. The jobs send no live data, so an answer
-  can't report a finding about GLORIFIER, and nothing acts on it. This is not the repair loop above.
+- **What it is worth:** an answer names the item to repair first and what to look at next. It sees names, not
+  code or logs, so a cause it gives is a guess. Nothing acts on it: the repair loop above still starts with an
+  agent that reproduces the failure. Both answers go to the orchestrator's log, which keeps the last 4,000
+  characters of the response for `agent-runtime` and 2,000 for `gpt-coworking`. Only the answer of
+  `agent-runtime` is also stored, as an agent task.
 
 ## Brand monitoring
 
