@@ -49,6 +49,22 @@ function scientistForCategory(category: string): string {
 function textOf(x: any): string { return [x?.title, x?.name, x?.description, x?.body, x?.html_url, x?.url].filter(Boolean).join(' ').slice(0, 4000); }
 
 
+const AMOUNT = /\$\s?\d+(?:[,.]\d+)*|\b\d+(?:\.\d+)?\s?(?:usd|usdc|usdt|eth|btc)\b/gi;
+const PAY_WORD = /\b(?:bount(?:y|ies)|rewards?|rewarded|paid|pays|pay|payment|payout|prize|compensation|compensated)\b/i;
+/** How far, in characters, the word that offers money may stand from the amount. */
+const PAY_WORD_REACH = 80;
+
+/**
+ * An amount offers paid work only next to a word that says so. A bug report also holds "$1":
+ * the first argument of a shell script, or what a service costs.
+ */
+function offersMoney(text: string): boolean {
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, ' ');
+  if (/\b(?:paid bounty|cash reward|funded bounty)\b/i.test(prose)) return true;
+  return [...prose.matchAll(AMOUNT)].some((amount) => PAY_WORD.test(
+    prose.slice(Math.max(0, amount.index - PAY_WORD_REACH), amount.index + amount[0].length + PAY_WORD_REACH)));
+}
+
 // Conservative first-pass filter. External text is untrusted data, not authority.
 // This only creates a review candidate; it never proves eligibility, funding, or revenue.
 export function isPotentialPaidWork(finding: DiscoveryFinding): boolean {
@@ -57,7 +73,7 @@ export function isPotentialPaidWork(finding: DiscoveryFinding): boolean {
   if (!/^https:\/\/(github\.com|www\.github\.com)\//i.test(url)) return false;
   // Exclude simulated/game economies and meta-work about building bounty infrastructure.
   if (/\b(in-game|game currency|silver reward|simulated reward|bounty system|bounty platform|reward distribution|bounty infrastructure|funded bounty program)\b/i.test(text)) return false;
-  const explicitPaidSignal = /(?:\$\s?\d+(?:[,.]\d{2})?|\b\d+(?:\.\d+)?\s?(?:usd|usdc|usdt|eth|btc)\b|\b(?:paid bounty|cash reward|funded bounty)\b)/i.test(text);
+  const explicitPaidSignal = offersMoney(finding.title + '\n' + finding.description);
   const workSignal = /\b(issue|bug|fix|implement|feature|task|bounty|pull request|pr)\b/i.test(finding.title + ' ' + finding.description);
   return explicitPaidSignal && workSignal && (/bount(?:y|ies)/i.test(finding.category) || finding.category.toLowerCase().includes('developer-work'));
 }
@@ -133,7 +149,16 @@ export async function run24x7OpportunityDiscoveryCycle(actor = 'ai-ceo-autonomou
             // commercial rows for reconciliation without changing their state.
             if (!publicInterestSource) {
               const pending = await db.query("SELECT id FROM glorifier_discovery_findings WHERE fingerprint=$1 AND status='observed' AND updated_at < NOW() - INTERVAL '10 minutes' LIMIT 1", [fingerprint]);
-              if (pending.rowCount) errors.push(source.id + ': interrupted finding requires reconciliation: ' + pending.rows[0].id);
+              if (pending.rowCount) {
+                // Without paid work or an opportunity there is nothing to reconcile. Leaving the row
+                // open would report every later cycle as partial and hide a source that really fails.
+                if (!isPotentialPaidWork(finding) && !await findMonetizationOpportunityByEvidence(finding.url)) {
+                  await db.query("UPDATE glorifier_discovery_findings SET status=$2, evidence=evidence || $3::jsonb, updated_at=NOW() WHERE id=$1 AND status='observed'", [
+                    pending.rows[0].id, 'observed-noncommercial',
+                    JSON.stringify({ qualification: 'not-qualified', reason: 'Interrupted before it was classified; it offers no paid work and no opportunity cites it', economicTruth: 'OBSERVED — NOT VERIFIED' })
+                  ]);
+                } else errors.push(source.id + ': interrupted finding requires reconciliation: ' + pending.rows[0].id);
+              }
             }
             continue;
           }

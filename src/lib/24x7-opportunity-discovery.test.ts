@@ -34,6 +34,20 @@ test("Paid-work opportunity qualification regression cases", () => {
   assert.strictEqual(isPotentialPaidWork(finding({ category: 'ai' })), false, 'Noncommercial category must not qualify');
   assert.strictEqual(isPotentialPaidWork(finding({ description: 'Task pays 100 USD to implement the fix.' })), true, 'Explicit USD work reward should qualify for review');
   assert.strictEqual(isPotentialPaidWork(finding({ description: 'Reward of stickers for implementing the fix.' })), false, 'Non-monetary rewards must not qualify');
+  for (const [description, offersPay] of [
+    ['Every new shell prints an error, because `append_path "$1"` runs before the function exists. Please fix.', false],
+    ['Fix the installer:\n```sh\n# reward the first match\nversion="$1"; paid="$2"\n```\nIt picks 27.3 over 27.3.4.', false],
+    ['Implement a run with your own key. One pass costs about $2.', false],
+    [`Fix the export. It is $20 a month. ${'More detail. '.repeat(10)}Nobody is paid for this.`, false],
+    ['Implement the parser.\n\n## Reward\n\n`$250` when the pull request is merged', true],
+    ['Bounty: 0.05 ETH to fix the parser.', true],
+    ['This task pays US$1,500 to implement the export.', true],
+    ['Fix the crash. [BOUNTY $5]', true],
+  ] as const) {
+    for (const category of ['bounties', 'developer-work']) {
+      assert.strictEqual(isPotentialPaidWork(finding({ category, description })), offersPay, `${category}: ${description}`);
+    }
+  }
   console.log('Opportunity discovery qualification tests passed.');
 });
 
@@ -154,6 +168,29 @@ for (const [step, statement] of [
     assert.equal(retried.opportunitiesCreated, 0);
   });
 }
+
+test('an interrupted finding without paid work is closed, so later cycles are not partial forever', async (t) => {
+  const fixture = discoveryFixture(t);
+  const unpaid = (number: number) => ({ ...paidIssue(number), body: 'Please fix this bug.' });
+  fixture.developerWork = [unpaid(1), unpaid(2)];
+  fixture.rejects = (sql) => sql.startsWith('UPDATE glorifier_discovery_findings');
+  assert.equal((await run24x7OpportunityDiscoveryCycle('fixture')).errors.length, 1);
+  fixture.rejects = () => false;
+  await run24x7OpportunityDiscoveryCycle('fixture');
+  assert.deepEqual(fixture.statuses(), ['observed', 'observed'], 'another cycle may still be working on it');
+
+  // An opportunity that cites the finding leaves something to reconcile.
+  await createMonetizationOpportunity({ title: 'Made by an earlier version', scientistId: 'data-scientist', evidenceRefs: [unpaid(2).html_url] });
+  fixture.letTimePass();
+  const closed = await run24x7OpportunityDiscoveryCycle('fixture');
+  assert.deepEqual(fixture.statuses(), ['observed-noncommercial', 'observed']);
+  assert.equal(closed.errors.length, 1);
+  assert.match(closed.errors[0], /^github-issues: interrupted finding requires reconciliation/);
+  assert.equal(closed.opportunitiesCreated, 0);
+
+  fixture.developerWork = [unpaid(1)];
+  assert.deepEqual((await run24x7OpportunityDiscoveryCycle('fixture')).errors, []);
+});
 
 test('three failures in a row end a source for this cycle, and a success in between starts the count again', async (t) => {
   const fixture = discoveryFixture(t);
