@@ -155,7 +155,11 @@ export async function run24x7OpportunityDiscoveryCycle(actor = 'ai-ceo-autonomou
               if (pending.rowCount) {
                 // Without paid work or an opportunity there is nothing to reconcile. Leaving the row
                 // open would report every later cycle as partial and hide a source that really fails.
-                if (!isPotentialPaidWork(finding) && !await findMonetizationOpportunityByEvidence(finding.url)) {
+                // A Hugging Face item has no link, so it carries the address of its whole source. An
+                // opportunity that cites that address may come from any of the source's other items.
+                const cited = await findMonetizationOpportunityByEvidence('discovery:' + pending.rows[0].id)
+                  || (finding.url !== source.url && await findMonetizationOpportunityByEvidence(finding.url));
+                if (!isPotentialPaidWork(finding) && !cited) {
                   await db.query("UPDATE glorifier_discovery_findings SET status=$2, evidence=evidence || $3::jsonb, updated_at=NOW() WHERE id=$1 AND status='observed'", [
                     pending.rows[0].id, 'observed-noncommercial',
                     JSON.stringify({ qualification: 'not-qualified', reason: 'Interrupted before it was classified; it offers no paid work and no opportunity cites it', economicTruth: 'OBSERVED — NOT VERIFIED' })
