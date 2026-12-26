@@ -21,6 +21,10 @@ const SERVER_INFO_META_KEY = 'io.modelcontextprotocol/serverInfo';
 const SERVER_INFO = { name: 'GLORIFIER GitHub Read-Only', version: '1.1.0' } as const;
 const SERVER_DISCOVERY_INSTRUCTIONS =
   'Stateless, read-only access to the public GLORIFIER7/GLORIFIER repository. Four GitHub read tools are exposed. No write, merge, deployment, secret, or credential tools are available.';
+// Only the 2025-03-26 revision defines JSON-RPC batching, and it requires
+// servers to accept batches. 2025-06-18 removed batching.
+const BATCH_PROTOCOL_VERSION = '2025-03-26';
+const MAX_BATCH_MESSAGES = 10;
 const MAX_REQUEST_BYTES = 65_536;
 const MAX_UPSTREAM_BYTES = 1_000_000;
 const USER_AGENT = 'GLORIFIER-GitHub-MCP-ReadOnly';
@@ -1301,7 +1305,8 @@ const validateMcpRequestHeaders = async (request: Request): Promise<Response | n
   return sizeFailure;
 };
 
-type ParsedMcpRequest = { message: McpMessage } | { response: Response };
+type ParsedMcpMessage = { message: McpMessage } | { response: Response };
+type ParsedMcpRequest = ParsedMcpMessage | { batch: ParsedMcpMessage[] };
 
 // JSON.parse has already validated the grammar. Walk delimiters and strings
 // only, and recover the final top-level id token without reinterpreting params.
@@ -1338,6 +1343,52 @@ const isExactNumericRequestId = (text: string, value: number): boolean => {
   return true;
 };
 
+const parseMcpMessage = (message: unknown, text: string): ParsedMcpMessage => {
+  if (!isRecord(message)) {
+    return { response: rpcError(null, -32600, 'Invalid JSON-RPC request.', 400) };
+  }
+  if (Object.hasOwn(message, 'id') && typeof message.id === 'number' &&
+      !isExactNumericRequestId(text, message.id)) {
+    return { response: rpcError(null, -32600, 'Invalid JSON-RPC request ID.') };
+  }
+  return { message: message as McpMessage };
+};
+
+// Slice each element out of already-validated array text, so a batched numeric
+// ID gets the same exact-literal check as the ID of a single message.
+const batchElementTexts = (text: string): string[] => {
+  const elements: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (const match of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\],]/gs)) {
+    const token = match[0];
+    if (token === '{' || token === '[') {
+      depth++;
+      if (depth === 1) start = match.index + 1;
+      continue;
+    }
+    if (token === '}' || token === ']') depth--;
+    if ((token === ',' && depth === 1) || (token === ']' && depth === 0)) {
+      elements.push(text.slice(start, match.index));
+      start = match.index + 1;
+    }
+  }
+  return elements;
+};
+
+const parseMcpBatch = (request: Request, messages: unknown[], text: string): ParsedMcpRequest => {
+  // Without a version header the transport's documented default is 2025-03-26.
+  const version = (request.headers.get('MCP-Protocol-Version') ?? '').trim() || BATCH_PROTOCOL_VERSION;
+  if (version !== BATCH_PROTOCOL_VERSION || messages.length === 0) {
+    return { response: rpcError(null, -32600, 'Invalid JSON-RPC request.', 400) };
+  }
+  if (messages.length > MAX_BATCH_MESSAGES) {
+    return { response: rpcError(null, -32600, `JSON-RPC batch exceeds ${MAX_BATCH_MESSAGES} messages.`, 400) };
+  }
+  const texts = batchElementTexts(text);
+  return { batch: messages.map((message, index) => parseMcpMessage(message, texts[index])) };
+};
+
 const parseMcpRequest = async (request: Request): Promise<ParsedMcpRequest> => {
   let text: string;
   try {
@@ -1351,14 +1402,7 @@ const parseMcpRequest = async (request: Request): Promise<ParsedMcpRequest> => {
 
   try {
     const message: unknown = JSON.parse(text);
-    if (!isRecord(message)) {
-      return { response: rpcError(null, -32600, 'Invalid JSON-RPC request.', 400) };
-    }
-    if (Object.hasOwn(message, 'id') && typeof message.id === 'number' &&
-        !isExactNumericRequestId(text, message.id)) {
-      return { response: rpcError(null, -32600, 'Invalid JSON-RPC request ID.') };
-    }
-    return { message: message as McpMessage };
+    return Array.isArray(message) ? parseMcpBatch(request, message, text) : parseMcpMessage(message, text);
   } catch {
     return { response: rpcError(null, -32700, 'Parse error.', 400) };
   }
@@ -1436,6 +1480,50 @@ const enforceMcpToolRateLimit = async (
   }
 };
 
+// This server never sends requests, so a JSON-RPC response has nothing to
+// correlate with. The transport asks for 202 without a body, as for a notification.
+const isJsonRpcReply = (message: McpMessage): boolean =>
+  message.jsonrpc === '2.0' && !Object.hasOwn(message, 'method') &&
+  (isJsonRpcId(message.id) || message.id === null) &&
+  Object.hasOwn(message, 'result') !== Object.hasOwn(message, 'error');
+
+const dispatchMcpMessage = async (
+  request: Request,
+  message: McpMessage,
+  rateLimiter: GithubMcpRateLimiter | undefined,
+  readToken?: string,
+  fixtures?: McpConformanceFixtures,
+): Promise<Response> => {
+  if (isJsonRpcReply(message)) return emptyNotificationResponse();
+  const rateLimitFailure = await enforceMcpToolRateLimit(request, message, rateLimiter);
+  if (rateLimitFailure) return rateLimitFailure;
+  return handleJsonRpc(request, message, readToken, fixtures);
+};
+
+const handleMcpBatch = async (
+  request: Request,
+  batch: ParsedMcpMessage[],
+  rateLimiter: GithubMcpRateLimiter | undefined,
+  readToken?: string,
+  fixtures?: McpConformanceFixtures,
+): Promise<Response> => {
+  // Replies share one JSON array, so no member may open its own SSE stream.
+  const headers = new Headers(request.headers);
+  headers.set('Accept', 'application/json');
+  const memberRequest = new Request(request.url, { method: 'POST', headers });
+  const replies = await Promise.all(batch.map(async (member): Promise<unknown> => {
+    if ('response' in member) return member.response.json();
+    const { message } = member;
+    // Each member passes the same quota and protocol checks as a single message.
+    const response = message.method === 'initialize' && isJsonRpcId(message.id)
+      ? rpcError(message.id, -32600, 'initialize must not be part of a JSON-RPC batch.')
+      : await dispatchMcpMessage(memberRequest, message, rateLimiter, readToken, fixtures);
+    return response.status === 202 ? undefined : response.json();
+  }));
+  const answered = replies.filter(reply => reply !== undefined);
+  return answered.length === 0 ? emptyNotificationResponse() : jsonResponse(answered);
+};
+
 export const githubMcpRoute = async (
   request: Request,
   rateLimiter: GithubMcpRateLimiter | undefined,
@@ -1447,8 +1535,7 @@ export const githubMcpRoute = async (
 
   const parsed = await parseMcpRequest(request);
   if ('response' in parsed) return parsed.response;
-
-  const rateLimitFailure = await enforceMcpToolRateLimit(request, parsed.message, rateLimiter);
-  if (rateLimitFailure) return rateLimitFailure;
-  return handleJsonRpc(request, parsed.message, readToken, fixtures);
+  return 'batch' in parsed
+    ? handleMcpBatch(request, parsed.batch, rateLimiter, readToken, fixtures)
+    : dispatchMcpMessage(request, parsed.message, rateLimiter, readToken, fixtures);
 };
