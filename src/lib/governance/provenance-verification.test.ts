@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { Pool } from 'pg';
-import { verifyProvenanceChain } from './provenance';
+import { listProvenanceEvents, verifyProvenanceChain } from './provenance';
 
 const timestamp = '2026-01-01T00:00:00.000Z';
 
@@ -77,6 +77,27 @@ test('bounded verification reports its actual window, not an independent attesta
     const result = await verifyProvenanceChain();
     assert.equal(result.ok, false);
     assert.deepEqual(result.failures.map(failure => failure.reason), ['genesis_previous_hash_invalid']);
+  });
+
+  await t.test('a persisted empty genesis predecessor is not normalized to null', async () => {
+    rows = [{ ...first, previous_hash: '' }];
+    const changed = await verifyProvenanceChain();
+    assert.equal(changed.ok, false, 'a null digest does not validate the altered row');
+    assert.deepEqual(changed.failures.map(failure => failure.reason), ['genesis_previous_hash_invalid', 'event_hash_mismatch']);
+    assert.equal((await listProvenanceEvents())[0]?.previousHash, '');
+
+    rows = [fixture(1, '')];
+    const selfConsistent = await verifyProvenanceChain();
+    assert.equal(selfConsistent.ok, false);
+    assert.deepEqual(selfConsistent.failures.map(failure => failure.reason), ['genesis_previous_hash_invalid']);
+  });
+
+  await t.test('an empty predecessor in a later window is invalid, not missing', async () => {
+    rows = [fixture(3, '')];
+    const result = await verifyProvenanceChain(1);
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.failures.map(failure => failure.reason), ['invalid_window_predecessor']);
+    assert.equal((await listProvenanceEvents(1))[0]?.previousHash, '');
   });
 
   await t.test('a self-consistent link across a missing sequence fails closed', async () => {

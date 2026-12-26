@@ -122,7 +122,8 @@ export async function listProvenanceEvents(limit = 100): Promise<ProvenanceEvent
     payload: row.payload || {},
     sourceRef: row.source_ref || undefined,
     externalRef: row.external_ref || undefined,
-    previousHash: row.previous_hash || null,
+    // Preserve a malformed empty persisted reference for integrity verification.
+    previousHash: row.previous_hash ?? null,
     eventHash: row.event_hash,
     createdAt: new Date(row.created_at).toISOString()
   }));
@@ -130,7 +131,7 @@ export async function listProvenanceEvents(limit = 100): Promise<ProvenanceEvent
 
 export async function verifyProvenanceChain(limit = 1000) {
   const events = (await listProvenanceEvents(limit)).sort((a, b) => a.sequence - b.sequence);
-  let previousHash: string | null = events[0]?.previousHash || null;
+  let previousHash: string | null = events[0]?.previousHash ?? null;
   const failures: Array<{ id: string; sequence: number; reason: string }> = [];
   let previousSequence: number | undefined;
   for (const event of events) {
