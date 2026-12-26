@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { Pool } from 'pg';
 import { discoverGlobalProviders, getGlobalProviderDiscoveryPolicy, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification } from './provider-discovery.ts';
+import { getAIFactoryOperationsSnapshot } from '../ai-factory-operations.ts';
 
 const environmentKeys = [
   'QWEN_API_KEY', 'QWEN_BASE_URL', 'META_API_KEY', 'META_BASE_URL', 'META_AUTHORIZED',
@@ -683,4 +684,31 @@ test('registry failure redaction stays linear on adversarial error text', async 
   const line = warnings.find((entry) => entry.includes('Could not persist NVIDIA inference verification'));
   assert.ok(line);
   assert.ok(!line.includes('linear-secret'));
+});
+
+test('the factory status names the model that a request would reach, not the first one in a catalog', async (t) => {
+  const settings = ['GEMINI_API_KEY', 'GEMINI_MODEL', 'GEMINI_AUTHORIZED', 'NVIDIA_AUTHORIZED'] as const;
+  const previous = settings.map((key) => [key, process.env[key]] as const);
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) =>
+    new URL(input instanceof Request ? input.url : String(input)).hostname === 'generativelanguage.googleapis.com'
+      ? Response.json({ models: [{ name: 'models/gemini-2.5-flash-preview-tts' }, { name: 'models/gemini-3.1-flash-lite' }] })
+      : Response.json({ error: 'rejected' }, { status: 401 }));
+  const agentRuntime = async () => {
+    await discoverGlobalProviders('factory-status-test', { persistConnections: false });
+    return getAIFactoryOperationsSnapshot().agentRuntime;
+  };
+  process.env.GEMINI_API_KEY = 'test-factory-key';
+  process.env.GEMINI_MODEL = 'gemini-3.1-flash-lite';
+  delete process.env.GEMINI_AUTHORIZED;
+  delete process.env.NVIDIA_AUTHORIZED;
+  // An accepted key is not the owner's permission to use it.
+  assert.deepEqual(await agentRuntime(), { provider: null, model: null, status: 'unavailable' });
+  process.env.GEMINI_AUTHORIZED = 'true';
+  assert.deepEqual(await agentRuntime(), { provider: 'Google Gemini', model: 'gemini-3.1-flash-lite', status: 'available' });
 });

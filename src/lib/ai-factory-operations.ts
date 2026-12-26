@@ -1,4 +1,4 @@
-import { getGlobalProviderDiscoverySnapshot } from './ai/provider-discovery';
+import { getConnectedProviders, isProviderReadyForInference, normalizeRequestedModel } from './ai/registry';
 import { getNVIDIAArchitectureSnapshot, getNVIDIAArchitecturePolicy } from './nvidia-architecture';
 
 export type FactorySignalStatus = 'verified' | 'configured' | 'unavailable' | 'not-configured';
@@ -58,14 +58,21 @@ function configuredSignal(
   };
 }
 
-export function getAIFactoryOperationsSnapshot(): FactoryOperationsSnapshot {
-  const providers = getGlobalProviderDiscoverySnapshot()
-    .filter((p) => p.authenticated && p.availability === 'available');
-  const preferred =
-    providers.find((p) => p.id === 'nvidia') ||
-    providers.find((p) => p.capabilities.includes('agent')) ||
-    providers[0];
+/** The provider and model that a request would reach now, by the same check that guards every dispatch. */
+function readyAgentRuntime(): FactoryOperationsSnapshot['agentRuntime'] {
+  const ready = getConnectedProviders().flatMap((provider) => {
+    const model = normalizeRequestedModel(provider.models()[0]);
+    return model && isProviderReadyForInference(provider, model) ? [{ id: provider.id, name: provider.name, model }] : [];
+  });
+  const preferred = ready.find((provider) => provider.id === 'nvidia') ?? ready[0];
+  return {
+    provider: preferred?.name ?? null,
+    model: preferred?.model ?? null,
+    status: preferred ? 'available' : 'unavailable',
+  };
+}
 
+export function getAIFactoryOperationsSnapshot(): FactoryOperationsSnapshot {
   return {
     blueprint: 'NVIDIA_AI_FACTORY_OPERATIONS_AGENT',
     runtime: 'GLORIFIER_GOVERNED_FACTORY_OPERATIONS',
@@ -73,11 +80,7 @@ export function getAIFactoryOperationsSnapshot(): FactoryOperationsSnapshot {
     governed: true,
     auditable: true,
     nvidiaArchitecture: getNVIDIAArchitectureSnapshot(),
-    agentRuntime: {
-      provider: preferred?.name || null,
-      model: preferred?.models?.[0] || null,
-      status: preferred ? 'available' : 'unavailable',
-    },
+    agentRuntime: readyAgentRuntime(),
     signals: [
       configuredSignal('kubernetes', 'Kubernetes API', 'FACTORY_KUBERNETES_URL', 'No Kubernetes API endpoint configured.'),
       configuredSignal('prometheus', 'Prometheus', 'FACTORY_PROMETHEUS_URL', 'No Prometheus endpoint configured.'),
