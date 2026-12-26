@@ -89,14 +89,25 @@ impl ExecutionBudget {
 
     /// Cooperatively check a running execution before another bounded unit of work.
     pub fn check(&self) -> Result<(), BudgetError> {
+        self.check_with_clock(Instant::now)
+    }
+
+    // Keep clock sampling inside the lock: a timestamp read before a contended
+    // acquisition could incorrectly admit work after the deadline. The private
+    // clock seam also lets model tests advance time without sleeping.
+    fn check_with_clock(&self, now: impl FnOnce() -> Instant) -> Result<(), BudgetError> {
         let state = self.lock()?;
-        Self::active(&state, Instant::now())
+        Self::active(&state, now())
     }
 
     /// Atomically consume an attempt. Never refunds an ambiguous or failed dispatch.
     pub fn begin_attempt(&self) -> Result<(), BudgetError> {
+        self.begin_attempt_with_clock(Instant::now)
+    }
+
+    fn begin_attempt_with_clock(&self, now: impl FnOnce() -> Instant) -> Result<(), BudgetError> {
         let mut state = self.lock()?;
-        Self::active(&state, Instant::now())?;
+        Self::active(&state, now())?;
         state.remaining_attempts = state
             .remaining_attempts
             .checked_sub(1)
@@ -107,8 +118,16 @@ impl ExecutionBudget {
     /// Reserve bytes before retaining or forwarding output. A rejected reservation
     /// does not consume bytes. An accepted reservation is never refunded.
     pub fn reserve_output(&self, bytes: u64) -> Result<(), BudgetError> {
+        self.reserve_output_with_clock(bytes, Instant::now)
+    }
+
+    fn reserve_output_with_clock(
+        &self,
+        bytes: u64,
+        now: impl FnOnce() -> Instant,
+    ) -> Result<(), BudgetError> {
         let mut state = self.lock()?;
-        Self::active(&state, Instant::now())?;
+        Self::active(&state, now())?;
         state.remaining_output_bytes = state
             .remaining_output_bytes
             .checked_sub(bytes)
@@ -254,5 +273,138 @@ mod tests {
         assert_eq!(budget.begin_attempt(), Err(BudgetError::StateUnavailable));
         assert_eq!(budget.reserve_output(0), Err(BudgetError::StateUnavailable));
         assert_eq!(budget.cancel(), Err(BudgetError::StateUnavailable));
+    }
+
+    #[test]
+    fn virtual_clock_checks_match_bounded_reference_model() {
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Check,
+            Attempt,
+            Output(u64),
+            Cancel,
+            Advance,
+        }
+
+        const STEPS: [Step; 7] = [
+            Step::Check,
+            Step::Attempt,
+            Step::Output(0),
+            Step::Output(1),
+            Step::Output(3),
+            Step::Cancel,
+            Step::Advance,
+        ];
+        const DEPTH: usize = 5;
+        let epoch = Instant::now();
+        let mut histories = 0;
+        let mut transitions = 0;
+
+        // Independent sequential reference model: integer ticks and arithmetic,
+        // with no mutex, Instant comparisons, or calls into ExecutionBudget.
+        for initial_attempts in [1, 2] {
+            for initial_bytes in [0, 1, 2] {
+                for encoded in 0..STEPS.len().pow(DEPTH as u32) {
+                    let budget = ExecutionBudget::new_at(
+                        epoch,
+                        Duration::from_secs(2),
+                        initial_attempts,
+                        initial_bytes,
+                    )
+                    .unwrap();
+                    let alias = budget.clone();
+                    let (mut attempts, mut bytes, mut cancelled, mut tick) =
+                        (initial_attempts, initial_bytes, false, 0);
+                    let mut remaining = encoded;
+
+                    for index in 0..DEPTH {
+                        let step = STEPS[remaining % STEPS.len()];
+                        remaining /= STEPS.len();
+                        if matches!(step, Step::Advance) {
+                            tick += 1;
+                        }
+                        let expected = match step {
+                            Step::Cancel => {
+                                cancelled = true;
+                                Ok(())
+                            }
+                            _ if cancelled => Err(BudgetError::Cancelled),
+                            _ if tick >= 2 => Err(BudgetError::DeadlineExceeded),
+                            Step::Attempt if attempts == 0 => Err(BudgetError::AttemptsExhausted),
+                            Step::Attempt => {
+                                attempts -= 1;
+                                Ok(())
+                            }
+                            Step::Output(value) if value > bytes => {
+                                Err(BudgetError::OutputLimitExceeded)
+                            }
+                            Step::Output(value) => {
+                                bytes -= value;
+                                Ok(())
+                            }
+                            Step::Check | Step::Advance => Ok(()),
+                        };
+
+                        // Alternate between two handles to the same actual state.
+                        let handle = if index % 2 == 0 { &budget } else { &alias };
+                        let clock = || epoch + Duration::from_secs(tick);
+                        let actual = match step {
+                            Step::Check | Step::Advance => handle.check_with_clock(clock),
+                            Step::Attempt => handle.begin_attempt_with_clock(clock),
+                            Step::Output(value) => handle.reserve_output_with_clock(value, clock),
+                            Step::Cancel => handle.cancel(),
+                        };
+                        assert_eq!(
+                            actual, expected,
+                            "history {encoded}, step {index}: {step:?}"
+                        );
+                        let state = budget.lock().unwrap();
+                        assert_eq!(
+                            (
+                                state.remaining_attempts,
+                                state.remaining_output_bytes,
+                                state.cancelled
+                            ),
+                            (attempts, bytes, cancelled),
+                            "history {encoded}, step {index}: {step:?}",
+                        );
+                        transitions += 1;
+                    }
+                    histories += 1;
+                }
+            }
+        }
+        assert_eq!(histories, 100_842);
+        assert_eq!(transitions, 504_210);
+    }
+
+    #[test]
+    fn clock_is_sampled_while_the_shared_state_is_locked() {
+        let epoch = Instant::now();
+        let budget = ExecutionBudget::new_at(epoch, Duration::from_secs(1), 1, 1).unwrap();
+        let sample = || {
+            assert!(matches!(
+                budget.0.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            epoch + Duration::from_secs(1)
+        };
+        assert_eq!(
+            budget.check_with_clock(sample),
+            Err(BudgetError::DeadlineExceeded)
+        );
+        assert_eq!(
+            budget.begin_attempt_with_clock(sample),
+            Err(BudgetError::DeadlineExceeded)
+        );
+        assert_eq!(
+            budget.reserve_output_with_clock(1, sample),
+            Err(BudgetError::DeadlineExceeded)
+        );
+        let state = budget.lock().unwrap();
+        assert_eq!(
+            (state.remaining_attempts, state.remaining_output_bytes),
+            (1, 1)
+        );
     }
 }
