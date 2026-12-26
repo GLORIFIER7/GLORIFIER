@@ -137,7 +137,7 @@ def _aggregate_group_state(states: list[str]) -> tuple[str, str]:
     if any(state == "error" for state in states):
         return "error", "At least one PR sharing this commit has unverifiable review evidence."
     if any(state == "failure" for state in states):
-        return "failure", "At least one PR sharing this commit has a review blocker."
+        return "failure", "At least one PR sharing this commit failed AI review policy checks; see the run summary."
     if any(state == "pending" for state in states):
         return "pending", "At least one PR sharing this commit is awaiting AI reviews."
     if all(state == "success" for state in states):
@@ -223,7 +223,7 @@ def sweep_open_pull_requests(repo: str, token: str) -> dict[str, int]:
         grouped_pulls.setdefault(head_sha, []).append(grouped_entry)
 
     for head_sha, shared_pulls in grouped_pulls.items():
-        group_states: list[str] = []
+        group_results: list[tuple[str, str]] = []
         for pull in shared_pulls:
             number = pull.get("number")
             if pull.get("_metadata_error"):
@@ -241,13 +241,16 @@ def sweep_open_pull_requests(repo: str, token: str) -> dict[str, int]:
                     description = (
                         f"Review evidence could not be verified ({type(exc).__name__})."
                     )
-            group_states.append(state)
+            group_results.append((state, description))
             if number is None:
                 summary.append(f"PR metadata for head {head_sha[:12]}: {state} — {description}")
             else:
                 summary.append(f"PR #{number}: {state} — {description}")
 
-        status, group_description = _aggregate_group_state(group_states)
+        status, group_description = _aggregate_group_state([state for state, _ in group_results])
+        if len(group_results) == 1:
+            # One PR has a precise reason; do not disguise a deadline as a blocker.
+            group_description = group_results[0][1]
         target_url = next(
             (
                 url
