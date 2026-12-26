@@ -30,6 +30,9 @@ export type AutopilotMissionStepStatus =
 
 export type AutopilotActionEffect = 'read-only' | 'reversible' | 'irreversible';
 
+/** Shared bound for dispatch and persisted claim admission within one mission. */
+export const MAX_PARALLEL_READ_STEPS = 2;
+
 export type AutopilotStepVerification = {
   status: 'verified';
   verifierId: string;
@@ -734,6 +737,17 @@ export async function claimAutopilotMissionStep(
         listControlledAgents().some((agent) => agent.agentId.toLowerCase() === normalizedApprover)) {
       return { claimed: false, reason: 'self-approval-denied', mission };
     }
+  }
+  // Enforce the dispatch invariant again at the durable claim boundary. This
+  // snapshot is also the version used by saveMission's compare-and-swap, so a
+  // competing claim cannot commit a decision made against a stale running set.
+  const running = mission.steps.filter((entry) => entry.status === 'running');
+  if (running.some((entry) => entry.effect !== 'read-only') ||
+      (step.effect !== 'read-only' && running.length > 0)) {
+    return { claimed: false, reason: 'exclusive-step-required', mission };
+  }
+  if (step.effect === 'read-only' && running.length >= MAX_PARALLEL_READ_STEPS) {
+    return { claimed: false, reason: 'read-only-capacity-reached', mission };
   }
   const updatedSteps = mission.steps.map((entry, position) => position === index
     ? {
