@@ -240,7 +240,8 @@ export function validateSkillCandidate(input: unknown): SkillPackageValidation {
   const license = typeof input.license === 'string' ? input.license.trim() : '';
   const skillMdContent = typeof input.skillMdContent === 'string' ? input.skillMdContent : '';
 
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(name)) errors.push('name must be a lowercase, stable skill slug');
+  // The Agent Skills format allows single hyphens between lowercase letters and digits.
+  if (name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) errors.push('name must be a lowercase, stable skill slug');
   if (!EXACT_VERSION.test(version)) errors.push('version must be an exact semantic version');
   if (!description || description.length > 500) errors.push('description must contain 1–500 characters');
   if (!sourceUrl) errors.push('sourceUrl is required');

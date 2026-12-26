@@ -1,5 +1,6 @@
 import { verifyBinanceReadOnlyConnection } from './binance-readonly';
 import { authenticationStatus, initializeAuthenticationBackend } from './auth/backend-auth';
+import { redactCredentials } from './credential-redaction.ts';
 
 type AutonomousVerificationSnapshot = {
   running: boolean;
@@ -82,7 +83,8 @@ async function verifyBinance(): Promise<void> {
       reportBinance(console.log, 'Binance read-only authentication and evidence verified.');
     } else {
       reportBinance(console.warn, `Binance verification remains unverified: authentication ${result.authentication}, ` +
-        `safeForReadOnly ${result.safeForReadOnly}, evidenceRecorded ${result.evidenceRecorded}, errorCode ${result.authenticationErrorCode}.`);
+        `safeForReadOnly ${result.safeForReadOnly}, evidenceRecorded ${result.evidenceRecorded}, errorCode ${result.authenticationErrorCode}, ` +
+        `error ${JSON.stringify(redactCredentials(result.authenticationError ?? 'none'))}.`);
     }
   } catch (error) {
     lastBinance = {
