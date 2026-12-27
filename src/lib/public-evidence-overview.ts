@@ -69,7 +69,8 @@ export function summarizeEndpoint(httpStatus: number | null, payload: unknown): 
     return { label: 'RESPONDING', detail: 'HTTP ' + httpStatus + ' with an explicit success response.' };
   }
 
-  if (httpStatus === 401 && body?.code === 'AUTHENTICATION_REQUIRED') {
+  // The Worker and the application server word a refused request differently; both answer 401 with ok: false.
+  if (httpStatus === 401 && body?.ok === false) {
     return {
       label: 'PROTECTED',
       detail: 'HTTP 401 for an unauthenticated request. This does not verify the signed-in session flow.',
@@ -177,6 +178,44 @@ export function summarizeRevenueEvidence(report: OperationalReport | null): Endp
   };
 }
 
+export type ServingLayer = {
+  layer: 'cloudflare-worker' | 'application-server' | 'unknown';
+  name: string;
+  /** What this layer's health endpoint did and did not check. */
+  scope: string;
+};
+
+/** The same pages are served by the Cloudflare Worker and by the application server: say which one answered. */
+export function summarizeServingLayer(payload: unknown): ServingLayer {
+  const body = isRecord(payload) ? payload : {};
+  if (body.layer === 'cloudflare-worker') {
+    return {
+      layer: 'cloudflare-worker',
+      name: 'Cloudflare Worker',
+      scope: 'The health endpoint says backend, authentication and database are not probed by that route.',
+    };
+  }
+  if (typeof body.uptimeSeconds === 'number' && typeof body.database === 'string') {
+    return {
+      layer: 'application-server',
+      name: 'Application server',
+      scope: body.database === 'ok'
+        ? 'The health endpoint also queried the database, which answered. Authentication is not probed by that route.'
+        : 'The health endpoint did not get an answer from the database. Authentication is not probed by that route.',
+    };
+  }
+  return { layer: 'unknown', name: 'Serving layer', scope: 'The health endpoint did not say which layer answered.' };
+}
+
+/** Both servers verify only the dependencies that they probed, and each has its own word for that result. */
+export function runtimeDependenciesVerified(payload: unknown): boolean {
+  if (!isRecord(payload) || payload.ok !== true || !isRecord(payload.checks)) return false;
+  const database = isRecord(payload.checks.database) ? payload.checks.database : {};
+  return database.ok === true
+    && (payload.status === 'verified-for-probed-dependencies'
+      || (payload.status === 'verified' && payload.runtime === 'railway-backend'));
+}
+
 export type RuntimeSummary = {
   worker: string;
   database: string;
@@ -195,7 +234,7 @@ export function summarizeRuntime(payload: unknown): RuntimeSummary {
 
   return {
     worker: worker.ok === true ? 'RESPONDING' : 'NOT VERIFIED',
-    database: database.ok === true && database.source === 'neon-hyperdrive'
+    database: database.ok === true && (database.source === 'neon-hyperdrive' || database.source === 'neon-postgresql')
       ? 'READ-ONLY PROBE PASSED'
       : 'NOT VERIFIED',
     neural: neural.ok === true

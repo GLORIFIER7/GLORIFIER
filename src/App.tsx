@@ -540,8 +540,6 @@ export default function App() {
             policy={policy}
             footprints={footprints}
             exposures={exposures}
-            onOpenClawbackTab={() => setActiveTab('broker')}
-            onOpenGptCoWorkTab={() => setActiveTab('ai_ceo')}
           />
         )}
         {activeTab === 'control' && (

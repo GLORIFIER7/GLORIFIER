@@ -8,6 +8,7 @@ import {
   summarizeRevenueEvidence,
   summarizeValuationEvidence,
   summarizeRuntime,
+  summarizeServingLayer,
   type EndpointSummary,
   type OperationalReport,
 } from '../lib/public-evidence-overview';
@@ -126,6 +127,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ evidenceNotice, onNavi
   const report: OperationalReport | null = parseOperationalReportResponse(reportObservation?.httpStatus ?? null, reportObservation?.body);
   const runtime = summarizeRuntime(observation('runtime')?.body);
   const health = observationSummary(observation('health'));
+  const servingLayer = summarizeServingLayer(observation('health')?.body);
   const reportsStatus = summarizeOperationalReportResponse(reportObservation?.httpStatus ?? null, reportObservation?.body);
   const identity = observationSummary(observation('identity'));
   const authBoundary = observationSummary(observation('authBoundary'));
@@ -208,10 +210,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ evidenceNotice, onNavi
 
       <section className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-          <div className="text-sm font-bold uppercase tracking-wide text-slate-400">Cloudflare Worker</div>
+          <div className="text-sm font-bold uppercase tracking-wide text-slate-400">{servingLayer.name}</div>
           <div className="mt-2"><StatusPill label={health.label} tone={health.label === 'RESPONDING' ? 'good' : 'warn'} /></div>
           <p className="mt-2 text-sm leading-relaxed text-slate-400">{health.detail}</p>
-          <p className="mt-2 text-sm leading-relaxed text-slate-400">The health endpoint says backend, authentication and database are not probed by that route.</p>
+          <p className="mt-2 text-sm leading-relaxed text-slate-400">{servingLayer.scope}</p>
         </div>
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
           <div className="text-sm font-bold uppercase tracking-wide text-slate-400">Neon operational reporting</div>

@@ -34,9 +34,11 @@ test('upsert batches keep the last row per key, in key order, within the size li
 
 test('a re-index of 1,000 models needs a few dozen database round trips, not thousands', async () => {
   const written: Record<'nodes' | 'edges', Array<Record<string, unknown>>> = { nodes: [], edges: [] };
+  const addedEdges: Array<Record<string, unknown>> = [];
   let statements = 0;
   let recordedCounts: unknown[] = [];
   const skippedId = 'model:provider-3:vendor/model-7';
+  const isNewEdge = (row: Record<string, unknown>) => row.from_node === 'model:provider-0:vendor/model-8' && row.capability === 'code';
   const originalQuery = Pool.prototype.query;
   const previousUrl = process.env.DATABASE_URL;
   // No connection is opened: every query on the pool is answered by this stub.
@@ -53,12 +55,22 @@ test('a re-index of 1,000 models needs a few dozen database round trips, not tho
     const table = /INSERT INTO glorifier_ai_web_(nodes|edges)\(/.exec(sql)?.[1] as 'nodes' | 'edges' | undefined;
     if (table && String(params[0]).startsWith('[')) {
       assert.ok(sql.includes('ORDER BY id COLLATE "C"'));
-      assert.ok(sql.includes(`WHERE glorifier_ai_web_${table}.observed_at < EXCLUDED.observed_at`));
       const batch = JSON.parse(String(params[0])) as Array<Record<string, unknown>>;
+      if (table === 'edges' && /ON CONFLICT DO NOTHING\s*$/.test(sql)) {
+        // One edge is new here. All others are stored already.
+        addedEdges.push(...batch);
+        return { rows: [], rowCount: batch.filter(isNewEdge).length };
+      }
+      assert.ok(sql.includes(`WHERE glorifier_ai_web_${table}.observed_at < EXCLUDED.observed_at`));
+      if (table === 'edges') {
+        // The table has two unique keys. DO UPDATE covers one of them, so an edge that another
+        // sync adds at the same moment fails on the other key unless it was added first.
+        assert.deepEqual(addedEdges.slice(-batch.length), batch, 'new edges are added before the update');
+      }
       assert.equal(new Set(batch.map(row => row.id)).size, batch.length, 'PostgreSQL rejects a statement that updates one row twice');
       assert.ok(batch.length <= 500, 'batch must obey the 500-row default');
       written[table].push(...batch);
-      const accepted = batch.filter(row => row.id !== skippedId && row.from_node !== skippedId);
+      const accepted = batch.filter(row => row.id !== skippedId && row.from_node !== skippedId && !isNewEdge(row));
       return { rows: accepted.map(row => ({ id: row.id })), rowCount: accepted.length };
     }
     if (sql.includes('INSERT INTO glorifier_ai_web_sync_runs')) recordedCounts = params.slice(3, 5);
@@ -73,6 +85,8 @@ test('a re-index of 1,000 models needs a few dozen database round trips, not tho
     assert.equal(models.length, 1000);
     assert.equal(written.nodes.length, result.nodeCount);
     assert.equal(written.edges.length, result.edgeCount);
+    assert.deepEqual(addedEdges, written.edges);
+    assert.equal(addedEdges.filter(isNewEdge).length, 1);
     assert.deepEqual(recordedCounts, [result.nodeCount, result.edgeCount]);
     assert.equal(result.acceptedNodeCount, result.nodeCount - 1);
     assert.equal(result.acceptedEdgeCount, result.edgeCount - 5);
