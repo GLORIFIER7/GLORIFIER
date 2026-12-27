@@ -28,9 +28,10 @@ was only skipped since, and a workflow that is only started by hand. For a check
 list keeps the first two and the skipped one under "To fix". A skipped run ran nothing and proves nothing.
 
 A check from outside GitHub Actions, such as a deploy, leaves the list only when the source that failed
-passes on the newest commit of main. Until then it stays under "Previous external failure, not proven
-fixed", also when that service was removed and never reports again. A failure that was listed before the
-list recorded its source stays there too, because no later result can prove that it is the same source.
+passes on the newest commit of main. While it fails it is under "To fix". When its result is missing,
+still running or inconclusive, or only another source passes, it moves to "Previous external failure, not
+proven fixed", also when that service was removed and never reports again. A failure that was listed before
+the list recorded its source never leaves, because no later result can prove that it is the same source.
 
 ### Red runs that no repair can end
 
