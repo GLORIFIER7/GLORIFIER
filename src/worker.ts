@@ -620,6 +620,7 @@ const runtimeVerificationChecks = (env: CloudflareEnv): Record<string, unknown> 
   neural: neuralConfigurationStatus(env),
   authentication: { ok: null, status: 'not-probed', reason: 'No public authentication probe is configured.' },
   ai: { ok: null, executed: false, status: 'not-probed', reason: 'AI provider calls are excluded from this infrastructure probe.' },
+  chains: { ok: null, status: 'not-probed', reason: 'This probe contacts no Ethereum, BNB Smart Chain or Solana RPC.' },
 });
 
 const neonRuntimeVerificationResponse = async (
