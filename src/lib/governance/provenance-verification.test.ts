@@ -107,6 +107,21 @@ test('bounded verification reports its actual window, not an independent attesta
     assert.deepEqual(result.failures.map(failure => failure.reason), ['sequence_discontinuity']);
   });
 
+  await t.test('a ledger whose first rows are gone is not reported as a clean recent window', async () => {
+    rows = [third, second];
+    const whole = await verifyProvenanceChain();
+    assert.equal(whole.ok, false, 'two rows cannot fill a window of 1000, so sequence 1 is missing');
+    assert.deepEqual(whole.failures, [{ id: second.id, sequence: 2, reason: 'missing_genesis' }]);
+    assert.equal(whole.firstCheckedSequence, 2);
+
+    const oneShort = await verifyProvenanceChain(3);
+    assert.deepEqual(oneShort.failures.map(failure => failure.reason), ['missing_genesis']);
+
+    const full = await verifyProvenanceChain(2);
+    assert.equal(full.ok, true, 'a full window may have older rows that it did not read');
+    assert.equal(full.scope, 'recent-window');
+  });
+
   await t.test('a later window must have a predecessor reference', async () => {
     rows = [fixture(3, null)];
     const result = await verifyProvenanceChain(1);

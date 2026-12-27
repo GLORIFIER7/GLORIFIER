@@ -107,12 +107,15 @@ export async function appendProvenanceEvent(
   }
 }
 
+// Rows one read may return; verification uses it to tell a full window from the whole ledger.
+const provenanceReadLimit = (limit: number): number => Math.min(Math.max(limit, 1), 1000);
+
 export async function listProvenanceEvents(limit = 100): Promise<ProvenanceEvent[]> {
   await ensureTable();
   const result = await getPostgresPool().query(
     `SELECT id,sequence,event_type,actor_id,payload,source_ref,external_ref,previous_hash,event_hash,created_at
      FROM glorifier_provenance_events ORDER BY sequence DESC LIMIT $1`,
-    [Math.min(Math.max(limit, 1), 1000)]
+    [provenanceReadLimit(limit)]
   );
   return result.rows.map(row => ({
     id: row.id,
@@ -141,6 +144,8 @@ export async function verifyProvenanceChain(limit = 1000) {
     if (previousSequence === undefined && event.sequence > 1) {
       if (event.previousHash === null) failure('missing_window_predecessor');
       else if (!/^[a-f0-9]{64}$/.test(event.previousHash)) failure('invalid_window_predecessor');
+      // A read that is not full reached the oldest stored row, so the ledger's beginning is gone.
+      if (events.length < provenanceReadLimit(limit)) failure('missing_genesis');
     }
     if (previousSequence !== undefined && event.sequence !== previousSequence + 1) failure('sequence_discontinuity');
     const { eventHash, ...base } = event;
