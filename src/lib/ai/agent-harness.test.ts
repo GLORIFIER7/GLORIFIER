@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // The governed tool-call gate runs under the same CI step (npm run test:harness).
 import './agent-harness-tool-gate.test.ts';
+import './gcef-offline-steering.test.ts';
 
 let assertionsCompleted = false;
 

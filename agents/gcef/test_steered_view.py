@@ -1,0 +1,92 @@
+import unittest
+from unittest.mock import MagicMock
+
+from active_view import ActiveView, InteractionDenied
+from steered_view import SteeredView
+
+TOP = {'action': 'scroll', 'direction': 'top'}
+BOTTOM = {'action': 'scroll', 'direction': 'bottom'}
+MARK = {'action': 'fill', 'value': 'Needs review'}
+
+
+class SteeringTests(unittest.TestCase):
+    def setUp(self):
+        self.view = self.enterContext(ActiveView(MagicMock(), {'title': 'Demo', 'text': 'Evidence'}))
+        self.page = self.view.page
+        self.adapter = SteeredView(self.view)
+
+    def test_postconditions_and_revision_sequence(self):
+        self.page.evaluate.side_effect = [None, True, None, True, True, True]
+        for index, (action, expected) in enumerate([(BOTTOM, 'bottom'), (TOP, 'top'), (MARK, 'marked')]):
+            self.assertEqual(self.adapter.apply(index, action), {'revision': index+1, 'observed': expected})
+        self.assertEqual(self.view.actions, 3)
+        self.page.locator.assert_called_once_with('#gcef-note')
+        self.page.locator.return_value.fill.assert_called_once_with('Needs review', timeout=5000)
+        with self.assertRaises(InteractionDenied):
+            SteeredView(self.view)
+
+    def test_one_lifetime_binding_even_before_the_first_action(self):
+        with self.assertRaises(InteractionDenied):
+            SteeredView(self.view)
+        self.adapter.stop()
+        with self.assertRaises(InteractionDenied):
+            SteeredView(self.view)
+        with self.assertRaises(InteractionDenied):
+            self.adapter.apply(0, TOP)
+        self.page.evaluate.assert_not_called()
+
+    def test_refuse_overwrite(self):
+        self.page.evaluate.return_value = False
+        with self.assertRaises(InteractionDenied):
+            self.adapter.apply(0, MARK)
+        self.page.locator.assert_not_called()
+        self.assertEqual(self.view.actions, 0)
+
+    def test_reject_invalid_scope_and_stale_frames_before_page_access(self):
+        for frame, action in [(1, TOP), (False, MARK), (0, {'action': 'read-note'}),
+                              (0, {'action': 'screenshot'}), (0, dict(TOP, selector='#other')),
+                              (0, dict(MARK, value='other')), (0, {'action': 'submit'})]:
+            with self.subTest(frame=frame, action=action):
+                with self.assertRaises(InteractionDenied):
+                    with ActiveView(MagicMock(), {'title': 'Demo', 'text': 'Evidence'}) as isolated:
+                        SteeredView(isolated).apply(frame, action)
+                        isolated.page.evaluate.assert_not_called()
+        self.page.evaluate.assert_not_called()
+        self.page.locator.assert_not_called()
+        self.assertEqual(self.view.actions, 0)
+
+    def test_stop_during_preflight_blocks_fill(self):
+        def takeover(_):
+            self.adapter.stop()
+            return True
+        self.page.evaluate.side_effect = takeover
+        with self.assertRaises(InteractionDenied):
+            self.adapter.apply(0, MARK)
+        self.page.locator.assert_not_called()
+        self.assertEqual(self.view.actions, 0)
+
+    def test_stop_after_scroll_requires_reconciliation(self):
+        self.page.evaluate.side_effect = lambda _: self.adapter.stop()
+        with self.assertRaises(InteractionDenied):
+            self.adapter.apply(0, BOTTOM)
+        with self.assertRaises(InteractionDenied):
+            self.adapter.apply(1, TOP)
+        self.assertEqual(self.view.actions, 1)
+        self.assertEqual(self.page.evaluate.call_count, 1)
+
+    def test_bad_observation_closes_binding(self):
+        self.page.evaluate.side_effect = [None, False]
+        with self.assertRaises(InteractionDenied):
+            self.adapter.apply(0, BOTTOM)
+        with self.assertRaises(InteractionDenied):
+            self.adapter.apply(1, TOP)
+        self.assertEqual(self.view.actions, 1)
+
+    def test_eighth_action_is_the_last(self):
+        self.page.evaluate.return_value = True
+        for i in range(8):
+            self.adapter.apply(i, TOP)
+        with self.assertRaises(InteractionDenied):
+            self.adapter.apply(8, TOP)
+        self.assertEqual(self.view.actions, 8)
+        self.assertEqual(self.page.evaluate.call_count, 16)
