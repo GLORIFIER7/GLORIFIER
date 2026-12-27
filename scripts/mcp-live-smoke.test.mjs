@@ -252,6 +252,69 @@ test('fails closed without echoing an arbitrary tool error body', async () => {
 });
 
 
+const readStagingList = async () => {
+  const text = await readFile(new URL('./mcp-conformance-staging-expected-failures.yml', import.meta.url), 'utf8');
+  const [section, ...lines] = text.split(/\r?\n/).filter((line) => line.trim() && !line.trim().startsWith('#'));
+  assert.equal(section, 'server:', 'the list holds server entries only');
+  return lines.map((line) => {
+    const match = /^  - ([a-z0-9-]+:[A-Za-z0-9-]+)$/.exec(line);
+    assert.ok(match, `an entry names one check as <scenario>:<check-id>: ${line}`);
+    return match[1];
+  });
+};
+
+// The pinned runner's rule (src/expected-failures.ts, evaluateBaseline): with a
+// list, a warning fails like a failure, and a listed check that passes is stale.
+const judge = (scenarios, entries) => {
+  const listed = new Set(entries);
+  const unexpected = [];
+  const seen = new Map();
+  for (const [scenario, checks] of Object.entries(scenarios)) {
+    for (const [id, status] of Object.entries(checks)) {
+      const entry = `${scenario}:${id}`;
+      seen.set(entry, status);
+      if ((status === 'FAILURE' || status === 'WARNING') && !listed.has(entry)) unexpected.push(entry);
+    }
+  }
+  return {
+    unexpected,
+    stale: entries.filter((entry) => seen.get(entry) === 'SUCCESS'),
+    unknown: entries.filter((entry) => !seen.has(entry)),
+  };
+};
+
+test('the staging expected-failures list matches what the official runner recorded', async () => {
+  const entries = await readStagingList();
+  assert.equal(new Set(entries).size, entries.length, 'entries are unique');
+  const { scenarios } = JSON.parse(await readFile(
+    new URL('./fixtures/mcp-product-catalog-checks-2026-12-11.json', import.meta.url), 'utf8'));
+  // The runner ignores an id that it never emits, so a typing error would go
+  // unnoticed there. The recorded run has the same catalog and the same runner.
+  assert.deepEqual(judge(scenarios, entries), {
+    // Recorded before resources/read named the missing URI. It passes now
+    // (mcp-read-tool-offline.test.mjs), so it must not be listed.
+    unexpected: ['sep-2164-resource-not-found:sep-2164-data-uri'],
+    stale: [],
+    unknown: [],
+  });
+});
+
+test('only the 2026-07-28 staging step and its loopback check use the expected-failures list', async () => {
+  const stepsUsingList = async (name) => {
+    const workflow = await readFile(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+    return workflow.split(/^      - name: /m).slice(1)
+      .filter((step) => step.includes('--expected-failures'))
+      .map((step) => step.slice(0, step.indexOf('\n')));
+  };
+  assert.deepEqual(await stepsUsingList('external-mcp-conformance.yml'), [
+    'Run official MCP 2026-07-28 frozen server requirements',
+  ]);
+  assert.deepEqual(await stepsUsingList('interoperability-linux.yml'), [
+    'Check the staging expected-failures list against the production catalog',
+  ]);
+});
+
+
 test('staging smoke-only mode does not prepare or execute the official suites', async () => {
   const workflow = await readFile(new URL('../.github/workflows/external-mcp-conformance.yml', import.meta.url), 'utf8');
   assert.match(workflow, /diagnostic_smoke_only:\s*description: [^\n]+\s*required: true\s*type: boolean\s*default: false/);
