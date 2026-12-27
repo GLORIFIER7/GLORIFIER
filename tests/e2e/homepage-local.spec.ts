@@ -242,8 +242,8 @@ test('the logo returns a scrolled visitor to the introduction', async ({ page })
 test('the AI Broker windows can be closed with a named, full-size button on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
-  await page.locator('#nav-more').click();
-  await page.locator('#tab-btn-broker').click();
+  await page.locator('[aria-controls="mobile-navigation"]').click();
+  await page.locator('#mobile-tab-btn-broker').click();
   for (const opener of ['#ai-policy-optimizer-btn', '#invite-all-ai-header-btn']) {
     await page.locator(opener).click();
     const close = page.getByRole('dialog').getByRole('button', { name: 'Close window', exact: true });
