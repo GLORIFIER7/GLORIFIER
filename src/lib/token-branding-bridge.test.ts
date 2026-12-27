@@ -71,6 +71,29 @@ test('Solana supplemental metadata uses the same pinned PNG without changing on-
   assert.equal(identity.metadata_update_authority_status, 'DISABLED_OR_ABSENT_ON_CHAIN');
 });
 
+const dashboard = readFileSync(new URL('../components/TokenBrandingBridgeDashboard.tsx', import.meta.url), 'utf8');
+
+test('dashboard logo preview loads under every base path the app is built for', () => {
+  // GitHub Pages serves the app from /GLORIFIER/ and the Android app from a relative path.
+  assert.match(dashboard, /const OFFICIAL_LOGO_PREVIEW = `\$\{import\.meta\.env\.BASE_URL\}\$\{GLORIFIER_OFFICIAL_BRAND_ASSET\.appAssetPath\}`;/);
+  assert.match(dashboard, /src=\{OFFICIAL_LOGO_PREVIEW\}/);
+  assert.doesNotMatch(dashboard, /webImageUrl/);
+  assert.doesNotMatch(GLORIFIER_OFFICIAL_BRAND_ASSET.appAssetPath, /^\//);
+});
+
+test('dashboard says the logo preview is unavailable only after the image fails', () => {
+  assert.match(dashboard, /onError=\{\(\) => setPreviewFailed\(true\)\}/);
+  assert.match(dashboard, /\{previewFailed \? \(\s*<span[^>]*>Preview unavailable<\/span>\s*\) : \(\s*<img/);
+  // The old message was read to screen readers even when the image had loaded.
+  assert.doesNotMatch(dashboard, /sr-only">[^<]*unavailable/);
+});
+
+test('dashboard shows verified logo integrity in the verified color, and its caveat in readable text', () => {
+  assert.match(dashboard, /\$\{statusClass\(token\.logo\.integrityStatus\)\}`\}>Logo integrity:/);
+  // text-slate-500 is 4.17:1 on this card, below the 4.5:1 that small text needs.
+  assert.match(dashboard, /text-slate-400">The unchanged repository PNG matches[^<]*Explorer publication is not verified\./);
+});
+
 test('accepts a valid EVM token and verified logo reference', () => {
   assert.deepEqual(validateTokenBrandingRecord(validToken), []);
 });

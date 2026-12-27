@@ -6,6 +6,9 @@ import {
 import { CANONICAL_GLORIFIER_LOGO_URI, TOKEN_BRANDING_RECORDS } from '../lib/token-branding-records';
 import { GLORIFIER_OFFICIAL_BRAND_ASSET } from '../lib/brand-assets';
 
+// BASE_URL keeps the image working on GitHub Pages and in the Android app, as in the header.
+const OFFICIAL_LOGO_PREVIEW = `${import.meta.env.BASE_URL}${GLORIFIER_OFFICIAL_BRAND_ASSET.appAssetPath}`;
+
 const providers: BrandingProvider[] = [
   { id: 'etherscan', name: 'Etherscan', mode: 'manual', requirements: ['Provider-specific listing review'], feeStatus: 'UNKNOWN', enabled: true },
   { id: 'basescan', name: 'BaseScan', mode: 'manual', requirements: ['Chain-specific listing review'], feeStatus: 'UNKNOWN', enabled: true },
@@ -15,12 +18,13 @@ const providers: BrandingProvider[] = [
 
 const statusClass = (status: string) => {
   if (status === 'VERIFIED' || status === 'READY_FOR_REVIEW') return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
-  if (status === 'PARTIALLY_VERIFIED' || status === 'MANUAL_ACTION_REQUIRED') return 'border-amber-500/30 bg-amber-500/10 text-amber-200';
+  if (status === 'PARTIALLY_VERIFIED' || status === 'MANUAL_ACTION_REQUIRED' || status === 'PENDING') return 'border-amber-500/30 bg-amber-500/10 text-amber-200';
   return 'border-rose-500/30 bg-rose-500/10 text-rose-200';
 };
 
 export const TokenBrandingBridgeDashboard: React.FC = () => {
   const [refreshCount, setRefreshCount] = useState(0);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const inspection = useMemo(
     () => buildTokenBrandingInspection(TOKEN_BRANDING_RECORDS, providers),
     [refreshCount]
@@ -62,19 +66,22 @@ export const TokenBrandingBridgeDashboard: React.FC = () => {
           <h3 className="font-semibold text-white">Canonical official logo</h3>
           <div className="mt-4 flex items-center gap-4">
             <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-md border border-slate-700 bg-slate-950">
-              <img
-                src={GLORIFIER_OFFICIAL_BRAND_ASSET.webImageUrl}
-                alt="GLORIFIER SERVICES Official Logo #001"
-                className="h-full w-full object-contain"
-                loading="lazy"
-                onError={(event) => { event.currentTarget.style.display = 'none'; }}
-              />
-              <span className="sr-only">Official artwork preview may be unavailable</span>
+              {previewFailed ? (
+                <span className="px-2 text-center text-xs text-slate-400">Preview unavailable</span>
+              ) : (
+                <img
+                  src={OFFICIAL_LOGO_PREVIEW}
+                  alt="GLORIFIER SERVICES Official Logo #001"
+                  className="h-full w-full object-contain"
+                  loading="lazy"
+                  onError={() => setPreviewFailed(true)}
+                />
+              )}
             </div>
             <div className="min-w-0">
               <span className="inline-flex rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-emerald-300">OFFICIAL ARTWORK — BYTE MATCH</span>
               <p className="mt-2 break-all font-mono text-xs text-slate-300">{CANONICAL_GLORIFIER_LOGO_URI}</p>
-              <p className="mt-1 text-xs text-slate-500">The unchanged repository PNG matches the recorded ERC-721 image SHA-256. Explorer publication is not verified.</p>
+              <p className="mt-1 text-xs text-slate-400">The unchanged repository PNG matches the recorded ERC-721 image SHA-256. Explorer publication is not verified.</p>
             </div>
           </div>
         </article>
@@ -122,7 +129,7 @@ export const TokenBrandingBridgeDashboard: React.FC = () => {
               </div>
               <p className="mt-3 break-all font-mono text-xs text-slate-400">{token.contractOrMint}</p>
               <div className="mt-3 flex flex-wrap gap-2 text-[11px]">
-                <span className="rounded border border-amber-500/30 px-2 py-1 text-amber-200">Logo integrity: {token.logo.integrityStatus.replaceAll('_', ' ')}</span>
+                <span className={`rounded border px-2 py-1 ${statusClass(token.logo.integrityStatus)}`}>Logo integrity: {token.logo.integrityStatus.replaceAll('_', ' ')}</span>
                 <span className="rounded border border-slate-700 px-2 py-1 text-slate-400">Explorer publication: NOT VERIFIED</span>
               </div>
               {token.validationErrors.length > 0 && (
