@@ -5,6 +5,7 @@ type AuthPanelIdentity = { uid: string; email: string | null; displayName: strin
 
 interface AuthPanelProps {
   currentUser: AuthPanelIdentity | null;
+  onSignedOut: () => void;
 }
 
 const friendlyAuthError = (error: any) => {
@@ -28,7 +29,7 @@ const friendlyAuthError = (error: any) => {
   return map[code] || error?.message || 'Authentication failed. Please try again.';
 };
 
-export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser }) => {
+export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser, onSignedOut }) => {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
@@ -164,6 +165,8 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser }) => {
             onClick={async () => {
               try {
                 await logout();
+                // Firebase reports its own sign-out only, so an Auth0 session has to be ended here.
+                onSignedOut();
                 await verifyLogout();
                 setMessage({ type: 'success', text: 'Logout verified: Firebase session cleared and protected API rejected the signed-out request.' });
               } catch (error) {

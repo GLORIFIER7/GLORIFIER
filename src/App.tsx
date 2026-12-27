@@ -16,6 +16,7 @@ const ConnectionAuthorizationDashboard = React.lazy(() => import('./components/C
 const GeasArchitectureScientistDashboard = React.lazy(() => import('./components/GeasArchitectureScientistDashboard').then((module) => ({ default: module.GeasArchitectureScientistDashboard })));
 const BusinessIntelligenceArchitecturePanel = React.lazy(() => import('./components/BusinessIntelligenceArchitecturePanel').then((module) => ({ default: module.BusinessIntelligenceArchitecturePanel })));
 const AutonomousCoreWidget = React.lazy(() => import('./components/AutonomousCoreWidget').then((module) => ({ default: module.AutonomousCoreWidget })));
+const LinuxHostControl = React.lazy(() => import('./components/LinuxHostControl').then((module) => ({ default: module.LinuxHostControl })));
 const MobileDeviceControl = React.lazy(() => import('./components/MobileDeviceControl').then((module) => ({ default: module.MobileDeviceControl })));
 const AgentMinerDashboard = React.lazy(() => import('./components/AgentMinerDashboard').then((module) => ({ default: module.AgentMinerDashboard })));
 const AgentNetworkDashboard = React.lazy(() => import('./components/AgentNetworkDashboard').then((module) => ({ default: module.AgentNetworkDashboard })));
@@ -490,6 +491,7 @@ export default function App() {
         setActiveTab={navigateToTab}
         pendingOffersCount={pendingOffersCount}
         currentUser={currentUser}
+        onSignedOut={() => setCurrentUser(null)}
       />
 
       {activeTab !== 'overview' && evidenceNotice}
@@ -531,7 +533,7 @@ export default function App() {
             onToggleAutoHeal={(enabled) => setSentinelState(s => ({ ...s, autoHealEnabled: enabled }))}
           />
         )}
-        {activeTab === 'connections' && <ConnectionAuthorizationDashboard />}
+        {activeTab === 'connections' && <><ConnectionAuthorizationDashboard /><LinuxHostControl key={currentUser?.uid ?? 'signed-out'} /></>}
         {activeTab === 'mobile' && <MobileDeviceControl />}
         {activeTab === 'scientists' && <AiScientistFleetConsole />}
         {activeTab === 'agent_miner' && <AgentMinerDashboard />}

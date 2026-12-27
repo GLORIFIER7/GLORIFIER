@@ -142,7 +142,9 @@ test('official runner preload sends only staging requests and never follows redi
   const originalFetch = globalThis.fetch;
   const attempted = [];
   globalThis.fetch = async (request, options) => {
-    attempted.push([request, options.redirect, options.headers.get('cf-access-client-id')]);
+    attempted.push([request, options.redirect, new Headers(options.headers).get('cf-access-client-id')]);
+    // The preload first asks for the Worker's own answer to a bare GET.
+    if (attempted.length === 1) return new Response(null, { status: 405, headers: { allow: 'POST' } });
     return new Response(null, { status: 307, headers: { location: 'https://glorifier.pages.dev/mcp' } });
   };
   try {
@@ -152,7 +154,10 @@ test('official runner preload sends only staging requests and never follows redi
     await assert.rejects(fetch('https://glorifier.pages.dev/mcp'), /outside/i);
     const request = new Request(stagingTarget, { redirect: 'follow' });
     await fetch(request, { redirect: 'follow' });
-    assert.deepEqual(attempted, [[request, 'error', 'test-client-id']]);
+    assert.deepEqual(attempted, [
+      [stagingTarget, 'manual', 'test-client-id'],
+      [request, 'error', 'test-client-id'],
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
     delete process.env.MCP_CONFORMANCE_URL;

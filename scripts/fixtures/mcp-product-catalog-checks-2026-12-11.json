@@ -1,0 +1,195 @@
+{
+  "source": {
+    "run": "Official MCP 2026-07-28 requirements against the production catalog, 2026-12-11 02:54 UTC",
+    "runner": "modelcontextprotocol/conformance@96a6f9478b7f2e125cf0360a213383cf57533893",
+    "sourceCommit": "afb4244b51733ff882518a1ad22508860ac9a2d5",
+    "totals": "91 passed, 72 failed; 31 of the 72 are in scored scenarios",
+    "note": "Scored scenarios only, one status per check id (the most severe), as the runner's baseline check reads them."
+  },
+  "scenarios": {
+    "caching": {
+      "sep-2549-cache-scope-valid": "SUCCESS",
+      "sep-2549-prompts-list-caching-hints": "SUCCESS",
+      "sep-2549-resources-list-caching-hints": "SUCCESS",
+      "sep-2549-resources-read-caching-hints": "SUCCESS",
+      "sep-2549-resources-templates-list-caching-hints": "SUCCESS",
+      "sep-2549-tools-list-caching-hints": "SUCCESS",
+      "sep-2549-ttl-non-negative": "SUCCESS",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "completion-complete": {
+      "completion-complete": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "dns-rebinding-protection": {
+      "localhost-host-rebinding-rejected": "FAILURE",
+      "localhost-host-valid-accepted": "FAILURE"
+    },
+    "input-required-result-basic-elicitation": {
+      "sep-2322-elicitation-incomplete": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-basic-list-roots": {
+      "sep-2322-list-roots-incomplete": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-basic-sampling": {
+      "sep-2322-sampling-incomplete": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-capability-check": {
+      "sep-2322-respect-client-capabilities": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-ignore-extra-params": {
+      "sep-2322-ignore-unexpected-params": "WARNING",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-missing-input-response": {
+      "sep-2322-missing-response-rerequests": "WARNING",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-multi-round": {
+      "sep-2322-multi-round-r1": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-multiple-input-requests": {
+      "sep-2322-multiple-inputs-incomplete": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-non-tool-request": {
+      "sep-2322-non-tool-incomplete": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-request-state": {
+      "sep-2322-request-state-incomplete": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-result-type": {
+      "sep-2322-result-type-included": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-tampered-state": {
+      "sep-2322-reject-tampered-state": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-unsupported-methods": {
+      "sep-2322-not-on-unsupported-requests": "SUCCESS",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "input-required-result-validate-input": {
+      "sep-2322-error-on-protocol-error": "SUCCESS",
+      "sep-2322-validate-input-responses": "SUCCESS",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "prompts-get-embedded-resource": {
+      "prompts-get-embedded-resource": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "prompts-get-simple": {
+      "prompts-get-simple": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "prompts-get-with-args": {
+      "prompts-get-with-args": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "prompts-get-with-image": {
+      "prompts-get-with-image": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "prompts-list": {
+      "prompts-list": "SUCCESS",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "resources-list": {
+      "resources-list": "SUCCESS",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "resources-read-binary": {
+      "resources-read-binary": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "resources-read-text": {
+      "resources-read-text": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "resources-templates-read": {
+      "resources-templates-read": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "sep-2164-resource-not-found": {
+      "sep-2164-data-uri": "WARNING",
+      "sep-2164-error-code": "SUCCESS",
+      "sep-2164-no-empty-contents": "SUCCESS",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "server-sse-multiple-streams": {
+      "server-accepts-multiple-post-streams": "SUCCESS"
+    },
+    "server-stateless": {
+      "sep-2575-discover-capabilities-match-handlers": "SUCCESS",
+      "sep-2575-http-server-error-jsonrpc-id": "SUCCESS",
+      "sep-2575-http-server-header-mismatch-400": "SUCCESS",
+      "sep-2575-http-server-meta-invalid-400": "SUCCESS",
+      "sep-2575-http-server-method-not-found-404": "SUCCESS",
+      "sep-2575-http-server-method-not-found-404-initialize": "SUCCESS",
+      "sep-2575-http-server-method-not-found-404-logging-setlevel": "SUCCESS",
+      "sep-2575-http-server-method-not-found-404-ping": "SUCCESS",
+      "sep-2575-http-server-method-not-found-404-resources-subscribe": "SUCCESS",
+      "sep-2575-http-server-method-not-found-404-resources-unsubscribe": "SUCCESS",
+      "sep-2575-http-server-no-independent-requests-on-stream": "FAILURE",
+      "sep-2575-http-server-unsupported-version-400": "SUCCESS",
+      "sep-2575-missing-capability-http-400": "FAILURE",
+      "sep-2575-request-meta-client-info-optional": "SUCCESS",
+      "sep-2575-request-meta-invalid-missing-client-capabilities": "SUCCESS",
+      "sep-2575-request-meta-invalid-missing-meta": "SUCCESS",
+      "sep-2575-request-meta-invalid-missing-protocol-version": "SUCCESS",
+      "sep-2575-server-declares-prompts-in-discover": "SUCCESS",
+      "sep-2575-server-honors-notification-filter": "SKIPPED",
+      "sep-2575-server-identifies-in-result-meta": "SUCCESS",
+      "sep-2575-server-implements-discover": "SUCCESS",
+      "sep-2575-server-no-log-without-loglevel": "FAILURE",
+      "sep-2575-server-rejects-undeclared-capability": "FAILURE",
+      "sep-2575-server-sends-prompts-list-changed-on-subscription": "SKIPPED",
+      "sep-2575-server-sends-subscription-ack": "SKIPPED",
+      "sep-2575-server-sends-tools-list-changed-on-subscription": "SKIPPED",
+      "sep-2575-server-tags-subscription-id": "SKIPPED",
+      "sep-2575-server-unsupported-version-error": "SUCCESS"
+    },
+    "tools-call-audio": {
+      "tools-call-audio": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "tools-call-embedded-resource": {
+      "tools-call-embedded-resource": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "tools-call-error": {
+      "tools-call-error": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "tools-call-image": {
+      "tools-call-image": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "tools-call-mixed-content": {
+      "tools-call-mixed-content": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "tools-call-simple-text": {
+      "tools-call-simple-text": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "tools-call-with-progress": {
+      "tools-call-with-progress": "FAILURE",
+      "wire-schema-valid": "SUCCESS"
+    },
+    "tools-list": {
+      "tools-list": "SUCCESS",
+      "tools-list-deterministic-order": "SUCCESS",
+      "tools-name-format": "SUCCESS",
+      "wire-schema-valid": "SUCCESS"
+    }
+  }
+}

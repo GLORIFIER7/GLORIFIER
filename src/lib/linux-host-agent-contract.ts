@@ -93,10 +93,11 @@ export function normalizeLinuxHostHeartbeat(input: unknown): LinuxHostHeartbeat 
   }
   if (!/^[A-Za-z0-9._+-]+$/.test(normalized.agentVersion)) throw new Error('agentVersion is invalid');
   if (!/^[A-Za-z0-9._-]+$/.test(normalized.hostname)) throw new Error('hostname is invalid');
-  if (!/^[A-Za-z0-9._+ /()'-]+$/.test(normalized.distribution)) throw new Error('distribution is invalid');
+  // "Pop!_OS 22.04 LTS" is a real PRETTY_NAME, and "3.14.0a2+" a real python_version().
+  if (!/^[A-Za-z0-9._+! /()'-]+$/.test(normalized.distribution)) throw new Error('distribution is invalid');
   if (!/^[A-Za-z0-9._+~-]+$/.test(normalized.kernelRelease)) throw new Error('kernelRelease is invalid');
   if (!/^[A-Za-z0-9_]+$/.test(normalized.architecture)) throw new Error('architecture is invalid');
-  if (!/^[0-9]+(?:\.[0-9]+){1,2}(?:[A-Za-z][A-Za-z0-9.]*)?$/.test(normalized.pythonVersion)) throw new Error('pythonVersion is invalid');
+  if (!/^[0-9]+(?:\.[0-9]+){1,2}(?:[A-Za-z][A-Za-z0-9.]*)?\+?$/.test(normalized.pythonVersion)) throw new Error('pythonVersion is invalid');
   return normalized as LinuxHostHeartbeat;
 }
 

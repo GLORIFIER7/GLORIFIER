@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
+import { Pool } from 'pg';
+import {
+  A2A_MAX_MACHINE_CLIENTS, createPostgresA2AMachineClientStore, type A2AMachineClientRecord,
+} from './a2a-machine-auth.ts';
 import { AmbiguousProviderExecutionError } from './ai/completion.ts';
 import { getPostgresPool } from './db/postgres.ts';
 import {
@@ -702,4 +706,97 @@ test('PostgreSQL model catalog refuses stale and equal timestamps', { timeout: 2
     else process.env.OPENROUTER_BASE_URL = previousUrl;
     await pool.query("DELETE FROM glorifier_model_network_nodes WHERE provider_id='openrouter' AND model=$1", [model]);
   }
+});
+
+// #1081: the unit tests use a scripted pool. These run the same store on real, separate connections.
+const machineClient = (name: string, createdAt: Date): A2AMachineClientRecord => ({
+  clientId: `a2a-client-pg-${name}`, clientName: 'PostgreSQL contention test', secretSha256: '0'.repeat(64),
+  createdAt: createdAt.toISOString(), revokedAt: null, authMethod: 'client_secret_basic',
+  expiresAt: new Date(createdAt.getTime() + 86_400_000).toISOString(),
+});
+
+const machineClientTable = async () => (
+  await getPostgresPool().query("SELECT to_regclass('glorifier_a2a_machine_clients') AS relation")
+).rows[0].relation;
+
+async function withMachineClientStores(
+  run: (stores: ReturnType<typeof createPostgresA2AMachineClientStore>[], pools: Pool[]) => Promise<void>,
+) {
+  assert.equal(await machineClientTable(), null, 'refusing to touch an existing machine-client table');
+  const errors: unknown[] = [];
+  const pools = Array.from({ length: 4 }, () => new Pool({ connectionString: process.env.A2A_TEST_DATABASE_URL, max: 2 }));
+  try {
+    const sessions = await Promise.all(pools.map(async (pool) => (await pool.query('SELECT pg_backend_pid() AS pid')).rows[0].pid));
+    assert.equal(new Set(sessions).size, pools.length);
+    await run(pools.map((pool) => createPostgresA2AMachineClientStore(() => pool)), pools);
+  } catch (error) {
+    errors.push(error);
+  }
+  // The table goes whatever failed before, and no failure is lost.
+  for (const ending of await Promise.allSettled(pools.map((pool) => pool.end()))) {
+    if (ending.status === 'rejected') errors.push(ending.reason);
+  }
+  await getPostgresPool().query('DROP TABLE IF EXISTS glorifier_a2a_machine_clients').catch((error) => errors.push(error));
+  if (errors.length > 1) throw new AggregateError(errors, errors.map(String).join('; '));
+  if (errors.length) throw errors[0];
+}
+
+test('the machine-client tests drop their table when a pool fails to end, and never one that was there before', { timeout: 20_000 }, async () => {
+  await assert.rejects(withMachineClientStores(async (stores, [pool]) => {
+    await stores[0].get('a2a-client-pg-none');
+    assert.notEqual(await machineClientTable(), null);
+    const end = pool.end.bind(pool);
+    Object.assign(pool, { end: async () => { await end(); throw new Error('simulated shutdown failure'); } });
+    throw new Error('simulated test failure');
+  }), /simulated test failure.*simulated shutdown failure/);
+  assert.equal(await machineClientTable(), null);
+
+  await getPostgresPool().query('CREATE TABLE glorifier_a2a_machine_clients (client_id TEXT)');
+  try {
+    await assert.rejects(withMachineClientStores(async () => assert.fail('must not run')), /refusing to touch/);
+    assert.notEqual(await machineClientTable(), null);
+  } finally {
+    await getPostgresPool().query('DROP TABLE glorifier_a2a_machine_clients');
+  }
+});
+
+test('PostgreSQL lets independent machine-client stores create the schema at the same moment', { timeout: 20_000 }, async () => {
+  await withMachineClientStores(async (stores) => {
+    assert.deepEqual(await Promise.all(stores.map((store) => store.get('a2a-client-pg-none'))), [null, null, null, null]);
+  });
+});
+
+test('PostgreSQL gives the last machine-client slot to one of several connections, and a failed admission frees it', { timeout: 30_000 }, async () => {
+  await withMachineClientStores(async (stores, [pool]) => {
+    const now = new Date();
+    // The table as it was before the method and the expiry were stored, with one such client in it.
+    await pool.query(`CREATE TABLE glorifier_a2a_machine_clients (client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL,
+      secret_sha256 TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ)`);
+    await pool.query("INSERT INTO glorifier_a2a_machine_clients VALUES ('a2a-client-pg-legacy', 'legacy', $1, $2, NULL)", ['0'.repeat(64), now]);
+    for (const legacy of await Promise.all(stores.map((store) => store.get('a2a-client-pg-legacy')))) {
+      // Neither value is guessed, so the token endpoint keeps refusing this client.
+      assert.equal(legacy?.authMethod, null);
+      assert.equal(legacy?.expiresAt, null);
+    }
+
+    // Every slot but one is taken by clients registered before the hourly window.
+    await pool.query(`INSERT INTO glorifier_a2a_machine_clients (client_id, client_name, secret_sha256, created_at, auth_method, expires_at)
+      SELECT 'a2a-client-pg-seed-' || n, 'seed', $1, $2::timestamptz - interval '2 hours', 'client_secret_basic', $2::timestamptz + interval '1 day'
+      FROM generate_series(1, $3::int) AS n`, ['0'.repeat(64), now, A2A_MAX_MACHINE_CLIENTS - 1]);
+    const activeClients = async () => (await pool.query(`SELECT COUNT(*)::int AS n FROM glorifier_a2a_machine_clients
+      WHERE revoked_at IS NULL AND auth_method IS NOT NULL AND expires_at > $1`, [now])).rows[0].n;
+
+    const contenders = stores.map((_, index) => machineClient(`contender-${index}`, now));
+    const admitted = await Promise.all(stores.map((store, index) => store.admit(contenders[index])));
+    assert.equal(admitted.filter(Boolean).length, 1);
+    assert.equal(await activeClients(), A2A_MAX_MACHINE_CLIENTS);
+
+    const winner = contenders[admitted.indexOf(true)];
+    assert.equal(await stores[0].revoke(winner.clientId, now.toISOString()), true);
+    // The same id again violates the primary key inside the transaction. The slot must stay free.
+    await assert.rejects(stores[1].admit(winner));
+    assert.equal(await activeClients(), A2A_MAX_MACHINE_CLIENTS - 1);
+    assert.equal(await stores[2].admit(machineClient('after-rollback', now)), true);
+    assert.equal(await stores[3].admit(machineClient('one-too-many', now)), false);
+  });
 });
