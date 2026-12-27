@@ -1032,22 +1032,23 @@
       "id": "mcp-2026-07-28",
       "status": "FAILED",
       "acceptance_criterion": "Full frozen modern server suite and independent external-client evidence",
-      "observation": "The last official modern server requirements run failed (99 raw passes, 63 raw failures). Signed PRs #1264 and #1265 add scoped prompt-flow diagnostics; credential-free local tests on current main passed, but the newer diagnostic has not been run by the external workflow. The same pinned runner passed exact-main loopback tools/list 4/4, prompts/list 2/2 and resources/list 2/2; no external acceptance change.",
-      "commit_sha": "95ee82cfe57f47d1bad1a94f8a3ddc246e049866",
+      "observation_time_utc": "2026-12-21T04:16:32Z",
+      "origin": "OFFICIAL_STAGING",
+      "observation": "The last official modern server run failed on the isolated staging Worker: 91 raw passes, 72 raw failures. The archive names no deployed source revision. 31 of the failed checks are scored for this revision: 29 ask for a sample tool, resource or prompt that the product catalog does not have, and 2 need a localhost target. The pinned suite passes 38 of 38 scenarios on loopback with the sample catalog. The production run recorded on December 4 had 99 raw passes and 63 raw failures.",
+      "commit_sha": "2d1cbd1c2f15e0d08e26033f762c5fe03a9748ed",
       "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/50726891430/job/156531674694",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/50764826968",
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/471#issuecomment-7912590564",
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46338296918/job/141583658844",
-        "https://blog.modelcontextprotocol.io/posts/2026-07-28/",
-        "https://github.com/GLORIFIER7/GLORIFIER/pull/1264",
-        "https://github.com/GLORIFIER7/GLORIFIER/pull/1265",
-        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47245759352",
-        "https://github.com/GLORIFIER7/GLORIFIER/issues/471#issuecomment-7407601967"
+        "https://blog.modelcontextprotocol.io/posts/2026-07-28/"
       ],
       "tests": {
-        "raw_passed": 99,
-        "raw_failed": 63,
+        "raw_passed": 91,
+        "raw_failed": 72,
         "non_scoring_extension_pending_scenarios": 13
       },
-      "runtime": null,
+      "runtime": "Isolated staging Worker glorifier-mcp-staging; deployed source revision not recorded. The commit is the workflow that ran.",
       "signature": null,
       "independent_approval_url": null,
       "additional_expenditure": {
@@ -1055,23 +1056,29 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": null,
-      "next_executable_action": "Verify a target release and zero-cost capacity, then run the existing external workflow and preserve the scoped and official results separately.",
+      "remaining_blocker": "The staging run has no checked list of the failures that belong to the sample catalog, so it cannot tell a new failure from an expected one.",
+      "next_executable_action": "Merge the checked expected-failures list (#1585), deploy that source to the isolated staging Worker and dispatch the external workflow once. Keep the raw counts beside the judged result.",
       "scope": "evidence readback"
     },
     {
       "id": "a2a-cryptographic-identity",
-      "status": "BLOCKED",
+      "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "Independently verify trusted signed Agent Card, expiry/revocation and credential/authority separation",
-      "observation": "The exact-main staging Agent Card builder does not emit the signatures field. The observed authenticated staging probe verifies discovery and bearer access, not a trusted signed Agent Card.",
-      "commit_sha": "41f5f388f7968890c64a67eb1ebff5da7a5bb8e9",
+      "observation_time_utc": "2026-12-14T10:55:41Z",
+      "origin": "OFFICIAL_STAGING",
+      "observation": "The staging Agent Card is signed. The official staging job checked its ES256 signature against the pinned staging public key before the suite started, and the endpoint refused a missing and a wrong bearer token. Expiry and revocation of the card key were not tested. The production card carries no signature (read 2026-12-27). On December 4 no card was signed.",
+      "commit_sha": "b70cac9c76c05b790047059e3753947e646c42bd",
       "evidence": [
-        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/interoperability-gap-register.md",
-        "https://github.com/GLORIFIER7/GLORIFIER/blob/41f5f388f7968890c64a67eb1ebff5da7a5bb8e9/src/lib/a2a-v1.ts",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/49269863527/job/151585044380",
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/471#issuecomment-7696286498",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1437",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1454",
         "https://a2a-protocol.org/v1.0.1/specification/"
       ],
-      "tests": null,
-      "runtime": null,
+      "tests": {
+        "staging_card_signature_verified": 1
+      },
+      "runtime": "Cloudflare staging v13 / ce5b7317-83a9-4ffb-bce4-dcbe1c04c436",
       "signature": null,
       "independent_approval_url": null,
       "additional_expenditure": {
@@ -1079,8 +1086,8 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "No verified existing Agent Card signing identity, trusted key distribution, or exact-release signed card. Do not repurpose the GitHub commit signer.",
-      "next_executable_action": "Identify the existing trusted key and approved staging verification surface without reading key material.",
+      "remaining_blocker": "No production signing key is provisioned by the owner, and key expiry and revocation have no live test.",
+      "next_executable_action": "The owner decides whether production gets its own A2A_AGENT_CARD_SIGNING_JWK. Until then test rotation and revocation of the staging key only. Do not repurpose the GitHub commit signer.",
       "scope": "evidence readback"
     },
     {
@@ -1180,29 +1187,31 @@
       "id": "native-digital-me-repair",
       "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "Native scheduled repair through signing, independent approval, protected merge and reconciliation",
-      "observation": "The latest inspected scheduled tick was IDLE with zero eligible missions and no execution or publication authorization. A later protected preflight authenticated the dispatcher over verified TLS and found zero current-main missions and zero matching grants. The standing-policy schema was then applied and read back on authorized Neon; the table has zero policy rows. The existing explicit grant table contains one row, not evidence of a current matching grant.",
-      "commit_sha": "899e0c1e6295d0e471843593376048418c403214",
+      "observation_time_utc": "2026-12-27T10:48:00Z",
+      "observation": "One owner-authorized mission went from signed draft through independent approval, protected merge and reconciliation on 2026-12-14 (#1452, runs 41 and 42). The independent receipt review on 2026-12-15 stopped at one open check: nobody had recomputed the candidate digest from the changed bytes. Recomputed on 2026-12-27 from the base and merge commits, and separately from the pinned recipe, it equals the receipt's d56fa5ae71e7e3f0a75135adc6a3647f01f88d9e3baf724433e40d7697e7dead. The reviewer has not decided again. The mission was dispatched by hand, so it shows no unattended discovery or recovery.",
+      "commit_sha": "12d0903ef807519e294bb4a7afe28270e3618e6d",
       "evidence": [
-        "https://github.com/GLORIFIER7/GLORIFIER/pull/1129",
-        "https://github.com/GLORIFIER7/GLORIFIER/pull/1246",
-        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/46933946098/job/143650303869",
-        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47061029922/job/144096270483",
-        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47187801717/job/144544704044",
-        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47250813611/job/144765760556",
-        "https://github.com/GLORIFIER7/GLORIFIER/pull/1266"
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1452",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/49253387984",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/49255855183",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/49554964220",
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/1034#issuecomment-7694198284",
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/1034#issuecomment-7737407526"
       ],
-      "tests": null,
+      "tests": {
+        "reconciled_missions": 1
+      },
       "runtime": null,
-      "signature": null,
+      "signature": "GitHub verified for the mission head and merge",
       "independent_approval_url": null,
       "additional_expenditure": {
         "currency": "USD",
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "No active standing policy or eligible repair with an exact GEAS grant has been verified. The unattended signed lifecycle remains undemonstrated.",
-      "next_executable_action": "Identify a genuine pending repair covered by a reviewed recipe and verify an exact GEAS grant. Require independent approval and protected merge, then record post-merge evidence. Do not activate a policy merely to replay an already-applied recipe.",
-      "scope": "schema readback and scoped dispatcher preflight only; not unattended lifecycle verification"
+      "remaining_blocker": "The independent reviewer has not accepted or rejected the receipt since the digest was recomputed. Unattended activation stays gated by the owner.",
+      "next_executable_action": "Give the reviewer the recomputed digest for an accept or reject of this one receipt. No new grant or run.",
+      "scope": "one owner-authorized mission; not unattended lifecycle verification"
     },
     {
       "id": "kubernetes-gpu",
@@ -1421,13 +1430,16 @@
       "id": "deployment-parity",
       "status": "BLOCKED",
       "acceptance_criterion": "Exact signed source matches deployed environment with approved rollback and $0 capacity",
-      "observation": "Production v1021 is at 95ee82c; A2A staging v11 at 089c4f8; verified CI staging artifact is not deployed.",
-      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "observation_time_utc": "2026-12-27T10:48:00Z",
+      "observation": "Read-only on 2026-12-27: the production Worker reports source afb4244 (deployed 2026-12-11, version c75e7b6f), 181 commits behind main e9bf93b. A2A staging runs v13 from b70cac9, and the MCP staging Worker was last changed on 2026-12-21 with no recorded source. The Railway application server deployed main e9bf93b on merge, by its own deployment record.",
+      "commit_sha": "e9bf93bafce1e84851c046935c7a262c744fd673",
       "evidence": [
-        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/47052000866/artifacts/15693915304"
+        "https://glorifier.pages.dev/api/build-info",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/48701473423",
+        "https://github.com/GLORIFIER7/GLORIFIER/commit/e9bf93bafce1e84851c046935c7a262c744fd673"
       ],
       "tests": null,
-      "runtime": "Production v1021; staging v11",
+      "runtime": "Production Worker c75e7b6f; A2A staging v13",
       "signature": null,
       "independent_approval_url": null,
       "additional_expenditure": {
@@ -1435,18 +1447,21 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "Cloudflare capacity/spend readback restricted; no exact artifact rollout approval",
-      "next_executable_action": "Reuse existing artifact; require Cloudflare free-capacity readback and exact rollout authorization.",
+      "remaining_blocker": "No owner approval to deploy current main to the production Worker, and no Cloudflare capacity readback for it.",
+      "next_executable_action": "With the owner's yes, dispatch the production Worker deploy for one exact main commit after a free-capacity readback, and keep c75e7b6f as the rollback.",
       "scope": "evidence readback"
     },
     {
       "id": "linux-host-and-neural",
       "status": "BLOCKED",
       "acceptance_criterion": "Owner-enrolled Linux host completes a fixed least-privilege task, revocation and authenticated Neural exchange",
-      "observation": "CI and binding presence do not prove real host enrollment or Neural execution.",
-      "commit_sha": "d56ecbd092fcc0d86007cde1ed714b17a9844a2c",
+      "observation_time_utc": "2026-12-27T10:48:00Z",
+      "observation": "No real host is enrolled. The agent, its lease, expiry and revocation rules and the PostgreSQL paths are tested in CI. The five owner routes had no screen, so only hand-made API calls could enroll a host. The production Worker has no backend origin and answers 503 for them; the application server has them. Neural is alive but not ready: its external egress is off by policy.",
+      "commit_sha": "e9bf93bafce1e84851c046935c7a262c744fd673",
       "evidence": [
-        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/interoperability-capabilities.json",
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/e9bf93bafce1e84851c046935c7a262c744fd673/docs/architecture/linux-host-agent.md",
+        "https://glorifier.pages.dev/api/neural/ready",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1586",
         "https://github.com/GLORIFIER7/GLORIFIER/issues/471"
       ],
       "tests": null,
@@ -1458,19 +1473,22 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "No real enrolled host or approved current live exchange evidence",
-      "next_executable_action": "Identify existing authorized no-cost host and exact service authority. Do not provision.",
+      "remaining_blocker": "The owner has not enrolled a host, and Neural egress is disabled.",
+      "next_executable_action": "After the owner screen is merged (#1586), the owner enrolls one throwaway Linux shell, runs the three checks and revokes it. Neural egress stays a separate owner decision.",
       "scope": "evidence readback"
     },
     {
       "id": "chain-and-organization-identity",
       "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "Corroborated chain-specific deployment provenance and verified organization identity",
-      "observation": "Historical read-only chain checkpoints do not establish current settlement or organization domain and mail authority.",
+      "observation_time_utc": "2026-12-27T10:48:00Z",
+      "observation": "The BNB Smart Chain record is fully verified on technical evidence. Ethereum has the owner-designated contract and a second GLR contract from the same deployer whose relationship is undecided. Two historical Solana mint signatures conflict, and a second reviewer has not settled them. The production identity route answers 503 because no owned domain and mail address are configured.",
       "commit_sha": null,
       "evidence": [
-        "https://github.com/GLORIFIER7/GLORIFIER/issues/471",
-        "https://github.com/GLORIFIER7/GLORIFIER/blob/d56ecbd092fcc0d86007cde1ed714b17a9844a2c/docs/architecture/interoperability-capabilities.json"
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/e9bf93bafce1e84851c046935c7a262c744fd673/docs/canonical-asset-registry.md",
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/e9bf93bafce1e84851c046935c7a262c744fd673/docs/solana-signature-provenance-review.md",
+        "https://glorifier.pages.dev/api/identity",
+        "https://github.com/GLORIFIER7/GLORIFIER/issues/471"
       ],
       "tests": null,
       "runtime": null,
@@ -1481,8 +1499,8 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "Canonical Ethereum selection, Solana provenance and organization identity not confirmed",
-      "next_executable_action": "Read existing signed chain/organization records; preserve separate canonical and economic claims.",
+      "remaining_blocker": "Owner statement on the second Ethereum contract, a second review of the Solana signatures, and an owned domain with its mail address.",
+      "next_executable_action": "The owner states what the second Ethereum contract is and names a domain they own. A second person or provider reads the two Solana signatures.",
       "scope": "evidence readback"
     },
     {

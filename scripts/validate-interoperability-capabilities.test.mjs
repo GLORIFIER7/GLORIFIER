@@ -311,6 +311,41 @@ test('Issue 471 keeps A2A staging failures separate from diagnostic passes and N
   }
 });
 
+test('Issue 471 ledger rows agree with the newest runs that the other records name', async () => {
+  const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
+  const ledger = JSON.parse(await readFile(verificationLedger, 'utf8'));
+  const [matrix, conformance] = await Promise.all([
+    read('../docs/INTEROPERABILITY-VERIFICATION-MATRIX.md'),
+    read('../docs/architecture/mcp-reference-conformance.md'),
+  ]);
+  const row = (id) => ledger.capabilities.find((item) => item.id === id);
+  const line = (name) => matrix.split('\n').find((text) => text.startsWith(`| ${name}`));
+  const tally = ({ passed, failed }) => `${passed} passed, ${failed} failed`;
+
+  // The run that verified the card's signature is the A2A run. One row must not deny what the other records.
+  const [staging, card] = [row('a2a-1.0'), row('a2a-cryptographic-identity')];
+  assert.match(staging.observation, /signature verification passed/);
+  assert.equal(card.status, 'PARTIALLY VERIFIED');
+  assert.equal(card.commit_sha, staging.commit_sha);
+  assert.ok(card.evidence.includes(staging.evidence[0]));
+  assert.match(card.remaining_blocker, /expiry and revocation/);
+  assert.ok(line('A2A v1.0 conformance').includes(tally(staging.tests)));
+  assert.ok(line('A2A cryptographic identity').includes(staging.evidence[0]));
+
+  const mcp = row('mcp-2026-07-28');
+  assert.equal(mcp.status, 'FAILED');
+  const result = { passed: mcp.tests.raw_passed, failed: mcp.tests.raw_failed };
+  const recorded = conformance.split('\n').find((text) => text.includes(mcp.evidence[0]));
+  assert.ok(recorded?.includes(tally(result)), 'the first MCP run must be the one in the conformance record');
+  assert.ok(line('MCP 2026-07-28').includes(mcp.evidence[0]));
+
+  // A refreshed row says when it was read. A row without its own time is as old as the ledger.
+  for (const item of ledger.capabilities.filter((entry) => entry.observation_time_utc)) {
+    assert.ok(Date.parse(item.observation_time_utc) > Date.parse(ledger.observation_time_utc), item.id);
+    assert.ok(item.evidence.length > 0, item.id);
+  }
+});
+
 test('Issue 471 staging evidence must be fresh even when the evidence kind qualifies', async (t) => {
   const registry = JSON.parse(await readFile(documents[0], 'utf8'));
   const protocol = registry.capabilities.find((item) => item.id === 'protocol.a2a-mcp-adapters');
