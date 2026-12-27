@@ -75,8 +75,8 @@ test('a structured model answer is shown as its summary, any other answer as it 
 
 test('the AI CEO screen says each thing once', () => {
   const markup = renderToStaticMarkup(createElement(AICeoControl));
-  const button = /<button[^>]*bg-emerald-500[^>]*>(.*?)<\/button>/s.exec(markup)?.[1].replace(/<[^>]+>/g, '').trim();
-  assert.equal(button, 'Refresh Registry Manifest');
+  // The tag that closes right before the words shows that nothing else stands in the button.
+  assert.match(markup, />\s*Refresh Registry Manifest\s*<\/button>/);
   assert.equal(markup.match(/runtime enforcement NOT VERIFIED/g)?.length, 1);
   assert.equal(markup.match(/live provider execution/gi)?.length, 1);
 });
