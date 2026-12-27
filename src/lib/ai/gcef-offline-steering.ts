@@ -57,8 +57,6 @@ export function createOfflineSteering(
   if (typeof viewId !== 'string' || !viewIdentifier.test(viewId)) {
     throw new Error('Invalid offline view id');
   }
-  if (boundViews.has(view)) throw new Error('Offline view already bound');
-  boundViews.add(view);
   const targetPrefix = 'gcef:offline:' + viewId + ':r';
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -113,6 +111,10 @@ export function createOfflineSteering(
     claimCall: stores.claimCall.bind(stores),
     consumeQuota: stores.consumeQuota.bind(stores),
   });
+  // Bind last, with the check and the insertion together: a rejected
+  // configuration leaves the view unused, and no host code runs in between.
+  if (boundViews.has(view)) throw new Error('Offline view already bound');
+  boundViews.add(view);
 
   async function propose(callId: string, command: string, observedRevision: number): Promise<Reply> {
     if (controller.signal.aborted) return 'stopped';

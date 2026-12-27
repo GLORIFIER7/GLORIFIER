@@ -41,6 +41,7 @@ class SteeredView:
     def apply(self, revision, step):
         if not self._busy.acquire(blocking=False):
             raise InteractionDenied('VIEW_BUSY')
+        admitted = False
         try:
             self._check(revision)
             if revision >= 8 or type(step) is not dict:
@@ -71,14 +72,23 @@ class SteeredView:
                 self._check(revision)
             if self._stopped.is_set():
                 raise InteractionDenied('VIEW_UNAVAILABLE')
+            admitted = True
             self._view.run(action)
             self._check(revision + 1)
             if self._view.page.evaluate(verify) is not True:
                 raise InteractionDenied('UNCONFIRMED')
             self._check(revision + 1)
             return {'revision': revision + 1, 'observed': observed}
-        except Exception:
+        except Exception as error:
+            # Every refusal ends the binding. The host gets a fixed reason only,
+            # never browser error text. After admission the effect is unknown.
             self.stop()
-            raise InteractionDenied('STEERING_REFUSED') from None
+            if admitted:
+                reason = 'UNCONFIRMED'
+            elif isinstance(error, InteractionDenied):
+                reason = str(error)
+            else:
+                reason = 'STEERING_REFUSED'
+            raise InteractionDenied(reason) from None
         finally:
             self._busy.release()

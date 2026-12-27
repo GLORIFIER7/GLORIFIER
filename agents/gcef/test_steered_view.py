@@ -91,6 +91,40 @@ class SteeringTests(unittest.TestCase):
             self.adapter.apply(1, TOP)
         self.assertEqual(self.view.actions, 1)
 
+    def test_refusal_reports_only_a_fixed_reason_and_ends_the_binding(self):
+        def denied(evaluations, frame, action):
+            with ActiveView(MagicMock(), {'title': 'Demo', 'text': 'Evidence'}) as view:
+                view.page.evaluate.side_effect = evaluations
+                adapter = SteeredView(view)
+                with self.assertRaises(InteractionDenied) as refused:
+                    adapter.apply(frame, action)
+                self.assertTrue(refused.exception.__suppress_context__)
+                ran = view.actions
+                with self.assertRaises(InteractionDenied) as later:
+                    adapter.apply(ran, TOP)
+                self.assertEqual(str(later.exception), 'VIEW_UNAVAILABLE')
+                self.assertEqual(view.actions, ran)
+                return str(refused.exception), ran
+
+        private = RuntimeError('private page text')
+        for evaluations, frame, action, reason, ran in [
+                ([], 1, TOP, 'VIEW_UNAVAILABLE', 0),
+                ([], 0, {'action': 'submit'}, 'ACTION_DENIED', 0),
+                ([False], 0, MARK, 'NOTE_NOT_EMPTY', 0),
+                ([private], 0, MARK, 'STEERING_REFUSED', 0),
+                ([private], 0, BOTTOM, 'UNCONFIRMED', 1),
+                ([None, private], 0, BOTTOM, 'UNCONFIRMED', 1),
+                ([None, False], 0, BOTTOM, 'UNCONFIRMED', 1)]:
+            with self.subTest(reason=reason, action=action):
+                self.assertEqual(denied(evaluations, frame, action), (reason, ran))
+
+    def test_stop_after_admission_is_reported_as_unconfirmed(self):
+        self.page.evaluate.side_effect = lambda _: self.adapter.stop()
+        with self.assertRaises(InteractionDenied) as refused:
+            self.adapter.apply(0, BOTTOM)
+        self.assertEqual(str(refused.exception), 'UNCONFIRMED')
+        self.assertEqual(self.view.actions, 1)
+
     def test_eighth_action_is_the_last(self):
         self.page.evaluate.return_value = True
         for i in range(8):

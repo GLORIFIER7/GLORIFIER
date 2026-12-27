@@ -211,6 +211,34 @@ test('a view cannot be opened twice or reopened after human takeover', async () 
   assert.equal(f.steps.length, 0);
 });
 
+test('a rejected configuration leaves the view free for a corrected one', async () => {
+  const f = fixture();
+  assert.throws(() => createOfflineSteering(binding, { ...f.stores, storeTimeoutMs: 0 }, f.view), /storeTimeoutMs/);
+  const incomplete = { ...f.stores, claimCall: undefined } as unknown as typeof f.stores;
+  assert.throws(() => createOfflineSteering(binding, incomplete, f.view), TypeError);
+  const session = f.open();
+  assert.throws(() => f.open(), /already bound/);
+  const result = await session.propose('first', top, 0);
+  assert.ok(typeof result === 'object' && result.status === 'completed');
+});
+
+test('opening the same view while its stores are being read still yields one session', () => {
+  const f = fixture();
+  let sessions = 0;
+  const reentrant = Object.defineProperty({ ...f.stores }, 'preToolUse', {
+    get() {
+      f.open();
+      sessions += 1;
+      return undefined;
+    },
+  });
+  assert.throws(() => {
+    createOfflineSteering(binding, reentrant, f.view);
+    sessions += 1;
+  }, /already bound/);
+  assert.equal(sessions, 1);
+});
+
 test('a successful worker response must be the exact next revision', async () => {
   const f = fixture();
   f.view.apply = async () => ({ revision: f.state.revision += 2, observed: 'top' });
