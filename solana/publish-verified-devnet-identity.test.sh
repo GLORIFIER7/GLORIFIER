@@ -213,12 +213,31 @@ grep -Fq 'lacks a verified signature' "$CASE.log" || fail "the signature check d
 [[ -z "$(remote_branch)" ]] || fail "unsigned candidate reached a branch"
 if grep -Fq 'pr create' "$CASE.gh"; then fail "no PR for an unsigned candidate"; fi
 
+new_case in-review && change_a_fact && commit_main
+git -C "$CASE" push -q origin "main:refs/heads/$BRANCH"
+before="$(remote_branch)"
+echo "$BRANCH" > "$CASE.gh.branch"
+jq -n --arg ref "$BRANCH" --arg sha "$before" '
+  [{headRefName:$ref,headRefOid:$sha,isCrossRepository:false,url:"https://example.invalid/test/test/pull/1"}]' > "$CASE.gh.open"
+echo later > "$CASE/later" && commit_main
+if publish; then fail "an open proposal with different facts must not be changed even by fast-forward"; fi
+grep -Fq 'Different evidence is already under review' "$CASE.log" || fail "unknown reason for refusal"
+[[ "$(remote_branch)" == "$before" ]] || fail "changed the proposal under review"
+if grep -Fq 'api repos/test/test/git/trees' "$CASE.gh"; then fail "attempted a write during review"; fi
+
 new_case newer-evidence && commit_main
 stale="$(git -C "$CASE" rev-parse HEAD)"
 echo '{}' > "$CASE/solana/reconciliation-metadata.json" && commit_main
 git -C "$CASE" reset -q --hard "$stale"
 if publish; then fail "a different receipt on current main must not be ignored"; fi
 [[ -z "$(remote_branch)" ]] || fail "stale checkout must not propose overwriting a newer receipt"
+
+new_case extra-receipt && commit_main
+stale="$(git -C "$CASE" rev-parse HEAD)"
+echo '{}' > "$CASE/solana/reconciliation-tx-extra.json" && commit_main
+git -C "$CASE" reset -q --hard "$stale"
+if publish; then fail "a transaction receipt found only on current main must not be ignored"; fi
+grep -Fq 'Main changed during reconciliation' "$CASE.log" || fail "remote-only receipt mismatch was missed"
 
 new_case rejected && change_a_fact && commit_main
 printf '#!/bin/sh\nexit 1\n' > "$CASE.origin/hooks/pre-receive"

@@ -239,7 +239,7 @@ git diff --cached --check
 # Only timestamps and verification run pointers can change without a new review.
 same_facts() {
   local ref="$1"
-  git diff --cached --quiet "$ref" -- "${EVIDENCE_FILES[@]}" 'solana/reconciliation-tx-*.json' &&
+  git diff --cached --quiet "$ref" -- "${EVIDENCE_FILES[@]}" ':(glob)solana/reconciliation-tx-*.json' &&
     git show "$ref:$IDENTITY" | jq -e --slurpfile candidate "$IDENTITY" '
       def facts: del(.verification_run_id, .verification_run_url, .verified_at);
       facts == ($candidate[0] | facts)' >/dev/null &&
@@ -303,7 +303,11 @@ confirm_review() {
 if [[ -n "$REMOTE_BRANCH_SHA" ]]; then
   git fetch --no-tags origin "refs/heads/$BRANCH"
   [[ "$(git rev-parse FETCH_HEAD)" == "$REMOTE_BRANCH_SHA" ]] || exit 1
-  if [[ -n "$EXISTING_PR" ]] && same_facts "$REMOTE_BRANCH_SHA"; then
+  if [[ -n "$EXISTING_PR" ]]; then
+    if ! same_facts "$REMOTE_BRANCH_SHA"; then
+      echo "::error::Different evidence is already under review. Resolve that proposal before publishing."
+      exit 1
+    fi
     verified_commit "$REMOTE_BRANCH_SHA"
     confirm_review "$EXISTING_PR" "$REMOTE_BRANCH_SHA"
     echo "Verified facts already await review: $EXISTING_PR"
@@ -316,7 +320,7 @@ if [[ -n "$REMOTE_BRANCH_SHA" ]]; then
   if ! git merge-base --is-ancestor "${REMOTE_BRANCH_SHA}" HEAD; then
     # Never overwrite a diverged tip. Only a confirmed merge of this exact
     # same-repository head allows moving to a fresh, deterministic successor.
-    if [[ -n "$EXISTING_PR" ]] || ! gh pr list --base main --head "$PRIMARY" --state all --limit 1 \
+    if ! gh pr list --base main --head "$PRIMARY" --state all --limit 1 \
         --json state,mergedAt,headRefName,headRefOid,baseRefName,isCrossRepository |
         jq -e --arg ref "$PRIMARY" --arg sha "$REMOTE_BRANCH_SHA" '
           length == 1 and (.[0] | .state == "MERGED" and (.mergedAt | type == "string" and length > 0)
@@ -376,17 +380,12 @@ if ! publish_ref >/dev/null || ! observed="$(remote_tip "$BRANCH")" || [[ "$obse
   exit 1
 fi
 
-if [[ -n "${EXISTING_PR}" ]]; then
-  confirm_review "$EXISTING_PR" "$HEAD_SHA"
-  echo "Updated existing verified identity publication PR: ${EXISTING_PR}"
-else
-  PR_URL="$(gh pr create --base main --head "${BRANCH}" --draft --title "chore(solana): publish verified GLR Devnet identity" --body "Automated governed publication after independent Solana Devnet reconciliation and deployment-provenance verification.
+PR_URL="$(gh pr create --base main --head "${BRANCH}" --draft --title "chore(solana): publish verified GLR Devnet identity" --body "Automated governed publication after independent Solana Devnet reconciliation and deployment-provenance verification.
 
 - GLR mint: ${MINT}
 - Verification run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
 - Deployment provenance was independently checked before this PR.
 - No token creation, minting, transfer, or authority mutation occurs in this publication step.
 - Human/protected-branch approval remains required for canonical identity publication.")"
-  confirm_review "$PR_URL" "$HEAD_SHA"
-  echo "Verified identity publication PR: ${PR_URL}"
-fi
+confirm_review "$PR_URL" "$HEAD_SHA"
+echo "Verified identity publication PR: ${PR_URL}"
