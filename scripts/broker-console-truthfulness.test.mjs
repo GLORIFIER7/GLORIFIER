@@ -331,6 +331,7 @@ test('text written for a bright gradient keeps a bright fill where the theme rem
       assert.ok(fill, `${name}: no theme fill found for ${classes}`);
       // Clipped text is painted with the fill itself, on the theme's dark surface.
       const against = clipped ? variables.get('--g-surface') : slate950;
+      assert.ok(against, `${name}: the theme no longer defines --g-surface`);
       assert.ok(contrast(fill, against) >= 4.5, `${name}: ${fill} on ${against} is unreadable for ${classes}`);
     }
   }
