@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { createOfflineSteering, offlineSteeringGrantTarget, type OfflineEvidenceView } from './gcef-offline-steering.ts';
+import { createOfflineSteering, offlineSteeringGrantTarget, rehearseOfflineSteering, type OfflineEvidenceView } from './gcef-offline-steering.ts';
 import type { GovernedToolGateDependencies, GovernedToolGrant } from './agent-harness-tool-gate.ts';
 
 const binding = { principal: 'owner', sessionId: 'session1', missionId: 'mission1', viewId: 'v1' };
@@ -274,4 +274,55 @@ test('a scoped grant for one call and observation cannot be reused for another',
   const next = await session.propose('next', top, 1);
   assert.ok(typeof next === 'object' && next.reason === 'grant-scope-mismatch');
   assert.equal(f.steps.length, 1);
+});
+
+
+test('offline rehearsal uses the actual fixed catalog and is advisory, not a grant', async () => {
+  const f = fixture();
+  const preview = rehearseOfflineSteering([top, mark, bottom]);
+  assert.equal(preview.status, 'preview-only');
+  assert.equal(preview.authorizesAction, false);
+  assert.ok(preview.status === 'preview-only');
+  assert.deepEqual(preview.steps, [
+    { index: 0, capability: 'gcef.offline.top', risk: 'low', geasGrantRequired: true, humanApprovalRequired: false, freshObservationRequired: true },
+    { index: 1, capability: 'gcef.offline.mark', risk: 'high', geasGrantRequired: true, humanApprovalRequired: true, freshObservationRequired: true },
+    { index: 2, capability: 'gcef.offline.bottom', risk: 'low', geasGrantRequired: true, humanApprovalRequired: false, freshObservationRequired: true },
+  ]);
+  assert.ok(Object.isFrozen(preview) && Object.isFrozen(preview.steps) && preview.steps.every(Object.isFrozen));
+  assert.equal(f.steps.length, 0);
+  assert.equal(f.claims.size, 0);
+  const result = await f.open().propose('preview-does-not-approve', mark, 0);
+  assert.ok(typeof result === 'object' && result.reason === 'human-approval-required');
+  assert.equal(f.steps.length, 0);
+});
+
+test('offline rehearsal rejects entire invalid plans without returning arbitrary input', () => {
+  const sensitiveExample = 'private fixture text';
+  for (const invalid of [null, {}, [], Array(9).fill(top), [top, sensitiveExample], [top, {}], Array(1), ['__proto__']]) {
+    const result = rehearseOfflineSteering(invalid);
+    assert.equal(result.status, 'refused');
+    assert.equal(result.authorizesAction, false);
+    assert.ok(!Object.hasOwn(result, 'steps'));
+    assert.doesNotMatch(JSON.stringify(result), /private fixture text/);
+  }
+  let accessed = false;
+  const accessor = [top];
+  Object.defineProperty(accessor, '0', { get() { accessed = true; return top; } });
+  assert.equal(rehearseOfflineSteering(accessor).status, 'refused');
+  assert.equal(accessed, false);
+  const bounded = rehearseOfflineSteering(Array(8).fill(top));
+  assert.ok(bounded.status === 'preview-only' && bounded.steps.length === 8);
+});
+
+test('rehearsal does not consume a view, action budget, or revoke the real gate', async () => {
+  const f = fixture({ resolveGrant: async () => null });
+  assert.ok(rehearseOfflineSteering(Array(8).fill(top)).status === 'preview-only');
+  const session = f.open();
+  const denied = await session.propose('no-grant', top, 0);
+  assert.ok(typeof denied === 'object' && denied.status === 'denied');
+  assert.equal(f.steps.length, 0);
+  session.stop();
+  assert.equal(await session.propose('after-stop', top, 0), 'stopped');
+  assert.equal(rehearseOfflineSteering([top]).authorizesAction, false);
+  assert.equal(f.steps.length, 0);
 });
