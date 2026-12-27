@@ -102,9 +102,8 @@ export const LinuxHostControl: React.FC = () => {
         </button>
       </div>
 
-      {[problem, message].filter(Boolean).map(text => (
-        <div key={text} role="status" className="rounded-sm border border-slate-800 p-3 text-xs">{text}</div>
-      ))}
+      {problem && <div role="status" className="rounded-sm border border-slate-800 p-3 text-xs">{problem}</div>}
+      {message && <div role="status" className="rounded-sm border border-slate-800 p-3 text-xs">{message}</div>}
 
       {allowed && <form
         onSubmit={event => { event.preventDefault(); void enroll(); }}
