@@ -1066,7 +1066,7 @@
       "acceptance_criterion": "Independently verify trusted signed Agent Card, expiry/revocation and credential/authority separation",
       "observation_time_utc": "2026-12-14T10:55:41Z",
       "origin": "OFFICIAL_STAGING",
-      "observation": "The staging Agent Card is signed. The official staging job checked its ES256 signature against the pinned staging public key before the suite started, and the endpoint refused a missing and a wrong bearer token. Expiry and revocation of the card key were not tested. The production card carries no signature (read 2026-12-27). On December 4 no card was signed.",
+      "observation": "The staging Agent Card is signed. The official staging job checked its ES256 signature against the pinned staging public key before the suite started, and the endpoint refused a missing and a wrong bearer token. Expiry and revocation of the card key were not tested. The production card carries no signature (read 2026-12-27): the deployed source predates card signing. On December 4 no card was signed.",
       "commit_sha": "b70cac9c76c05b790047059e3753947e646c42bd",
       "evidence": [
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/49269863527/job/151585044380",
@@ -1086,8 +1086,8 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "No production signing key is provisioned by the owner, and key expiry and revocation have no live test.",
-      "next_executable_action": "The owner decides whether production gets its own A2A_AGENT_CARD_SIGNING_JWK. Until then test rotation and revocation of the staging key only. Do not repurpose the GitHub commit signer.",
+      "remaining_blocker": "Production runs a source without card signing, whether its signing key is provisioned was not checked, and key expiry and revocation have no live test.",
+      "next_executable_action": "The owner decides on a production deploy and on its own A2A_AGENT_CARD_SIGNING_JWK. Until then test rotation and revocation of the staging key only. Do not repurpose the GitHub commit signer.",
       "scope": "evidence readback"
     },
     {
