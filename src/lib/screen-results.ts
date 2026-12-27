@@ -32,3 +32,23 @@ export function readableAnalysis(output: string): string {
     return output;
   }
 }
+
+type DataStatusSummary = {
+  total: number;
+  verified: number;
+  notVerified: number;
+  needsConfiguration: number;
+  notObservable?: number;
+};
+
+/** The figures of the data status. One that the server did not send has no place on the screen, blank or zero. */
+export function dataStatusFigures(summary: DataStatusSummary): Array<[label: string, value: number]> {
+  const figures: Array<[string, number | undefined]> = [
+    ['Total', summary.total],
+    ['Verified', summary.verified],
+    ['Not verified', summary.notVerified],
+    ['Needs configuration', summary.needsConfiguration],
+    ['Not observable', summary.notObservable],
+  ];
+  return figures.filter((figure): figure is [string, number] => typeof figure[1] === 'number');
+}

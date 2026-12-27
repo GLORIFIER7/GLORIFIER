@@ -769,8 +769,7 @@ app.get('/api/data-status', (_req: Request, res: Response) => {
       verified: data.filter((x: any) => x.verificationStatus === 'verified').length,
       notVerified: data.filter((x: any) => x.verificationStatus === 'not-verified').length,
       configured: data.filter((x: any) => x.configurationStatus === 'configured').length,
-      needsConfiguration: data.filter((x: any) => x.configurationStatus === 'needs-configuration').length,
-      notObservable: data.filter((x: any) => x.configurationStatus === 'not-observable').length
+      needsConfiguration: data.filter((x: any) => x.configurationStatus === 'needs-configuration').length
     },
     data
   });

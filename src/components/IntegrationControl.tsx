@@ -3,6 +3,7 @@ import { Activity, CheckCircle2, CircleAlert, Globe2, LockKeyhole, RefreshCw } f
 import { IntelligenceHub } from './IntelligenceHub';
 import { MediatorDashboard } from './MediatorDashboard';
 import { getTrustedAlpacaAuthorizationUrl } from '../lib/alpaca-oauth-url';
+import { dataStatusFigures } from '../lib/screen-results';
 import { IntegrationExternalLink } from './IntegrationExternalLink';
 
 type CollaborationProvider = { id: string; name: string; category: string; capabilities: string[]; status: string; authorized: boolean; requiresHumanApproval: boolean; connectionId: string | null; scopes: string[]; };
@@ -43,7 +44,8 @@ type DataStatus = {
     notVerified: number;
     configured: number;
     needsConfiguration: number;
-    notObservable: number;
+    /** Only the Worker sends this: the application server can read its own configuration. */
+    notObservable?: number;
   };
   data: Integration[];
 };
@@ -118,6 +120,8 @@ export const IntegrationControl: React.FC = () => {
 
   useEffect(() => { void load(); }, []);
 
+  const figures = dataStatus ? dataStatusFigures(dataStatus.summary) : [];
+
   return (
     <section className="space-y-6">
       <MediatorDashboard />
@@ -133,15 +137,9 @@ export const IntegrationControl: React.FC = () => {
             <div className="text-[10px] text-slate-500">Updated {new Date(dataStatus.generatedAt).toLocaleString()}</div>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-px bg-slate-800 mt-5 border border-slate-800">
-            {[
-              ['Total', dataStatus.summary.total],
-              ['Verified', dataStatus.summary.verified],
-              ['Not verified', dataStatus.summary.notVerified],
-              ['Needs configuration', dataStatus.summary.needsConfiguration],
-              ['Not observable', dataStatus.summary.notObservable],
-            ].map(([label, value]) => (
-              <div key={String(label)} className="bg-slate-950 p-4">
+          <div className={`grid grid-cols-2 ${figures.length > 4 ? 'md:grid-cols-5' : 'md:grid-cols-4'} gap-px bg-slate-800 mt-5 border border-slate-800`}>
+            {figures.map(([label, value]) => (
+              <div key={label} className="bg-slate-950 p-4">
                 <div className="text-[10px] uppercase tracking-wider text-slate-500">{label}</div>
                 <div className="text-2xl font-semibold text-white mt-1">{value}</div>
               </div>

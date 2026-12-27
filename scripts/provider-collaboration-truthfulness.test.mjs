@@ -15,6 +15,7 @@ import * as completion from '../src/lib/ai/completion.ts';
 import { isIndependentComputeFallbackAllowed, normalizeSavedModelPreference } from '../src/lib/ai/model-selection.ts';
 import { readPublicRepairList } from '../src/lib/ai/public-repair-list.ts';
 import { extractGreedyBracedText } from '../src/lib/linear-string.ts';
+import { dataStatusFigures } from '../src/lib/screen-results.ts';
 import { REPOSITORY, buildQueue, renderIssue } from './repair-queue.mjs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -577,7 +578,7 @@ test('every API address that a screen calls is one that the server has', () => {
   assert.deepEqual([...calls, ...helperCalls].filter((call) => !served(call.split(': ')[1])), []);
 });
 
-test('the data status counts every figure that its screen shows, and a Railway deployment as configured', () => {
+test('the data status counts only states that occur, its screen shows only those, and Railway is configured where it runs', () => {
   const server = read('../server.ts');
   const section = (start, end) => server.slice(server.indexOf(start), server.indexOf(end, server.indexOf(start)) + end.length);
   const answer = (env) => {
@@ -597,9 +598,14 @@ test('the data status counts every figure that its screen shows, and a Railway d
   assert.equal(railway({ RAILWAY_PROJECT_ID: 'fixture' }).configurationStatus, 'configured');
   assert.equal(railway({}).configurationStatus, 'available', 'another host must not be called a Railway deployment');
 
+  // Every state that the server counts must be one that it can report: a figure that is always zero says nothing.
   const { summary, data } = answer({});
-  const shown = [...read('../src/components/IntegrationControl.tsx').matchAll(/dataStatus\.summary\.(\w+)/g)].map(([, key]) => key);
-  assert.ok(shown.length >= 5);
-  for (const key of shown) assert.equal(typeof summary[key], 'number', key);
-  assert.equal(summary.total, data.length);
+  const count = (state) => data.filter((item) => item.configurationStatus === state).length;
+  const { total, verified, notVerified, ...counted } = summary;
+  assert.deepEqual([total, verified, notVerified], [data.length, 0, data.length]);
+  assert.deepEqual(counted, { configured: count('configured'), needsConfiguration: count('needs-configuration') });
+  for (const [state, items] of Object.entries(counted)) assert.ok(items > 0, `${state} is never reported`);
+
+  assert.deepEqual(dataStatusFigures(summary).map(([label]) => label), ['Total', 'Verified', 'Not verified', 'Needs configuration']);
+  assert.deepEqual(dataStatusFigures({ ...summary, notObservable: 3 }).at(-1), ['Not observable', 3], 'the Worker does send this figure');
 });
