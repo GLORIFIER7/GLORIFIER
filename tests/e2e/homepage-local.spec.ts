@@ -21,7 +21,7 @@ test.beforeEach(async ({ page }) => {
     }
     if (url.origin !== localhost || route.request().method() !== 'GET') return route.abort();
     if (!url.pathname.startsWith('/api/')) return route.continue();
-    if (url.pathname === '/api/health') return route.fulfill({ json: { ok: true } });
+    if (url.pathname === '/api/health') return route.fulfill({ json: { ok: true, status: 'worker-ready', layer: 'cloudflare-worker' } });
     if (url.pathname === '/api/app-state') return route.fulfill({ status: 401, json: { ok: false, code: 'AUTHENTICATION_REQUIRED' } });
     return route.fulfill({ status: 503, json: { ok: false } });
   });
@@ -142,6 +142,16 @@ test('evidence notes meet minimum size and contrast without inferring availabili
   expect((luminance(colors.fg) + 0.05) / (luminance(colors.bg) + 0.05)).toBeGreaterThanOrEqual(4.5);
   await expect(page.getByText('NOT VERIFIED — REPORT UNAVAILABLE')).toBeVisible();
   await expect(page.getByText('AI inference', { exact: true })).toBeVisible();
+});
+
+test('the overview names the application server when that is what answers', async ({ page }) => {
+  await page.route('**/api/health', route => route.fulfill({
+    json: { ok: true, status: 'ok', uptimeSeconds: 60, database: 'ok' },
+  }));
+  await page.goto('/');
+  await expect(page.getByText('Application server', { exact: true })).toBeVisible();
+  await expect(page.getByText('The health endpoint also queried the database', { exact: false })).toBeVisible();
+  await expect(page.getByText('The health endpoint says backend', { exact: false })).toHaveCount(0);
 });
 
 for (const width of [390, 1280]) {
