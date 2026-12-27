@@ -241,6 +241,30 @@ test('reports the allowlisted upstream HTTP status and still fails the smoke', a
   }
 });
 
+test('a GitHub refusal names the Worker secret that decides it, and other statuses do not', async () => {
+  const messageFor = async (status) => {
+    let message;
+    await assert.rejects(runMcpLiveSmoke({
+      targetUrl,
+      allowedHosts: 'glorifier.pages.dev',
+      fetchImpl: fixtureFetch([], { toolError: `GitHub API request failed with HTTP ${status}.` }),
+    }), (error) => {
+      message = error.message;
+      return true;
+    });
+    return message;
+  };
+  for (const status of [401, 403, 429]) {
+    const message = await messageFor(status);
+    assert.match(message, new RegExp(`GitHub API HTTP ${status}\\b`));
+    assert.match(message, /the request did reach the Worker/);
+    assert.match(message, /Worker secret GITHUB_MCP_READ_TOKEN/);
+  }
+  for (const status of [404, 500, 502]) {
+    assert.equal(await messageFor(status), `MCP github_get_repository tool call failed (GitHub API HTTP ${status}).`);
+  }
+});
+
 test('fails closed without echoing an arbitrary tool error body', async () => {
   for (const toolError of ['example-private-value', 'GitHub API request failed with HTTP 403. example-private-value']) {
     await assert.rejects(runMcpLiveSmoke({
