@@ -62,7 +62,11 @@ Provider workflows are deliberately not inferred from one another. No adapter ma
 
 ## Artwork integrity gate
 
-The repository already records conflicting hashes for the prior NFT artwork and a separate owner-designated logo CID. The newly generated fungible-token medallion is a design candidate, not yet a verified canonical IPFS object. Do not mark any image as canonical or derive provider assets until the owner-selected master bytes are pinned, retrieved, visually checked, and SHA-256 reconciled. Keep the artwork CID, source SHA-256, derivative hashes, MIME type, dimensions, and file sizes in an evidence ledger.
+On 2026-12-27, the Founder designated the existing Ethereum ERC-721 Official Logo #001 as the shared artwork for all four recorded GLR fungible-token deployments. The older medallion candidate and historical JPEG are no longer used for current fungible-token presentation. Historical evidence is preserved.
+
+The current canonical image is [the ERC-721 token image](https://gateway.pinata.cloud/ipfs/bafkreidnoy2bugujfuc5prawef3onhrxihyo3inoi5s73dhlrm2f5bnxsa), CID `bafkreidnoy2bugujfuc5prawef3onhrxihyo3inoi5s73dhlrm2f5bnxsa`. SHA-256: `6d76341a1a892d05d7c4162176e69e3741f0eda1ae4765fd8ceb8b345e85b790`. The Filebase gateway returned the recorded [token #1 metadata](https://ipfs.filebase.io/ipfs/Qme1tGfPb4g8xJQKnvtHbSdVUZXAHCAVgahKciUQ9JUqst/1), whose image reference matches this CID. The Pinata gateway returned the 500×500 RGBA PNG, identical by SHA-256 to both repository copies at signed revision `3284f68f09cc087128c4fbeeaee8626f4b53b807`. This is byte-integrity evidence, not a new on-chain ownership read or provider publication.
+
+The bridge uses this same URI and digest with the existing local PNG preview. Solana's supplemental repository presentation points to the identical, revision-pinned PNG; the immutable on-chain metadata URI and disabled authorities are unchanged. Contract addresses, token standards, independent chain evidence statuses, supply, provider submissions and legal-review boundaries are unchanged. Provider-specific registrations require their own eligibility, owner verification and review. No cost, signing or transaction is authorized by the artwork designation.
 
 ## Phase 2 — provider-specific submission adapters
 

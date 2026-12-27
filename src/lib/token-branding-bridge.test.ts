@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import {
   assessBrandingProvider,
   buildTokenBrandingInspection,
@@ -10,6 +12,7 @@ import {
   type TokenBrandingRecord
 } from './token-branding-bridge';
 import { TOKEN_BRANDING_RECORDS } from './token-branding-records';
+import { GLORIFIER_OFFICIAL_BRAND_ASSET } from './brand-assets';
 
 const validToken: TokenBrandingRecord = {
   assetId: 'glr',
@@ -38,7 +41,57 @@ const freeManualProvider: BrandingProvider = {
 test('default token branding registry never claims live chain verification', () => {
   assert.equal(TOKEN_BRANDING_RECORDS.length, 4);
   assert.ok(TOKEN_BRANDING_RECORDS.every((token) => token.evidenceStatus === 'NOT_VERIFIED'));
-  assert.ok(TOKEN_BRANDING_RECORDS.every((token) => token.logo.integrityStatus === 'PENDING'));
+  assert.ok(TOKEN_BRANDING_RECORDS.every((token) => token.logo.integrityStatus === 'VERIFIED'));
+});
+
+test('all four GLR artwork records preserve the official ERC-721 image bytes', () => {
+  const official = GLORIFIER_OFFICIAL_BRAND_ASSET;
+  const observation = JSON.parse(readFileSync(new URL('../../nft/metadata/ethereum-mainnet-token-001-observation.json', import.meta.url), 'utf8'));
+  const image = readFileSync(new URL('../../public/glorifier-services-official-logo-001.png', import.meta.url));
+  const digest = createHash('sha256').update(image).digest('hex');
+  assert.equal(official.canonicalImageUri, observation.published_metadata.image);
+  assert.equal(digest, official.sourceSha256);
+  assert.equal(digest, observation.image_integrity.digest_sha256);
+  for (const token of TOKEN_BRANDING_RECORDS) {
+    assert.deepEqual(token.logo, { uri: official.canonicalImageUri, sha256: digest, integrityStatus: 'VERIFIED' });
+    assert.deepEqual(validateTokenBrandingRecord(token), []);
+    assert.equal(assessBrandingProvider(token, freeManualProvider).publicationStatus, 'NOT_SUBMITTED');
+  }
+});
+
+test('Solana supplemental metadata uses the same pinned PNG without changing on-chain authority', () => {
+  const metadata = JSON.parse(readFileSync(new URL('../../solana/token.json', import.meta.url), 'utf8'));
+  const identity = JSON.parse(readFileSync(new URL('../../solana/canonical-mainnet-identity.json', import.meta.url), 'utf8'));
+  assert.equal(metadata.image, identity.image_uri);
+  assert.match(metadata.image, /^https:\/\/raw\.githubusercontent\.com\/GLORIFIER7\/GLORIFIER\/[0-9a-f]{40}\/public\/glorifier-services-official-logo-001\.png$/);
+  assert.deepEqual(metadata.properties.files, [{ uri: metadata.image, type: 'image/png' }]);
+  assert.equal(metadata.mint, TOKEN_BRANDING_RECORDS.find(token => token.assetId === 'glr-solana-mainnet')?.contractOrMint);
+  assert.match(identity.on_chain_metadata_uri, /d0d5c16fc4a74099c125c8aac594352d53675177\/solana\/token\.json$/);
+  assert.equal(identity.metadata_pointer_authority_status, 'DISABLED_OR_ABSENT_ON_CHAIN');
+  assert.equal(identity.metadata_update_authority_status, 'DISABLED_OR_ABSENT_ON_CHAIN');
+});
+
+const dashboard = readFileSync(new URL('../components/TokenBrandingBridgeDashboard.tsx', import.meta.url), 'utf8');
+
+test('dashboard logo preview loads under every base path the app is built for', () => {
+  // vite.config.ts builds for / (Railway, Cloudflare), /GLORIFIER/ (GitHub Pages) and ./ (Android).
+  assert.match(dashboard, /const OFFICIAL_LOGO_PREVIEW = `\$\{import\.meta\.env\.BASE_URL\}\$\{GLORIFIER_OFFICIAL_BRAND_ASSET\.appAssetPath\}`;/);
+  assert.match(dashboard, /src=\{OFFICIAL_LOGO_PREVIEW\}/);
+  assert.doesNotMatch(dashboard, /webImageUrl/);
+  assert.doesNotMatch(GLORIFIER_OFFICIAL_BRAND_ASSET.appAssetPath, /^\//);
+});
+
+test('dashboard says the logo preview is unavailable only after the image fails', () => {
+  assert.match(dashboard, /onError=\{\(\) => setPreviewFailed\(true\)\}/);
+  assert.match(dashboard, /\{previewFailed \? \(\s*<span[^>]*>Preview unavailable<\/span>\s*\) : \(\s*<img/);
+  // The old message was read to screen readers even when the image had loaded.
+  assert.doesNotMatch(dashboard, /sr-only">[^<]*unavailable/);
+});
+
+test('dashboard shows verified logo integrity in the verified color, and its caveat in readable text', () => {
+  assert.match(dashboard, /\$\{statusClass\(token\.logo\.integrityStatus\)\}`\}>Logo integrity:/);
+  // text-slate-500 is 4.17:1 on this card, below the 4.5:1 that small text needs.
+  assert.match(dashboard, /text-slate-400">The unchanged repository PNG matches[^<]*Explorer publication is not verified\./);
 });
 
 test('accepts a valid EVM token and verified logo reference', () => {
