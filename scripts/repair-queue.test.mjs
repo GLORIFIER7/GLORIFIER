@@ -36,7 +36,9 @@ function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, 
     const paged = items => items.slice((url.searchParams.get('page') - 1) * 100, url.searchParams.get('page') * 100);
     if (url.pathname === '/actions/workflows') return { workflows: paged(rows) };
     if (url.pathname === '/commits/main') return { sha: MAIN };
-    if (url.pathname.endsWith('/status')) return { statuses: paged(statuses) };
+    // As on GitHub, the combined status names no creator. The full list does.
+    if (url.pathname.endsWith('/status')) return { statuses: paged(statuses.map(item => ({ ...item, creator: undefined }))) };
+    if (url.pathname.endsWith('/statuses')) return paged(statuses);
     if (url.pathname.endsWith('/check-runs')) return { check_runs: paged(checks.map(item => ({ status: 'completed', ...item }))) };
     if (url.pathname.startsWith('/compare/')) return { ahead_by: 133 };
     if (url.pathname === '/issues') return issues;
@@ -293,6 +295,37 @@ test('same-name success from a different status creator or interface cannot clea
   statuses[0].creator.id = 1;
   assert.deepEqual((await check()).queue.unverified, []);
   assert.equal(issues[0].state, 'closed');
+});
+
+test('only the newest result of a source on one commit counts, in whatever order GitHub lists them', async () => {
+  const statuses = [{ id: 1, context: 'Deploy', state: 'failure', creator: { id: 1 } }];
+  const checks = [{ id: 11, name: 'Scan', conclusion: 'failure', app: { id: 2, slug: 'other' } }];
+  const { check, issues } = github({ workflows: { 'ci.yml': [result('success', 1)] }, statuses, checks });
+  const seen = async () => { const { queue } = await check(); return [names(queue.open).sort(), names(queue.unverified).sort()]; };
+  assert.deepEqual(await seen(), [['Deploy', 'Scan'], []]);
+
+  // GitHub lists statuses newest first. The order of the check runs is the other way around here.
+  statuses.unshift({ id: 2, context: 'Deploy', state: 'pending', creator: { id: 1 } });
+  checks.push({ id: 12, name: 'Scan', status: 'in_progress', conclusion: null, app: { id: 2, slug: 'other' } });
+  assert.deepEqual(await seen(), [[], ['Deploy', 'Scan']]);
+
+  // A rerun that passes proves the repair, also when another source passes later.
+  statuses.unshift({ id: 4, context: 'Deploy', state: 'success', creator: { id: 9 } }, { id: 3, context: 'Deploy', state: 'success', creator: { id: 1 } });
+  checks.push({ id: 13, name: 'Scan', conclusion: 'success', app: { id: 2, slug: 'other' } });
+  assert.deepEqual(await seen(), [[], []]);
+  assert.equal(issues[0].state, 'closed');
+
+  // An older pass doesn't hide a newer failure.
+  statuses.unshift({ id: 5, context: 'Deploy', state: 'error', creator: { id: 1 } });
+  checks.push({ id: 14, name: 'Scan', conclusion: 'timed_out', app: { id: 2, slug: 'other' } });
+  assert.deepEqual(await seen(), [['Deploy', 'Scan'], []]);
+});
+
+test('results without a publisher all count, so none of them hides a failure', async () => {
+  const { check, issues } = github({ workflows: { 'ci.yml': [result('success', 1)] },
+    statuses: [{ id: 2, context: 'Deploy', state: 'success' }, { id: 1, context: 'Deploy', state: 'failure', creator: null }] });
+  assert.deepEqual(names((await check()).queue.open), ['Deploy']);
+  assert.match(issues[0].body, /<!-- outside:\{"check:Deploy":\["unbound"\]\} -->/);
 });
 
 test('legacy missing external result cannot be cleared by an unbound success', async () => {

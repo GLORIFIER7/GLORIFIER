@@ -27,6 +27,11 @@ two days, a job that never got a machine, a workflow that changed after it faile
 was only skipped since, and a workflow that is only started by hand. For a check that merging requires, the
 list keeps the first two and the skipped one under "To fix". A skipped run ran nothing and proves nothing.
 
+A check from outside GitHub Actions, such as a deploy, leaves the list only when the source that failed
+passes on the newest commit of main. Until then it stays under "Previous external failure, not proven
+fixed", also when that service was removed and never reports again. A failure that was listed before the
+list recorded its source stays there too, because no later result can prove that it is the same source.
+
 ### Red runs that no repair can end
 
 Every new comment starts the workflow "Digital Me — coding intake", because a `/glorifier` command is a

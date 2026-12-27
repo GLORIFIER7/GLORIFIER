@@ -151,10 +151,17 @@ async function readWorkflow(api, workflow, mainSha) {
 
 /** Deploys and checks that run outside GitHub Actions report on the newest commit of main. */
 async function readOutsideChecks(api, sha) {
+  // GitHub's combined `/status` leaves out who reported a result. Only the full list names the creator.
   const [statuses, checks] = await Promise.all([
-    readAll(api, `/commits/${sha}/status`, 'statuses'), readAll(api, `/commits/${sha}/check-runs`, 'check_runs'),
+    readAll(api, `/commits/${sha}/statuses`), readAll(api, `/commits/${sha}/check-runs`, 'check_runs'),
   ]);
-  const outside = checks.filter(item => item.app?.slug !== 'github-actions');
+  // A source can report more than once on one commit, for example after a rerun. Its newest result counts.
+  // Results without a publisher may come from different sources, so all of those count.
+  const newest = (items, sourceOf) => [...new Map([...items].sort((a, b) => a.id - b.id)
+    .map(item => [sourceOf(item) || item, item])).values()];
+  const reported = newest(statuses, item => item.creator?.id && JSON.stringify([item.creator.id, item.context]));
+  const outside = newest(checks.filter(item => item.app?.slug !== 'github-actions'),
+    item => item.app?.id && JSON.stringify([item.app.id, item.name]));
   const groups = new Map();
   const commitUrl = `https://github.com/${REPOSITORY}/commit/${sha}`;
   const priority = { passing: 0, unknown: 1, pending: 2, failing: 3 };
@@ -170,7 +177,7 @@ async function readOutsideChecks(api, sha) {
     if (!(source in group.sources) || priority[state] > priority[group.sources[source]]) group.sources[source] = state;
     groups.set(key, group);
   };
-  for (const item of statuses) {
+  for (const item of reported) {
     const state = ['failure', 'error'].includes(item.state) ? 'failing'
       : item.state === 'pending' ? 'pending' : item.state === 'success' ? 'passing' : 'unknown';
     add(item.context, 'status', item.creator?.id, state, commitUrl);
@@ -234,7 +241,8 @@ export function buildQueue({ sha, results, live, repairs, firstSeen = {}, priorS
   const existingOutside = [...new Set([...Object.keys(firstSeen), ...Object.keys(priorSources)])].filter(key => key.startsWith('check:'));
   for (const key of new Set([...outside.keys(), ...existingOutside])) {
     const item = outside.get(key);
-    const observed = item?.sources ?? {};
+    // A result that names no source still counts as a failure. It can never prove a repair.
+    const observed = item?.sources ?? (item ? { unbound: item.state } : {});
     const failed = Object.keys(observed).filter(source => observed[source] === 'failing');
     const previouslyOpen = Object.hasOwn(firstSeen, key) || Object.hasOwn(priorSources, key);
     if (!failed.length && !previouslyOpen) continue;
