@@ -35,7 +35,7 @@
     "test:provider-discovery": "node --import tsx/esm --test src/lib/ai/provider-discovery.test.ts src/lib/ai/provider-discovery-telemetry.test.mjs src/lib/glorifier-daemon-discovery.test.mjs",
     "test:gemini-model-policy": "node --import tsx/esm --test src/lib/ai/gemini-model-policy.test.ts",
     "test:architecture": "node --import tsx/esm --test src/lib/governance/architecture-core.test.ts src/lib/nvidia-architecture.test.ts",
-    "test:geas-reconciliation": "node --import tsx/esm --test src/lib/governance/geas-reconciliation.test.ts",
+    "test:geas-reconciliation": "node --import tsx/esm --test src/lib/governance/geas-reconciliation.test.ts src/lib/governance/provenance-verification.test.ts",
     "test:permanent-stack": "node --import tsx/esm --test src/lib/governance/permanent-stack.test.ts",
     "test:agent-miner": "node --import tsx/esm --test src/lib/agent-miner.test.ts",
     "test:geas-controls": "node --import tsx/esm --test src/lib/governance/geas-architecture-controls.test.ts",
