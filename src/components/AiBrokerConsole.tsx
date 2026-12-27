@@ -60,10 +60,12 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
 
   const [inputQuery, setInputQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const chatBottomRef = useRef<HTMLDivElement>(null);
+  const chatListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    // Only the chat scrolls. Scrolling its end into view would also move the page when the screen opens.
+    const chatList = chatListRef.current;
+    chatList?.scrollTo({ top: chatList.scrollHeight });
   }, [messages, isLoading]);
 
   const loadProviderCatalog = async (signal?: AbortSignal) => {
@@ -337,7 +339,7 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
         </div>
 
         {/* Message Thread */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 scrollbar-thin">
+        <div ref={chatListRef} className="flex-1 overflow-y-auto p-4 space-y-4 scrollbar-thin motion-safe:scroll-smooth">
           {messages.map((msg) => (
             <div
               key={msg.id}
@@ -417,8 +419,6 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
               </div>
             </div>
           )}
-
-          <div ref={chatBottomRef} />
         </div>
 
         {/* Quick prompt suggestions */}

@@ -1,0 +1,54 @@
+/** Why a list could not be read, in words for the person who looks at the screen. */
+export function listReadProblem(status: number, list: string): string {
+  if (status === 401) return `Sign in to see ${list}.`;
+  if (status === 403) return `This account may not see ${list}.`;
+  return `The server could not return ${list} (HTTP ${status}).`;
+}
+
+/** A list may be called empty only after it was read: not while it loads, and not after the read failed. */
+export function isKnownEmpty(state: { loading: boolean; problem: string; count: number }): boolean {
+  return !state.loading && !state.problem && state.count === 0;
+}
+
+type SearchableAgent = { name: string; provider: string; role: string; protocol: string; capabilities?: string[] };
+
+/** The agents that match both boxes of the Agent Network screen. An empty box matches every agent. */
+export function filterAgents<T extends SearchableAgent>(agents: T[], query: string, capability: string): T[] {
+  const words = query.trim().toLowerCase();
+  const wanted = capability.trim().toLowerCase();
+  return agents.filter((agent) => {
+    const capabilities = (agent.capabilities || []).map((item) => item.toLowerCase());
+    return (!wanted || capabilities.some((item) => item.includes(wanted)))
+      && [agent.name, agent.provider, agent.role, agent.protocol, ...capabilities].join(' ').toLowerCase().includes(words);
+  });
+}
+
+/** The summary inside a model's structured answer; an answer that has none is shown as the model wrote it. */
+export function readableAnalysis(output: string): string {
+  try {
+    const summary = (JSON.parse(output) as { executiveSummary?: unknown } | null)?.executiveSummary;
+    return typeof summary === 'string' && summary.trim() ? summary : output;
+  } catch {
+    return output;
+  }
+}
+
+type DataStatusSummary = {
+  total: number;
+  verified: number;
+  notVerified: number;
+  needsConfiguration: number;
+  notObservable?: number;
+};
+
+/** The figures of the data status. One that the server did not send has no place on the screen, blank or zero. */
+export function dataStatusFigures(summary: DataStatusSummary): Array<[label: string, value: number]> {
+  const figures: Array<[string, number | undefined]> = [
+    ['Total', summary.total],
+    ['Verified', summary.verified],
+    ['Not verified', summary.notVerified],
+    ['Needs configuration', summary.needsConfiguration],
+    ['Not observable', summary.notObservable],
+  ];
+  return figures.filter((figure): figure is [string, number] => typeof figure[1] === 'number');
+}

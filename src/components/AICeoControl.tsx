@@ -96,7 +96,6 @@ export const AICeoControl: React.FC = () => {
                 </span>
               </div>
               <p className="text-sm text-slate-400">
-                Configured orchestration policy • Live provider execution NOT VERIFIED
                 Provider-routing design • live provider execution and enforcement NOT VERIFIED
               </p>
             </div>
@@ -108,7 +107,6 @@ export const AICeoControl: React.FC = () => {
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 shadow-lg shadow-emerald-500/20 transition disabled:opacity-60"
             >
               <RefreshCw className={`h-4 w-4 ${isSyncing ? 'animate-spin' : ''}`} />
-              {isSyncing ? 'Refreshing Status Manifest...' : 'Refresh Status Manifest'}
               {isSyncing ? 'Refreshing Registry Manifest...' : 'Refresh Registry Manifest'}
             </button>
             <button
@@ -176,7 +174,6 @@ export const AICeoControl: React.FC = () => {
           {/* Executive Synthesis Summary */}
           <div className="mt-4 rounded-xl border border-emerald-500/20 bg-emerald-950/20 p-4">
             <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">Registry Summary (not an independent audit)</div>
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-300">Registry Summary · Not a Live Health Verdict</div>
             <p className="mt-1 text-sm leading-relaxed text-slate-200">
               {manifest.executiveSynthesis}
             </p>
@@ -220,7 +217,6 @@ export const AICeoControl: React.FC = () => {
             <div className="flex items-center justify-between mb-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
                 <Globe className="h-4 w-4 text-emerald-400" />
-                Registered Infrastructure References ({manifest.internetNodes.length}; live health NOT VERIFIED)
                 Registered Infrastructure References ({manifest.internetNodes.length}; live reachability NOT VERIFIED)
               </h4>
             </div>
@@ -243,7 +239,6 @@ export const AICeoControl: React.FC = () => {
                   </a>
                   <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
                     <span>Category: {node.category}</span>
-                    <span>Live health: NOT VERIFIED</span>
                     <span>Live reachability: NOT VERIFIED</span>
                   </div>
                 </div>
@@ -294,7 +289,6 @@ export const AICeoControl: React.FC = () => {
         <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
           <Lock className="h-4 w-4 text-cyan-400" />
           Configured Governance Principles (runtime enforcement NOT VERIFIED)
-          Configured Executive Guardrails · runtime enforcement NOT VERIFIED
         </h3>
         <ul className="grid gap-2 md:grid-cols-2">
           {status.operatingPrinciples.map(item => (
