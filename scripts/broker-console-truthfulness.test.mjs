@@ -73,6 +73,24 @@ test('policy preset panel does not imply AI optimization or enclave execution', 
   assert.match(modal, /autoNegotiateHighBids: false/);
 });
 
+test('policy preset cards state only what a preset sets, with no unmeasured score or promise', async () => {
+  const modal = await readSource('src/components/AiPolicyOptimizerModal.tsx');
+
+  // Any "NN/100" typed into the panel is a score that nothing measures.
+  assert.doesNotMatch(modal, />\s*\d+\/100/);
+  assert.equal(modal.match(/>NOT MEASURED</g)?.length, 3);
+  assert.doesNotMatch(modal, /AI Recommended/i);
+  assert.doesNotMatch(modal, /\(Optimal\)|Optimal harmony|Zero compromise|Max payout/i);
+  assert.doesNotMatch(modal, /blocks ad brokers|Auto-counters/i);
+  assert.doesNotMatch(modal, /Medical researchers/i);
+
+  // The card text has to keep matching the values that the preset applies.
+  const presetOf = (level) => modal.slice(modal.indexOf(`level: '${level}'`), modal.indexOf('recommendedFor:', modal.indexOf(`level: '${level}'`)));
+  assert.match(presetOf('conservative'), /epsilon: 0\.15,[\s\S]*allowAiPretraining: false/);
+  assert.match(presetOf('balanced'), /epsilon: 0\.35,[\s\S]*allowAiPretraining: true,\s*allowAdTargeting: false/);
+  assert.match(presetOf('yield-focused'), /epsilon: 0\.55,[\s\S]*monthlyFloor: 20/);
+});
+
 
 test('council provider prompt receives only allowlisted policy values and a record count', async () => {
   const server = await readSource('server.ts');

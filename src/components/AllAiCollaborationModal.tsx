@@ -173,7 +173,9 @@ export const AllAiCollaborationModal: React.FC<AllAiCollaborationModalProps> = (
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            className="shrink-0 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            title="Close"
+            aria-label="Close window"
           >
             <X className="w-5 h-5" />
           </button>
