@@ -186,6 +186,14 @@
       "source": "github_org",
       "allow_read_only_discovery": true,
       "authorization_to_import": false
+    },
+    {
+      "owner": "Valen-Team",
+      "ecosystem": "Open Skydive",
+      "scope": "Local computer interaction, privacy boundaries and advisory rehearsal",
+      "source": "github_org",
+      "allow_read_only_discovery": true,
+      "authorization_to_import": false
     }
   ],
   "candidates": [
@@ -667,6 +675,28 @@
         "license_path": "LICENSE",
         "license_sha256": "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021",
         "license_note": "Observed the root MIT license for v0.0.23. Any source reuse requires separate file and dependency review.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED"
+      }
+    },
+    {
+      "repository": "Valen-Team/open-skydive",
+      "capability": "computer-interaction",
+      "priority": "P1",
+      "glorifier_target": "GCEF advisory rehearsal, local perception and explicit operator control",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "c5a4c35ff475cd6fea41da5fc1286d2b33d654bc",
+        "commit_at": "2026-12-27T09:16:49Z",
+        "observed_on": "2026-12-27",
+        "archived": false,
+        "reported_spdx": "Apache-2.0",
+        "license_path": "LICENSE",
+        "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "license_note": "Root Apache-2.0 license observed at pinned main. No upstream code, models, binaries or assets imported; per-file and dependency rights remain unverified.",
         "dependency_review": "NOT_VERIFIED",
         "security_review": "NOT_VERIFIED"
       }
