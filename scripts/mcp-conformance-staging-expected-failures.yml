@@ -1,0 +1,70 @@
+# Expected failures for the official MCP 2026-07-28 server requirements when
+# they run against the isolated staging Worker (external-mcp-conformance.yml).
+#
+# Owner decision, 2026-12-23 (#471): checks that cannot be exercised against
+# the deployed four-tool read-only catalog are listed here instead of adding
+# sample tools to staging. This does not turn them into passes. The runner
+# still prints the raw tally and the uploaded artifact keeps every check.
+#
+# Format: the pinned runner's --expected-failures baseline
+# (modelcontextprotocol/conformance@96a6f9478b7f2e125cf0360a213383cf57533893,
+# src/expected-failures.ts). Every entry pins one check id, so the other checks
+# in each scenario stay enforced. An entry whose check starts passing is
+# reported as stale and fails the run, so this list cannot silently go out of
+# date. Not-scored scenarios for 2026-07-28 are outside the baseline.
+#
+# With a baseline, the runner counts a WARNING as a failure too. The list
+# therefore names the 31 scored failures and the two warnings that come from
+# unknown sample tools: 33 entries.
+#
+# Classification source: docs/architecture/mcp-reference-conformance.md,
+# artifact #17407190623 of run 50726891430, and the loopback comparison run
+# 50764826968, where these scenarios pass with the reference fixtures. The ids
+# are checked against scripts/fixtures/mcp-product-catalog-checks-2026-12-11.json.
+server:
+  # Diagnostic fixture tools (test_missing_capability, test_streaming_elicitation,
+  # test_logging_tool) are not in the product catalog; the runner records each
+  # as untestable.
+  - server-stateless:sep-2575-server-rejects-undeclared-capability
+  - server-stateless:sep-2575-missing-capability-http-400
+  - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
+  - server-stateless:sep-2575-server-no-log-without-loglevel
+
+  # Reference test_* tools are not in the product catalog.
+  - tools-call-simple-text:tools-call-simple-text
+  - tools-call-image:tools-call-image
+  - tools-call-audio:tools-call-audio
+  - tools-call-embedded-resource:tools-call-embedded-resource
+  - tools-call-mixed-content:tools-call-mixed-content
+  - tools-call-error:tools-call-error
+  - tools-call-with-progress:tools-call-with-progress
+
+  # Reference test:// resources, prompts and completion targets are not served;
+  # the product catalog has its own.
+  - resources-read-text:resources-read-text
+  - resources-read-binary:resources-read-binary
+  - resources-templates-read:resources-templates-read
+  - prompts-get-simple:prompts-get-simple
+  - prompts-get-with-args:prompts-get-with-args
+  - prompts-get-embedded-resource:prompts-get-embedded-resource
+  - prompts-get-with-image:prompts-get-with-image
+  - completion-complete:completion-complete
+
+  # Input-required scenarios call reference fixture tools.
+  - input-required-result-basic-elicitation:sep-2322-elicitation-incomplete
+  - input-required-result-basic-sampling:sep-2322-sampling-incomplete
+  - input-required-result-basic-list-roots:sep-2322-list-roots-incomplete
+  - input-required-result-request-state:sep-2322-request-state-incomplete
+  - input-required-result-multiple-input-requests:sep-2322-multiple-inputs-incomplete
+  - input-required-result-multi-round:sep-2322-multi-round-r1
+  - input-required-result-non-tool-request:sep-2322-non-tool-incomplete
+  - input-required-result-result-type:sep-2322-result-type-included
+  - input-required-result-tampered-state:sep-2322-reject-tampered-state
+  - input-required-result-capability-check:sep-2322-respect-client-capabilities
+  # Warnings (SHOULD), same cause: the sample tool is unknown.
+  - input-required-result-missing-input-response:sep-2322-missing-response-rerequests
+  - input-required-result-ignore-extra-params:sep-2322-ignore-unexpected-params
+
+  # The runner only supports this scenario against a localhost URL.
+  - dns-rebinding-protection:localhost-host-rebinding-rejected
+  - dns-rebinding-protection:localhost-host-valid-accepted

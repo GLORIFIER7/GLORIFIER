@@ -121,6 +121,7 @@ jobs:
           node --import ./scripts/mcp-staging-fetch-guard.mjs .mcp-conformance/dist/index.js server \
             --url "$MCP_CONFORMANCE_URL" \
             --requirements 2026-07-28 \
+            --expected-failures scripts/mcp-conformance-staging-expected-failures.yml \
             --timeout 30000 \
             --output-dir "$GITHUB_WORKSPACE/mcp-conformance-results" \
             --verbose

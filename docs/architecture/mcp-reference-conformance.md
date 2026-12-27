@@ -295,3 +295,14 @@ In the [prior staging artifact #17405232930](https://github.com/GLORIFIER7/GLORI
 - **`server-dns-rebinding-protection`:** both failures state that the runner requires a `localhost`, `127.0.0.1`, or `[::1]` target URL.
 
 **Status:** official MCP 2026-07-28 server conformance failed; full legacy and independent client acceptance are not established. Preserve the historical verification ledger and its observation time.
+
+### Staging expected-failures list — 2026-12-27
+
+The owner decided on 2026-12-23 (#471) to record the checks that the deployed four-tool catalog can't exercise as expected failures, rather than add sample tools to staging. [`scripts/mcp-conformance-staging-expected-failures.yml`](../../scripts/mcp-conformance-staging-expected-failures.yml) holds them, one `<scenario>:<check-id>` entry each, and the 2026-07-28 requirements step of `external-mcp-conformance.yml` passes it to the pinned runner with `--expected-failures`.
+
+- **33 entries.** 31 are the scored failures of run 50726891430. The other two are warnings from unknown sample tools: with a list, the pinned runner counts a warning as a failure.
+- **Ids checked against recorded results.** The four `server-stateless` ids come from the artifact inspection above. All 31 failing ids also match the results that the same runner recorded against the same catalog on 2026-12-11 (source `afb4244`), kept in [`scripts/fixtures/mcp-product-catalog-checks-2026-12-11.json`](../../scripts/fixtures/mcp-product-catalog-checks-2026-12-11.json).
+- **One warning was a product gap and is not listed.** `resources/read` for a missing resource didn't name the URI in `error.data.uri`, which the 2026-07-28 revision shows. The route now does.
+- **Checked on every pull request.** The loopback job in `interoperability-linux.yml` runs the whole frozen pack against the production catalog and judges it by this list, without the two localhost-only entries, which pass on loopback.
+
+This is a disposition, not a pass. The runner still prints the raw tally and the artifact keeps every check. A failure or warning outside the list fails the run, and so does a listed check that starts passing. The staging Worker must be redeployed from a commit with the `error.data.uri` change before the next run. No staging run has used the list yet, so a passing staging result is **NOT VERIFIED**.

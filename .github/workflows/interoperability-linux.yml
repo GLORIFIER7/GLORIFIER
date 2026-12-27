@@ -30,6 +30,8 @@ on:
       - "scripts/mcp-conformance-target.test.mjs"
       - "scripts/mcp-live-smoke.mjs"
       - "scripts/mcp-live-smoke.test.mjs"
+      - "scripts/mcp-conformance-staging-expected-failures.yml"
+      - "scripts/fixtures/mcp-product-catalog-checks-2026-12-11.json"
       - ".github/workflows/external-mcp-conformance.yml"
       - "docs/architecture/openapi/**"
       - "docs/architecture/language-neutral-interoperability.md"
@@ -79,6 +81,8 @@ on:
       - "scripts/mcp-conformance-target.test.mjs"
       - "scripts/mcp-live-smoke.mjs"
       - "scripts/mcp-live-smoke.test.mjs"
+      - "scripts/mcp-conformance-staging-expected-failures.yml"
+      - "scripts/fixtures/mcp-product-catalog-checks-2026-12-11.json"
       - ".github/workflows/external-mcp-conformance.yml"
       - "docs/architecture/openapi/**"
       - "docs/architecture/language-neutral-interoperability.md"
@@ -354,6 +358,25 @@ jobs:
             printf 'MCP conformance scenarios failed: %s\n' "${failures[*]}" >&2
             exit 1
           fi
+      - name: Check the staging expected-failures list against the production catalog
+        if: ${{ always() && steps.start_server.outcome == 'success' && steps.build_official_runner.outcome == 'success' }}
+        working-directory: .mcp-conformance
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The whole frozen pack against the production catalog, judged by the
+          # list that external-mcp-conformance.yml uses on staging. The two
+          # localhost-only checks pass on loopback, so they are left out here.
+          baseline="$RUNNER_TEMP/mcp-loopback-expected-failures.yml"
+          grep -v '^  - dns-rebinding-protection:' \
+            "$GITHUB_WORKSPACE/scripts/mcp-conformance-staging-expected-failures.yml" > "$baseline"
+          node dist/index.js server \
+            --url "$MCP_CONFORMANCE_URL" \
+            --requirements 2026-07-28 \
+            --expected-failures "$baseline" \
+            --timeout 30000 \
+            --output-dir "$GITHUB_WORKSPACE/mcp-local-conformance-results/2026-07-28-staging-list" \
+            --verbose
       - name: Capture local MCP harness diagnostics
         if: always()
         shell: bash

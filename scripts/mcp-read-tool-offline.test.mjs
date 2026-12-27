@@ -167,7 +167,17 @@ test('advertised public prompts and completion agree with the actual tool catalo
   }
 });
 
-async function readCatalog(method, params = {}, name) {
+test('a missing resource is refused by name, never as an empty result', async () => {
+  for (const uri of ['test://nonexistent-resource', 'glorifier://mcp/tools/unlisted_tool', 'file:///etc/passwd']) {
+    const { status, body } = await postCatalog('resources/read', { uri }, uri);
+    assert.equal(status, 400);
+    assert.equal(body.id, 'resources/read');
+    assert.equal(body.result, undefined);
+    assert.deepEqual(body.error, { code: -32602, message: 'Resource not found.', data: { uri } });
+  }
+});
+
+async function postCatalog(method, params = {}, name) {
   const request = new Request('http://127.0.0.1:8787/mcp', {
     method: 'POST',
     headers: {
@@ -187,14 +197,18 @@ async function readCatalog(method, params = {}, name) {
   globalThis.fetch = () => assert.fail('Static MCP catalog requests must not call network services.');
   try {
     const response = await githubMcpRoute(request, rateLimiter);
-    const body = await response.json();
-    assert.equal(response.status, 200, JSON.stringify(body.error));
-    assert.equal(body.id, method);
-    assert.equal(body.result.resultType, 'complete');
-    return body.result;
+    return { status: response.status, body: await response.json() };
   } finally {
     globalThis.fetch = originalFetch;
   }
+}
+
+async function readCatalog(method, params = {}, name) {
+  const { status, body } = await postCatalog(method, params, name);
+  assert.equal(status, 200, JSON.stringify(body.error));
+  assert.equal(body.id, method);
+  assert.equal(body.result.resultType, 'complete');
+  return body.result;
 }
 
 function readWranglerConfig() {
