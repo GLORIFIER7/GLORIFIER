@@ -1,10 +1,13 @@
 import { pathToFileURL } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { getBrandTermsUnavailableMessage } from './brand-monitor-status.mjs';
 
 const RESULT_LIMIT = 10;
 const TERM_LIMIT = 50;
 const OBSERVATION_LIMIT = 500;
 const TIMEOUT_MS = 15000;
+const MAX_SEARCH_RETRIES = 2;
+const MAX_RETRY_DELAY_MS = 65_000;
 
 function validatedIngestionOrigin(base) {
   let target;
@@ -17,11 +20,38 @@ function validatedIngestionOrigin(base) {
   return target.origin;
 }
 
-async function githubSearch(url, fetcher) {
+// Only a bounded GitHub GET can be replayed. Do not guess a rate-limit
+// deadline or shorten GitHub's requested delay to fit this workflow.
+function retryDelay(response, now) {
+  if (![403, 429, 502, 503, 504].includes(response.status)) return null;
+  const after = response.headers.get('retry-after');
+  const exhausted = response.headers.get('x-ratelimit-remaining') === '0';
+  if ([403, 429].includes(response.status) && !exhausted && after === null) return null;
+  if (after !== null && !/^\d+$/.test(after)) return null;
+  let delay = Math.max(1000, Number(after) * 1000);
+  if (exhausted) {
+    const reset = response.headers.get('x-ratelimit-reset');
+    if (!/^\d+$/.test(reset ?? '')) return null;
+    delay = Math.max(delay, (Number(reset) + 1) * 1000 - now());
+  }
+  return delay <= MAX_RETRY_DELAY_MS ? delay : null;
+}
+
+async function githubSearch(url, search) {
   // This is a PUBLIC scan. Do not attach even an available workflow token:
   // authenticated issue/repository searches may expose private findings.
   const headers = { accept: 'application/vnd.github+json' };
-  const r = await fetcher(url, { headers, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
+  const request = () => search.fetcher(url, { headers, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
+  let r = await request();
+  if (!r.ok && search.retries < MAX_SEARCH_RETRIES) {
+    const delay = retryDelay(r, search.now);
+    if (delay !== null) {
+      await r.body?.cancel();
+      await search.pause(delay);
+      search.retries++;
+      r = await request();
+    }
+  }
   if (!r.ok) throw new Error(`GitHub search unavailable (HTTP ${r.status})`);
   const data = await r.json();
   if (!data || data.incomplete_results !== false || !Array.isArray(data.items)
@@ -31,9 +61,11 @@ async function githubSearch(url, fetcher) {
   }
   for (const item of data.items) {
     let location;
-    try { location = new URL(item?.html_url); } catch { throw new Error('GitHub search returned malformed result URL'); }
+    if (typeof item?.html_url !== 'string' || item.html_url.length > 2048) throw new Error('GitHub search returned malformed result URL');
+    try { location = new URL(item.html_url); } catch { throw new Error('GitHub search returned malformed result URL'); }
     if ((item.private !== undefined && item.private !== false) || (item.visibility !== undefined && item.visibility !== 'public')
-        || item.repository?.private === true || (item.repository?.visibility !== undefined && item.repository.visibility !== 'public')
+        || (item.repository?.private !== undefined && item.repository.private !== false)
+        || (item.repository?.visibility !== undefined && item.repository.visibility !== 'public')
         || location.protocol !== 'https:' || location.hostname !== 'github.com' || location.port || location.username || location.password) {
       throw new Error('GitHub search returned unexpected result URL');
     }
@@ -45,21 +77,28 @@ async function githubSearch(url, fetcher) {
  * successful scope is bounded public searches, not trademark clearance or a
  * claim that no other matches exist.
  */
-export async function runBrandMonitor({ env = process.env, fetcher = fetch } = {}) {
+export async function runBrandMonitor({ env = process.env, fetcher = fetch, pause = sleep, now = Date.now } = {}) {
   const base = env.BRAND_MONITOR_BASE_URL || env.RAILWAY_PUBLIC_DOMAIN || 'https://glorifier-artificial-intelligence-production.up.railway.app';
   const secret = env.BRAND_MONITOR_WEBHOOK_SECRET;
   if (typeof secret !== 'string' || !secret.trim()) {
     throw new Error('Brand monitor is NOT OBSERVABLE: BRAND_MONITOR_WEBHOOK_SECRET is not configured; no scan was attempted.');
   }
   const root = validatedIngestionOrigin(base);
-  const termsResponse = await fetcher(root + '/api/brand-monitor/terms', {
-    redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+  // A fetch error may echo a header or endpoint and a JSON error may quote
+  // the response body. Only report the failed stage and HTTP status.
+  let termsResponse;
+  try {
+    termsResponse = await fetcher(root + '/api/brand-monitor/terms', {
+      redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch {
+    throw new Error('Brand monitor is NOT OBSERVABLE: unable to load terms.');
+  }
   if (!termsResponse.ok) {
-    const message = getBrandTermsUnavailableMessage(termsResponse.status, Boolean(secret), root);
+    const message = getBrandTermsUnavailableMessage(termsResponse.status, Boolean(secret));
     throw new Error(message || `Brand monitor is NOT OBSERVABLE: unable to load terms (HTTP ${termsResponse.status})`);
   }
-  const terms = await termsResponse.json();
+  const terms = await termsResponse.json().catch(() => null);
   if (!Array.isArray(terms) || terms.some(term => !term || typeof term.id !== 'string' || !term.id.trim()
       || typeof term.term !== 'string' || !term.term.trim() || /["\\\x00-\x1f\x7f]/.test(term.term) || !['monitored', 'archived'].includes(term.status))) {
     throw new Error('Brand monitor is NOT OBSERVABLE: malformed brand terms');
@@ -70,15 +109,16 @@ export async function runBrandMonitor({ env = process.env, fetcher = fetch } = {
   }
 
   const observations = [];
+  const search = { fetcher, pause, now, retries: 0 };
   for (const term of monitored) {
-    const q = encodeURIComponent(`"${term.term}"`);
     try {
-      const issues = await githubSearch(`https://api.github.com/search/issues?q=is:issue+is:public+${q}&per_page=${RESULT_LIMIT}`, fetcher);
+      const q = encodeURIComponent(`"${term.term}"`);
+      const issues = await githubSearch(`https://api.github.com/search/issues?q=is:issue+is:public+${q}&per_page=${RESULT_LIMIT}`, search);
       for (const item of issues) observations.push({
         termId: term.id, sourceType: 'github_public', sourceUrl: item.html_url, sourceName: 'GitHub public search',
         observedAt: new Date().toISOString(), matchedText: term.term, context: String(item.title || '').slice(0, 500), confidence: 0.65
       });
-      const repos = await githubSearch(`https://api.github.com/search/repositories?q=is:public+${q}&per_page=${RESULT_LIMIT}`, fetcher);
+      const repos = await githubSearch(`https://api.github.com/search/repositories?q=is:public+${q}&per_page=${RESULT_LIMIT}`, search);
       for (const item of repos) observations.push({
         termId: term.id, sourceType: 'github_public', sourceUrl: item.html_url, sourceName: 'GitHub public repositories',
         observedAt: new Date().toISOString(), matchedText: term.term, context: (String(item.full_name || '') + ' ' + String(item.description || '')).slice(0, 500), confidence: 0.6
@@ -92,17 +132,22 @@ export async function runBrandMonitor({ env = process.env, fetcher = fetch } = {
   }
   const coverage = {
     status: 'bounded_search_completed', termCount: monitored.length,
-    searchesAttempted: monitored.length * 2, successfulSearches: monitored.length * 2,
+    searchesAttempted: monitored.length * 2 + search.retries, successfulSearches: monitored.length * 2,
     resultLimitPerSearch: RESULT_LIMIT
   };
   const headers = { 'content-type': 'application/json' };
   if (secret) headers['x-brand-monitor-secret'] = secret;
-  const response = await fetcher(root + '/api/brand-monitor/scan', {
-    method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
-    body: JSON.stringify({ source: 'github-public', timestamp: new Date().toISOString(), observations, coverage })
-  });
+  let response;
+  try {
+    response = await fetcher(root + '/api/brand-monitor/scan', {
+      method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
+      body: JSON.stringify({ source: 'github-public', timestamp: new Date().toISOString(), observations, coverage })
+    });
+  } catch {
+    throw new Error('Brand monitor is NOT OBSERVABLE: scan ingestion outcome unknown. The request was not retried.');
+  }
   if (!response.ok) throw new Error(`Brand monitor is NOT OBSERVABLE: scan ingestion failed (HTTP ${response.status})`);
-  const result = await response.json();
+  const result = await response.json().catch(() => null);
   if (result?.ok !== true || result.status !== 'observations_ingested' || result.cleanScanVerified !== false || result.received !== observations.length || !Number.isSafeInteger(result.recorded)
       || result.recorded < 0 || result.recorded > observations.length) {
     throw new Error('Brand monitor is NOT OBSERVABLE: scan ingestion receipt was missing or inconsistent');
