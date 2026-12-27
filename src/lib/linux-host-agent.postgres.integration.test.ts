@@ -45,9 +45,12 @@ print(json.dumps({"heartbeat": client.heartbeat(), "results": {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     return JSON.parse(output);
-  } catch {
-    // Do not include captured host data or subprocess output in CI logs.
-    throw new Error('The local Linux agent evidence probe failed');
+  } catch (error) {
+    // Name only the kind of failure. Do not include captured host data or
+    // subprocess output in CI logs.
+    const { code, signal, status } = error as { code?: string; signal?: string | null; status?: number | null };
+    const kind = code ?? signal ?? (typeof status === 'number' ? `exit ${status}` : 'unreadable output');
+    throw new Error(`The local Linux agent evidence probe failed (${kind})`);
   }
 }
 
@@ -146,12 +149,13 @@ test('Linux host task lifecycle in PostgreSQL', async (t) => {
           assert.ok(row.result_sha256 === canonicalResultDigest(row.result));
           assert.ok(row.result_sha256 === canonicalResultDigest(results[row.action]), 'receipt must match the probe output');
         }
+        // Read every completion event of this host, so that one for an
+        // unknown task fails the count instead of being filtered out.
         const events = await reader.query(
           `SELECT details->>'taskId' AS id, details->>'resultSha256' AS digest,
                   details->>'resultHashEncoding' AS encoding
-             FROM linux_runtime_events WHERE runtime_id = $1 AND event_type = 'agent_task_completed'
-               AND details->>'taskId' = ANY($2::text[])`,
-          [runtimeId, completedTaskIds],
+             FROM linux_runtime_events WHERE runtime_id = $1 AND event_type = 'agent_task_completed'`,
+          [runtimeId],
         );
         assert.equal(events.rows.length, 3);
         for (const row of rows) {
