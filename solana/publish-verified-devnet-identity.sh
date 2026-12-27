@@ -218,94 +218,175 @@ cat > solana/verified-publication.json <<EOF
 }
 EOF
 
-# Keep a single publication PR instead of opening one PR per reconciliation run.
-BRANCH="automation/glorifier-solana-devnet-verified"
-git config user.name "github-actions[bot]"
-git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-git fetch origin main
+# Keep one review per change, even when a squash merge left the old branch behind.
+readonly PRIMARY="automation/glorifier-solana-devnet-verified"
+readonly IDENTITY=solana/canonical-devnet-identity.json
+readonly PUBLICATION=solana/verified-publication.json
+git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+git diff --cached --quiet || { echo "::error::Unexpected staged changes before publication."; exit 1; }
 
-EXISTING_PR="$(gh pr list --base main --head "${BRANCH}" --state open --json url --jq '.[0].url' | head -n1 || true)"
-
-# Preserve existing publication history; update only by a normal fast-forward push.
-git checkout -b "${BRANCH}"
-# Reconciliation may legitimately finish without transaction JSON files when immutable
-# artifact provenance is sufficient; never let an unmatched glob break publication.
 shopt -s nullglob
-STAGED_FILES=(
-  solana/canonical-devnet-identity.json
+EVIDENCE_FILES=(
   solana/deployment-provenance.json
-  solana/verified-publication.json
   solana/reconciliation-evidence.json
   solana/reconciliation-metadata.json
   solana/reconciliation-tx-*.json
 )
-[[ "${#STAGED_FILES[@]}" -gt 0 ]]
-git add "${STAGED_FILES[@]}"
+git add -- "$IDENTITY" "$PUBLICATION" "${EVIDENCE_FILES[@]}"
 git diff --cached --check
 
-# A newer run number and time are not a new fact. When main already records every verified fact,
-# there is nothing to publish, and this run's evidence stays in the uploaded artifact.
-IDENTITY=solana/canonical-devnet-identity.json
-facts() { jq -S 'del(.verification_run_id, .verification_run_url, .verified_at)'; }
-if [[ -z "$(git diff --cached --name-only -- . ":!${IDENTITY}" ":!solana/verified-publication.json")" ]] \
-  && [[ "$(git show "origin/main:${IDENTITY}" | facts)" == "$(facts < "${IDENTITY}")" ]]; then
+# Compare the index with the actual fetched revision, not the checkout at job start.
+# Only timestamps and verification run pointers can change without a new review.
+same_facts() {
+  local ref="$1"
+  git diff --cached --quiet "$ref" -- "${EVIDENCE_FILES[@]}" 'solana/reconciliation-tx-*.json' &&
+    git show "$ref:$IDENTITY" | jq -e --slurpfile candidate "$IDENTITY" '
+      def facts: del(.verification_run_id, .verification_run_url, .verified_at);
+      facts == ($candidate[0] | facts)' >/dev/null &&
+    git show "$ref:$PUBLICATION" | jq -e --slurpfile candidate "$PUBLICATION" '
+      def facts: del(.verificationRunId, .verificationRunUrl);
+      facts == ($candidate[0] | facts)' >/dev/null
+}
+if same_facts origin/main; then
   echo "Main already records this verified identity, so there is nothing new to publish."
   echo "PUBLICATION_STATUS=ALREADY_PUBLISHED" >> "${GITHUB_OUTPUT:-/dev/null}"
   exit 0
 fi
+if [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+  echo "::error::Main changed during reconciliation. Recheck the latest revision before proposing changes."
+  exit 1
+fi
 
-git commit -m "chore(solana): publish verified GLR devnet identity"
-
-PUSH_OK=false
-if git ls-remote --exit-code --heads origin "${BRANCH}" >/dev/null 2>&1; then
-  git fetch origin "${BRANCH}"
-  REMOTE_BRANCH_SHA="$(git rev-parse "refs/remotes/origin/${BRANCH}")"
-  if git merge-base --is-ancestor "${REMOTE_BRANCH_SHA}" HEAD; then
-    if git push origin "HEAD:refs/heads/${BRANCH}"; then
-      PUSH_OK=true
-    fi
-  else
-    echo "::error::Refusing to overwrite the existing publication branch: remote commits are not an ancestor of this candidate. Inspect or reconcile the branch before retrying."
+# A missing or truncated list is not proof that no other review is open.
+OPEN="$(gh pr list --base main --state open --limit 100 --json headRefName,headRefOid,isCrossRepository,url |
+  jq -ce --arg prefix "$PRIMARY" '
+    if type != "array" or length >= 100 then error("Incomplete PR lookup") else
+      map(select(.headRefName | startswith($prefix)) |
+        if (.isCrossRepository | type) != "boolean" or (.headRefOid | test("^[0-9a-f]{40}$") | not)
+          or (.url | type != "string" or length == 0) then error("Incomplete publication PR")
+        else select(.isCrossRepository == false) end)
+    end | if length > 1 then error("Multiple publication PRs are open") else .[0] // {} end')"
+EXISTING_PR="$(jq -r '.url // empty' <<< "$OPEN")"
+BRANCH="$PRIMARY"
+if [[ -n "$EXISTING_PR" ]]; then
+  BRANCH="$(jq -r '.headRefName' <<< "$OPEN")"
+  [[ "$BRANCH" == "$PRIMARY" || "$BRANCH" =~ ^${PRIMARY}-after-[0-9]+$ ]] || {
+    echo "::error::Unrecognized publication branch already in review."
     exit 1
+  }
+fi
+
+# ls-remote reports transport errors separately from a successful, empty lookup.
+remote_tip() {
+  git ls-remote --heads origin "refs/heads/$1" | cut -f1
+}
+REMOTE_BRANCH_SHA="$(remote_tip "$BRANCH")"
+if [[ -n "$EXISTING_PR" ]]; then
+  [[ -n "$REMOTE_BRANCH_SHA" && "$REMOTE_BRANCH_SHA" == "$(jq -r '.headRefOid' <<< "$OPEN")" ]] || {
+    echo "::error::Publication PR and branch disagree."
+    exit 1
+  }
+fi
+
+GIT_API="repos/$GITHUB_REPOSITORY/git"
+verified_commit() {
+  gh api "$GIT_API/commits/$1" | jq -e --arg oid "$1" '
+    .sha == $oid and .verification.verified == true and .verification.reason == "valid"' >/dev/null
+}
+confirm_review() {
+  gh pr view "$1" --json state,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft |
+    jq -e --arg ref "$BRANCH" --arg head "$2" --arg existing "$EXISTING_PR" '
+      .state == "OPEN" and .baseRefName == "main" and .headRefName == $ref and
+      .headRefOid == $head and .isCrossRepository == false and ($existing != "" or .isDraft == true)' >/dev/null
+  echo "PUBLICATION_STATUS=PR_PENDING" >> "${GITHUB_OUTPUT:-/dev/null}"
+}
+if [[ -n "$REMOTE_BRANCH_SHA" ]]; then
+  git fetch --no-tags origin "refs/heads/$BRANCH"
+  [[ "$(git rev-parse FETCH_HEAD)" == "$REMOTE_BRANCH_SHA" ]] || exit 1
+  if [[ -n "$EXISTING_PR" ]] && same_facts "$REMOTE_BRANCH_SHA"; then
+    verified_commit "$REMOTE_BRANCH_SHA"
+    confirm_review "$EXISTING_PR" "$REMOTE_BRANCH_SHA"
+    echo "Verified facts already await review: $EXISTING_PR"
+    exit 0
   fi
-else
-  if git push --set-upstream origin "${BRANCH}"; then
-    PUSH_OK=true
+  if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
+    git fetch --no-tags --unshallow origin refs/heads/main:refs/remotes/origin/main
+    [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] || exit 1
+  fi
+  if ! git merge-base --is-ancestor "${REMOTE_BRANCH_SHA}" HEAD; then
+    # Never overwrite a diverged tip. Only a confirmed merge of this exact
+    # same-repository head allows moving to a fresh, deterministic successor.
+    if [[ -n "$EXISTING_PR" ]] || ! gh pr list --base main --head "$PRIMARY" --state all --limit 1 \
+        --json state,mergedAt,headRefName,headRefOid,baseRefName,isCrossRepository |
+        jq -e --arg ref "$PRIMARY" --arg sha "$REMOTE_BRANCH_SHA" '
+          length == 1 and (.[0] | .state == "MERGED" and (.mergedAt | type == "string" and length > 0)
+            and .headRefName == $ref and .headRefOid == $sha
+            and .baseRefName == "main" and .isCrossRepository == false)' >/dev/null; then
+      echo "::error::Refusing to overwrite the existing publication branch. Its exact tip has no confirmed merge."
+      exit 1
+    fi
+    PREVIOUS="$(git show "origin/main:$IDENTITY" | jq -er '.verification_run_id | select(test("^[0-9]+$"))')"
+    BRANCH="$PRIMARY-after-$PREVIOUS"
+    successor="$(remote_tip "$BRANCH")"
+    if [[ -n "$successor" ]]; then
+      echo "::error::The successor branch already exists without a matching open PR. Inspect it before retrying."
+      exit 1
+    fi
+    REMOTE_BRANCH_SHA=""
   fi
 fi
 
-if [[ "${PUSH_OK}" != "true" ]]; then
-  # GitHub may require the protected "build" status before allowing the
-  # automation branch to be created/updated. Do not turn a repository-policy
-  # gate into a false verification failure; preserve the independently verified
-  # evidence and report the publication boundary explicitly.
-  cat > solana/verified-publication.json <<EOF
-{
-  "status":"VERIFIED_ON_CHAIN",
-  "publicationStatus":"BLOCKED_BY_REPOSITORY_RULE",
-  "mint":"${MINT}",
-  "verificationRunId":"${GITHUB_RUN_ID}",
-  "verificationRunUrl":"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}",
-  "publicationBranch":"${BRANCH}",
-  "blockingRequirement":"Required status check \"build\" must pass before the automation branch can be pushed.",
-  "nextAction":"Allow the build check for the automation publication path, or have an authorized repository maintainer create/approve the publication branch/PR.",
-  "canonicalIdentityUpdated":false
+# Let the existing Actions App sign. Do not supply author or committer fields.
+# Verify the detached object against the local index before moving any ref.
+BASE="$(git rev-parse HEAD)"
+TREE="$(git write-tree)"
+verified_commit "$BASE"
+[[ "$(remote_tip main)" == "$BASE" ]] || exit 1
+create_tree() {
+  local path
+  for path in "$IDENTITY" "$PUBLICATION" "${EVIDENCE_FILES[@]}"; do
+    git show ":$path" | jq -Rs --arg path "$path" '{path:$path, mode:"100644", type:"blob", content:.}'
+  done | jq -s --arg base "$(git rev-parse 'HEAD^{tree}')" '{base_tree:$base, tree:.}'
 }
-EOF
-  echo "::warning::Verified on-chain, but canonical publication is blocked by repository rule: required status check 'build'."
-  echo "PUBLICATION_STATUS=BLOCKED_BY_REPOSITORY_RULE" >> "${GITHUB_OUTPUT:-/dev/null}"
-  exit 0
+CREATED="$(create_tree | gh api "$GIT_API/trees" --input - | jq -er .sha)"
+[[ "$CREATED" == "$TREE" ]] || { echo "::error::Unexpected publication tree."; exit 1; }
+HEAD_SHA="$(gh api "$GIT_API/commits" -f message='chore(solana): publish verified GLR devnet identity' \
+  -f tree="$TREE" -f "parents[]=$BASE" | jq -er '.sha | select(test("^[0-9a-f]{40}$"))')"
+gh api "$GIT_API/commits/$HEAD_SHA" | jq -e --arg oid "$HEAD_SHA" --arg tree "$TREE" --arg base "$BASE" '
+  .sha == $oid and .tree.sha == $tree and [.parents[].sha] == [$base]
+  and .verification.verified == true and .verification.reason == "valid"' >/dev/null || {
+    echo "::error::Publication commit lacks a verified signature, exact tree or exact parent."
+    exit 1
+  }
+
+publish_ref() {
+  if [[ -n "$REMOTE_BRANCH_SHA" ]]; then
+    # GitHub enforces fast-forward ancestry as well, even if the branch races us.
+    gh api -X PATCH "$GIT_API/refs/heads/$BRANCH" -f sha="$HEAD_SHA" -F force=false
+  else
+    gh api -X POST "$GIT_API/refs" -f ref="refs/heads/$BRANCH" -f sha="$HEAD_SHA"
+  fi
+}
+current_main="$(remote_tip main)"
+current_branch="$(remote_tip "$BRANCH")"
+[[ "$current_main" == "$BASE" && "$current_branch" == "$REMOTE_BRANCH_SHA" ]] || exit 1
+if ! publish_ref >/dev/null || ! observed="$(remote_tip "$BRANCH")" || [[ "$observed" != "$HEAD_SHA" ]]; then
+  echo "::error::Publication ref update could not be verified. Inspect the remote before retrying."
+  echo "PUBLICATION_STATUS=PUSH_FAILED" >> "${GITHUB_OUTPUT:-/dev/null}"
+  exit 1
 fi
 
 if [[ -n "${EXISTING_PR}" ]]; then
+  confirm_review "$EXISTING_PR" "$HEAD_SHA"
   echo "Updated existing verified identity publication PR: ${EXISTING_PR}"
 else
-  PR_URL="$(gh pr create --base main --head "${BRANCH}" --title "chore(solana): publish verified GLR Devnet identity" --body "Automated governed publication after independent Solana Devnet reconciliation and deployment-provenance verification.
+  PR_URL="$(gh pr create --base main --head "${BRANCH}" --draft --title "chore(solana): publish verified GLR Devnet identity" --body "Automated governed publication after independent Solana Devnet reconciliation and deployment-provenance verification.
 
 - GLR mint: ${MINT}
 - Verification run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
 - Deployment provenance was independently checked before this PR.
 - No token creation, minting, transfer, or authority mutation occurs in this publication step.
 - Human/protected-branch approval remains required for canonical identity publication.")"
+  confirm_review "$PR_URL" "$HEAD_SHA"
   echo "Verified identity publication PR: ${PR_URL}"
 fi
