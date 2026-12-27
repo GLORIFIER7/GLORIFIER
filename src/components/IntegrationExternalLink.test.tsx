@@ -5,12 +5,21 @@ import test from 'node:test';
 import {
   linuxHostEnvironment, linuxHostProblem, linuxHostReceiptLines, linuxHostState,
 } from '../lib/linux-host-control';
+import { defaultPolicy } from '../data/initialData';
+import { createPolicyHolder, policyStore } from '../lib/policy-changes';
 import { filterAgents, isKnownEmpty, listReadProblem, readableAnalysis } from '../lib/screen-results';
+import { createSaveQueue } from '../lib/save-queue';
+import { requestSentinelPatch } from '../lib/sentinel-patch-request';
+import type { CodeSentinelError, DataFootprintSource, SentinelBotState } from '../types';
 import { AICeoControl } from './AICeoControl';
+import { AgentMinerDashboard } from './AgentMinerDashboard';
+import { AiCodeSentinelManagement } from './AiCodeSentinelManagement';
+import { FootprintManager, SampleRecords } from './FootprintManager';
 import { AgentNetworkDashboard } from './AgentNetworkDashboard';
 import { ConnectionAuthorizationDashboard } from './ConnectionAuthorizationDashboard';
 import { IntegrationExternalLink } from './IntegrationExternalLink';
 import { LinuxHostControl } from './LinuxHostControl';
+import { SocialSignInButton } from './SocialSignInButton';
 
 test('omits external integration anchors for rejected URLs', () => {
   for (const url of [
@@ -121,4 +130,126 @@ test('the Linux host card says why it cannot enroll, and hands over the agent se
     linuxHostEnvironment('https://glorifier.example', 'linux-1', 'secret'),
     'GLORIFIER_API_ORIGIN=https://glorifier.example\nGLORIFIER_LINUX_RUNTIME_ID=linux-1\nGLORIFIER_LINUX_AGENT_TOKEN=secret',
   );
+});
+
+test('a sign-in button names its provider and nothing else', () => {
+  const markup = renderToStaticMarkup(createElement(SocialSignInButton, { label: 'Google', busy: false, onClick() {} }));
+  assert.match(markup, /<\/span>Continue with Google<\/button>/);
+});
+
+test('a change that arrives late is added to the newest policy', () => {
+  const holder = createPolicyHolder(defaultPolicy);
+  holder.change({ allowAdTargeting: true });
+  // The provider list answers seconds after the AI Broker opened.
+  assert.deepEqual(holder.change({ aiModel: 'auto' }), { ...defaultPolicy, allowAdTargeting: true, aiModel: 'auto' });
+  const saved = { ...defaultPolicy, minimumMonthlyFloorUsd: 40 };
+  holder.replace(saved);
+  assert.deepEqual(holder.change({ globalEpsilon: 0.2 }), { ...saved, globalEpsilon: 0.2 });
+
+  // An edit made while the saved policy is still on its way goes on top of it, and nothing else does.
+  const meanwhile = holder.trackEdits();
+  holder.change({ allowAcademicResearch: true });
+  assert.deepEqual(holder.replace({ ...saved, ...meanwhile() }), { ...saved, allowAcademicResearch: true });
+
+  assert.equal(policyStore('firebase'), 'firestore');
+  assert.equal(policyStore('auth0'), 'app-state', 'Firestore does not know an Auth0 account');
+  assert.equal(policyStore(undefined), null);
+});
+
+const footprint: DataFootprintSource = {
+  id: 'fp-1', name: 'Newsletter', category: 'email', platform: 'Mail', iconName: 'Mail', dataPointsMonthly: 1000,
+  marketMonthlyValueUsd: 0, userMonthlyCompUsd: 0, isMonetized: false, privacyTier: 'k-anonymity', privacyEpsilon: 0.5,
+  status: 'configured-not-verified', lastSync: '', description: '', leakRiskScore: 0,
+  samples: [{ field: 'opened_at', rawValue: '09:14', anonymizedValue: 'morning', noiseLevel: 'none' }],
+};
+
+test('the footprints screen shows the stored sample rows, and says when it has no record', () => {
+  const screen = (footprints: DataFootprintSource[]) => renderToStaticMarkup(createElement(FootprintManager, {
+    footprints, onToggleMonetization() {}, onUpdatePrivacyTier() {},
+  }));
+  assert.match(screen([]), /No footprint records are stored for this session/);
+  assert.match(screen([footprint]), /aria-expanded="false"[^>]*>.*?Inspect sample records<\/button>/);
+  assert.doesNotMatch(screen([footprint]), /No footprint record/);
+
+  const rows = renderToStaticMarkup(createElement(SampleRecords, { samples: footprint.samples }));
+  for (const text of ['opened_at', '09:14', 'morning', 'NOT VERIFIED']) assert.ok(rows.includes(text), text);
+  // Records that were saved before samples existed have none.
+  assert.match(renderToStaticMarkup(createElement(SampleRecords, {})), /no sample rows/);
+});
+
+test('a patch request says that no code was changed, also when the server refuses it', async () => {
+  const answer = (status: number, body: object): typeof fetch => async () => Response.json(body, { status });
+  const recorded = await requestSentinelPatch('err-1', answer(202, { success: true, executed: false, status: 'pending_authorization' }));
+  assert.deepEqual([recorded.accepted, recorded.executed], [true, false]);
+  assert.match(recorded.details, /recorded the patch request for \[err-1\]\. No code was changed/);
+
+  const refused = await requestSentinelPatch('err-1', answer(401, { ok: false, error: 'Authentication required' }));
+  assert.equal(refused.accepted, false);
+  assert.match(refused.details, /not accepted: Authentication required\. No code was changed/);
+  const offline = await requestSentinelPatch('err-1', async () => { throw new Error('Failed to fetch'); });
+  assert.equal(offline.accepted, false);
+});
+
+test('the issue screen promises no fix and shows what came of a patch request', () => {
+  const error: CodeSentinelError = {
+    id: 'err-1', code: 'ERR_TEST', message: 'm', source: 's', severity: 'high', status: 'active', timestamp: '', occurrences: 1,
+    rootCause: '', gptAnalysis: '', geminiAnalysis: '', collaborativeFixProposal: '', patchDiff: '', canAutoFix: false, assignedBot: 'unassigned',
+  };
+  const sentinelState = {
+    isMonitoring24x7: false, healthScore: 0, autoHealEnabled: false, activeErrorsCount: 0, resolvedTotalCount: 0, lastScanTimestamp: '',
+    sentinelLogs: [{ id: 'log-1', timestamp: '', action: 'PATCH_REQUEST', details: 'No code was changed.', errorId: 'err-1', model: 'No model' }],
+  } as unknown as SentinelBotState;
+  const markup = renderToStaticMarkup(createElement(AiCodeSentinelManagement, {
+    errors: [error], sentinelState, onUpdateError() {}, onDeleteError() {}, onCreateError() {}, onAutoFixError() {},
+    onToggleMonitoring() {}, onToggleAutoHeal() {},
+  }));
+  assert.match(markup, /<p role="status"[^>]*>No code was changed\.<\/p>/);
+  assert.doesNotMatch(markup, /Auto-Fix|Heal Code|GPT-4o|Gemini 3\.8|All Clear/);
+});
+
+test('the Agent Miner claims nothing about its safety before the status was read', () => {
+  const markup = renderToStaticMarkup(createElement(AgentMinerDashboard));
+  assert.match(markup, /STATUS NOT READ/);
+  assert.doesNotMatch(markup, /NOT RUNNING|Not required|Disabled|Guaranteed returns/);
+});
+
+test('saves go out one at a time, so an older one cannot land last', async () => {
+  const sent: Array<{ state: object; finish: (error?: Error) => void }> = [];
+  const problems: Array<string | null> = [];
+  const { save, startOver } = createSaveQueue(
+    state => new Promise((resolve, reject) => sent.push({ state, finish: error => (error ? reject(error) : resolve()) })),
+    problem => problems.push(problem?.message ?? null),
+  );
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+
+  save({ policy: 1 });
+  save({ policy: 2 });
+  save({ footprints: ['a'] });
+  save({ policy: 3 });
+  await settle();
+  assert.deepEqual(sent.map(({ state }) => state), [{ policy: 1 }], 'the next one waits for the answer');
+  sent[0].finish();
+  await settle();
+  assert.deepEqual(sent.map(({ state }) => state), [{ policy: 1 }, { policy: 3, footprints: ['a'] }]);
+
+  sent[1].finish(new Error('offline'));
+  await settle();
+  save({ policy: 4 });
+  sent[2].finish();
+  await settle();
+  assert.deepEqual(problems, [null, 'offline'], 'the footprints are still unsaved');
+  save({ footprints: ['a', 'b'] });
+  sent[3].finish();
+  await settle();
+  assert.deepEqual(problems, [null, 'offline', null]);
+
+  // Signing out while one save is on its way and another waits.
+  save({ grants: ['of the first account'] });
+  save({ grants: ['still waiting'] });
+  startOver();
+  save({ grants: ['of the second account'] });
+  sent[4].finish(new Error('signed out'));
+  await settle();
+  assert.deepEqual(sent.slice(5).map(({ state }) => state), [{ grants: ['of the second account'] }]);
+  assert.deepEqual(problems.slice(3), [null], 'the first account\'s failure is not shown to the second');
 });

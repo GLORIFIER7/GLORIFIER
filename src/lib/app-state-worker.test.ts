@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   getWorkerDatabaseSession,
@@ -7,6 +8,8 @@ import {
   type AppStatePgClient,
   type AppStatePgClientFactory,
 } from './app-state-worker';
+import { GOVERNED_ACTIONS_KEPT, readAppState, recordGovernedAction, upsertState } from './db/app-state';
+import { postgresFixture } from './db/postgres.fixture';
 
 type QueryCall = { sql: string; values: unknown[] };
 
@@ -186,4 +189,58 @@ test('Cloudflare app-state refuses missing Hyperdrive connection strings', async
   };
   await assert.rejects(readWorkerAppState({ connectionString: '' }, 'user-1', factory), /Hyperdrive/i);
   assert.equal(factoryCalls, 0);
+});
+
+test('the application server stores an owner decision and leaves the saved state alone', async t => {
+  const db = postgresFixture(t);
+  await upsertState('owner', { policy: { brokerMode: 'strict' }, footprints: [{ id: 'fp-1', isMonetized: false }] });
+  const written: string[] = [];
+  db.rejects = (sql) => {
+    if (/^\s*(?:INSERT|UPDATE|DELETE)/i.test(sql)) written.push(sql);
+    return false;
+  };
+
+  const event = await recordGovernedAction('owner', {
+    action: 'footprint-local-configuration-change', actor: 'human-owner', details: { footprintId: 'fp-1' },
+  });
+
+  assert.equal(event.status, 'recorded');
+  assert.ok(written.length > 0 && written.every((sql) => sql.includes('app_governed_actions')),
+    'a write to the saved state can undo the save that the screen sends at the same moment');
+  const [row] = db.rows('SELECT user_reference, event_data FROM app_governed_actions');
+  assert.equal(row.user_reference, 'owner');
+  assert.deepEqual(JSON.parse(String(row.event_data)), event);
+  assert.deepEqual((await readAppState('owner')).footprints, [{ id: 'fp-1', isMonetized: false }]);
+});
+
+test('only the newest decisions of each user are kept', async t => {
+  const db = postgresFixture(t);
+  for (const user of ['owner', 'other']) await recordGovernedAction(user, { action: `first-${user}`, actor: 'human-owner' });
+  db.exec(`UPDATE app_governed_actions SET created_at='2026-01-01T00:00:00.000Z'`);
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${GOVERNED_ACTIONS_KEPT - 1})
+    INSERT INTO app_governed_actions(user_reference,event_id,event_data,created_at) SELECT 'owner','gov-'||i,'{}','2026-02-01T00:00:00.000Z' FROM n`);
+
+  await recordGovernedAction('owner', { action: 'latest', actor: 'human-owner' });
+
+  const actions = db.rows(`SELECT user_reference, event_data FROM app_governed_actions`);
+  const owner = actions.filter((row) => row.user_reference === 'owner').map((row) => JSON.parse(String(row.event_data)).action);
+  assert.equal(owner.length, GOVERNED_ACTIONS_KEPT);
+  assert.ok(owner.includes('latest') && !owner.includes('first-owner'));
+  assert.equal(actions.filter((row) => row.user_reference === 'other').length, 1, "another user's decisions stay");
+});
+
+test('a decision that the database refused is not reported as recorded', async t => {
+  const db = postgresFixture(t);
+  await upsertState('owner', {});
+  db.rejects = (sql) => sql.includes('INSERT INTO app_governed_actions');
+  await assert.rejects(recordGovernedAction('owner', { action: 'policy-change', actor: 'human-owner' }), /connection lost/);
+});
+
+test('the decision route files the decision under the signed-in user and rewrites no state', () => {
+  const server = readFileSync(new URL('../../server.ts', import.meta.url), 'utf8');
+  const start = server.indexOf("app.post('/api/governed-actions'");
+  const route = server.slice(start, server.indexOf('\napp.', start));
+  assert.match(route, /requireOwner/);
+  assert.match(route, /recordGovernedAction\(req\.auth\.uid,/);
+  assert.doesNotMatch(route, /upsertState|readAppState|userReference/);
 });

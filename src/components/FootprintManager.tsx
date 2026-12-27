@@ -30,17 +30,36 @@ interface FootprintManagerProps {
   footprints: DataFootprintSource[];
   onToggleMonetization: (id: string) => void;
   onUpdatePrivacyTier: (id: string, tier: PrivacyTier, epsilon: number) => void;
-  onInspectDataSamples: (footprint: DataFootprintSource) => void;
 }
+
+/** The stored sample rows as they are. Nothing here was read from a real source or anonymized by this screen. */
+export const SampleRecords: React.FC<{ id?: string; samples?: DataFootprintSource['samples'] }> = ({ id, samples = [] }) => (
+  <div id={id} className="mt-4 rounded-lg border border-slate-800 bg-slate-950/40 p-3.5 text-xs text-slate-300">
+    <p className="font-semibold text-slate-200">Stored sample records (NOT VERIFIED)</p>
+    {samples.length === 0
+      ? <p className="mt-1 text-slate-400">This record has no sample rows.</p>
+      : (
+        <dl className="mt-2 space-y-2">
+          {samples.map((sample) => (
+            <div key={sample.field} className="break-words">
+              <dt className="font-mono text-slate-400">{sample.field}</dt>
+              <dd>Stored value: {sample.rawValue}</dd>
+              <dd>Example of an anonymized value: {sample.anonymizedValue}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+  </div>
+);
 
 export const FootprintManager: React.FC<FootprintManagerProps> = ({
   footprints,
   onToggleMonetization,
   onUpdatePrivacyTier,
-  onInspectDataSamples,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [auditingId, setAuditingId] = useState<string | null>(null);
+  const [inspectingId, setInspectingId] = useState<string | null>(null);
   const [auditResult, setAuditResult] = useState<{ id: string; data: any } | null>(null);
 
   const getCategoryIcon = (cat: DataCategoryType) => {
@@ -151,6 +170,13 @@ export const FootprintManager: React.FC<FootprintManagerProps> = ({
 
       {/* Footprint Stream Cards */}
       <div className="grid grid-cols-1 gap-4">
+        {filteredFootprints.length === 0 && (
+          <p className="rounded-xl border border-slate-800 bg-slate-900 p-6 text-center text-sm text-slate-400">
+            {footprints.length === 0
+              ? 'No footprint records are stored for this session. None are made up here.'
+              : 'No footprint record is in this category.'}
+          </p>
+        )}
         {filteredFootprints.map((fp) => {
           const Icon = getCategoryIcon(fp.category);
           const isAuditing = auditingId === fp.id;
@@ -219,12 +245,14 @@ export const FootprintManager: React.FC<FootprintManagerProps> = ({
                 {/* Right: Actions */}
                 <div className="flex items-center gap-2 self-start md:self-auto shrink-0">
                   <button
-                    onClick={() => onInspectDataSamples(fp)}
+                    onClick={() => setInspectingId(inspectingId === fp.id ? null : fp.id)}
+                    aria-expanded={inspectingId === fp.id}
+                    aria-controls={inspectingId === fp.id ? `samples-${fp.id}` : undefined}
                     id={`inspect-btn-${fp.id}`}
                     className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 flex items-center gap-1.5 transition-colors"
                   >
                     <Eye className="w-3.5 h-3.5 text-emerald-400" />
-                    Inspect sample records
+                    {inspectingId === fp.id ? 'Hide sample records' : 'Inspect sample records'}
                   </button>
 
                   <button
@@ -254,6 +282,8 @@ export const FootprintManager: React.FC<FootprintManagerProps> = ({
                   </button>
                 </div>
               </div>
+
+              {inspectingId === fp.id && <SampleRecords id={`samples-${fp.id}`} samples={fp.samples} />}
 
               {/* Privacy Tier Controls & Math Epsilon Slider */}
               {fp.isMonetized && (
@@ -299,9 +329,9 @@ export const FootprintManager: React.FC<FootprintManagerProps> = ({
                     {/* Differential Privacy Epsilon Fine-tuning Slider */}
                     <div>
                       <div className="flex items-center justify-between mb-1.5">
-                        <label className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
+                        <span className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
                           Epsilon target (configuration only): ε = {fp.privacyEpsilon}
-                        </label>
+                        </span>
                         <span className="text-[10px] font-mono text-emerald-400">
                           {fp.privacyEpsilon <= 0.25 ? 'Lower ε target' : fp.privacyEpsilon <= 0.6 ? 'Middle ε target' : 'Higher ε target'}
                         </span>
@@ -309,6 +339,7 @@ export const FootprintManager: React.FC<FootprintManagerProps> = ({
 
                       <input
                         type="range"
+                        aria-label={`Epsilon target for ${fp.name}`}
                         min="0.1"
                         max="1.2"
                         step="0.05"

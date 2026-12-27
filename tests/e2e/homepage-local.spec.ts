@@ -257,6 +257,117 @@ test('the AI Broker windows can be closed with a named, full-size button on a ph
   }
 });
 
+test('the whole sign-in window can be reached on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.goto('/');
+  const signIn = page.getByRole('button', { name: 'Sign in', exact: true });
+  await signIn.click();
+  const panel = page.getByRole('dialog', { name: 'Command Center Access' });
+  const close = panel.getByRole('button', { name: 'Close sign-in panel' });
+  // Drawn inside the header, the window began above the screen, where nobody can scroll to.
+  await expect(close).toBeInViewport({ ratio: 1 });
+  await expect(panel.getByRole('button', { name: 'Continue with Google', exact: true })).toBeInViewport({ ratio: 1 });
+  const box = await close.boundingBox();
+  expect(box?.width).toBeGreaterThanOrEqual(44);
+  expect(box?.height).toBeGreaterThanOrEqual(44);
+  const forgot = panel.getByRole('button', { name: 'Forgot password?' });
+  await forgot.scrollIntoViewIfNeeded();
+  await expect(forgot).toBeInViewport({ ratio: 1 });
+  await close.click();
+  await expect(panel).toHaveCount(0);
+
+  await signIn.click();
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(signIn).toBeFocused();
+});
+
+test('a policy change made while the provider list still loads is kept and saved', async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem('glorifier_auth0_access_token', 'local-test-session');
+    sessionStorage.setItem('glorifier_auth0_expires_at', String(Date.now() + 3_600_000));
+    sessionStorage.setItem('glorifier_auth0_principal', JSON.stringify({ uid: 'local-user', email: null, displayName: 'Local user' }));
+  });
+  let answerDiscovery = () => {};
+  const discovery = new Promise<void>(resolve => { answerDiscovery = resolve; });
+  const saved: Array<{ allowAdTargeting: boolean; aiModel?: string }> = [];
+  await page.route('**/api/providers/discovery', async route => {
+    await discovery;
+    return route.fulfill({ status: 503, json: { ok: false } });
+  });
+  await page.route('**/api/app-state', async route => {
+    if (route.request().method() === 'PUT') saved.push(route.request().postDataJSON().state.policy);
+    return route.fulfill({ json: { ok: true, state: {} } });
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await page.locator('[aria-controls="mobile-navigation"]').click();
+  await page.locator('#mobile-tab-btn-broker').click();
+  const adTargeting = page.getByRole('checkbox', { name: /^Targeted Behavioral Advertising/ });
+  await adTargeting.check();
+  await expect.poll(() => saved.at(-1)?.allowAdTargeting).toBe(true);
+
+  const before = saved.length;
+  answerDiscovery();
+  await expect.poll(() => saved.length).toBeGreaterThan(before);
+  expect(saved.at(-1)).toMatchObject({ allowAdTargeting: true, aiModel: 'auto' });
+  await expect(adTargeting).toBeChecked();
+});
+
+test('an edit made before the saved policy arrived is added to it, and quick edits are saved in order', async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem('glorifier_auth0_access_token', 'local-test-session');
+    sessionStorage.setItem('glorifier_auth0_expires_at', String(Date.now() + 3_600_000));
+    sessionStorage.setItem('glorifier_auth0_principal', JSON.stringify({ uid: 'local-user', email: null, displayName: 'Local user' }));
+  });
+  const stored = {
+    brokerMode: 'balanced-protective', minimumMonthlyFloorUsd: 40, allowAiModelPretraining: false, allowAdTargeting: false,
+    allowAcademicResearch: true, allowInsuranceRiskProfiling: false, globalEpsilon: 0.2, autoNegotiateHighBids: false, aiModel: 'auto',
+  };
+  let answerRead = () => {};
+  const read = new Promise<void>(resolve => { answerRead = resolve; });
+  let answerFirstSave = () => {};
+  const firstSave = new Promise<void>(resolve => { answerFirstSave = resolve; });
+  const saved: Array<typeof stored> = [];
+  await page.route('**/api/app-state', async route => {
+    if (route.request().method() === 'PUT') {
+      saved.push(route.request().postDataJSON().state.policy);
+      if (saved.length === 1) await firstSave;
+      return route.fulfill({ json: { ok: true, state: {} } });
+    }
+    await read;
+    return route.fulfill({ json: { ok: true, state: { policy: stored } } });
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await page.locator('[aria-controls="mobile-navigation"]').click();
+  await page.locator('#mobile-tab-btn-broker').click();
+  await page.getByRole('checkbox', { name: /^Targeted Behavioral Advertising/ }).check();
+  expect(saved, 'a save now would replace the stored policy with defaults').toEqual([]);
+
+  answerRead();
+  await expect.poll(() => saved.length).toBe(1);
+  expect(saved[0]).toMatchObject({ minimumMonthlyFloorUsd: 40, globalEpsilon: 0.2, allowAcademicResearch: true, allowAdTargeting: true });
+
+  await page.getByRole('checkbox', { name: /^AI Model Pre-training/ }).check();
+  await page.getByRole('checkbox', { name: /^Insurance \/ Credit Scoring/ }).check();
+  expect(saved, 'the next save waits for the first one').toHaveLength(1);
+  answerFirstSave();
+  await expect.poll(() => saved.at(-1)?.allowInsuranceRiskProfiling).toBe(true);
+  expect(saved.at(-1)).toMatchObject({ allowAiModelPretraining: true, allowAdTargeting: true, minimumMonthlyFloorUsd: 40 });
+
+  // The next account must neither see this one's settings nor save them as its own.
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /^AI Model Pre-training/ })).not.toBeChecked();
+  await expect(page.getByText('$0/mo', { exact: true }).first()).toBeVisible();
+});
+
 test('signing out removes a one-time host token from the screen', async ({ page }) => {
   // Auth0 is the harder case: Firebase does not report the end of a session that it never had.
   await page.addInitScript(() => {

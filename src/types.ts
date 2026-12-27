@@ -307,7 +307,7 @@ export interface CodeSentinelError {
 export interface SentinelLogEntry {
   id: string;
   timestamp: string;
-  action: 'SCAN' | 'DETECT' | 'GPT_COLLABORATE' | 'AUTO_FIX' | 'EDIT' | 'DELETE' | 'DISMISS';
+  action: 'SCAN' | 'DETECT' | 'GPT_COLLABORATE' | 'AUTO_FIX' | 'PATCH_REQUEST' | 'EDIT' | 'DELETE' | 'DISMISS';
   details: string;
   errorId?: string;
   model: string;

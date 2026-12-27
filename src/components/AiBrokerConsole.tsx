@@ -554,6 +554,7 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
               </div>
               <input
                 type="range"
+                aria-label="Preferred monthly compensation floor in dollars"
                 min="0"
                 max="100"
                 step="5"
@@ -576,6 +577,7 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
               </div>
               <input
                 type="range"
+                aria-label="Configured maximum epsilon target"
                 min="0.1"
                 max="1.0"
                 step="0.05"
@@ -596,7 +598,7 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
               <p className="text-[10px] text-slate-500">These switches record application preferences only. They do not authorize or block an external data release.</p>
 
               {/* AI Pretraining */}
-              <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+              <label className="flex items-center justify-between gap-3 cursor-pointer p-2.5 rounded-lg bg-slate-950 border border-slate-800">
                 <div>
                   <div className="text-xs font-semibold text-white">AI Model Pre-training</div>
                   <div className="text-[10px] text-slate-400">LLM code & reasoning training sets</div>
@@ -605,12 +607,12 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
                   type="checkbox"
                   checked={policy.allowAiModelPretraining}
                   onChange={(e) => onUpdatePolicy({ allowAiModelPretraining: e.target.checked })}
-                  className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                  className="w-4 h-4 shrink-0 accent-emerald-500 cursor-pointer"
                 />
-              </div>
+              </label>
 
               {/* Academic Research */}
-              <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+              <label className="flex items-center justify-between gap-3 cursor-pointer p-2.5 rounded-lg bg-slate-950 border border-slate-800">
                 <div>
                   <div className="text-xs font-semibold text-white">Academic & Medical Research</div>
                   <div className="text-[10px] text-slate-400">Non-profit biomedical studies</div>
@@ -619,12 +621,12 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
                   type="checkbox"
                   checked={policy.allowAcademicResearch}
                   onChange={(e) => onUpdatePolicy({ allowAcademicResearch: e.target.checked })}
-                  className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                  className="w-4 h-4 shrink-0 accent-emerald-500 cursor-pointer"
                 />
-              </div>
+              </label>
 
               {/* Commercial Behavioral Ads (OFF by default) */}
-              <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+              <label className="flex items-center justify-between gap-3 cursor-pointer p-2.5 rounded-lg bg-slate-950 border border-slate-800">
                 <div>
                   <div className="text-xs font-semibold text-white">Targeted Behavioral Advertising</div>
                   <div className="text-[10px] text-rose-400">Adtech DSPs & clickstream retargeting</div>
@@ -633,12 +635,12 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
                   type="checkbox"
                   checked={policy.allowAdTargeting}
                   onChange={(e) => onUpdatePolicy({ allowAdTargeting: e.target.checked })}
-                  className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                  className="w-4 h-4 shrink-0 accent-emerald-500 cursor-pointer"
                 />
-              </div>
+              </label>
 
               {/* Insurance Actuarial Risk Profiling */}
-              <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+              <label className="flex items-center justify-between gap-3 cursor-pointer p-2.5 rounded-lg bg-slate-950 border border-slate-800">
                 <div>
                   <div className="text-xs font-semibold text-white">Insurance / Credit Scoring</div>
                   <div className="text-[10px] text-rose-400">Actuarial rate adjustment algorithms</div>
@@ -647,13 +649,13 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
                   type="checkbox"
                   checked={policy.allowInsuranceRiskProfiling}
                   onChange={(e) => onUpdatePolicy({ allowInsuranceRiskProfiling: e.target.checked })}
-                  className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                  className="w-4 h-4 shrink-0 accent-emerald-500 cursor-pointer"
                 />
-              </div>
+              </label>
             </div>
 
             {/* Autonomous Counter-Offer feature */}
-            <div className="pt-3 border-t border-slate-800 flex items-center justify-between">
+            <label className="pt-3 border-t border-slate-800 flex items-center justify-between gap-3 cursor-pointer">
               <div>
                 <div className="text-xs font-semibold text-white">Counter-Offer Preference (Not Executed)</div>
                 <div className="text-[10px] text-slate-400">Application preference only. This control does not contact buyers or send a counter-offer; negotiation execution is NOT VERIFIED.</div>
@@ -662,9 +664,9 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
                 type="checkbox"
                 checked={policy.autoNegotiateHighBids}
                 onChange={(e) => onUpdatePolicy({ autoNegotiateHighBids: e.target.checked })}
-                className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                className="w-4 h-4 shrink-0 accent-emerald-500 cursor-pointer"
               />
-            </div>
+            </label>
           </div>
         </div>
 

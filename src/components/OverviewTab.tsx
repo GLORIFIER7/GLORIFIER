@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Activity, ArrowDown, Database, RefreshCw, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { SovereignStats, DataFootprintSource, MonetizationPolicy, CompensationTransaction } from '../types';
 import {
+  parseApplicationServerReport,
   parseOperationalReportResponse,
   summarizeEndpoint,
   summarizeOperationalReportResponse,
@@ -133,7 +134,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ evidenceNotice, onNavi
   const authBoundary = observationSummary(observation('authBoundary'));
   const runtimePayload = observation('runtime')?.body as any;
   const databaseLatency = runtimePayload?.checks?.database?.latencyMs;
-  const revenueEvidence = summarizeRevenueEvidence(report);
+  const serverReport = parseApplicationServerReport(reportObservation?.httpStatus ?? null, reportObservation?.body);
+  const revenueEvidence = summarizeRevenueEvidence(report, serverReport);
   const identityPayload = (observation('identity')?.body as any)?.identity;
   const valuationEvidence = summarizeValuationEvidence(observation('valuation')?.httpStatus ?? null, observation('valuation')?.body);
 
@@ -201,7 +203,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ evidenceNotice, onNavi
           <span>•</span>
           <span>Checked: {formatTimestamp(checkedAt)}</span>
           <span>•</span>
-          <span>Operational report timestamp: {formatTimestamp(report?.generatedAt)}</span>
+          <span>Operational report timestamp: {formatTimestamp((report ?? serverReport)?.generatedAt)}</span>
         </div>
         {checkWarning && <p role="status" className="mt-2 text-sm text-amber-200">One or more checks could not be completed. Their status is shown as UNKNOWN rather than inferred.</p>}
       </section>
@@ -271,7 +273,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ evidenceNotice, onNavi
             </p>
           </>
         ) : (
-          <p className="mt-3 text-xs text-amber-200">{observationSummary(observation('reports')).detail} No counts are displayed when the required Neon evidence contract is absent.</p>
+          <p className="mt-3 text-xs text-amber-200">{serverReport ? reportsStatus.detail : `${observationSummary(observation('reports')).detail} No counts are displayed when the required Neon evidence contract is absent.`}</p>
         )}
       </section>
 

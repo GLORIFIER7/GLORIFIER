@@ -241,13 +241,14 @@ export const AllAiCollaborationModal: React.FC<AllAiCollaborationModalProps> = (
                 value={customPrompt}
                 onChange={(e) => setCustomPrompt(e.target.value)}
                 placeholder="Or specify a question for the currently configured providers..."
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
+                className="w-full py-2.5 pl-4 pr-11 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
               />
               {customPrompt && (
                 <button
                   type="button"
+                  aria-label="Clear the question"
                   onClick={() => setCustomPrompt('')}
-                  className="absolute right-3 top-2.5 text-slate-400 hover:text-white"
+                  className="absolute right-0 top-1/2 grid min-h-11 min-w-11 -translate-y-1/2 place-items-center text-slate-400 hover:text-white"
                 >
                   <X className="w-4 h-4" />
                 </button>

@@ -62,7 +62,7 @@ import { listGithubBountyOpportunities, discoverGithubBounties, getGithubBountyP
 import { listGlobalResolutionCases, runGlobalResolutionCycle, getGlobalResolutionPolicy } from './src/lib/global-resolution-engine';
 import { getGlobalCollaborationPolicy, runGlobalCollaborationCycle } from './src/lib/global-collaboration-orchestrator';
 import { getPostgresPool } from './src/lib/db/postgres';
-import { initializeAppState, readAppState, upsertState } from './src/lib/db/app-state';
+import { initializeAppState, readAppState, recordGovernedAction, upsertState } from './src/lib/db/app-state';
 import { initializeVerifiedOutcomes, recordVerifiedOutcome } from './src/lib/verified-outcomes';
 import { PaymentRefusedError } from './src/lib/payments/paypal';
 import { initializeMonetizationTables, createCheckout, captureCheckout, getSubscription, recordPayPalReversal } from './src/lib/revenue/monetization';
@@ -4131,31 +4131,20 @@ app.post('/api/governance/geas/reconciliation/finops', requireOwner, async (req:
 });
 
 // Unknown API routes must remain JSON. This prevents the SPA fallback from masquerading as an API response.
-app.post('/api/governed-actions', requireOwner, async (req: Request, res: Response) => {
+app.post('/api/governed-actions', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+  const action = String(req.body?.action || '').trim();
+  if (!action) return res.status(400).json({ ok: false, error: 'action is required' });
+  if (!req.auth?.uid) return res.status(401).json({ ok: false, error: 'Authentication required' });
   try {
-    const userReference = String(req.body?.userReference || '').trim();
-    const action = String(req.body?.action || '').trim();
-    const actor = String(req.body?.actor || 'human-owner').trim();
-    if (!userReference || !action) return res.status(400).json({ error: 'userReference and action are required' });
-
-    const current = await readAppState(userReference);
-    const governanceEvent = {
-      id: `gov-${randomUUID()}`,
+    const governanceEvent = await recordGovernedAction(req.auth.uid, {
       action,
-      actor,
-      status: 'recorded',
-      externalExecution: 'not_executed_without_authorized_integration',
-      authorizationRequired: true,
-      createdAt: new Date().toISOString(),
-      details: req.body?.details || {},
-      evidence: Array.isArray(req.body?.evidence) ? req.body.evidence : []
-    };
-    const existing = Array.isArray((current as any)?.governanceEvents) ? (current as any).governanceEvents : [];
-    const nextState = { ...(current || {}), governanceEvents: [governanceEvent, ...existing].slice(0, 500) };
-    await upsertState(userReference, nextState);
-    res.status(201).json({ ok: true, governanceEvent });
+      actor: String(req.body?.actor || 'human-owner').trim(),
+      details: req.body?.details,
+      evidence: req.body?.evidence,
+    });
+    return res.status(201).json({ ok: true, governanceEvent });
   } catch (error) {
-    apiError(res, 400, error instanceof Error ? error.message : 'Unable to record governed action');
+    return unexpectedError(res, 503, 'Governed action was not recorded', error);
   }
 });
 

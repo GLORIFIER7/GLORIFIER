@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, LogIn, LogOut, Mail, UserPlus, X } from 'lucide-react';
 import { getIdToken, isAuth0BrowserConfigured, loginWithAuth0, loginWithEmail, loginWithSocialProvider, registerWithEmail, resetPassword, logout, SOCIAL_PROVIDER_REGISTRY, SocialProviderId } from '../lib/firebase';
+import { useAccessibleDialog } from '../lib/use-accessible-dialog';
+import { SocialSignInButton } from './SocialSignInButton';
 type AuthPanelIdentity = { uid: string; email: string | null; displayName: string | null };
 
 interface AuthPanelProps {
@@ -58,6 +61,12 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser, onSignedOut }
     } catch {}
   }, []);
 
+  const close = () => {
+    setOpen(false);
+    setMessage(null);
+  };
+  const panel = useAccessibleDialog<HTMLDivElement>(open, close);
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setMessage(null);
@@ -78,7 +87,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser, onSignedOut }
         setMessage({ type: 'success', text: 'Account creation, Firebase ID-token verification, protected API access, and Neon session check passed.' });
       }
       setPassword('');
-      setTimeout(() => setOpen(false), 500);
+      setTimeout(close, 500);
     } catch (error) {
       setMessage({ type: 'error', text: friendlyAuthError(error) });
     } finally {
@@ -106,7 +115,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser, onSignedOut }
       if (provider === 'google' && !currentUser) return;
       await verifyBackendSession();
       setMessage({ type: 'success', text: `${SOCIAL_PROVIDER_REGISTRY[provider].label} Firebase sign-in, ID-token verification, protected API access, and Neon session check passed.` });
-      setTimeout(() => setOpen(false), 500);
+      setTimeout(close, 500);
     } catch (error) {
       setMessage({ type: 'error', text: friendlyAuthError(error) });
     } finally {
@@ -188,19 +197,27 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser, onSignedOut }
         </button>
       )}
 
-      {open && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+      {/* In the body, because the header's blur would keep a fixed window inside the header. */}
+      {open && createPortal(
+        <div className="fixed inset-0 z-[100] flex overflow-y-auto overscroll-contain bg-slate-950/85 p-4 backdrop-blur-sm">
+          <div
+            ref={panel}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="auth-panel-title"
+            tabIndex={-1}
+            className="m-auto w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl"
+          >
             <div className="flex items-start justify-between">
               <div>
                 <div className="flex items-center gap-2 text-emerald-400">
                   <KeyRound className="h-5 w-5" />
                   <span className="text-xs font-bold uppercase tracking-widest">GLORIFIER AI</span>
                 </div>
-                <h2 className="mt-1 text-xl font-bold text-white">Command Center Access</h2>
+                <h2 id="auth-panel-title" className="mt-1 text-xl font-bold text-white">Command Center Access</h2>
                 <p className="mt-1 text-xs text-slate-400">One account for the full GLORIFIER AI Command Center.</p>
               </div>
-              <button type="button" aria-label="Close sign-in panel" onClick={() => setOpen(false)} className="text-slate-400 hover:text-white"><X className="h-5 w-5" /></button>
+              <button type="button" aria-label="Close sign-in panel" onClick={close} className="-mr-3 -mt-3 grid min-h-11 min-w-11 shrink-0 place-items-center text-slate-400 hover:text-white"><X className="h-5 w-5" /></button>
             </div>
 
             <div className="mt-6 grid grid-cols-1 gap-2">
@@ -210,15 +227,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser, onSignedOut }
                 </button>
               )}
               {(Object.entries(SOCIAL_PROVIDER_REGISTRY) as [SocialProviderId, {label:string; enabled:boolean}][]).map(([id, config]) => (
-                <button
-                  key={id}
-                  onClick={() => socialLogin(id)}
-                  disabled={busy}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-white px-4 py-3 text-sm font-semibold text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <span className="font-bold">{config.label === 'Google' ? 'G' : config.label[0]}</span>
-                  Continue with ${config.label}
-                </button>
+                <SocialSignInButton key={id} label={config.label} busy={busy} onClick={() => void socialLogin(id)} />
               ))}
             </div>
 
@@ -274,7 +283,19 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser, onSignedOut }
               Authentication is handled by Firebase. Your password is never stored by this app code.
             </p>
           </div>
-        </div>
+        </div>,
+        document.body,
+      )}
+
+      {!open && message && createPortal(
+        <div
+          role={message.type === 'error' ? 'alert' : 'status'}
+          className={`fixed inset-x-4 bottom-4 z-[100] mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border bg-slate-900 px-4 py-2 text-sm ${message.type === 'error' ? 'border-rose-500/40 text-rose-300' : 'border-emerald-500/40 text-emerald-300'}`}
+        >
+          <span>{message.text}</span>
+          <button type="button" onClick={() => setMessage(null)} className="min-h-11 shrink-0 px-2 font-semibold underline underline-offset-4">Dismiss</button>
+        </div>,
+        document.body,
       )}
     </>
   );
