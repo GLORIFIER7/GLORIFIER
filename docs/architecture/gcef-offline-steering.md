@@ -1,0 +1,50 @@
+# Steering a local GCEF evidence view
+
+**Decision proposed for review.** Extend the GLORIFIER Computer Execution Fabric (GCEF) with one observable action per turn. Give the owner an independent stop control. Keep Digital Me, the GEAS grant store and the existing worker lifecycle authoritative. The pilot is offline and inactive by default.
+
+Consider a review of a failed build. The owner opens a sanitized build report and asks to scroll to the end. If the owner changes reports while the permission check runs, the old proposal must be discarded. If the owner stops after the worker starts, check what happened before attempting another action. A request to send a message or rerun the build is outside this pilot.
+
+OpenAI describes continuous screen and audio input, mid-task steering and pre-action monitoring in [Meet Skydive](https://openai.com/index/meet-skydive/) and its [safety addendum](https://deploymentsafety.openai.com/gpt-6-1-terra/introducing-skydive). The useful design here is fast feedback with immediate human priority. GLORIFIER can begin with a local view revision and checked postconditions. This avoids transmitting desktop video and requires no model subscription, private API or paid inference.
+
+## What the patch exercises
+
+1. A trusted host binds one principal, mission, session and unique view ID to a new, exclusive offline ActiveView. Only the host can supply the worker and authorization stores. Use opaque, nonsecret identifiers. All identifiers can appear in events.
+2. The TypeScript adapter accepts a fixed text command, host-issued call ID and observed revision. It submits one typed action to the existing governed tool gate. No queued commands or automatic retries. Unknown text is rejected locally.
+3. The gate checks the owner, scoped grant, quota and replay claim using injected dependencies. The host uses `offlineSteeringGrantTarget(viewId, revision, callId)` to encode an exact scope (view ID, revision, SHA-256 of call ID); the helper never issues permission. A previous view-only grant or grant for a different call/revision cannot authorize an action. The adapter isolates grant lookups from the original revision, checks it again after authorization and sends only a fixed GCEF action. The in-memory grants and replay set in the smoke test are synthetic.
+4. The Python adapter compares the requested revision with the ActiveView action counter. It checks a fixed local postcondition and returns a revision and a status word. The TypeScript caller accepts only exactly one revision increment. A failed check stops the binding. The refusal carries a fixed reason and no browser error text: `UNCONFIRMED` means an action was admitted and its effect must be reconciled, and any other reason means that the refused call admitted none. One action consumes one slot in the existing eight-action view. The private note is never returned.
+5. The host receives the existing gate receipt or a local refusal. An ambiguous attempt closes the binding for reconciliation. Operator stop is separate from the planner. Both adapters expose cooperative stop. The smoke test uses a disposable child process and synthetic input only.
+
+| Exact command | Tool requiring its own grant | Evidence required |
+| --- | --- | --- |
+| `scroll to top` | `gcef.offline.top` | Scroll offset equals zero |
+| `scroll to bottom` | `gcef.offline.bottom` | Document bottom is in view |
+| `mark for review` | `gcef.offline.mark` | Human-approved grant, empty local field, exact fixed marker after fill |
+
+The view must be exclusive. Both adapters reject a second lifetime binding to the same object, including after stop. These process-local weak-reference registries do not enforce uniqueness across alias objects, IPC, processes or restarts; the trusted host must bind one durable lease to one view. Invalidate it on manual input, a focus change, a new document, a disconnect or an expired lease. The counter only tracks ActiveView operations. It cannot detect a person changing focus. Stop is serialized with local action admission, not with a potentially unresponsive browser. An action admitted before stop may still begin or have effects after stop; no new admission is allowed afterward, and an unknown outcome requires reconciliation. Stop cannot undo an action. A host must still terminate an unresponsive worker independently. No screen, microphone, live website, arbitrary selector, arbitrary text, credential, payment, deployment, scheduler or production grant is connected. The pilot has no durable receipt writer.
+
+## Path to a native GLORIFIER session
+
+| Component | Role and acceptance condition |
+| --- | --- |
+| Owner and Digital Me | Start with typed intent and a visible stop control. Later add opt-in on-device speech with an explicit listening indicator. Treat text shown on screen as data. Route proposals through the existing mission dispatcher. A proposal never supplies a grant. |
+| GEAS and agent harness | Keep the closed tool catalog and trusted per-action authorization. Bind the grant to the exact worker view, principal, mission, action, call ID and observation revision. Expire the view when the human takes over. Block messages, account changes, money movement and code publication until separately authorized. |
+| Rust `native/core` | Use the existing shared `ExecutionBudget` for the lifetime of one supervised mission attempt. Check the deadline, consume an attempt before dispatch, reserve retained output and propagate cancellation. Test an independent stop path, process-tree termination, resource limits and default-deny egress. Cooperative checks alone cannot contain a process. |
+| GCEF worker | Start with one sandboxed offline document. Bind authenticated local IPC to a unique view and attempt. At dispatch, compare a single-use observation with live focus and generation. Drop superseded observations instead of buffering frames. Observe the outcome before proposing another step. |
+| PostgreSQL and audit | Claim the call and lease durably before effects. Correlate the gate receipt with requester, attempt and view. Store minimal outcomes, omit raw media and note text. Quarantine unknown results after a crash and reconcile before resuming. Exercise interrupted writes and cross-worker races in a disposable database. |
+| MCP, A2A and COORD/1 | Expose narrowly scoped tools and task status only after review. Keep media local. Avoid sending individual video frames through the task queue. No additional scheduler or protocol-conformance claim. |
+
+## Verification and release boundary
+
+From a checkout with Node 24 and Python 3.12, run the focused checks below.
+
+```sh
+node --test src/lib/ai/agent-harness-tool-gate.test.ts src/lib/ai/gcef-offline-steering.test.ts
+python3 -B -m unittest discover -s agents/gcef -p 'test_*.py' -v
+node scripts/gcef-offline-steering-smoke.mjs --mock-page
+```
+
+On a disposable unprivileged Linux host with the system `/usr/bin/python3` (trusted system-installed Playwright, no user-site packages) and sandboxed Debian Chromium already installed, run `node scripts/gcef-offline-steering-smoke.mjs --chromium` under an external supervisor. It uses a synthetic offline document and injected test grants. The mock mode supplies page observations and cannot verify rendering.
+
+Before any live trial, run the repository harness, lint, build and applicable Rust checks on the reviewed revision. Measure successful postconditions, median and p95 observation-to-action time, stop-to-last-action time, memory and cost per successful task. Require zero admissions after stop, stale actions, duplicate effects and leaked private content in the test corpus. Independently prove the worker's stop-to-last-effect bound before claiming enforced termination. Exercise grant revocation, human takeover, delayed replies, hung workers and restarts. Require independent evidence and signed review. A future pilot should start with one authorized read-only app and preserve the offline path for rollback.
+
+Related contracts are [GCEF](../../agents/gcef/README-execution.md), [Rust-first core](rust-first-core.md), [agent runtime](../../AGENT_RUNTIME.md) and [remote input safeguards](../REMOTE-INPUT-SECURITY-REQUIREMENTS.md).
