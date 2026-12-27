@@ -1,5 +1,7 @@
 # GLORIFIER (GLR) Approved Logo Artwork Reference
 
+> **Current artwork update (2026-12-27):** The Founder selected the existing Ethereum ERC-721 Official Logo #001 for all recorded GLR fungible tokens. See the [current artwork-integrity record](../architecture/token-branding-bridge.md#artwork-integrity-gate). The older references and verification gaps below are retained as historical preparation evidence; they are not the current artwork selection. Third-party publication remains unverified.
+
 **Status: PARTIALLY VERIFIED — owner-designated artwork reference confirmed; file integrity and third-party publication remain unverified.**
 
 ## Owner confirmation

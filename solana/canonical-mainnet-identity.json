@@ -34,7 +34,7 @@
   "metadata_update_authority_revocation_transaction": "",
   "metadata_pointer_authority_revocation_transaction": "",
   "repository_metadata_uri": "https://raw.githubusercontent.com/GLORIFIER7/GLORIFIER/main/solana/token.json",
-  "image_uri": "https://raw.githubusercontent.com/GLORIFIER7/GLORIFIER/e4e2c5bfead19eed360a1543b93ec58cdd3fff02/public/glorifier-logo.jpg",
+  "image_uri": "https://raw.githubusercontent.com/GLORIFIER7/GLORIFIER/3284f68f09cc087128c4fbeeaee8626f4b53b807/public/glorifier-services-official-logo-001.png",
   "on_chain_metadata_uri": "https://raw.githubusercontent.com/GLORIFIER7/GLORIFIER/d0d5c16fc4a74099c125c8aac594352d53675177/solana/token.json",
   "metadata_alignment_status": "ON_CHAIN_URI_AND_SHA256_VERIFIED; URI_IS_IMMUTABLE_BECAUSE_METADATA_POINTER_AND_UPDATE_AUTHORITIES_ARE_DISABLED; REPOSITORY_METADATA_WITH_LOGO_IS_SUPPLEMENTAL",
   "on_chain_metadata_completeness_status": "PARTIALLY_VERIFIED_MISSING_IMAGE_AND_MINT_FIELDS",
