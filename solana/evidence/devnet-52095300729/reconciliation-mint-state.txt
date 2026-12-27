@@ -1,0 +1,19 @@
+
+SPL Token Mint
+  Address: 8W7eSf3hPyRMFJGKbCvwb9QMq6uok6rxSnRZqofeqnyd
+  Program: TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb
+  Supply: 1000000000000000000
+  Decimals: 9
+  Mint authority: (not set)
+  Freeze authority: (not set)
+Extensions
+  Metadata Pointer:
+    Authority: Disabled
+    Metadata address: 8W7eSf3hPyRMFJGKbCvwb9QMq6uok6rxSnRZqofeqnyd
+  Metadata:
+    Update Authority: Disabled
+    Mint: 8W7eSf3hPyRMFJGKbCvwb9QMq6uok6rxSnRZqofeqnyd
+    Name: GLORIFIER
+    Symbol: GLR
+    URI: https://raw.githubusercontent.com/GLORIFIER7/GLORIFIER/main/solana/token.json
+
