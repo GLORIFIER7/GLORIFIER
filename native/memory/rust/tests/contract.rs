@@ -1,5 +1,6 @@
 use glorifier_memory::{
-    parse_record, validate_scoped_count, MemoryError, ScopedMemoryIndex, MAX_INPUT_BYTES, MAX_LINE_BYTES, MAX_RECORDS,
+    parse_record, validate_scoped_count, MemoryError, ScopedMemoryIndex, MAX_INPUT_BYTES,
+    MAX_LINE_BYTES, MAX_RECORDS,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufReader, Cursor, Read};
@@ -40,7 +41,10 @@ fn load(bytes: &[u8]) -> Result<ScopedMemoryIndex, MemoryError> {
     let counted = validate_scoped_count(Cursor::new(bytes), "glorifier", "agent-1");
     assert_eq!(
         counted,
-        indexed.as_ref().map(|index| index.len()).map_err(Clone::clone)
+        indexed
+            .as_ref()
+            .map(|index| index.len())
+            .map_err(Clone::clone)
     );
     indexed
 }
@@ -71,21 +75,36 @@ fn preserves_utf8_and_enforces_byte_limits() {
     value["content"] = json!(format!("{}aa", "界".repeat(2730)));
     value["sourceRef"] = json!("é".repeat(512));
     let parsed = parse(&value).unwrap();
-    assert_eq!(parsed.content().as_bytes().len(), 8192);
-    assert_eq!(parsed.source_ref().as_bytes().len(), 1024);
+    // String lengths are UTF-8 byte counts in Rust.
+    assert_eq!(parsed.content().len(), 8192);
+    assert_eq!(parsed.source_ref().len(), 1024);
     assert_eq!(parsed.content(), value["content"].as_str().unwrap());
     assert_eq!(parsed.source_ref(), value["sourceRef"].as_str().unwrap());
     value["content"] = json!("界".repeat(2731));
-    assert_eq!(parse(&value).err(), Some(MemoryError::InvalidField("content")));
+    assert_eq!(
+        parse(&value).err(),
+        Some(MemoryError::InvalidField("content"))
+    );
     value["content"] = json!("ok");
     value["sourceRef"] = json!("é".repeat(513));
-    assert_eq!(parse(&value).err(), Some(MemoryError::InvalidField("sourceRef")));
+    assert_eq!(
+        parse(&value).err(),
+        Some(MemoryError::InvalidField("sourceRef"))
+    );
 }
 
 #[test]
 fn refuses_blank_nul_or_wrong_type_text() {
     for field in ["content", "sourceRef"] {
-        for bad in [json!(""), json!(" \t\n"), json!("\u{feff}"), json!("\u{0085}"), json!("x\0y"), json!(7), json!(null)] {
+        for bad in [
+            json!(""),
+            json!(" \t\n"),
+            json!("\u{feff}"),
+            json!("\u{0085}"),
+            json!("x\0y"),
+            json!(7),
+            json!(null),
+        ] {
             let mut value = record("text");
             value[field] = bad;
             assert!(parse(&value).is_err(), "{field}");
@@ -126,18 +145,80 @@ fn numeric_versions_are_safe_integers() {
 #[test]
 fn calendar_and_utc_milliseconds_are_checked() {
     let mut value = record("time");
-    for valid in ["0001-01-01T00:00:00.000Z", "2000-02-29T23:59:59.999Z", "9999-12-31T23:59:59.999Z"] {
+    for valid in [
+        "0001-01-01T00:00:00.000Z",
+        "2000-02-29T23:59:59.999Z",
+        "9999-12-31T23:59:59.999Z",
+    ] {
         value["createdAt"] = json!(valid);
         assert!(parse(&value).is_ok(), "{valid}");
     }
     for invalid in [
-        "0000-01-01T00:00:00.000Z", "1900-02-29T00:00:00.000Z", "2026-04-31T00:00:00.000Z",
-        "2026-00-01T00:00:00.000Z", "2026-01-00T00:00:00.000Z", "2026-01-01T24:00:00.000Z",
-        "2026-01-01T00:60:00.000Z", "2026-01-01T00:00:60.000Z", "2026-01-01T00:00:00Z",
-        "2026-01-01T00:00:00.000+00:00", "2026-01-01T00:00:00.000z", "2026-01-01T00:00:00.000Z\n",
+        "0000-01-01T00:00:00.000Z",
+        "1900-02-29T00:00:00.000Z",
+        "2026-04-31T00:00:00.000Z",
+        "2026-00-01T00:00:00.000Z",
+        "2026-01-00T00:00:00.000Z",
+        "2026-01-01T24:00:00.000Z",
+        "2026-01-01T00:60:00.000Z",
+        "2026-01-01T00:00:60.000Z",
+        "2026-01-01T00:00:00Z",
+        "2026-01-01T00:00:00.000+00:00",
+        "2026-01-01T00:00:00.000z",
+        "2026-01-01T00:00:00.000Z\n",
     ] {
         value["createdAt"] = json!(invalid);
-        assert_eq!(parse(&value).err(), Some(MemoryError::InvalidField("createdAt")), "{invalid}");
+        assert_eq!(
+            parse(&value).err(),
+            Some(MemoryError::InvalidField("createdAt")),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn gregorian_february_boundaries_over_a_full_400_year_cycle() {
+    // Enumerate leap years independently of the parser's divisibility predicate.
+    // 1900 is excluded by the start; 2000 is a leap year, 2100/2200 are not.
+    let leap_years: Vec<_> = (1904..2300)
+        .step_by(4)
+        .filter(|year| ![2100, 2200].contains(year))
+        .collect();
+    assert_eq!(leap_years.len(), 97);
+
+    let mut value = record("calendar-cycle");
+    for year in 1900..2300 {
+        for day in [28, 29, 30] {
+            let timestamp = format!("{year}-02-{day:02}T00:00:00.000Z");
+            value["createdAt"] = json!(timestamp);
+            let expected = day == 28 || (day == 29 && leap_years.contains(&year));
+            let result = parse(&value);
+            if expected {
+                assert!(result.is_ok(), "{year}-02-{day:02}");
+            } else {
+                assert_eq!(
+                    result.err(),
+                    Some(MemoryError::InvalidField("createdAt")),
+                    "{year}-02-{day:02}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn json_object_prefix_accepts_only_json_whitespace() {
+    let encoded = serde_json::to_string(&record("json-prefix")).unwrap();
+    for prefix in ["", " ", "\t", "\r", "\n", " \r\n\t "] {
+        assert!(parse_record(format!("{prefix}{encoded}").as_bytes()).is_ok());
+    }
+    for prefix in [
+        "\x0b", "\x0c", "\0", "\u{0085}", "\u{00a0}", "\u{2009}", "\u{feff}",
+    ] {
+        assert_eq!(
+            parse_record(format!("{prefix}{encoded}").as_bytes()).err(),
+            Some(MemoryError::InvalidJson),
+        );
     }
 }
 
@@ -145,9 +226,15 @@ fn calendar_and_utc_milliseconds_are_checked() {
 fn raw_duplicate_unknown_missing_and_invalid_json_are_refused() {
     let original = serde_json::to_string(&record("raw")).unwrap();
     let prefix = original.strip_suffix('}').unwrap();
-    for duplicate in [r#","tenantId":"glorifier"}"#, r#","\u0074enantId":"glorifier"}"#] {
+    for duplicate in [
+        r#","tenantId":"glorifier"}"#,
+        r#","\u0074enantId":"glorifier"}"#,
+    ] {
         let value = format!("{prefix}{duplicate}");
-        assert_eq!(parse_record(value.as_bytes()).err(), Some(MemoryError::InvalidJson));
+        assert_eq!(
+            parse_record(value.as_bytes()).err(),
+            Some(MemoryError::InvalidJson)
+        );
     }
     let mut unknown = record("unknown");
     unknown["executeAction"] = json!("yes");
@@ -160,13 +247,24 @@ fn raw_duplicate_unknown_missing_and_invalid_json_are_refused() {
     }
     // A serde struct can otherwise accept an array in field order.
     let sequence = json!([
-        "glorifier", "agent-1", "raw", "fact", "Memory", "docs/SECURITY.md",
-        "NOT VERIFIED", 1, "2026-11-23T10:00:00.000Z", "2026-11-23T10:00:00.000Z"
+        "glorifier",
+        "agent-1",
+        "raw",
+        "fact",
+        "Memory",
+        "docs/SECURITY.md",
+        "NOT VERIFIED",
+        1,
+        "2026-11-23T10:00:00.000Z",
+        "2026-11-23T10:00:00.000Z"
     ]);
     assert_eq!(parse(&sequence).err(), Some(MemoryError::InvalidJson));
     let mut invalid = record("raw");
     invalid["status"] = json!("VERIFIED");
-    assert_eq!(parse(&invalid).err(), Some(MemoryError::InvalidField("status")));
+    assert_eq!(
+        parse(&invalid).err(),
+        Some(MemoryError::InvalidField("status"))
+    );
 }
 
 #[test]
@@ -220,7 +318,10 @@ fn raw_line_limit_counts_newline_and_blank_lines() {
     assert_eq!(load(&line).unwrap().len(), 1);
     line.insert(line.len() - 1, b' ');
     assert_eq!(load(&line).err(), Some(MemoryError::LineTooLong));
-    assert_eq!(load(&vec![b' '; MAX_LINE_BYTES + 1]).err(), Some(MemoryError::LineTooLong));
+    assert_eq!(
+        load(&vec![b' '; MAX_LINE_BYTES + 1]).err(),
+        Some(MemoryError::LineTooLong)
+    );
     assert!(load(b" \t\r\n").unwrap().is_empty());
 
     let eof = serde_json::to_vec(&record("no-newline")).unwrap();
@@ -233,7 +334,9 @@ fn raw_line_limit_counts_newline_and_blank_lines() {
 #[test]
 fn total_bytes_and_record_count_are_bounded() {
     let mut blanks = vec![b' '; MAX_INPUT_BYTES];
-    for line in blanks.chunks_exact_mut(MAX_LINE_BYTES) {
+    let (lines, remainder) = blanks.as_chunks_mut::<MAX_LINE_BYTES>();
+    assert!(remainder.is_empty());
+    for line in lines {
         line[MAX_LINE_BYTES - 1] = b'\n';
     }
     assert!(load(&blanks).unwrap().is_empty());
@@ -252,7 +355,7 @@ fn read_errors_do_not_return_partial_results() {
     struct Broken;
     impl Read for Broken {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::Error::new(io::ErrorKind::Other, "private detail"))
+            Err(io::Error::other("private detail"))
         }
     }
     let prefix = Cursor::new(jsonl([record("first")]));

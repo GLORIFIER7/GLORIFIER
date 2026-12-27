@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Activity, BrainCircuit, ExternalLink, FileSearch, RefreshCw, ShieldCheck } from 'lucide-react';
+import { readableAnalysis } from '../lib/screen-results';
 
 type Evidence = { id: string; source: string; title: string; url: string; publishedAt?: string; summary: string; };
 type Analysis = { provider: string; model: string; output: string; status: string; };
@@ -45,7 +46,7 @@ export const IntelligenceHub: React.FC = () => {
 
       {error && <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-4 text-sm text-rose-300">{error}</div>}
 
-      {!report && loading && <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-6 text-slate-400">Collecting public sources and asking available AI models to cross-check them…</div>}
+      {!report && loading && <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-6 text-slate-400">Loading the intelligence report…</div>}
 
       {report && (
         <>
@@ -93,7 +94,7 @@ export const IntelligenceHub: React.FC = () => {
                       <span className="text-xs font-semibold text-slate-200">{analysis.provider}</span>
                       <span className="text-[10px] text-slate-500">{analysis.model}</span>
                     </div>
-                    <p className="text-xs text-slate-400 mt-2 whitespace-pre-wrap line-clamp-8">{analysis.output}</p>
+                    <p className="text-xs text-slate-400 mt-2 whitespace-pre-wrap line-clamp-8">{readableAnalysis(analysis.output)}</p>
                   </div>
                 ))}
               </div>
