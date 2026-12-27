@@ -19,6 +19,7 @@ import {
   Info
 } from 'lucide-react';
 import { ActiveDataGrant } from '../types';
+import { useAccessibleDialog } from '../lib/use-accessible-dialog';
 
 interface DataControlDashboardProps {
   grants: ActiveDataGrant[];
@@ -35,6 +36,7 @@ export const DataControlDashboard: React.FC<DataControlDashboardProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [inspectingGrant, setInspectingGrant] = useState<ActiveDataGrant | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const grantDialog = useAccessibleDialog<HTMLDivElement>(inspectingGrant !== null, () => setInspectingGrant(null));
 
   const filteredGrants = grants.filter(g => {
     if (filterCategory !== 'all' && g.category !== filterCategory) return false;
@@ -266,7 +268,7 @@ export const DataControlDashboard: React.FC<DataControlDashboardProps> = ({
       {/* Cryptographic Token & Verification Modal */}
       {inspectingGrant && (
         <div className="fixed inset-0 z-50 flex overflow-y-auto bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="m-auto w-full max-w-xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
+          <div ref={grantDialog} role="dialog" aria-modal="true" aria-label="Grant record details" className="m-auto w-full max-w-xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
             <div className="p-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <FileCheck className="w-5 h-5 text-emerald-400" />

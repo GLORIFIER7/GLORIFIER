@@ -33,8 +33,8 @@ interface FootprintManagerProps {
 }
 
 /** The stored sample rows as they are. Nothing here was read from a real source or anonymized by this screen. */
-export const SampleRecords: React.FC<{ samples?: DataFootprintSource['samples'] }> = ({ samples = [] }) => (
-  <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/40 p-3.5 text-xs text-slate-300">
+export const SampleRecords: React.FC<{ id?: string; samples?: DataFootprintSource['samples'] }> = ({ id, samples = [] }) => (
+  <div id={id} className="mt-4 rounded-lg border border-slate-800 bg-slate-950/40 p-3.5 text-xs text-slate-300">
     <p className="font-semibold text-slate-200">Stored sample records (NOT VERIFIED)</p>
     {samples.length === 0
       ? <p className="mt-1 text-slate-400">This record has no sample rows.</p>
@@ -247,6 +247,7 @@ export const FootprintManager: React.FC<FootprintManagerProps> = ({
                   <button
                     onClick={() => setInspectingId(inspectingId === fp.id ? null : fp.id)}
                     aria-expanded={inspectingId === fp.id}
+                    aria-controls={inspectingId === fp.id ? `samples-${fp.id}` : undefined}
                     id={`inspect-btn-${fp.id}`}
                     className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 flex items-center gap-1.5 transition-colors"
                   >
@@ -282,7 +283,7 @@ export const FootprintManager: React.FC<FootprintManagerProps> = ({
                 </div>
               </div>
 
-              {inspectingId === fp.id && <SampleRecords samples={fp.samples} />}
+              {inspectingId === fp.id && <SampleRecords id={`samples-${fp.id}`} samples={fp.samples} />}
 
               {/* Privacy Tier Controls & Math Epsilon Slider */}
               {fp.isMonetized && (

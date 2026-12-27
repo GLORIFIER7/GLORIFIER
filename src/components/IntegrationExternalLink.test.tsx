@@ -8,6 +8,7 @@ import {
 import { defaultPolicy } from '../data/initialData';
 import { createPolicyHolder, policyStore } from '../lib/policy-changes';
 import { filterAgents, isKnownEmpty, listReadProblem, readableAnalysis } from '../lib/screen-results';
+import { createSaveQueue } from '../lib/save-queue';
 import { requestSentinelPatch } from '../lib/sentinel-patch-request';
 import type { CodeSentinelError, DataFootprintSource, SentinelBotState } from '../types';
 import { AICeoControl } from './AICeoControl';
@@ -145,6 +146,11 @@ test('a change that arrives late is added to the newest policy', () => {
   holder.replace(saved);
   assert.deepEqual(holder.change({ globalEpsilon: 0.2 }), { ...saved, globalEpsilon: 0.2 });
 
+  // An edit made while the saved policy is still on its way goes on top of it, and nothing else does.
+  const meanwhile = holder.trackEdits();
+  holder.change({ allowAcademicResearch: true });
+  assert.deepEqual(holder.replace({ ...saved, ...meanwhile() }), { ...saved, allowAcademicResearch: true });
+
   assert.equal(policyStore('firebase'), 'firestore');
   assert.equal(policyStore('auth0'), 'app-state', 'Firestore does not know an Auth0 account');
   assert.equal(policyStore(undefined), null);
@@ -205,4 +211,35 @@ test('the Agent Miner claims nothing about its safety before the status was read
   const markup = renderToStaticMarkup(createElement(AgentMinerDashboard));
   assert.match(markup, /STATUS NOT READ/);
   assert.doesNotMatch(markup, /NOT RUNNING|Not required|Disabled|Guaranteed returns/);
+});
+
+test('saves go out one at a time, so an older one cannot land last', async () => {
+  const sent: Array<{ state: object; finish: (error?: Error) => void }> = [];
+  const problems: Array<string | null> = [];
+  const save = createSaveQueue(
+    state => new Promise((resolve, reject) => sent.push({ state, finish: error => (error ? reject(error) : resolve()) })),
+    problem => problems.push(problem?.message ?? null),
+  );
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+
+  save({ policy: 1 });
+  save({ policy: 2 });
+  save({ footprints: ['a'] });
+  save({ policy: 3 });
+  await settle();
+  assert.deepEqual(sent.map(({ state }) => state), [{ policy: 1 }], 'the next one waits for the answer');
+  sent[0].finish();
+  await settle();
+  assert.deepEqual(sent.map(({ state }) => state), [{ policy: 1 }, { policy: 3, footprints: ['a'] }]);
+
+  sent[1].finish(new Error('offline'));
+  await settle();
+  save({ policy: 4 });
+  sent[2].finish();
+  await settle();
+  assert.deepEqual(problems, [null, 'offline'], 'the footprints are still unsaved');
+  save({ footprints: ['a', 'b'] });
+  sent[3].finish();
+  await settle();
+  assert.deepEqual(problems, [null, 'offline', null]);
 });

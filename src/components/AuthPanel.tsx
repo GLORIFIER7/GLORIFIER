@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, LogIn, LogOut, Mail, UserPlus, X } from 'lucide-react';
 import { getIdToken, isAuth0BrowserConfigured, loginWithAuth0, loginWithEmail, loginWithSocialProvider, registerWithEmail, resetPassword, logout, SOCIAL_PROVIDER_REGISTRY, SocialProviderId } from '../lib/firebase';
+import { useAccessibleDialog } from '../lib/use-accessible-dialog';
 import { SocialSignInButton } from './SocialSignInButton';
 type AuthPanelIdentity = { uid: string; email: string | null; displayName: string | null };
 
@@ -33,7 +34,6 @@ const friendlyAuthError = (error: any) => {
 
 export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser, onSignedOut }) => {
   const [open, setOpen] = useState(false);
-  const panel = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -61,14 +61,11 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser, onSignedOut }
     } catch {}
   }, []);
 
-  useEffect(() => {
-    if (open) panel.current?.focus({ preventScroll: true });
-  }, [open]);
-
   const close = () => {
     setOpen(false);
     setMessage(null);
   };
+  const panel = useAccessibleDialog<HTMLDivElement>(open, close);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -209,8 +206,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ currentUser, onSignedOut }
             aria-modal="true"
             aria-labelledby="auth-panel-title"
             tabIndex={-1}
-            onKeyDown={event => { if (event.key === 'Escape') close(); }}
-            className="m-auto w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl outline-none"
+            className="m-auto w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl"
           >
             <div className="flex items-start justify-between">
               <div>

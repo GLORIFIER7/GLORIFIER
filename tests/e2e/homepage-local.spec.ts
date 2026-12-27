@@ -277,9 +277,10 @@ test('the whole sign-in window can be reached on a phone', async ({ page }) => {
   await expect(panel).toHaveCount(0);
 
   await signIn.click();
-  await expect(panel).toBeFocused();
+  await expect(close).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
+  await expect(signIn).toBeFocused();
 });
 
 test('a policy change made while the provider list still loads is kept and saved', async ({ page }) => {
@@ -314,6 +315,51 @@ test('a policy change made while the provider list still loads is kept and saved
   await expect.poll(() => saved.length).toBeGreaterThan(before);
   expect(saved.at(-1)).toMatchObject({ allowAdTargeting: true, aiModel: 'auto' });
   await expect(adTargeting).toBeChecked();
+});
+
+test('an edit made before the saved policy arrived is added to it, and quick edits are saved in order', async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem('glorifier_auth0_access_token', 'local-test-session');
+    sessionStorage.setItem('glorifier_auth0_expires_at', String(Date.now() + 3_600_000));
+    sessionStorage.setItem('glorifier_auth0_principal', JSON.stringify({ uid: 'local-user', email: null, displayName: 'Local user' }));
+  });
+  const stored = {
+    brokerMode: 'balanced-protective', minimumMonthlyFloorUsd: 40, allowAiModelPretraining: false, allowAdTargeting: false,
+    allowAcademicResearch: true, allowInsuranceRiskProfiling: false, globalEpsilon: 0.2, autoNegotiateHighBids: false, aiModel: 'auto',
+  };
+  let answerRead = () => {};
+  const read = new Promise<void>(resolve => { answerRead = resolve; });
+  let answerFirstSave = () => {};
+  const firstSave = new Promise<void>(resolve => { answerFirstSave = resolve; });
+  const saved: Array<typeof stored> = [];
+  await page.route('**/api/app-state', async route => {
+    if (route.request().method() === 'PUT') {
+      saved.push(route.request().postDataJSON().state.policy);
+      if (saved.length === 1) await firstSave;
+      return route.fulfill({ json: { ok: true, state: {} } });
+    }
+    await read;
+    return route.fulfill({ json: { ok: true, state: { policy: stored } } });
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await page.locator('[aria-controls="mobile-navigation"]').click();
+  await page.locator('#mobile-tab-btn-broker').click();
+  await page.getByRole('checkbox', { name: /^Targeted Behavioral Advertising/ }).check();
+  expect(saved, 'a save now would replace the stored policy with defaults').toEqual([]);
+
+  answerRead();
+  await expect.poll(() => saved.length).toBe(1);
+  expect(saved[0]).toMatchObject({ minimumMonthlyFloorUsd: 40, globalEpsilon: 0.2, allowAcademicResearch: true, allowAdTargeting: true });
+
+  await page.getByRole('checkbox', { name: /^AI Model Pre-training/ }).check();
+  await page.getByRole('checkbox', { name: /^Insurance \/ Credit Scoring/ }).check();
+  expect(saved, 'the next save waits for the first one').toHaveLength(1);
+  answerFirstSave();
+  await expect.poll(() => saved.at(-1)?.allowInsuranceRiskProfiling).toBe(true);
+  expect(saved.at(-1)).toMatchObject({ allowAiModelPretraining: true, allowAdTargeting: true, minimumMonthlyFloorUsd: 40 });
 });
 
 test('signing out removes a one-time host token from the screen', async ({ page }) => {

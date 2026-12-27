@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { CodeSentinelError, SentinelBotState, SentinelLogEntry, ErrorSeverity, ErrorLifecycleStatus } from '../types';
 import { refusal } from '../lib/refusal';
+import { useAccessibleDialog } from '../lib/use-accessible-dialog';
 
 interface AiCodeSentinelManagementProps {
   errors: CodeSentinelError[];
@@ -60,6 +61,10 @@ export const AiCodeSentinelManagement: React.FC<AiCodeSentinelManagementProps> =
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [collaborateLoading, setCollaborateLoading] = useState(false);
   const [gptGeminiCollaborationResult, setGptGeminiCollaborationResult] = useState<any | null>(null);
+
+  const answersDialog = useAccessibleDialog<HTMLDivElement>(isFixModalOpen && Boolean(gptGeminiCollaborationResult), () => setIsFixModalOpen(false));
+  const editDialog = useAccessibleDialog<HTMLDivElement>(isEditModalOpen && Boolean(selectedError), () => setIsEditModalOpen(false));
+  const createDialog = useAccessibleDialog<HTMLDivElement>(isCreateModalOpen, () => setIsCreateModalOpen(false));
 
   // Edit modal state
   const [editMessage, setEditMessage] = useState('');
@@ -560,7 +565,7 @@ export const AiCodeSentinelManagement: React.FC<AiCodeSentinelManagementProps> =
       {/* MODAL 1: Live GPT + Gemini Collaboration Runner */}
       {isFixModalOpen && gptGeminiCollaborationResult && (
         <div className="fixed inset-0 z-50 flex overflow-y-auto bg-black/80 p-4 backdrop-blur-sm">
-          <div className="m-auto bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full p-6 space-y-5 shadow-2xl relative">
+          <div ref={answersDialog} role="dialog" aria-modal="true" aria-label="Answers from the GPT and Gemini providers" className="m-auto bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full p-6 space-y-5 shadow-2xl relative">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
@@ -636,7 +641,7 @@ export const AiCodeSentinelManagement: React.FC<AiCodeSentinelManagementProps> =
       {/* MODAL 2: Edit / Update Error & Patch (CRUD Update) */}
       {isEditModalOpen && selectedError && (
         <div className="fixed inset-0 z-50 flex overflow-y-auto bg-black/80 p-4 backdrop-blur-sm">
-          <div className="m-auto bg-slate-900 border border-slate-800 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-2xl">
+          <div ref={editDialog} role="dialog" aria-modal="true" aria-label="Edit the issue record" className="m-auto bg-slate-900 border border-slate-800 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <Edit3 className="w-4 h-4 text-emerald-400" />
@@ -704,7 +709,7 @@ export const AiCodeSentinelManagement: React.FC<AiCodeSentinelManagementProps> =
       {/* MODAL 3: Create New Error Watch Probe (CRUD Create) */}
       {isCreateModalOpen && (
         <div className="fixed inset-0 z-50 flex overflow-y-auto bg-black/80 p-4 backdrop-blur-sm">
-          <div className="m-auto bg-slate-900 border border-slate-800 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-2xl">
+          <div ref={createDialog} role="dialog" aria-modal="true" aria-label="Create an issue record" className="m-auto bg-slate-900 border border-slate-800 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <Plus className="w-4 h-4 text-emerald-400" />

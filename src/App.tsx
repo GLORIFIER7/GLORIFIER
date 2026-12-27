@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { newId } from './lib/new-id';
 import { createPolicyHolder, policyStore } from './lib/policy-changes';
 import { refusal } from './lib/refusal';
+import { createSaveQueue } from './lib/save-queue';
 import { requestSentinelPatch } from './lib/sentinel-patch-request';
 import { Header } from './components/Header';
 import { ModuleErrorBoundary } from './components/ModuleErrorBoundary';
@@ -83,22 +84,25 @@ export default function App() {
   const [isWithdrawOpen, setIsWithdrawOpen] = useState(false);
   const [inspectingFootprint, setInspectingFootprint] = useState<DataFootprintSource | null>(null);
 
-  const [saveProblem, setSaveProblem] = useState('');
+  const [stateProblem, setStateProblem] = useState('');
+  const [policyProblem, setPolicyProblem] = useState('');
+  const saveProblem = stateProblem || policyProblem;
+  const [queueSave] = useState(() => createSaveQueue(async (state) => {
+    const response = await fetch('/api/app-state', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state })
+    });
+    if (!response.ok) throw await refusal(response);
+  }, (problem) => {
+    if (problem) console.error('Command Center state persistence failed:', problem);
+    setStateProblem(problem ? `Your last change was not saved: ${problem.message}` : '');
+  }));
+  // Before the saved policy was read, saving one from here would replace it with defaults.
+  const policyRead = useRef<'pending' | 'done' | 'failed'>('pending');
 
-  const persistAppState = async (state: Record<string, unknown>) => {
-    if (!currentUser) return;
-    try {
-      const response = await fetch('/api/app-state', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ state })
-      });
-      if (!response.ok) throw await refusal(response);
-      setSaveProblem('');
-    } catch (error) {
-      console.error('Command Center state persistence failed:', error);
-      setSaveProblem(`Your last change was not saved: ${error instanceof Error ? error.message : 'no answer from the server.'}`);
-    }
+  const persistAppState = (state: Record<string, unknown>) => {
+    if (currentUser) queueSave(state);
   };
 
   // Load Firebase only after the first paint so the initial shell can render quickly.
@@ -168,14 +172,22 @@ export default function App() {
   useEffect(() => {
     if (!currentUser) return;
     let cancelled = false;
+    policyRead.current = 'pending';
+    const editsMeanwhile = newestPolicy.trackEdits();
     const loadCommandCenterState = async () => {
       try {
         const response = await fetch('/api/app-state', { cache: 'no-store' });
         if (!response.ok) throw new Error('Unable to load Command Center state');
         const payload = await response.json();
         const remote = payload.state;
-        if (cancelled || !remote) return;
-        if (remote.policy) setPolicy(newestPolicy.replace(remote.policy));
+        if (cancelled) return;
+        if (!remote) throw new Error('The answer held no Command Center state');
+        const edits = editsMeanwhile();
+        if (remote.policy) setPolicy(newestPolicy.replace({ ...remote.policy, ...edits }));
+        policyRead.current = 'done';
+        if (Object.keys(edits).length > 0 && policyStore(currentUser.authProvider) === 'app-state') {
+          persistAppState({ policy: newestPolicy.change({}) });
+        }
 
         // Drop known seeded demo IDs that may remain in older persisted app-state snapshots.
         const sampleFootprintIds = new Set([
@@ -202,11 +214,15 @@ export default function App() {
         if (remote.stats) setStats(prev => ({ ...prev, ...remote.stats }));
       } catch (error) {
         console.error('Command Center state load failed:', error);
+        if (cancelled) return;
+        policyRead.current = 'failed';
+        if (Object.keys(editsMeanwhile()).length > 0 && policyStore(currentUser.authProvider) === 'app-state') reportUnreadPolicy();
       }
     };
     void loadCommandCenterState();
     return () => { cancelled = true; };
-  }, [currentUser]);
+    // By account, not by object: the same user is reported more than once, and a second read would drop the edits made during the first.
+  }, [currentUser?.uid, currentUser?.authProvider]);
 
   // Load the Firestore compatibility layer only for an authenticated session.
   useEffect(() => {
@@ -229,6 +245,9 @@ export default function App() {
       unsubGrants();
     };
   }, [currentUser]);
+
+  const reportUnreadPolicy = () =>
+    setPolicyProblem('Your last change was not saved: your saved policy could not be read. Reload the page and try again.');
 
   const recordGovernedAction = async (action: string, details: Record<string, unknown>, evidence: unknown[] = []) => {
     if (!currentUser) return null;
@@ -258,7 +277,7 @@ export default function App() {
       : f);
     const requestedEnabled = next.find(f => f.id === id)?.isMonetized === true;
     setFootprints(next);
-    void persistAppState({ footprints: next });
+    persistAppState({ footprints: next });
     void recordGovernedAction('footprint-local-configuration-change', {
       footprintId: id,
       requestedEnabled,
@@ -273,7 +292,7 @@ export default function App() {
       ? { ...f, privacyTier: tier, privacyEpsilon: epsilon, status: 'configured-not-verified' as const }
       : f);
     setFootprints(next);
-    void persistAppState({ footprints: next });
+    persistAppState({ footprints: next });
     void recordGovernedAction('footprint-privacy-configuration-change', {
       footprintId: id,
       privacyTier: tier,
@@ -290,11 +309,13 @@ export default function App() {
     if (currentUser && store === 'firestore') {
       void import('./services/firestoreService')
         .then(({ saveUserPolicy }) => saveUserPolicy(currentUser.uid, updated))
-        .then(() => setSaveProblem(''))
+        .then(() => setPolicyProblem(''))
         // The error text names the account, so only the console gets it.
-        .catch(() => setSaveProblem('Your last change was not saved: the account storage did not accept it.'));
-    } else if (store === 'app-state') {
-      void persistAppState({ policy: updated });
+        .catch(() => setPolicyProblem('Your last change was not saved: the account storage did not accept it.'));
+    } else if (store === 'app-state' && policyRead.current === 'done') {
+      persistAppState({ policy: updated });
+    } else if (store === 'app-state' && policyRead.current === 'failed') {
+      reportUnreadPolicy();
     }
     if (currentUser) {
       void recordGovernedAction('monetization-policy-change', {
@@ -312,7 +333,7 @@ export default function App() {
       const accepted = prev.find(o => o.id === offerId);
       if (!accepted || accepted.status !== 'PENDING') return prev;
       const next = prev.map(o => o.id === offerId ? { ...o, status: 'ACCEPTED' as const } : o);
-      void persistAppState({ offers: next });
+      persistAppState({ offers: next });
       void recordGovernedAction('marketplace-offer-acceptance', {
         offerId,
         offeredCompUsd: accepted.offeredCompUsd,
@@ -326,7 +347,7 @@ export default function App() {
   const handleRejectOffer = (offerId: string) => {
     setOffers(prev => {
       const next = prev.map(o => o.id === offerId ? { ...o, status: 'REJECTED' as const } : o);
-      void persistAppState({ offers: next });
+      persistAppState({ offers: next });
       return next;
     });
   };
@@ -335,7 +356,7 @@ export default function App() {
   const handleCounterOffer = (offerId: string, counterAmount: number) => {
     setOffers(prev => {
       const next = prev.map(o => o.id === offerId ? { ...o, status: 'COUNTERED' as const, counterOfferAmount: counterAmount } : o);
-      void persistAppState({ offers: next });
+      persistAppState({ offers: next });
       return next;
     });
   };
@@ -356,7 +377,7 @@ export default function App() {
   const handleRevokeGrant = (grantId: string) => {
     setGrants(prev => {
       const next = prev.map(g => g.id === grantId ? { ...g, status: 'revoked' as const, ttlHoursRemaining: 0 } : g);
-      void persistAppState({ grants: next });
+      persistAppState({ grants: next });
       return next;
     });
     void recordGovernedAction('data-grant-revocation', { grantId });
@@ -366,7 +387,7 @@ export default function App() {
   const handleUpdateGrantPermissions = (grantId: string, updatedFields: string[]) => {
     setGrants(prev => {
       const next = prev.map(g => g.id === grantId ? { ...g, sharedFields: updatedFields } : g);
-      void persistAppState({ grants: next });
+      persistAppState({ grants: next });
       void recordGovernedAction('data-grant-permission-change', { grantId, sharedFields: updatedFields });
       return next;
     });
@@ -381,7 +402,7 @@ export default function App() {
   // Accounts handlers
   const handleUpdateAccount = (updated: InternetAccount) => {
     setAccounts(prev => prev.map(account => account.id === updated.id ? updated : account));
-    void persistAppState({ accounts: accounts.map(account => account.id === updated.id ? updated : account) });
+    persistAppState({ accounts: accounts.map(account => account.id === updated.id ? updated : account) });
     void recordGovernedAction('internet-account-local-change', { accountId: updated.id, requestedState: updated });
   };
 
@@ -522,7 +543,7 @@ export default function App() {
       {saveProblem && (
         <div role="alert" className="mx-auto my-3 flex w-[calc(100%-2rem)] max-w-7xl items-center justify-between gap-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-sm text-rose-200">
           <span>{saveProblem}</span>
-          <button type="button" onClick={() => setSaveProblem('')} className="min-h-11 shrink-0 px-2 font-semibold underline underline-offset-4">Dismiss</button>
+          <button type="button" onClick={() => { setStateProblem(''); setPolicyProblem(''); }} className="min-h-11 shrink-0 px-2 font-semibold underline underline-offset-4">Dismiss</button>
         </div>
       )}
 
