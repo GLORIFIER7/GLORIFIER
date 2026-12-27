@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
+  LINUX_HOST_AGENT_ACTIONS,
   canonicalizeLinuxHostAgentJson,
   isLinuxHostAgentAction,
   isValidLinuxHostAgentToken,
@@ -77,6 +80,36 @@ test('Linux host-agent heartbeat accepts Python prerelease version strings', () 
     pythonVersion: '3.13.0rc1',
   });
   assert.equal(heartbeat.pythonVersion, '3.13.0rc1');
+});
+
+test('Linux host-agent heartbeat accepts names that real distributions and Python builds report', () => {
+  const host = { agentVersion: '1.0.0', hostname: 'worker-02', kernelRelease: '6.9.3-76060903-generic', architecture: 'x86_64' };
+  const facts = { ...host, distribution: 'Pop!_OS 22.04 LTS', pythonVersion: '3.14.0a2+' };
+  assert.deepEqual(normalizeLinuxHostHeartbeat(facts), facts);
+  assert.throws(() => normalizeLinuxHostHeartbeat({ ...facts, distribution: '<b>Linux</b>' }), /distribution is invalid/);
+  assert.throws(() => normalizeLinuxHostHeartbeat({ ...facts, pythonVersion: '3.12++' }), /pythonVersion is invalid/);
+});
+
+// The agent is Python and the rules are TypeScript, so run the real agent against the real rules.
+test('the shipped agent sends what this contract accepts', { skip: process.platform !== 'linux' }, () => {
+  const agentDirectory = fileURLToPath(new URL('../../agents/linux-host-agent', import.meta.url));
+  const sent = JSON.parse(execFileSync('python3', ['-B', '-c', `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import agent
+client = agent.LinuxHostAgentClient("https://glorifier.invalid", "linux-123e4567-e89b-42d3-a456-426614174000", "a" * 43)
+client._post = lambda path, payload: payload
+print(json.dumps({
+    "heartbeat": client.heartbeat(),
+    "results": {action: {"status": "succeeded", "result": agent.execute_action(action)} for action in agent.ALLOWED_ACTIONS},
+}))
+`, agentDirectory], { encoding: 'utf8' }));
+  assert.deepEqual(normalizeLinuxHostHeartbeat(sent.heartbeat), sent.heartbeat);
+  assert.deepEqual(Object.keys(sent.results).sort(), [...LINUX_HOST_AGENT_ACTIONS].sort());
+  for (const [action, result] of Object.entries<{ result: Record<string, unknown> }>(sent.results)) {
+    assert.deepEqual(normalizeLinuxHostTaskResult(result), result, action);
+    assert.ok(canonicalizeLinuxHostAgentJson(result.result).length > 2, action);
+  }
 });
 
 test('Linux host-agent canonical JSON digest input ignores object key insertion order', () => {
