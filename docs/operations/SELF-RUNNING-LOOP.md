@@ -27,6 +27,11 @@ two days, a job that never got a machine, a workflow that changed after it faile
 was only skipped since, and a workflow that is only started by hand. For a check that merging requires, the
 list keeps the first two and the skipped one under "To fix". A skipped run ran nothing and proves nothing.
 
+A manual failure cannot open a repair or count toward a timed failure streak. For other automatic failures,
+the queue also counts and links the newest manual repeat if it failed at the same single job and step on
+the same commit. It keeps the original failure date. The public API is current only when its reported
+commit matches main exactly. The queue reports a distance behind main only for a confirmed ancestor.
+
 A check from outside GitHub Actions, such as a deploy, leaves the list only when the source that failed
 passes on the newest commit of main. While it fails it is under "To fix". When its result is missing,
 still running or inconclusive, or only another source passes, it moves to "Previous external failure, not
