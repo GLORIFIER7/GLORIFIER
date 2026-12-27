@@ -1,10 +1,10 @@
 # GEAS upstream ecosystem discovery and selective integration
 
-**Baseline observed:** 2026-11-21. **Pin expansion observed:** 2026-12-26. **Scope:** An extensible source registry and a **read-only** repository discovery tool. **Status:** Proposed implementation in a review branch; NOT VERIFIED in GLORIFIER production.
+**Baseline observed:** 2026-11-21. **Pin expansion observed:** 2026-12-27. **Scope:** An extensible source registry and a **read-only** repository discovery tool. **Status:** Proposed implementation in a review branch; NOT VERIFIED in GLORIFIER production.
 
 ## Outcome and limitations
 
-The committed registry currently identifies **23 GitHub organizations** with **41 curated review-only candidates**. The 2026-11-21 baseline had 17 organizations spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with 35 candidates.
+The committed registry currently identifies **24 GitHub organizations** with **42 curated review-only candidates**. The 2026-11-21 baseline had 17 organizations spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with 35 candidates.
 
 The first incremental expansion adds the other four review-only sources for
 portable telemetry, supply-chain provenance, schema contracts, and embedded
@@ -20,7 +20,10 @@ Digital Me instance-routing proposal and the explicitly deferred runtime gates.
 
 The 2026-12-26 review adds [Blood v0.0.23](#blood-scoped-cancellation-and-model-checks)
 from Anomaly. The read-only discovery list now includes the public organization
-`anomalyco`. Only `anomalyco/blood` is a new candidate.
+`anomalyco`. Only `anomalyco/blood` was added in that review.
+
+The 2026-12-27 review pins `Valen-Team/open-skydive` as a review-only
+computer-interaction reference. See [GCEF offline steering](gcef-offline-steering.md#open-skydive-rehearsal) for the bounded native-architecture adaptation and unverified live gates.
 
 This is **not** an inventory of every public repository on the internet. Public repositories can be created, deleted, moved, archived, made private, or restricted at any time. GitHub is not the entire internet, and official organizations are not automatically exhaustive of a vendor's projects. No attempt was made to scrape private or restricted content, download model weights, mirror source, or bypass rate limits.
 

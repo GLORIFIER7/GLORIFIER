@@ -47,6 +47,61 @@ export function offlineSteeringGrantTarget(viewId: string, revision: number, cal
   return 'gcef:offline:' + viewId + ':r' + revision + ':' + createHash('sha256').update(callId).digest('hex');
 }
 
+// One fixed application catalog serves both rehearsal and the existing gate.
+const OFFLINE_ACTION_LIMIT = 8;
+const offlineActions = new Map<string, { name: string; step: Step; expected: Expected }>([
+  ['scroll to top', { name: 'gcef.offline.top', step: { action: 'scroll', direction: 'top' }, expected: 'top' }],
+  ['scroll to bottom', { name: 'gcef.offline.bottom', step: { action: 'scroll', direction: 'bottom' }, expected: 'bottom' }],
+  ['mark for review', { name: 'gcef.offline.mark', step: { action: 'fill', value: 'Needs review' }, expected: 'marked' }],
+]);
+
+function actionRisk(step: Step): 'high' | 'low' {
+  return step.action === 'fill' ? 'high' : 'low';
+}
+
+function refusedPlan(reason: 'invalid-plan' | 'unsupported-command') {
+  return Object.freeze({ status: 'refused' as const, reason, authorizesAction: false as const });
+}
+
+/**
+ * Advisory rehearsal of a bounded sequence of literal offline commands.
+ * This application-layer preview has no worker, view, grant, receipt or dispatch
+ * authority. It never echoes unknown text or consumes a mission's quota.
+ * Each eventual action still needs a fresh observation and the existing gate.
+ */
+export function rehearseOfflineSteering(commands: unknown) {
+  try {
+    if (!Array.isArray(commands)) return refusedPlan('invalid-plan');
+    // Read once: a proxy can answer each read differently, or with NaN.
+    const count = commands.length;
+    if (!Number.isSafeInteger(count) || count < 1 || count > OFFLINE_ACTION_LIMIT) return refusedPlan('invalid-plan');
+    const steps = [];
+    for (let index = 0; index < count; index++) {
+      // Reject sparse arrays and accessor values; input is expected to be JSON.
+      const item = Object.getOwnPropertyDescriptor(commands, String(index));
+      const action = item && Object.hasOwn(item, 'value') && typeof item.value === 'string' ? offlineActions.get(item.value) : undefined;
+      if (!action) return refusedPlan('unsupported-command');
+      const risk = actionRisk(action.step);
+      steps.push(Object.freeze({
+        index,
+        capability: action.name,
+        risk,
+        geasGrantRequired: true as const,
+        humanApprovalRequired: risk === 'high',
+        freshObservationRequired: true as const,
+      }));
+    }
+    return Object.freeze({
+      status: 'preview-only' as const,
+      authorizesAction: false as const,
+      steps: Object.freeze(steps),
+    });
+  } catch {
+    // A revoked proxy or a throwing trap is a refusal. Its error may carry input text.
+    return refusedPlan('invalid-plan');
+  }
+}
+
 type Reply = GovernedToolReceipt | 'stopped' | 'busy' | 'unsupported' | 'stale-view' | 'action-limit';
 
 export function createOfflineSteering(
@@ -70,13 +125,13 @@ export function createOfflineSteering(
   function tool(name: string, step: Step, expected: Expected): GovernedToolDefinition<Frame, Frame> {
     return {
       name, capability: name,
-      risk: step.action === 'fill' ? 'high' : 'low',
+      risk: actionRisk(step),
       costMicrousd: 0, timeoutMs: 6000, idempotent: false, maxAttempts: 1,
       validateTarget: (candidate) => candidate.startsWith(targetPrefix) && /^(?:0|[1-9]\d{0,15}):[a-f0-9]{64}$/.test(candidate.slice(targetPrefix.length)),
       validateArgs: validFrame,
       async handler(frame, context) {
         // Grants and quota can take time. A previously valid view may now be stale.
-        if (context.target !== offlineSteeringGrantTarget(viewId, frame.revision, context.callId) || !fresh(frame.revision) || context.signal.aborted || dispatched >= 8) {
+        if (context.target !== offlineSteeringGrantTarget(viewId, frame.revision, context.callId) || !fresh(frame.revision) || context.signal.aborted || dispatched >= OFFLINE_ACTION_LIMIT) {
           throw new Error('Offline dispatch refused');
         }
         dispatched += 1;
@@ -90,11 +145,8 @@ export function createOfflineSteering(
     };
   }
 
-  const catalog = new Map([
-    ['scroll to top', tool('gcef.offline.top', { action: 'scroll', direction: 'top' }, 'top')],
-    ['scroll to bottom', tool('gcef.offline.bottom', { action: 'scroll', direction: 'bottom' }, 'bottom')],
-    ['mark for review', tool('gcef.offline.mark', { action: 'fill', value: 'Needs review' }, 'marked')],
-  ]);
+  const catalog = new Map([...offlineActions].map(([command, action]) =>
+    [command, tool(action.name, action.step, action.expected)] as const));
   // A resolver may normalize its request in place. Keep the original frame
   // private so the handler sees the same revision the receipt digested.
   const resolveGrant = stores.resolveGrant.bind(stores);
@@ -119,7 +171,7 @@ export function createOfflineSteering(
   async function propose(callId: string, command: string, observedRevision: number): Promise<Reply> {
     if (controller.signal.aborted) return 'stopped';
     if (busy) return 'busy'; // No queue that might execute after a takeover.
-    if (dispatched >= 8) return 'action-limit';
+    if (dispatched >= OFFLINE_ACTION_LIMIT) return 'action-limit';
     const definition = catalog.get(command);
     if (!definition || typeof callId !== 'string' || !callIdentifier.test(callId)) return 'unsupported';
     busy = true;
