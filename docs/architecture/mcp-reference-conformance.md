@@ -305,4 +305,14 @@ The owner decided on 2026-12-23 (#471) to record the checks that the deployed fo
 - **One warning was a product gap and is not listed.** `resources/read` for a missing resource didn't name the URI in `error.data.uri`, which the 2026-07-28 revision shows. The route now does.
 - **Checked on every pull request.** The loopback job in `interoperability-linux.yml` runs the whole frozen pack against the production catalog and judges it by this list, without the two localhost-only entries, which pass on loopback.
 
-This is a disposition, not a pass. The runner still prints the raw tally and the artifact keeps every check. A failure or warning outside the list fails the run, and so does a listed check that starts passing. The staging Worker must be redeployed from a commit with the `error.data.uri` change before the next run. No staging run has used the list yet, so a passing staging result is **NOT VERIFIED**.
+This is a disposition, not a pass. The runner still prints the raw tally and the artifact keeps every check. A failure or warning outside the list fails the run, and so does a listed check that starts passing. The staging Worker must run a commit with the `error.data.uri` change. A passing staging result is **NOT VERIFIED**: the runs below used the list but never reached the Worker.
+
+### Runs that Cloudflare Access refused — 2026-12-27
+
+[Run 52109754701](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52109754701) and [run 52111325919](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52111325919), both on `9b439ec`, say nothing about MCP conformance. Every answer that their logs show is Cloudflare Access's own HTTP 401 page, from the first smoke request on, so neither run reached the staging Worker. Their tally of 45 passed and 106 failed, and the 33 "expected" failures in it, are judgments of that page. Do not compare them with run 50726891430.
+
+- **The deploy is not the cause.** The staging Worker was changed at 12:36:39 UTC, before both runs. The two source files in its source map are identical to `9b439ec`.
+- **The sign-in is.** The service token in the two environment secrets still let the runs of 2026-12-21 through. PR #1477 planned a short-lived one, so expiry is the likely reason. The Access settings and the secrets were not readable for this check, so the reason is **NOT VERIFIED**.
+- **The next run names it.** `scripts/mcp-staging-fetch-guard.mjs` now asks for the Worker's own answer to a bare GET (405 with `Allow: POST`) before the smoke and before each official suite. Any other answer stops that step before a check runs, and the error names the status and what to check.
+
+Before the next run, the owner renews or replaces the service token in Cloudflare, or repairs the application's Service Auth policy, and updates the two secrets if the token changed. The repository read in the smoke also passed on 2026-12-21 with a temporary credential. If that has ended or did not survive the redeploy, the smoke fails with a named GitHub API status, and that one is not about Access.
