@@ -6,7 +6,7 @@ import {
 import { CANONICAL_GLORIFIER_LOGO_URI, TOKEN_BRANDING_RECORDS } from '../lib/token-branding-records';
 import { GLORIFIER_OFFICIAL_BRAND_ASSET } from '../lib/brand-assets';
 
-// BASE_URL keeps the image working on GitHub Pages and in the Android app, as in the header.
+// BASE_URL keeps the image working where the app is served from a subpath (GitHub Pages), as in the header.
 const OFFICIAL_LOGO_PREVIEW = `${import.meta.env.BASE_URL}${GLORIFIER_OFFICIAL_BRAND_ASSET.appAssetPath}`;
 
 const providers: BrandingProvider[] = [

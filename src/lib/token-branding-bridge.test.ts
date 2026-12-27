@@ -74,7 +74,7 @@ test('Solana supplemental metadata uses the same pinned PNG without changing on-
 const dashboard = readFileSync(new URL('../components/TokenBrandingBridgeDashboard.tsx', import.meta.url), 'utf8');
 
 test('dashboard logo preview loads under every base path the app is built for', () => {
-  // GitHub Pages serves the app from /GLORIFIER/ and the Android app from a relative path.
+  // vite.config.ts builds for / (Railway, Cloudflare), /GLORIFIER/ (GitHub Pages) and ./ (Android).
   assert.match(dashboard, /const OFFICIAL_LOGO_PREVIEW = `\$\{import\.meta\.env\.BASE_URL\}\$\{GLORIFIER_OFFICIAL_BRAND_ASSET\.appAssetPath\}`;/);
   assert.match(dashboard, /src=\{OFFICIAL_LOGO_PREVIEW\}/);
   assert.doesNotMatch(dashboard, /webImageUrl/);
