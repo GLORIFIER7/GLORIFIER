@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { Request } from 'express';
 import {
   authenticationStatus,
@@ -16,7 +17,7 @@ import { test } from 'node:test';
 // Run fail-closed production sign-in diagnostics in existing required authentication CI.
 import '../../../tests/firebase-auth-diagnostics.test.ts';
 
-test('backend-auth regression suite', async () => {
+test('backend-auth regression suite', async t => {
 const request = (headers: Record<string, string>): Request => ({
   get(name: string) { return headers[name.toLowerCase()]; },
 } as unknown as Request);
@@ -123,6 +124,40 @@ try {
     'x-glorifier-internal-token': 'test-secret-token',
   });
   assert.equal(internalRead.nextCalled, true, 'configured internal-service identity should pass the service guard');
+
+  // Bind the middleware fixture to the actual Express route registrations.
+  // These endpoints expose a system-wide ledger, not requester-scoped rows.
+  const serverSource = readFileSync(new URL('../../../server.ts', import.meta.url), 'utf8');
+  const routeGuards = {
+    requireAuthentication: createRequireAuthentication(fakeVerifier),
+    requireOwnerOrInternalService: createRequireOwnerOrInternalService(fakeVerifier),
+  };
+  for (const path of ['/api/governance/provenance/events', '/api/governance/provenance/verify']) {
+    await t.test(`provenance read boundary: ${path}`, async () => {
+      const prefix = `app.get('${path}', `;
+      const declarations = serverSource.split('\n').filter(line => line.startsWith(prefix));
+      assert.equal(declarations.length, 1, 'exactly one GET registration must be tested');
+      const guardName = declarations[0].slice(prefix.length).split(',')[0].trim();
+      assert.ok(Object.hasOwn(routeGuards, guardName), 'the registered middleware must be represented by the fixture');
+      const guard = routeGuards[guardName as keyof typeof routeGuards];
+      for (const [headers, expectedStatus] of [
+        [{}, 401],
+        [{ authorization: 'Bearer user-token' }, 403],
+        [{ authorization: 'Bearer user-token', 'x-glorifier-internal-token': 'wrong-token' }, 403],
+        [{ 'x-glorifier-internal-service': 'permanent-orchestrator', 'x-forwarded-host': 'glorifier-artificial-intelligence.railway.internal' }, 401],
+      ] as const) {
+        const result = await runMiddleware(guard, headers);
+        assert.equal(result.statusCode, expectedStatus);
+        assert.equal(result.nextCalled, false, 'a denied identity must not reach the ledger handler');
+      }
+      const owner = await runMiddleware(guard, { authorization: 'Bearer owner-token' });
+      assert.equal(owner.nextCalled, true);
+      assert.equal(owner.req.auth.uid, 'owner-123');
+      const service = await runMiddleware(guard, { 'x-glorifier-internal-token': 'test-secret-token' });
+      assert.equal(service.nextCalled, true);
+      assert.equal(service.req.auth, undefined, 'service identity does not impersonate a user');
+    });
+  }
 
   delete process.env.GLORIFIER_INTERNAL_SERVICE_TOKEN;
   assert.equal(isInternalServiceRequest(request({
