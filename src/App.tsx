@@ -87,11 +87,13 @@ export default function App() {
   const [stateProblem, setStateProblem] = useState('');
   const [policyProblem, setPolicyProblem] = useState('');
   const saveProblem = stateProblem || policyProblem;
-  const [queueSave] = useState(() => createSaveQueue(async (state) => {
+  const [saveQueue] = useState(() => createSaveQueue(async (state) => {
     const response = await fetch('/api/app-state', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ state })
+      body: JSON.stringify({ state }),
+      // The next save waits for this one, so it may not hang.
+      signal: AbortSignal.timeout(30_000)
     });
     if (!response.ok) throw await refusal(response);
   }, (problem) => {
@@ -102,8 +104,25 @@ export default function App() {
   const policyRead = useRef<'pending' | 'done' | 'failed'>('pending');
 
   const persistAppState = (state: Record<string, unknown>) => {
-    if (currentUser) queueSave(state);
+    if (currentUser) saveQueue.save(state);
   };
+  // An account takes its data with it. A request is signed when it starts, so what still waits, or still
+  // stands on the screen, could otherwise be saved under the next account.
+  useEffect(() => {
+    if (!currentUser) return undefined;
+    return () => {
+      saveQueue.startOver();
+      setPolicyProblem('');
+      setPolicy(newestPolicy.replace(defaultPolicy));
+      setStats(initialStats);
+      setFootprints(initialFootprints);
+      setOffers(initialBuyerOffers);
+      setExposures(initialBrokerExposures);
+      setTransactions(initialTransactions);
+      setGrants(initialActiveGrants);
+      setTelemetryEvents(initialUsageTelemetry);
+    };
+  }, [currentUser?.uid]);
 
   // Load Firebase only after the first paint so the initial shell can render quickly.
   useEffect(() => {

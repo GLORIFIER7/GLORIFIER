@@ -216,7 +216,7 @@ test('the Agent Miner claims nothing about its safety before the status was read
 test('saves go out one at a time, so an older one cannot land last', async () => {
   const sent: Array<{ state: object; finish: (error?: Error) => void }> = [];
   const problems: Array<string | null> = [];
-  const save = createSaveQueue(
+  const { save, startOver } = createSaveQueue(
     state => new Promise((resolve, reject) => sent.push({ state, finish: error => (error ? reject(error) : resolve()) })),
     problem => problems.push(problem?.message ?? null),
   );
@@ -242,4 +242,14 @@ test('saves go out one at a time, so an older one cannot land last', async () =>
   sent[3].finish();
   await settle();
   assert.deepEqual(problems, [null, 'offline', null]);
+
+  // Signing out while one save is on its way and another waits.
+  save({ grants: ['of the first account'] });
+  save({ grants: ['still waiting'] });
+  startOver();
+  save({ grants: ['of the second account'] });
+  sent[4].finish(new Error('signed out'));
+  await settle();
+  assert.deepEqual(sent.slice(5).map(({ state }) => state), [{ grants: ['of the second account'] }]);
+  assert.deepEqual(problems.slice(3), [null], 'the first account\'s failure is not shown to the second');
 });

@@ -360,6 +360,12 @@ test('an edit made before the saved policy arrived is added to it, and quick edi
   answerFirstSave();
   await expect.poll(() => saved.at(-1)?.allowInsuranceRiskProfiling).toBe(true);
   expect(saved.at(-1)).toMatchObject({ allowAiModelPretraining: true, allowAdTargeting: true, minimumMonthlyFloorUsd: 40 });
+
+  // The next account must neither see this one's settings nor save them as its own.
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /^AI Model Pre-training/ })).not.toBeChecked();
+  await expect(page.getByText('$0/mo', { exact: true }).first()).toBeVisible();
 });
 
 test('signing out removes a one-time host token from the screen', async ({ page }) => {
