@@ -29,7 +29,11 @@ The API is reachable through the Cloudflare Worker only when the backend origin 
 
 ## Host installation
 
-Use an authorized host and an account controlled by its administrator. First ensure the GLORIFIER backend is deployed with its database migration/table-creation permissions, then call the owner enrollment route with:
+Use an authorized host and an account controlled by its administrator. First ensure the GLORIFIER backend is deployed with its database migration/table-creation permissions.
+
+The owner can enroll a host on the **Connections** screen, under **Linux hosts**. The card shows the three lines of the environment file once, lists each host with its last heartbeat, runs the three checks, shows their results and revokes a host. Open GLORIFIER at its application server address: an address whose Worker has no backend origin says so instead of enrolling.
+
+The same enrollment through the API is a call to the owner route with:
 
 ```json
 {
@@ -66,7 +70,21 @@ sudo systemctl enable --now glorifier-linux-host-agent.service
 sudo systemctl status glorifier-linux-host-agent.service
 ```
 
-The process runs as `glorifier-agent`, with a read-only system view and no Linux capabilities. Validate a new heartbeat by checking `GET /api/linux/runtimes` through the owner-authenticated API. Then create a read-only task, for example `{"action":"host.info"}`, and verify the resulting task receipt in the backend database/audit view.
+The process runs as `glorifier-agent`, with a read-only system view and no Linux capabilities. Validate a new heartbeat by checking `GET /api/linux/runtimes` through the owner-authenticated API. Then create a read-only task, for example `{"action":"host.info"}`, and verify the resulting task receipt under **Results** on the same card or in the backend database/audit view.
+
+## Short check on a temporary shell
+
+To prove the exchange without installing a service, use a Linux shell that you are allowed to use and that you can throw away. It needs Python 3 and a checkout of this repository. Enroll the host on the Connections screen and copy its three lines, then:
+
+```sh
+set +o history   # keep the token out of the shell history
+set -a           # export the lines pasted next
+# paste the three lines here and press Enter
+set +a
+python3 agents/linux-host-agent/agent.py
+```
+
+Leave it running while you press the three checks and read their results, then press Revoke. The agent now prints `GLORIFIER returned HTTP 401`, which shows that the token is dead. Stop it with Ctrl+C and close the shell. This proves that one host only, for as long as it ran.
 
 ## Local test
 

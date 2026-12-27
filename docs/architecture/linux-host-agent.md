@@ -34,6 +34,10 @@ Supported actions are intentionally read-only:
 
 Tasks expire after two minutes. Each claim has a 45-second lease and a distinct random 256-bit lease token; only its SHA-256 digest is persisted, and the token must accompany the result receipt. An expired claim is returned to the approved queue only while its two-minute task lifetime remains. Reclaims rotate the lease token, and the backend rejects stale/replayed results and stores a bounded JSON result with a canonical JSON SHA-256 digest. Heartbeat freshness is 90 seconds; stale hosts are shown as offline and cannot be issued new tasks.
 
+## Owner screen
+
+The Connections screen has a **Linux hosts** card over the five owner routes below, so the owner can enroll, check and revoke a host from a phone. It adds no authority: the server checks the owner identity on every request. The enrollment token stays in the page's memory only and is gone when the card is hidden or closed. The card calls a host online only when the server does, and a check finished only when its receipt is there.
+
 ## API surface
 
 | Principal | Method and path | Purpose |
