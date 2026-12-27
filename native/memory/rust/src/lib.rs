@@ -125,12 +125,12 @@ fn valid_id(value: &str) -> bool {
 fn valid_text(value: &str, max_bytes: usize) -> bool {
     value.len() <= max_bytes
         && !value.contains('\0')
-        && value.chars().any(|ch| {
-            !ch.is_whitespace() && !matches!(ch, '\u{001c}'..='\u{001f}')
-        })
-        && value.chars().any(|ch| {
-            (ch == '\u{0085}' || !ch.is_whitespace()) && ch != '\u{feff}'
-        })
+        && value
+            .chars()
+            .any(|ch| !ch.is_whitespace() && !matches!(ch, '\u{001c}'..='\u{001f}'))
+        && value
+            .chars()
+            .any(|ch| (ch == '\u{0085}' || !ch.is_whitespace()) && ch != '\u{feff}')
 }
 
 fn decimal(bytes: &[u8]) -> u32 {
@@ -164,7 +164,7 @@ fn valid_timestamp(value: &str) -> bool {
     if year == 0 || hour >= 24 || minute >= 60 || second >= 60 {
         return false;
     }
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -195,7 +195,10 @@ pub fn parse_record(bytes: &[u8]) -> Result<MemoryRecord, MemoryError> {
     let text = std::str::from_utf8(bytes).map_err(|_| MemoryError::InvalidJson)?;
     // Serde's struct visitor also supports sequence encodings; the v1 wire
     // contract permits only a JSON object.
-    if !text.trim_start_matches(|ch: char| matches!(ch, ' ' | '\t' | '\r' | '\n')).starts_with('{') {
+    if !text
+        .trim_start_matches([' ', '\t', '\r', '\n'])
+        .starts_with('{')
+    {
         return Err(MemoryError::InvalidJson);
     }
     let r: RawRecord = serde_json::from_str(text).map_err(|_| MemoryError::InvalidJson)?;
@@ -208,7 +211,10 @@ pub fn parse_record(bytes: &[u8]) -> Result<MemoryRecord, MemoryError> {
             return Err(MemoryError::InvalidField(field));
         }
     }
-    if !matches!(r.category.as_str(), "identity" | "fact" | "decision" | "episode") {
+    if !matches!(
+        r.category.as_str(),
+        "identity" | "fact" | "decision" | "episode"
+    ) {
         return Err(MemoryError::InvalidField("category"));
     }
     if !valid_text(&r.content, 8192) {
@@ -292,7 +298,10 @@ fn scan_scoped_records<R: BufRead>(
         if read > MAX_LINE_BYTES {
             return Err(MemoryError::LineTooLong);
         }
-        if line.iter().all(|b| matches!(*b, b' ' | b'\t' | b'\r' | b'\n')) {
+        if line
+            .iter()
+            .all(|b| matches!(*b, b' ' | b'\t' | b'\r' | b'\n'))
+        {
             continue;
         }
         if count == MAX_RECORDS {
@@ -324,15 +333,18 @@ impl ScopedMemoryIndex {
         expected_subject: &str,
     ) -> Result<Self, MemoryError> {
         let mut records = BTreeMap::new();
-        scan_scoped_records(reader, expected_tenant, expected_subject, |record| {
-            match records.entry(record.memory_key.clone()) {
+        scan_scoped_records(
+            reader,
+            expected_tenant,
+            expected_subject,
+            |record| match records.entry(record.memory_key.clone()) {
                 Entry::Vacant(entry) => {
                     entry.insert(record);
                     Ok(())
                 }
                 Entry::Occupied(_) => Err(MemoryError::DuplicateKey),
-            }
-        })?;
+            },
+        )?;
         Ok(Self {
             tenant_id: expected_tenant.to_owned(),
             subject_id: expected_subject.to_owned(),
