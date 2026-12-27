@@ -63,7 +63,7 @@ const OPTIMIZATION_PRESETS: Record<RiskToleranceLevel, OptimizationPreset> = {
     allowActuarial: false,
     rationale: 'Illustrative preset only. Selecting ε = 0.15 does not prove that data is transformed, that trackers are quarantined, or that reconstruction is prevented. Runtime controls and outcomes are NOT VERIFIED.',
     mathematicalGuarantee: 'For ε = 0.15, e^ε ≈ 1.162. This is a differential-privacy ratio bound under applicable mechanism assumptions, not a measured PII reconstruction probability. Implementation NOT VERIFIED.',
-    recommendedFor: 'Medical researchers, legal professionals, and privacy purists.'
+    recommendedFor: 'Users comparing the strictest of these presets; no privacy outcome is guaranteed.'
   },
   balanced: {
     level: 'balanced',
@@ -183,8 +183,9 @@ export const AiPolicyOptimizerModal: React.FC<AiPolicyOptimizerModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            className="shrink-0 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
             title="Close"
+            aria-label="Close window"
           >
             <X className="w-5 h-5" />
           </button>
@@ -220,14 +221,14 @@ export const AiPolicyOptimizerModal: React.FC<AiPolicyOptimizerModalProps> = ({
                     )}
                   </div>
                   <div className="text-xs font-bold text-white">Conservative</div>
-                  <div className="text-[11px] text-emerald-400 font-mono mt-0.5">ε ≤ 0.15 • Citadel</div>
+                  <div className="text-[11px] text-emerald-400 font-mono mt-0.5">ε = 0.15</div>
                   <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
-                    Zero compromise. Maximum Laplacian noise. No commercial AI training.
+                    Lowest ε target. Sets AI pre-training to not allowed.
                   </p>
                 </div>
                 <div className="mt-3 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono">
-                  <span className="text-slate-400">Shield:</span>
-                  <span className="text-emerald-400 font-bold">98/100</span>
+                  <span className="text-slate-400">Protection score:</span>
+                  <span className="text-emerald-400 font-bold">NOT MEASURED</span>
                 </div>
               </button>
 
@@ -252,15 +253,15 @@ export const AiPolicyOptimizerModal: React.FC<AiPolicyOptimizerModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="text-xs font-bold text-white">Balanced (Optimal)</div>
-                  <div className="text-[11px] text-teal-400 font-mono mt-0.5">ε = 0.35 • Enclave</div>
+                  <div className="text-xs font-bold text-white">Balanced</div>
+                  <div className="text-[11px] text-teal-400 font-mono mt-0.5">ε = 0.35</div>
                   <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
-                    Optimal harmony. Permits vetted frontier AI licensing; blocks ad brokers.
+                    Middle ε target. Sets AI pre-training to allowed and ad targeting to not allowed.
                   </p>
                 </div>
                 <div className="mt-3 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono">
-                  <span className="text-slate-400">Shield:</span>
-                  <span className="text-teal-400 font-bold">92/100</span>
+                  <span className="text-slate-400">Protection score:</span>
+                  <span className="text-teal-400 font-bold">NOT MEASURED</span>
                 </div>
               </button>
 
@@ -286,25 +287,25 @@ export const AiPolicyOptimizerModal: React.FC<AiPolicyOptimizerModalProps> = ({
                     )}
                   </div>
                   <div className="text-xs font-bold text-white">Yield-Focused</div>
-                  <div className="text-[11px] text-cyan-400 font-mono mt-0.5">ε = 0.55 • Bastion</div>
+                  <div className="text-[11px] text-cyan-400 font-mono mt-0.5">ε = 0.55</div>
                   <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
-                    Max payout. Auto-counters +25% on bids with high buyer reputation.
+                    Highest ε target and lowest monthly floor. Sends no counter-offers.
                   </p>
                 </div>
                 <div className="mt-3 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono">
-                  <span className="text-slate-400">Shield:</span>
-                  <span className="text-cyan-400 font-bold">86/100</span>
+                  <span className="text-slate-400">Protection score:</span>
+                  <span className="text-cyan-400 font-bold">NOT MEASURED</span>
                 </div>
               </button>
             </div>
           </div>
 
-          {/* Current vs AI-Recommended Comparison Matrix */}
+          {/* Current settings vs. the selected preset */}
           <div className="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">
             <div className="px-4 py-3 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between">
               <span className="text-xs font-bold text-white flex items-center gap-2">
                 <Sliders className="w-3.5 h-3.5 text-emerald-400" />
-                Comparison Matrix: Current vs. AI Recommended
+                Current settings vs. selected preset
               </span>
               <span className="text-[11px] font-mono text-emerald-400">
                 Target: {preset.badge}
