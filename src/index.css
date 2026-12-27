@@ -74,6 +74,15 @@ main [class*="bg-gradient-"] {
   background-color: var(--g-surface) !important;
 }
 
+/* Dark or clipped gradient text needs a bright fill once the gradient is gone. */
+main [class*="bg-gradient-"][class*="text-slate-950"] {
+  background-color: var(--g-accent) !important;
+}
+
+main [class*="bg-gradient-"][class*="bg-clip-text"] {
+  background-color: var(--g-accent) !important;
+}
+
 /* Remove decorative color washes while retaining semantic status text. */
 main [class*="bg-emerald-500/"],
 main [class*="bg-cyan-500/"],
