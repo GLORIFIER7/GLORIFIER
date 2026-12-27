@@ -131,6 +131,15 @@ function validateTools(result) {
   }
 }
 
+// These statuses are GitHub answering the Worker, so the run already got past
+// the gateway's own access control. Name the one setting that decides them.
+function githubRefusalHint(status) {
+  if (!['401', '403', '429'].includes(status)) return '';
+  return ' GitHub refused the Worker\'s own read; the request did reach the Worker.'
+    + ' Check the Worker secret GITHUB_MCP_READ_TOKEN: without it the read is anonymous'
+    + ' and counts against GitHub\'s per-address limit, and a token that is wrong or has ended is refused too.';
+}
+
 function parseRepositoryToolResult(result) {
   assert(
     result.isError === undefined || typeof result.isError === 'boolean',
@@ -146,7 +155,7 @@ function parseRepositoryToolResult(result) {
       ? /^GitHub API request failed with HTTP ([45][0-9]{2})\.$/.exec(item.text)?.[1]
       : undefined;
     throw new Error(status
-      ? `MCP github_get_repository tool call failed (GitHub API HTTP ${status}).`
+      ? `MCP github_get_repository tool call failed (GitHub API HTTP ${status}).${githubRefusalHint(status)}`
       : 'MCP github_get_repository tool call returned isError=true.');
   }
   assert(Array.isArray(result.content), 'MCP github_get_repository result is missing content.');

@@ -305,7 +305,7 @@ The owner decided on 2026-12-23 (#471) to record the checks that the deployed fo
 - **One warning was a product gap and is not listed.** `resources/read` for a missing resource didn't name the URI in `error.data.uri`, which the 2026-07-28 revision shows. The route now does.
 - **Checked on every pull request.** The loopback job in `interoperability-linux.yml` runs the whole frozen pack against the production catalog and judges it by this list, without the two localhost-only entries, which pass on loopback.
 
-This is a disposition, not a pass. The runner still prints the raw tally and the artifact keeps every check. A failure or warning outside the list fails the run, and so does a listed check that starts passing. The staging Worker must run a commit with the `error.data.uri` change. A passing staging result is **NOT VERIFIED**: the runs below used the list but never reached the Worker.
+This is a disposition, not a pass. The runner still prints the raw tally and the artifact keeps every check. A failure or warning outside the list fails the run, and so does a listed check that starts passing. The staging Worker must run a commit with the `error.data.uri` change. The first run that reached the Worker with this list is [recorded below](#first-staging-run-that-the-list-passed--2026-12-27).
 
 ### Runs that Cloudflare Access refused — 2026-12-27
 
@@ -316,3 +316,17 @@ This is a disposition, not a pass. The runner still prints the raw tally and the
 - **The next run names it.** `scripts/mcp-staging-fetch-guard.mjs` now asks for the Worker's own answer to a bare GET (405 with `Allow: POST`) before the smoke and before each official suite. Any other answer stops that step before a check runs, and the error names the status and what to check.
 
 Before the next run, the owner renews or replaces the service token in Cloudflare, or repairs the application's Service Auth policy, and updates the two secrets if the token changed. The repository read in the smoke also passed on 2026-12-21 with a temporary credential. If that has ended or did not survive the redeploy, the smoke fails with a named GitHub API status, and that one is not about Access.
+
+### First staging run that the list passed — 2026-12-27
+
+[Run 52119588231](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52119588231), workflow commit `ea33c1b`, job from 14:05:57 to 14:06:18 UTC, artifact `17980785148`. Cloudflare Access accepted the service token, and all three steps got the Worker's own answer first. **The run as a whole failed**, on one step out of three.
+
+| Step | Result |
+|---|---|
+| Modern stateless smoke | **FAILED.** `github_get_repository` returned `GitHub API HTTP 403`. |
+| Official legacy tools-list scenario, `2025-11-25` | Passed, 3 of 3 |
+| Official 2026-07-28 frozen server requirements, judged by the list | Passed. Raw tally 92 passed and 72 failed. All 33 listed entries came back as listed, no scored check outside the list failed, and no listed check started passing. `sep-2164-resource-not-found` is now 4 of 4. |
+
+- **What it shows.** Every scored check passes on the deployed staging Worker except the 33 listed ones. 31 of them are among the 72 raw failures and two are warnings. The other 41 raw failures are in 12 scenarios that the runner doesn't score for this revision, as on 2026-12-21. That is the disposition above, not full conformance.
+- **What refused the smoke.** GitHub refused the staging Worker's own read of the public repository. The same step got the same 403 in run 50726891430 and passed in run 50744739874 with a temporary credential. [GitHub allows 60 unauthenticated requests an hour for one originating address](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) and answers 403 or 429 above that. A missing `GITHUB_MCP_READ_TOKEN` is therefore the likely reason. The Worker's secrets were not readable for this check, so the reason is **NOT VERIFIED**.
+- **What it needs.** The owner sets that secret on `glorifier-mcp-staging` as described under [Optional GitHub API egress credential](#optional-github-api-egress-credential). The smoke now names it when GitHub answers 401, 403 or 429. A run in which all three steps pass is still **NOT VERIFIED**.
