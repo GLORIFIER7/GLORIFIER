@@ -96,6 +96,22 @@
         "createdAt": "0999-01-01T00:00:00.000Z",
         "updatedAt": "0999-01-01T00:00:00.000Z"
       }
+    },
+    {
+      "name": "accept text that neither TypeScript nor Python trims to blank",
+      "valid": true,
+      "record": {
+        "tenantId": "glorifier",
+        "subjectId": "agent-1",
+        "memoryKey": "text.mixed-blanks",
+        "category": "fact",
+        "content": "\ufeff\u0085",
+        "sourceRef": "docs/SECURITY.md",
+        "status": "NOT VERIFIED",
+        "version": 1,
+        "createdAt": "2026-11-23T10:00:00.000Z",
+        "updatedAt": "2026-11-23T10:00:00.000Z"
+      }
     }
   ]
 }
