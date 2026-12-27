@@ -1032,11 +1032,12 @@
       "id": "mcp-2026-07-28",
       "status": "FAILED",
       "acceptance_criterion": "Full frozen modern server suite and independent external-client evidence",
-      "observation_time_utc": "2026-12-21T04:16:32Z",
+      "observation_time_utc": "2026-12-27T15:17:56Z",
       "origin": "OFFICIAL_STAGING",
-      "observation": "The last official modern server run failed on the isolated staging Worker: 91 raw passes, 72 raw failures. The archive names no deployed source revision. 31 of the failed checks are scored for this revision: 29 ask for a sample tool, resource or prompt that the product catalog does not have, and 2 need a localhost target. The pinned suite passes 38 of 38 scenarios on loopback with the sample catalog. The production run recorded on December 4 had 99 raw passes and 63 raw failures.",
-      "commit_sha": "2d1cbd1c2f15e0d08e26033f762c5fe03a9748ed",
+      "observation": "The last official modern server run on the isolated staging Worker had 92 raw passes and 72 raw failures. Judged by the owner's checked list of 33 entries, 31 scored failures and 2 warnings (#1585), its suite step passed: every listed entry came back as listed and no other scored check failed. The list applies to that step only. The same run's read-only smoke and legacy tools/list step passed on their own checks. The status stays FAILED because the criterion asks for the full suite and an independent external client, and neither is met. Of the 31 listed failures, 29 ask for a sample tool, resource or prompt that the product catalog does not have, and 2 need a localhost target. The other 41 raw failures are in scenarios that are not scored for this revision. The staging run of 2026-12-21 had 91 raw passes and 72 raw failures. The pinned suite passes 38 of 38 scenarios on loopback with the sample catalog. The production run recorded on December 4 had 99 raw passes and 63 raw failures.",
+      "commit_sha": "db895fc4bf560c0c503df9f8ed3b56cf356afcbd",
       "evidence": [
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52128425448/job/161189333547",
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/50726891430/job/156531674694",
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/50764826968",
         "https://github.com/GLORIFIER7/GLORIFIER/issues/471#issuecomment-7912590564",
@@ -1044,11 +1045,13 @@
         "https://blog.modelcontextprotocol.io/posts/2026-07-28/"
       ],
       "tests": {
-        "raw_passed": 91,
+        "raw_passed": 92,
         "raw_failed": 72,
+        "listed_expected_entries": 33,
+        "scored_outside_list_failed": 0,
         "non_scoring_extension_pending_scenarios": 13
       },
-      "runtime": "Isolated staging Worker glorifier-mcp-staging; deployed source revision not recorded. The commit is the workflow that ran.",
+      "runtime": "Isolated staging Worker glorifier-mcp-staging, version of 2026-12-27T15:13:06Z, made when the owner added the GitHub read secret. The version before it matched 9b439ec; this one was not compared again. The commit is the workflow that ran.",
       "signature": null,
       "independent_approval_url": null,
       "additional_expenditure": {
@@ -1056,8 +1059,8 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "No staging run has been judged by the checked list of failures that belong to the sample catalog (#1585), so the last one cannot tell a new failure from an expected one.",
-      "next_executable_action": "Deploy a source that has the checked expected-failures list (#1585) to the isolated staging Worker and dispatch the external workflow once. Keep the raw counts beside the judged result.",
+      "remaining_blocker": "The deployed four-tool catalog cannot exercise the 33 listed checks, and no independent external MCP client has connected to the staging Worker.",
+      "next_executable_action": "Connect one independent external MCP client to the staging Worker and record its handshake, discovery, tools/list and one read-only tools/call. Keep the raw counts beside the judged result.",
       "scope": "evidence readback"
     },
     {

@@ -175,11 +175,12 @@ triggers, inference, observability or production secrets. Its one binding is its
 own `MCP_RATE_LIMITER` namespace (`2026121601`), separate from production and
 previews; tool calls fail closed with JSON-RPC `-32003` without it. It reads the
 public repository anonymously; `GITHUB_MCP_READ_TOKEN` is optional and not
-provisioned by this config. Anonymous GitHub API reads from this Worker's egress
-are **NOT VERIFIED**: the production route's notes treat anonymous Worker-egress
-requests as subject to rejection and refer to an unresolved 403 (see
-[Optional GitHub API egress credential](#optional-github-api-egress-credential)).
-The conformance smoke cannot pass until a live `github_get_repository` call
+provisioned by this config. Don't rely on anonymous GitHub API reads from this
+Worker's egress: on 2026-12-27 GitHub answered the smoke's read with 403 in two
+runs, and the first read after the owner set the secret passed (see
+[Optional GitHub API egress credential](#optional-github-api-egress-credential)
+and [the passing run](#first-staging-run-in-which-all-three-steps-passed--2026-12-27)).
+The conformance smoke passes only when a live `github_get_repository` call
 against the deployed staging Worker succeeds.
 
 `src/staging/mcp-staging-worker.test.mjs` (run in CI) checks route parity with
@@ -329,4 +330,15 @@ Before the next run, the owner renews or replaces the service token in Cloudflar
 
 - **What it shows.** Every scored check passes on the deployed staging Worker except the 33 listed ones. 31 of them are among the 72 raw failures and two are warnings. The other 41 raw failures are in 12 scenarios that the runner doesn't score for this revision, as on 2026-12-21. That is the disposition above, not full conformance.
 - **What refused the smoke.** GitHub refused the staging Worker's own read of the public repository. The same step got the same 403 in run 50726891430 and passed in run 50744739874 with a temporary credential. [GitHub allows 60 unauthenticated requests an hour for one originating address](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) and answers 403 or 429 above that. A missing `GITHUB_MCP_READ_TOKEN` is therefore the likely reason. The Worker's secrets were not readable for this check, so the reason is **NOT VERIFIED**.
-- **What it needs.** The owner sets that secret on `glorifier-mcp-staging` as described under [Optional GitHub API egress credential](#optional-github-api-egress-credential). The smoke now names it when GitHub answers 401, 403 or 429. A run in which all three steps pass is still **NOT VERIFIED**.
+- **What it needs.** The owner sets that secret on `glorifier-mcp-staging` as described under [Optional GitHub API egress credential](#optional-github-api-egress-credential). The smoke now names it when GitHub answers 401, 403 or 429. The first run in which all three steps pass is [recorded below](#first-staging-run-in-which-all-three-steps-passed--2026-12-27).
+
+### First staging run in which all three steps passed — 2026-12-27
+
+| Evidence | Workflow commit | Result |
+|---|---|---|
+| [Staging run #52128425448](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52128425448/job/161189333547), artifact `17983208304` | `db895fc4bf560c0c503df9f8ed3b56cf356afcbd` | Smoke passed, with a live `github_get_repository` read. Legacy tools/list passed 3/3. Frozen 2026-07-28 suite: 92 passed, 72 failed raw, and it passed when judged by the list, which applies to this step only. |
+
+- **The job** ran from 15:17:56 to 15:18:22 UTC, after an independent approval of the environment. The 33 listed entries, 31 scored failures and 2 warnings, are the same ones as in run 52119588231. No scored check outside the list failed, and no listed check started passing.
+- **What changed.** Run [52122932188](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52122932188) on `ea33c1b` still got the 403 at 14:56 UTC. The owner then deployed `GITHUB_MCP_READ_TOKEN`, Cloudflare shows a new version of the Worker at 15:13:06 UTC, and the next read passed. The secret itself was not read or shown.
+- **Deployed source.** The version before that one matched `9b439ec`, and the route's source files are unchanged from there to `db895fc`. The version of 15:13:06 UTC was not compared again.
+- **What it doesn't show.** This is still not full conformance: the raw tally keeps 72 failures, and no independent external client has connected. When the token ends, the smoke fails again and names the secret.
