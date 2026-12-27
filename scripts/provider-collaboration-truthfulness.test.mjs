@@ -288,8 +288,8 @@ test('a standing job set to free Gemini never reaches another provider', async (
 test('free Gemini reads every line that the repair list workflow really writes, and no links', async () => {
   const now = '2026-12-26T06:39:48.000Z';
   const failing = { state: 'failing', event: 'push', since: '2026-12-25T14:27:00Z', failedRuns: 3, url: `https://github.com/${REPOSITORY}/actions/runs/1` };
-  const list = (results) => {
-    const queue = buildQueue({ sha: 'a'.repeat(40), live: { known: true, commit: 'c'.repeat(40), behind: 2 }, repairs: new Map([['workflow:ci.yml', [12, 15]]]), now, results });
+  const list = (results, seen = {}) => {
+    const queue = buildQueue({ ...seen, sha: 'a'.repeat(40), live: { known: true, commit: 'c'.repeat(40), behind: 2 }, repairs: new Map([['workflow:ci.yml', [12, 15]]]), now, results });
     const answer = Response.json([{ user: { login: 'github-actions[bot]' }, body: renderIssue(queue) }]);
     return readPublicRepairList(new Date('2026-12-26T12:00:00Z'), async () => answer);
   };
@@ -319,6 +319,23 @@ test('free Gemini reads every line that the repair list workflow really writes, 
     '- By hand',
   ].join('\n'));
   assert.match(await list([]), /\n## To fix: 0\nNothing\.$/);
+  // An outside check that failed before stays on the list until its own source passes.
+  const outside = (name, state, sources) => ({ key: `check:${name}`, name, state, sources, outside: true, url: `https://github.com/${REPOSITORY}/runs/1` });
+  const since = '2026-12-25T14:27:00Z';
+  assert.equal(await list([outside('Again', 'failing', { a: 'failing' }), outside('Runs', 'pending', { a: 'pending' }), outside('Skipped', 'unknown', { a: 'unknown' })], {
+    firstSeen: { 'check:Runs': since, 'check:Skipped': since, 'check:Gone (production)': since, 'check:Old': since },
+    priorSources: { 'check:Again': ['a'], 'check:Runs': ['a'], 'check:Skipped': ['a'], 'check:Gone (production)': ['a'], 'check:No date': ['a'] },
+  }), [
+    'Checked 2026-12-26 06:39 UTC on aaaaaaa: 3 workflows and outside checks.',
+    '## To fix: 1',
+    '1. Again: failing; first-seen date unavailable. Item: check:Again.',
+    '## Previous external failure, not proven fixed',
+    '- Runs: current result pending; first seen 2026-12-25 14:27 UTC. Item: check:Runs.',
+    '- Skipped: no verified passing result; first seen 2026-12-25 14:27 UTC. Item: check:Skipped.',
+    '- Gone (production): no current result from the previously failing source; first seen 2026-12-25 14:27 UTC. Item: check:Gone (production).',
+    '- Old: source identity unverified; no verified passing result; first seen 2026-12-25 14:27 UTC. Item: check:Old.',
+    '- No date: no current result from the previously failing source; first-seen date unavailable. Item: check:No date.',
+  ].join('\n'));
   const wide = await list([{ ...failing, key: `workflow:${'k'.repeat(130)}`, name: 'n'.repeat(100), where: 'w'.repeat(400) }]);
   assert.equal(Math.max(...wide.split('\n').map((line) => line.length)), 600);
   const long = (await list(Array.from({ length: 60 }, (_, index) => ({ ...failing, key: `workflow:${index}.yml`, name: `Job ${index}` })))).split('\n');

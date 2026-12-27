@@ -113,10 +113,14 @@ async function upsertEdges(edges: AIWebNetworkEdge[], observedAt: string) {
   }));
   // Match on the id, which is derived from the same four values. Provider and protocol
   // edges have no capability, and PostgreSQL never treats two NULLs as a conflict.
+  // The table also has a unique key on the four values, and DO UPDATE handles a conflict
+  // on one key only: two syncs that add the same new edge at once could fail on the other.
+  // DO NOTHING without a target covers both keys, so new edges are added first. The
+  // update then finds every edge stored.
   let submittedCount = 0;
   let acceptedCount = 0;
   for (const batch of toUpsertBatches(rows, row => row.id)) {
-    const result = await getPostgresPool().query(`
+    const write = (onConflict: string) => getPostgresPool().query(`
       INSERT INTO ${EDGE_TABLE}(id,from_node,to_node,edge_type,capability,evidence_refs,observed_at,observation_hash)
       SELECT id,from_node,to_node,edge_type,capability,evidence_refs,observed_at,observation_hash
       FROM jsonb_to_recordset($1::jsonb) AS incoming(
@@ -124,12 +128,14 @@ async function upsertEdges(edges: AIWebNetworkEdge[], observedAt: string) {
         evidence_refs JSONB, observed_at TIMESTAMPTZ, observation_hash TEXT
       )
       ORDER BY id COLLATE "C"
-      ON CONFLICT(id) DO UPDATE SET
-        evidence_refs=EXCLUDED.evidence_refs, observed_at=EXCLUDED.observed_at, observation_hash=EXCLUDED.observation_hash
-      WHERE ${EDGE_TABLE}.observed_at < EXCLUDED.observed_at
+      ${onConflict}
     `, [JSON.stringify(batch)]);
+    const added = await write('ON CONFLICT DO NOTHING');
+    const refreshed = await write(`ON CONFLICT(id) DO UPDATE SET
+        evidence_refs=EXCLUDED.evidence_refs, observed_at=EXCLUDED.observed_at, observation_hash=EXCLUDED.observation_hash
+      WHERE ${EDGE_TABLE}.observed_at < EXCLUDED.observed_at`);
     submittedCount += batch.length;
-    acceptedCount += result.rowCount ?? 0;
+    acceptedCount += (added.rowCount ?? 0) + (refreshed.rowCount ?? 0);
   }
   return { submittedCount, acceptedCount };
 }
