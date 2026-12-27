@@ -164,9 +164,11 @@ test('OpenCode denies destructive Git operations and Wrangler secret writes', ()
   }
 });
 
-test('agent issue-repair skill requires separate permission to publish remote pull requests', () => {
+test('agent issue-repair skill publishes only drafts and asks before marking one ready', () => {
   const skill = readFileSync(new URL('../skills/issue-repair/SKILL.md', import.meta.url), 'utf8');
-  assert.match(skill, /ask for separate user authorization before pushing or opening a draft PR/i);
+  assert.match(skill, /push signed commits to your own `claude\/` branch and open a draft PR, as `CLAUDE\.md` allows/);
+  assert.match(skill, /Ask for the owner's explicit yes for that specific PR before marking it ready for review/);
+  assert.match(skill, /Never merge, deploy, publish/);
 });
 
 test('obfuscated dangerous shell commands fail closed without a parser bypass', () => {

@@ -107,8 +107,8 @@ jobs:
           rustc --version
           cargo --version
           cargo check --workspace --locked --all-targets
-          cargo fmt -p glorifier-core --check
-          cargo clippy --locked -p glorifier-core --all-targets -- -D warnings
+          cargo fmt --all --check
+          cargo clippy --workspace --locked --all-targets -- -D warnings
           cargo test --workspace --locked --all-targets
           cargo build --locked -p glorifier-memory --bin glorifier-memory-reader
       - name: Python native export to Rust reader parity
