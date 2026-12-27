@@ -336,9 +336,9 @@ Before the next run, the owner renews or replaces the service token in Cloudflar
 
 | Evidence | Workflow commit | Result |
 |---|---|---|
-| [Staging run #52128425448](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52128425448/job/161189333547), artifact `17983208304` | `db895fc4bf560c0c503df9f8ed3b56cf356afcbd` | Smoke passed, with a live `github_get_repository` read. Legacy tools/list passed 3/3. Frozen 2026-07-28 suite: 92 passed, 72 failed raw, and it passed when judged by the list. |
+| [Staging run #52128425448](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52128425448/job/161189333547), artifact `17983208304` | `db895fc4bf560c0c503df9f8ed3b56cf356afcbd` | Smoke passed, with a live `github_get_repository` read. Legacy tools/list passed 3/3. Frozen 2026-07-28 suite: 92 passed, 72 failed raw, and it passed when judged by the list, which applies to this step only. |
 
-- **The job** ran from 15:17:56 to 15:18:22 UTC, after an independent approval of the environment. The 33 listed entries are the same ones as in run 52119588231. No scored check outside the list failed, and no listed check started passing.
+- **The job** ran from 15:17:56 to 15:18:22 UTC, after an independent approval of the environment. The 33 listed entries, 31 scored failures and 2 warnings, are the same ones as in run 52119588231. No scored check outside the list failed, and no listed check started passing.
 - **What changed.** Run [52122932188](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52122932188) on `ea33c1b` still got the 403 at 14:56 UTC. The owner then deployed `GITHUB_MCP_READ_TOKEN`, Cloudflare shows a new version of the Worker at 15:13:06 UTC, and the next read passed. The secret itself was not read or shown.
 - **Deployed source.** The version before that one matched `9b439ec`, and the route's source files are unchanged from there to `db895fc`. The version of 15:13:06 UTC was not compared again.
 - **What it doesn't show.** This is still not full conformance: the raw tally keeps 72 failures, and no independent external client has connected. When the token ends, the smoke fails again and names the secret.
