@@ -71,6 +71,11 @@ test('a list is called empty only after it was read', () => {
   ] as const) assert.doesNotMatch(renderToStaticMarkup(createElement(screen)), claim);
 });
 
+test('the Linux hosts card says in words that it is still reading', () => {
+  // The spinning icon alone stands still for people who turned animations off.
+  assert.match(renderToStaticMarkup(createElement(LinuxHostControl)), /aria-busy="true"[^>]*>.*Reading hosts<\/button>/);
+});
+
 test('a structured model answer is shown as its summary, any other answer as it came', () => {
   assert.equal(readableAnalysis('{"executiveSummary":"Two releases.","themes":[]}'), 'Two releases.');
   for (const output of ['Plain words.', '{"themes":[]}', '{"executiveSummary":" "}', 'null', '{"executiveSummary":']) {

@@ -69,6 +69,15 @@ export const LinuxHostControl: React.FC = () => {
     await load();
     return 'Host enrolled. It is not online until its agent sends a heartbeat.';
   });
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(environment);
+      setMessage('Copied. Paste it only on the host. The token stays on your clipboard until you copy something else.');
+    } catch {
+      // Also reached where the browser offers no clipboard at all.
+      setMessage('Copying is blocked here. Select the lines by hand.');
+    }
+  };
   const readReceipts = async (id: string) => {
     const { tasks } = await request(`/${encodeURIComponent(id)}/tasks`);
     setReceipts(current => ({ ...current, [id]: tasks || [] }));
@@ -97,8 +106,8 @@ export const LinuxHostControl: React.FC = () => {
             Three fixed read-only checks, no commands. A host is proven only by a fresh heartbeat and a result it returned.
           </p>
         </div>
-        <button onClick={() => void load()} className="inline-flex items-center gap-2 py-2 text-xs text-slate-400">
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />Refresh hosts
+        <button onClick={() => void load()} aria-busy={loading} className="inline-flex items-center gap-2 py-2 text-xs text-slate-400">
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />{loading ? 'Reading hosts' : 'Refresh hosts'}
         </button>
       </div>
 
@@ -128,13 +137,7 @@ export const LinuxHostControl: React.FC = () => {
           </p>
           <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded-sm bg-slate-950 p-3 text-slate-200">{environment}</pre>
           <div className="mt-3 flex flex-wrap items-center gap-3">
-            <button
-              onClick={() => void navigator.clipboard.writeText(environment).then(
-                () => setMessage('Copied. Paste it only on the host.'),
-                () => setMessage('Copying is blocked here. Select the lines by hand.'),
-              )}
-              className={button}
-            >Copy lines</button>
+            <button onClick={() => void copy()} className={button}>Copy lines</button>
             <button onClick={() => setEnvironment('')} className={button}>I saved them, hide</button>
             <a href={INSTALL_GUIDE} target="_blank" rel="noopener noreferrer" className="text-emerald-300 underline">How to start the agent</a>
           </div>
@@ -142,7 +145,7 @@ export const LinuxHostControl: React.FC = () => {
       )}
 
       {isKnownEmpty({ loading, problem, count: hosts.length }) && (
-        <div className="rounded-sm border border-slate-800 p-6 text-sm text-slate-500">No Linux host is enrolled.</div>
+        <div className="rounded-sm border border-slate-800 p-6 text-sm text-slate-400">No Linux host is enrolled.</div>
       )}
 
       {hosts.map(host => (
@@ -167,7 +170,7 @@ export const LinuxHostControl: React.FC = () => {
             )}
           </div>
           {receipts[host.id] && (receipts[host.id].length === 0
-            ? <p className="mt-3 text-xs text-slate-500">No check has been run on this host.</p>
+            ? <p className="mt-3 text-xs text-slate-400">No check has been run on this host.</p>
             : <ul className="mt-3 space-y-2">
                 {receipts[host.id].map(receipt => (
                   <li key={receipt.id} className="rounded-sm border border-slate-800 p-3 text-xs text-slate-300">

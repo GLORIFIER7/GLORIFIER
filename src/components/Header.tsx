@@ -13,6 +13,7 @@ interface HeaderProps {
   setActiveTab: (tab: string) => void;
   pendingOffersCount: number;
   currentUser: HeaderIdentity | null;
+  onSignedOut: () => void;
 }
 
 const OFFICIAL_GLORIFIER_LOGO = `${import.meta.env.BASE_URL}${GLORIFIER_OFFICIAL_BRAND_ASSET.appAssetPath}`;
@@ -81,6 +82,7 @@ export const Header: React.FC<HeaderProps> = ({
   setActiveTab,
   pendingOffersCount,
   currentUser,
+  onSignedOut,
 }) => {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -144,7 +146,7 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
 
           <Suspense fallback={<div role="status" className="text-xs text-slate-400">Loading account status…</div>}>
-            <AuthPanel currentUser={currentUser} />
+            <AuthPanel currentUser={currentUser} onSignedOut={onSignedOut} />
           </Suspense>
         </div>
 

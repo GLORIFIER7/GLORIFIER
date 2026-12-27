@@ -36,7 +36,7 @@ Tasks expire after two minutes. Each claim has a 45-second lease and a distinct 
 
 ## Owner screen
 
-The Connections screen has a **Linux hosts** card over the five owner routes below, so the owner can enroll, check and revoke a host from a phone. It adds no authority: the server checks the owner identity on every request. The enrollment token stays in the page's memory only and is gone when the card is hidden or closed. The card calls a host online only when the server does, and a check finished only when its receipt is there.
+The Connections screen has a **Linux hosts** card over the five owner routes below, so the owner can enroll, check and revoke a host from a phone. It adds no authority: the server checks the owner identity on every request. GLORIFIER keeps the enrollment token in the page's memory only and drops it when the lines are hidden, the screen is closed or the owner signs out. **Copy lines** also puts it on the device's clipboard, where it stays until something else is copied. The card calls a host online only when the server does, and a check finished only when its receipt is there.
 
 ## API surface
 

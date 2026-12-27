@@ -491,6 +491,7 @@ export default function App() {
         setActiveTab={navigateToTab}
         pendingOffersCount={pendingOffersCount}
         currentUser={currentUser}
+        onSignedOut={() => setCurrentUser(null)}
       />
 
       {activeTab !== 'overview' && evidenceNotice}
@@ -532,7 +533,7 @@ export default function App() {
             onToggleAutoHeal={(enabled) => setSentinelState(s => ({ ...s, autoHealEnabled: enabled }))}
           />
         )}
-        {activeTab === 'connections' && <><ConnectionAuthorizationDashboard /><LinuxHostControl /></>}
+        {activeTab === 'connections' && <><ConnectionAuthorizationDashboard /><LinuxHostControl key={currentUser?.uid ?? 'signed-out'} /></>}
         {activeTab === 'mobile' && <MobileDeviceControl />}
         {activeTab === 'scientists' && <AiScientistFleetConsole />}
         {activeTab === 'agent_miner' && <AgentMinerDashboard />}
