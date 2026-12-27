@@ -65,9 +65,9 @@ export const AgentNetworkDashboard: React.FC = () => {
       <div className="grid lg:grid-cols-[1fr_260px] gap-3">
         <label className="flex items-center gap-2 rounded-md border border-slate-800 bg-slate-950 px-3 py-2">
           <Search className="h-4 w-4 text-slate-500" />
-          <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search agents, providers, roles or capabilities..." className="w-full bg-transparent outline-none text-sm text-white placeholder:text-slate-600" />
+          <input value={query} onChange={e => setQuery(e.target.value)} aria-label="Search agents" placeholder="Search agents, providers, roles or capabilities..." className="w-full bg-transparent outline-none text-sm text-white placeholder:text-slate-600" />
         </label>
-        <input value={capability} onChange={e => setCapability(e.target.value)} placeholder="Capability filter (e.g. research)" className="rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-600 outline-none" />
+        <input value={capability} onChange={e => setCapability(e.target.value)} aria-label="Capability filter" placeholder="Capability filter (e.g. research)" className="rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-600 outline-none" />
       </div>
 
       {error && <div className="rounded-md border border-amber-900/60 bg-amber-950/20 p-3 text-xs text-amber-300">{error}</div>}

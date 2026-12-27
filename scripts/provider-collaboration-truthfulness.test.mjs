@@ -569,8 +569,12 @@ test('every API address that a screen calls is one that the server has', () => {
   });
   const calls = [['App.tsx', read('../src/App.tsx')], ...sources('../src/components/', '.tsx')].flatMap(([screen, source]) =>
     [...source.matchAll(/['"`](\/api\/[^'"`\s]*)['"`]/g)].map(([, path]) => `${screen}: ${path}`));
+  // Some screens ask through a helper in src/lib, which holds server code too: only its requests count.
+  const helperCalls = sources('../src/lib/', '.ts').flatMap(([helper, source]) =>
+    [...source.matchAll(/\bfetch\w*\)?\(\s*['"`](\/api\/[^'"`\s]*)['"`]/g)].map(([, path]) => `${helper}: ${path}`));
+  assert.ok(helperCalls.length >= 6, 'the scan must find the requests of the shared helpers');
   assert.ok(routes.length > 100 && calls.length > 50, 'the scan must find the routes and the calls');
-  assert.deepEqual(calls.filter((call) => !served(call.split(': ')[1])), []);
+  assert.deepEqual([...calls, ...helperCalls].filter((call) => !served(call.split(': ')[1])), []);
 });
 
 test('the data status counts every figure that its screen shows, and a Railway deployment as configured', () => {
