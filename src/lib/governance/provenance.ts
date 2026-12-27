@@ -107,12 +107,15 @@ export async function appendProvenanceEvent(
   }
 }
 
+// Rows one read may return; verification uses it to tell a full window from the whole ledger.
+const provenanceReadLimit = (limit: number): number => Math.min(Math.max(limit, 1), 1000);
+
 export async function listProvenanceEvents(limit = 100): Promise<ProvenanceEvent[]> {
   await ensureTable();
   const result = await getPostgresPool().query(
     `SELECT id,sequence,event_type,actor_id,payload,source_ref,external_ref,previous_hash,event_hash,created_at
      FROM glorifier_provenance_events ORDER BY sequence DESC LIMIT $1`,
-    [Math.min(Math.max(limit, 1), 1000)]
+    [provenanceReadLimit(limit)]
   );
   return result.rows.map(row => ({
     id: row.id,
@@ -122,7 +125,8 @@ export async function listProvenanceEvents(limit = 100): Promise<ProvenanceEvent
     payload: row.payload || {},
     sourceRef: row.source_ref || undefined,
     externalRef: row.external_ref || undefined,
-    previousHash: row.previous_hash || null,
+    // Preserve a malformed empty persisted reference for integrity verification.
+    previousHash: row.previous_hash ?? null,
     eventHash: row.event_hash,
     createdAt: new Date(row.created_at).toISOString()
   }));
@@ -130,18 +134,36 @@ export async function listProvenanceEvents(limit = 100): Promise<ProvenanceEvent
 
 export async function verifyProvenanceChain(limit = 1000) {
   const events = (await listProvenanceEvents(limit)).sort((a, b) => a.sequence - b.sequence);
-  let previousHash: string | null = events[0]?.previousHash || null;
+  let previousHash: string | null = events[0]?.previousHash ?? null;
   const failures: Array<{ id: string; sequence: number; reason: string }> = [];
+  let previousSequence: number | undefined;
   for (const event of events) {
+    const failure = (reason: string) => failures.push({ id: event.id, sequence: event.sequence, reason });
+    if (!Number.isSafeInteger(event.sequence) || event.sequence < 1) failure('invalid_sequence');
+    if (event.sequence === 1 && event.previousHash !== null) failure('genesis_previous_hash_invalid');
+    if (previousSequence === undefined && event.sequence > 1) {
+      if (event.previousHash === null) failure('missing_window_predecessor');
+      else if (!/^[a-f0-9]{64}$/.test(event.previousHash)) failure('invalid_window_predecessor');
+      // A read that is not full reached the oldest stored row, so the ledger's beginning is gone.
+      if (events.length < provenanceReadLimit(limit)) failure('missing_genesis');
+    }
+    if (previousSequence !== undefined && event.sequence !== previousSequence + 1) failure('sequence_discontinuity');
     const { eventHash, ...base } = event;
     const recalculated = hashEvent(base);
     if (event.previousHash !== previousHash) failures.push({ id: event.id, sequence: event.sequence, reason: 'previous_hash_mismatch' });
     if (eventHash !== recalculated) failures.push({ id: event.id, sequence: event.sequence, reason: 'event_hash_mismatch' });
     previousHash = eventHash;
+    previousSequence = event.sequence;
   }
   return {
     ok: failures.length === 0,
     checked: events.length,
+    // A mismatch-free window is not independent proof of the chain, its
+    // historical completeness, or the truth of the recorded claims.
+    scope: events.length === 0 ? 'empty' as const
+      : events[0].sequence === 1 ? 'genesis-start' as const : 'recent-window' as const,
+    firstCheckedSequence: events[0]?.sequence ?? null,
+    independentlyAnchored: false as const,
     failures,
     latestSequence: events.at(-1)?.sequence || 0,
     latestHash: events.at(-1)?.eventHash || null
