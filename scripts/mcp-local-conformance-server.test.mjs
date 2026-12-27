@@ -67,11 +67,12 @@ test('versioned loopback runs cover their scoped scenarios and preserve failures
   const modernStart = workflow.indexOf('for scenario in tools-list dns-rebinding-protection http-header-validation prompts-list resources-list; do');
   const fixtureStep = workflow.indexOf('- name: Run official MCP 2026-07-28 reference-fixture scenarios', modernStart);
   const fixtureStart = workflow.indexOf('for scenario in tools-call-simple-text', fixtureStep);
-  const end = workflow.indexOf('- name: Capture local MCP harness diagnostics', fixtureStart);
+  const end = workflow.indexOf('- name: Check the staging expected-failures list against the production catalog', fixtureStart);
   assert.ok(legacyStart >= 0 && modernStart > legacyStart && fixtureStep > modernStart &&
     fixtureStart > fixtureStep && end > fixtureStart);
-  // Scenarios that call the suite's named samples never run against the
-  // read-only production catalog, and the fixture loop never targets it.
+  // Scenarios that call the suite's named samples are never scored against the
+  // read-only production catalog, and the fixture loop never targets it. The
+  // step after these loops runs them there only to see them fail as listed.
   for (const loop of [workflow.slice(legacyStart, modernStart), workflow.slice(modernStart, fixtureStep)]) {
     assert.doesNotMatch(loop, /tools-call-|resources-read-|resources-templates-read|prompts-get-|completion-complete/);
     assert.ok(loop.includes('--url "$MCP_CONFORMANCE_URL"'));
