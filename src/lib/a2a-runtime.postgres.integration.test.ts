@@ -715,21 +715,50 @@ const machineClient = (name: string, createdAt: Date): A2AMachineClientRecord =>
   expiresAt: new Date(createdAt.getTime() + 86_400_000).toISOString(),
 });
 
+const machineClientTable = async () => (
+  await getPostgresPool().query("SELECT to_regclass('glorifier_a2a_machine_clients') AS relation")
+).rows[0].relation;
+
 async function withMachineClientStores(
   run: (stores: ReturnType<typeof createPostgresA2AMachineClientStore>[], pools: Pool[]) => Promise<void>,
 ) {
-  const located = await getPostgresPool().query("SELECT to_regclass('glorifier_a2a_machine_clients') AS relation");
-  assert.equal(located.rows[0].relation, null, 'refusing to touch an existing machine-client table');
+  assert.equal(await machineClientTable(), null, 'refusing to touch an existing machine-client table');
+  const errors: unknown[] = [];
   const pools = Array.from({ length: 4 }, () => new Pool({ connectionString: process.env.A2A_TEST_DATABASE_URL, max: 2 }));
   try {
     const sessions = await Promise.all(pools.map(async (pool) => (await pool.query('SELECT pg_backend_pid() AS pid')).rows[0].pid));
     assert.equal(new Set(sessions).size, pools.length);
     await run(pools.map((pool) => createPostgresA2AMachineClientStore(() => pool)), pools);
-  } finally {
-    await Promise.all(pools.map((pool) => pool.end()));
-    await getPostgresPool().query('DROP TABLE IF EXISTS glorifier_a2a_machine_clients');
+  } catch (error) {
+    errors.push(error);
   }
+  // The table goes whatever failed before, and no failure is lost.
+  for (const ending of await Promise.allSettled(pools.map((pool) => pool.end()))) {
+    if (ending.status === 'rejected') errors.push(ending.reason);
+  }
+  await getPostgresPool().query('DROP TABLE IF EXISTS glorifier_a2a_machine_clients').catch((error) => errors.push(error));
+  if (errors.length > 1) throw new AggregateError(errors, errors.map(String).join('; '));
+  if (errors.length) throw errors[0];
 }
+
+test('the machine-client tests drop their table when a pool fails to end, and never one that was there before', { timeout: 20_000 }, async () => {
+  await assert.rejects(withMachineClientStores(async (stores, [pool]) => {
+    await stores[0].get('a2a-client-pg-none');
+    assert.notEqual(await machineClientTable(), null);
+    const end = pool.end.bind(pool);
+    Object.assign(pool, { end: async () => { await end(); throw new Error('simulated shutdown failure'); } });
+    throw new Error('simulated test failure');
+  }), /simulated test failure.*simulated shutdown failure/);
+  assert.equal(await machineClientTable(), null);
+
+  await getPostgresPool().query('CREATE TABLE glorifier_a2a_machine_clients (client_id TEXT)');
+  try {
+    await assert.rejects(withMachineClientStores(async () => assert.fail('must not run')), /refusing to touch/);
+    assert.notEqual(await machineClientTable(), null);
+  } finally {
+    await getPostgresPool().query('DROP TABLE glorifier_a2a_machine_clients');
+  }
+});
 
 test('PostgreSQL lets independent machine-client stores create the schema at the same moment', { timeout: 20_000 }, async () => {
   await withMachineClientStores(async (stores) => {
