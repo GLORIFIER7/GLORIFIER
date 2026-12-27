@@ -96,11 +96,13 @@ export function postgresFixture(t: TestContext) {
     sqlite.exec(translate(sql.slice(cursor)));
   };
   definitions.forEach(define);
-  const bound = (value: string | number | boolean | Date | null) => {
+  const bound = (value: string | number | boolean | Date | object | null) => {
     if (typeof value === 'boolean') return Number(value);
-    return value instanceof Date ? timestamp(value) : value;
+    if (value instanceof Date) return timestamp(value);
+    // Like pg, which sends an object as JSON.
+    return value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
   };
-  const query = async (sql: string, values: Array<string | number | boolean | Date | null> = []) => {
+  const query = async (sql: string, values: Array<string | number | boolean | Date | object | null> = []) => {
     if (fixture.rejects(sql, values)) throw new Error('connection lost');
     // The SQLite single-connection fixture cannot model PostgreSQL lock timeouts.
     if (sql === "SET LOCAL lock_timeout = '5s'") return { rows: [], rowCount: 0 };

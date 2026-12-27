@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { seedCanonicalGLRRegistry, seedCanonicalNFTRegistry } from './asset-registry';
+import {
+  listAssetAccounts, listAssetHoldings, listCanonicalAssets, seedCanonicalGLRRegistry, seedCanonicalNFTRegistry,
+} from './asset-registry';
+import { getPostgresPool } from './db/postgres';
 import { test } from 'node:test';
 
 test('asset-registry-seed regression suite', async () => {
@@ -90,4 +93,29 @@ async function run() {
 }
 await run();
 
+});
+
+test('the asset tables are set up once, and again only after a failure', async (t) => {
+  const previousUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = 'postgresql://test:test@127.0.0.1:1/test';
+  t.after(() => {
+    if (previousUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousUrl;
+  });
+  let setups = 0;
+  let databaseUp = false;
+  t.mock.method(getPostgresPool(), 'query', async (sql: string) => {
+    if (sql.includes('ALTER TABLE')) {
+      setups += 1;
+      if (!databaseUp) throw new Error('connection lost');
+    }
+    return { rows: [] };
+  });
+
+  await assert.rejects(listAssetAccounts(), /connection lost/);
+  databaseUp = true;
+  // ALTER TABLE takes an exclusive lock. Before every read, it made two reads deadlock each other.
+  await Promise.all([listAssetAccounts(), listAssetHoldings(), listCanonicalAssets()]);
+  await listAssetAccounts();
+  assert.equal(setups, 2, 'one failed setup and one that worked');
 });

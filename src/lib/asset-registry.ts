@@ -1,23 +1,10 @@
 import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { createMemoizedAsyncInitializer } from './connection-approval';
 import { getPostgresPool } from './db/postgres';
 
 export type AssetClass = 'crypto' | 'fiat' | 'gaming' | 'stock' | 'bond' | 'etf' | 'other';
 
-let canonicalRegistrySeedPromise: Promise<void> | null = null;
-
-async function ensureCanonicalRegistrySeeded() {
-  if (!canonicalRegistrySeedPromise) {
-    canonicalRegistrySeedPromise = (async () => {
-      await seedCanonicalGLRRegistry();
-      await seedCanonicalNFTRegistry();
-    })().catch((error) => {
-      canonicalRegistrySeedPromise = null;
-      throw error;
-    });
-  }
-  await canonicalRegistrySeedPromise;
-}
 export type AssetStatus = 'discovered' | 'connected' | 'authorized' | 'degraded' | 'revoked' | 'disabled';
 
 export interface AssetAccountRecord {
@@ -38,7 +25,11 @@ export interface AssetAccountRecord {
   metadata: Record<string, unknown>;
 }
 
-export async function initializeAssetRegistry() {
+/**
+ * Runs once per process. ALTER TABLE takes an exclusive lock even when nothing changes, so running
+ * this before every read let two reads deadlock each other.
+ */
+export const initializeAssetRegistry = createMemoizedAsyncInitializer(async () => {
   const db = getPostgresPool();
   await db.query(`
     CREATE TABLE IF NOT EXISTS asset_account_registry (
@@ -179,8 +170,9 @@ export async function initializeAssetRegistry() {
     );
     CREATE INDEX IF NOT EXISTS idx_asset_account_events_time ON asset_account_events(asset_account_id, created_at DESC);
   `);
-  await ensureCanonicalRegistrySeeded();
-}
+  await seedCanonicalGLRRegistry();
+  await seedCanonicalNFTRegistry();
+});
 
 export async function ensureCoreAssetIntegrations() {
   const seeds: Array<Omit<AssetAccountRecord, 'id' | 'lastVerifiedAt' | 'accountRef'>> = [

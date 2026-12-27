@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { getPostgresPool } from './postgres';
 import { createMemoizedAsyncInitializer } from '../connection-approval';
 import { initializeRevenueLedger } from '../revenue/engine';
@@ -47,6 +48,12 @@ export const initializeAppState = createMemoizedAsyncInitializer(async () => {
       user_reference TEXT NOT NULL, exposure_id TEXT NOT NULL, exposure_data JSONB NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (user_reference, exposure_id)
     );
+    CREATE TABLE IF NOT EXISTS app_governed_actions (
+      user_reference TEXT NOT NULL, event_id TEXT NOT NULL, event_data JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (user_reference, event_id)
+    );
+    CREATE INDEX IF NOT EXISTS app_governed_actions_user_created_idx
+      ON app_governed_actions(user_reference, created_at DESC);
     -- Compatibility read contract shared by Express and the Worker. This is not
     -- the governed buyer/seller marketplace ledger, which has no user_reference
     -- or amount_minor columns. Do not import party transactions without an explicit
@@ -178,4 +185,42 @@ export async function addTransaction(userReference: string | undefined, transact
 
 export async function addTelemetry(userReference: string | undefined, event: Record<string, unknown>) {
   return upsertState(userReference,{telemetryEvents:[event]});
+}
+
+/** The newest decisions kept for each user. */
+export const GOVERNED_ACTIONS_KEPT = 500;
+
+/**
+ * Stores one decision and nothing else. The screen saves its state in a request of its own, so
+ * writing a state back from here could undo that save.
+ */
+export async function recordGovernedAction(
+  userReference: string,
+  input: { action: string; actor: string; details?: unknown; evidence?: unknown },
+) {
+  const u = user(userReference);
+  const governanceEvent = {
+    id: `gov-${randomUUID()}`,
+    action: input.action,
+    actor: input.actor,
+    status: 'recorded',
+    externalExecution: 'not_executed_without_authorized_integration',
+    authorizationRequired: true,
+    createdAt: new Date().toISOString(),
+    details: input.details || {},
+    evidence: Array.isArray(input.evidence) ? input.evidence : [],
+  };
+  const db = getPostgresPool();
+  await initializeAppState();
+  await db.query(
+    'INSERT INTO app_governed_actions(user_reference,event_id,event_data,created_at) VALUES($1,$2,$3,$4)',
+    [u, governanceEvent.id, JSON.stringify(governanceEvent), governanceEvent.createdAt],
+  );
+  await db.query(
+    `DELETE FROM app_governed_actions WHERE user_reference=$1 AND event_id NOT IN (
+       SELECT event_id FROM app_governed_actions WHERE user_reference=$1 ORDER BY created_at DESC, event_id LIMIT ${GOVERNED_ACTIONS_KEPT}
+     )`,
+    [u],
+  );
+  return governanceEvent;
 }
