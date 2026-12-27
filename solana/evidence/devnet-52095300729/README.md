@@ -65,6 +65,8 @@ The run's page offers the original until March 27, 2027. Its download must have 
   commit, `627a2b5`, and never its tree. Rebuilding that commit from the four record files gives
   `627a2b516cf5ff25b20a612bc78f02621fc73105` with tree `464b60ad8fb00a3aea4b0f369a240ab29f4af84d`. Of 48 nearby
   combinations of `verified_at` and commit time, only this one matches the seven characters.
-- **Devnet was not read a second time.** The token's state is as the run saw it. A second read-only run, or a query
-  from another machine, would confirm it independently.
+- **Later state.** The run describes the mint at 10:35 UTC on December 27, 2026, and nothing after that. A second
+  read-only run, [52101013976](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52101013976), read the same mint at
+  11:26 UTC. Its log prints the same raw account, supply, authorities and metadata address. Its publish step stopped at
+  the same leftover branch, so it is marked failed too, and it published nothing.
 - **This is the author's own comparison.** It does not replace the reviewer's.
