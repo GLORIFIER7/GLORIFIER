@@ -45,6 +45,7 @@ const solidTextColors = (target: Locator, fill: 'self' | 'parent') => target.eva
   const filled = fillFrom === 'self' ? element : element.parentElement!;
   return {
     size: parseFloat(getComputedStyle(element).fontSize),
+    opacity: getComputedStyle(element).opacity,
     fg: srgb(getComputedStyle(element).color),
     bg: srgb(getComputedStyle(filled).backgroundColor),
   };
@@ -164,16 +165,22 @@ test('the main buttons of the AI Broker screen and its windows have readable tex
     // The fill fades in, so wait for the color it settles on.
     await expect.poll(async () => {
       const colors = await solidTextColors(button, 'self');
-      return contrastRatio(colors.fg, colors.bg);
+      return colors.opacity === '1' ? contrastRatio(colors.fg, colors.bg) : 0;
     }).toBeGreaterThanOrEqual(4.5);
   };
   await expectReadable('#invite-all-ai-header-btn');
-  await page.locator('#invite-all-ai-header-btn').click();
-  await expectReadable('#convene-council-btn');
-  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.locator('#ai-policy-optimizer-btn').click();
   await expectReadable('#apply-optimized-policy-btn');
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.locator('#invite-all-ai-header-btn').click();
+  await expectReadable('#convene-council-btn');
+  // Leave the request unanswered: the disabled button must still show its progress.
+  await page.route('**/api/ai/registry', () => undefined);
+  await page.locator('#convene-council-btn').click();
+  await expect(page.locator('#convene-council-btn')).toBeDisabled();
+  await expect(page.locator('#convene-council-btn')).toContainText('Requesting council responses');
+  await expectReadable('#convene-council-btn');
 });
 
 test('the overview names the application server when that is what answers', async ({ page }) => {

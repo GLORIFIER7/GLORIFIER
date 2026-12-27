@@ -113,6 +113,13 @@ main button:disabled {
   cursor: not-allowed;
 }
 
+/* Accent-filled buttons go neutral, not faded: their label also reports progress. */
+main button[class*="bg-gradient-"][class*="text-slate-950"]:disabled {
+  background-color: var(--g-surface-3) !important;
+  color: var(--g-text-soft);
+  opacity: 1;
+}
+
 main button:not(:disabled):hover {
   filter: brightness(1.08);
 }
