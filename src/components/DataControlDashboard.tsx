@@ -206,10 +206,6 @@ export const DataControlDashboard: React.FC<DataControlDashboardProps> = ({
                     <div className="text-[10px] uppercase font-bold text-slate-400">Recorded yield / query count</div>
                     <div className="text-lg font-bold font-mono text-amber-300">NOT VERIFIED</div>
                     <div className="text-[10px] text-slate-400 font-mono mt-0.5">No independently verified usage or payment evidence is attached.</div>
-                    <div className="text-[10px] uppercase font-bold text-slate-400">Total Accrued Yield</div>
-                    <div className="text-sm font-bold font-mono text-amber-300">
-                      NOT VERIFIED
-                    </div>
                     <div className="text-[10px] text-slate-400 font-mono mt-0.5">
                       Stored query count: {Number.isFinite(grant.totalQueriesServed) ? grant.totalQueriesServed : 'unknown'} (not independently verified)
                     </div>
@@ -261,8 +257,6 @@ export const DataControlDashboard: React.FC<DataControlDashboardProps> = ({
               <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500 font-mono">
                 <div>Recorded grant date: {grant.grantedAt} · recorded expiry: {grant.expiresAt} · provider status NOT VERIFIED</div>
                 <div className="text-slate-400 font-semibold">Stored rate description · NOT VERIFIED: {grant.rateDescription}</div>
-                <div>Recorded grant: {grant.grantedAt} &bull; Recorded expiry: {grant.expiresAt}</div>
-                <div className="text-slate-400 font-semibold">Illustrative rate only — payment not verified</div>
               </div>
             </div>
           );

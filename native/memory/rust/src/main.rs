@@ -9,24 +9,40 @@ use std::process::ExitCode;
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
     let path = args.next().ok_or_else(usage)?;
-    let tenant = args.next().and_then(|v| v.into_string().ok()).ok_or_else(usage)?;
-    let subject = args.next().and_then(|v| v.into_string().ok()).ok_or_else(usage)?;
+    let tenant = args
+        .next()
+        .and_then(|v| v.into_string().ok())
+        .ok_or_else(usage)?;
+    let subject = args
+        .next()
+        .and_then(|v| v.into_string().ok())
+        .ok_or_else(usage)?;
     if args.next().is_some() {
         return Err(usage());
     }
     // This CLI only accepts ordinary local files. It is not a sandbox for
     // arbitrary paths: the operator must control the local file and directory.
-    if !std::fs::metadata(&path).map_err(|_| "cannot inspect input file")?.is_file() {
+    if !std::fs::metadata(&path)
+        .map_err(|_| "cannot inspect input file")?
+        .is_file()
+    {
         return Err("input must be a regular file".to_owned());
     }
     let file = File::open(path).map_err(|_| "cannot open input file")?;
-    if !file.metadata().map_err(|_| "cannot inspect opened file")?.is_file() {
+    if !file
+        .metadata()
+        .map_err(|_| "cannot inspect opened file")?
+        .is_file()
+    {
         return Err("input must be a regular file".to_owned());
     }
     let count = validate_scoped_count(BufReader::new(file), &tenant, &subject)
         .map_err(|err| err.to_string())?;
     // No content, keys, paths, identifiers or source claims in stdout.
-    println!("VALIDATED {} scoped memory records (no import performed)", count);
+    println!(
+        "VALIDATED {} scoped memory records (no import performed)",
+        count
+    );
     Ok(())
 }
 
