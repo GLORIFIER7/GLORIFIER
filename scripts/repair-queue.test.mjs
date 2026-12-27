@@ -40,7 +40,7 @@ function github({ workflows, jobs = {}, statuses = [], checks = [], files = {}, 
     if (url.pathname.endsWith('/status')) return { statuses: paged(statuses.map(item => ({ ...item, creator: undefined }))) };
     if (url.pathname.endsWith('/statuses')) return paged(statuses);
     if (url.pathname.endsWith('/check-runs')) return { check_runs: paged(checks.map(item => ({ status: 'completed', ...item }))) };
-    if (url.pathname.startsWith('/compare/')) return { ahead_by: 133 };
+    if (url.pathname.startsWith('/compare/')) return { status: 'ahead', ahead_by: 133, behind_by: 0 };
     if (url.pathname === '/issues') return issues;
     if (url.pathname === '/commits') {
       const date = lastChange[url.searchParams.get('path').split('/').at(-1)];
@@ -141,6 +141,43 @@ test('a run started by hand can prove a repair but cannot break main', async () 
   const { queue } = await check();
   assert.deepEqual(names(queue.open), []);
   assert.deepEqual(names(queue.byHand), ['only-by-hand']);
+});
+
+test('a manual repeat of the same failing step on the same revision updates the evidence without a new alert', async () => {
+  const push = result('failure', 10, 'push', { id: 52095300729 });
+  const repeat = result('failure', 11, 'workflow_dispatch', { id: 52101013976 });
+  const history = [result('success', 7), push];
+  const { check, issues, writes } = github({ workflows: { 'solana.yml': history } });
+  await check();
+  writes.length = 0;
+  history.push(repeat);
+  const [item] = (await check()).queue.open;
+  assert.deepEqual([item.event, item.since, item.failedRuns], ['push', at(10), 2]);
+  assert.equal(item.url, `https://github.com/${REPOSITORY}/actions/runs/52101013976`);
+  assert.match(issues[0].body, /2 failed runs\. Breaks at: build → Test\./);
+  assert.deepEqual(writes.map(write => write.method), ['PATCH']);
+});
+
+test('a manual failure cannot replace unrelated evidence or turn a single missed timed run into an alert', async () => {
+  const differentStep = result('failure', 9, 'workflow_dispatch');
+  const sameStep = result('failure', 10, 'workflow_dispatch');
+  const original = result('failure', 7);
+  const { check } = github({
+    workflows: {
+      'old.yml': [original, result('failure', 8, 'workflow_dispatch', { head_sha: OLD })],
+      'other.yml': [original, differentStep],
+      'timed.yml': [result('success', 6, 'schedule'), result('failure', 7, 'schedule'), sameStep],
+    },
+    // The two step names render the same after cleaning but are distinct in GitHub.
+    jobs: { [differentStep.id]: [{ name: 'build', conclusion: 'failure', steps: [{ name: 'Test!', conclusion: 'failure' }] }] },
+  });
+  const { queue } = await check();
+  assert.deepEqual(names(queue.open), ['old', 'other']);
+  for (const item of queue.open) {
+    assert.equal(item.failedRuns, 1);
+    assert.equal(item.url, `https://github.com/${REPOSITORY}/actions/runs/${original.id}`);
+  }
+  assert.deepEqual(names(queue.watching), ['timed']);
 });
 
 test('a failure from before the workflow file changed waits for its next run', async () => {
@@ -498,6 +535,23 @@ test('says how far the public API is behind, and says so when it cannot tell', a
   assert.match(issues[0].body, /133 commits behind main/);
   await check({ fetchLive: async () => { throw new Error('offline'); } });
   assert.match(issues[0].body, /could not be read/);
+});
+
+test('only an exact live SHA is current, and only an ancestor can be reported as behind main', async () => {
+  const { api, check, issues } = github({ workflows: { 'ci.yml': [result('failure', 1)] } });
+  await check({ fetchLive: async () => ({ git: { commit: MAIN } }) });
+  assert.match(issues[0].body, /the newest commit of main/);
+  for (const comparison of [
+    { status: 'behind', ahead_by: 0, behind_by: 2 },
+    { status: 'diverged', ahead_by: 5, behind_by: 2 },
+    { status: 'ahead', ahead_by: -2, behind_by: 0 },
+    { status: 'ahead', ahead_by: 0, behind_by: 0 },
+    { ahead_by: 4 },
+  ]) {
+    await check({ api: (path, options) => path.startsWith('/compare/') ? comparison : api(path, options) });
+    assert.doesNotMatch(issues[0].body, /the newest commit of main|commits behind main/);
+    assert.match(issues[0].body, /could not be (?:read|confirmed)/);
+  }
 });
 
 test('names cannot carry links, mentions or markup into the issue', () => {

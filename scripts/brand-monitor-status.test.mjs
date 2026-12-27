@@ -3,20 +3,20 @@ import assert from 'node:assert/strict';
 import { getBrandTermsUnavailableMessage } from './brand-monitor-status.mjs';
 
 test('classifies missing terms endpoint as not observable', () => {
-  const message = getBrandTermsUnavailableMessage(404, false, 'https://example.invalid');
+  const message = getBrandTermsUnavailableMessage(404, false);
   assert.match(message, /NOT OBSERVABLE/);
   assert.match(message, /HTTP 404/);
   assert.match(message, /endpoint is missing or not routed/);
 });
 
 test('classifies unauthenticated endpoint as not observable when no secret is configured', () => {
-  assert.match(getBrandTermsUnavailableMessage(401, false, 'https://example.invalid'), /BRAND_MONITOR_WEBHOOK_SECRET is not configured/);
-  assert.match(getBrandTermsUnavailableMessage(403, false, 'https://example.invalid'), /NOT OBSERVABLE/);
+  assert.match(getBrandTermsUnavailableMessage(401, false), /BRAND_MONITOR_WEBHOOK_SECRET is not configured/);
+  assert.match(getBrandTermsUnavailableMessage(403, false), /NOT OBSERVABLE/);
 });
 
 test('does not hide server errors or authentication failures when a secret is configured', () => {
-  assert.equal(getBrandTermsUnavailableMessage(500, false, 'https://example.invalid'), null);
-  assert.equal(getBrandTermsUnavailableMessage(401, true, 'https://example.invalid'), null);
+  assert.equal(getBrandTermsUnavailableMessage(500, false), null);
+  assert.equal(getBrandTermsUnavailableMessage(401, true), null);
 });
 
 import { runBrandMonitor } from './brand-monitor.mjs';
@@ -155,4 +155,112 @@ test('quoted term cannot inject arbitrary GitHub search qualifiers', async () =>
   const f=fixture({termsResponse:Response.json([{id:'bad',term:'term" is:private "',status:'monitored'}])});
   await assert.rejects(runBrandMonitor({env,fetcher:f.fetcher}),/malformed brand terms/);
   assert.deepEqual(f.calls,['/api/brand-monitor/terms']);
+});
+
+test('a throttled public search waits for GitHub, keeps earlier matches and submits once', async () => {
+  const f = fixture();
+  const delays = [];
+  const requests = [];
+  const fetcher = async (input, options) => {
+    const url = new URL(input);
+    requests.push(url.pathname);
+    if (url.hostname === 'api.github.com') {
+      assert.equal(options.redirect, 'error');
+      assert.deepEqual(Object.keys(options.headers), ['accept']);
+      if (requests.length === 3) return new Response('', { status: 429, headers: { 'retry-after': '3' } });
+    }
+    return f.fetcher(input, options);
+  };
+  const result = await runBrandMonitor({ env, fetcher, pause: ms => delays.push(ms) });
+  assert.deepEqual(delays, [3000]);
+  assert.deepEqual(requests, ['/api/brand-monitor/terms', '/search/issues', '/search/repositories',
+    '/search/repositories', '/api/brand-monitor/scan']);
+  assert.equal(result.searchesAttempted, 3);
+  assert.equal(result.successfulSearches, 2);
+  assert.equal(f.scan().body.coverage.searchesAttempted, 3);
+  assert.equal(result.received, 2);
+});
+
+test('a retry cannot run ahead of the reset deadline or repeat a failed retry', async () => {
+  const f = fixture();
+  const delays = [];
+  let attempts = 0;
+  const fetcher = (input, options) => {
+    if (new URL(input).hostname !== 'api.github.com') return f.fetcher(input, options);
+    attempts++;
+    return new Response('', { status: 403, headers: {
+      'retry-after': '2', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1700000010',
+    } });
+  };
+  await assert.rejects(runBrandMonitor({ env, fetcher, pause: ms => delays.push(ms), now: () => 1700000000000 }), /NOT OBSERVABLE/);
+  assert.equal(attempts, 2);
+  assert.deepEqual(delays, [11000]);
+  assert.equal(f.scan(), undefined);
+});
+
+test('denials and invalid or excessive retry intervals never trigger speculative retries', async () => {
+  for (const headers of [{}, { 'retry-after': '1.5' }, { 'retry-after': '3600' },
+    { 'retry-after': '1', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': 'invalid' }]) {
+    const f = fixture({ issueResponse: new Response('', { status: 403, headers }) });
+    const waits = [];
+    await assert.rejects(runBrandMonitor({ env, fetcher: f.fetcher, pause: ms => waits.push(ms) }), /NOT OBSERVABLE/);
+    assert.deepEqual(waits, []);
+    assert.deepEqual(f.calls, ['/api/brand-monitor/terms', '/search/issues']);
+  }
+});
+
+test('gateway retries have a shared scan budget and never retry ingestion', async () => {
+  const f = fixture({ termsResponse: Response.json([...terms, { ...terms[0], id: 'second' }]) });
+  const waits = [];
+  let calls = 0;
+  const fetcher = (input, options) => {
+    if (new URL(input).hostname === 'api.github.com' && ++calls % 2 === 1) return new Response('', { status: 502 });
+    return f.fetcher(input, options);
+  };
+  await assert.rejects(runBrandMonitor({ env, fetcher, pause: ms => waits.push(ms) }), /NOT OBSERVABLE/);
+  assert.deepEqual(waits, [1000, 1000]);
+  assert.equal(calls, 5);
+  assert.equal(f.scan(), undefined);
+
+  const refused = fixture({ scanResponse: new Response('', { status: 503, headers: { 'retry-after': '2' } }) });
+  await assert.rejects(runBrandMonitor({ env, fetcher: refused.fetcher, pause: ms => waits.push(ms) }), /ingestion failed/);
+  assert.equal(refused.calls.filter(path => path.endsWith('/scan')).length, 1);
+  assert.equal(waits.length, 2);
+});
+
+test('failed terms and ingestion requests keep the origin, transport errors and response bodies out of logs', async () => {
+  for (const kind of ['termsResponse', 'scanResponse']) {
+    for (const response of [new Response('fixture-private'), new Response('', { status: 404 }), null]) {
+      const f = fixture({ [kind]: response });
+      const fetcher = async (input, options) => {
+        if (!response && new URL(input).pathname.endsWith(kind === 'termsResponse' ? '/terms' : '/scan')) {
+          throw new Error('fixture-private');
+        }
+        return f.fetcher(input, options);
+      };
+      await assert.rejects(runBrandMonitor({ env, fetcher }), error => {
+        assert.match(error.message, /NOT OBSERVABLE/);
+        assert.doesNotMatch(error.message, /fixture-private|example\.invalid/);
+        return true;
+      });
+    }
+  }
+});
+
+test('retried GitHub responses still require complete, public and well-formed records', async () => {
+  for (const item of [
+    { repository: { private: true } }, { repository: { private: 'true' } },
+    { html_url: ['https://github.com/fixture/repo'] }, { html_url: 'https://example.invalid/repo' },
+  ]) {
+    const f = fixture({ repoResponse: Response.json({ incomplete_results: false, total_count: 1,
+      items: [{ html_url: 'https://github.com/fixture/repo', ...item }] }) });
+    let attempts = 0;
+    const fetcher = (input, options) => {
+      if (new URL(input).pathname === '/search/repositories' && ++attempts === 1) return new Response('', { status: 503 });
+      return f.fetcher(input, options);
+    };
+    await assert.rejects(runBrandMonitor({ env, fetcher, pause: () => {} }), /NOT OBSERVABLE/);
+    assert.equal(attempts, 2);
+    assert.equal(f.scan(), undefined);
+  }
 });
