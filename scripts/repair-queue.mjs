@@ -8,6 +8,7 @@
  * It reads results and writes one issue. It calls no model, changes no code, approves nothing,
  * merges nothing and deploys nothing. An item leaves the list when its workflow passes on main.
  */
+import { createHash } from 'node:crypto';
 import { appendFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -154,18 +155,34 @@ async function readOutsideChecks(api, sha) {
     readAll(api, `/commits/${sha}/status`, 'statuses'), readAll(api, `/commits/${sha}/check-runs`, 'check_runs'),
   ]);
   const outside = checks.filter(item => item.app?.slug !== 'github-actions');
-  const names = {
-    pending: [...statuses.filter(item => item.state === 'pending').map(item => item.context),
-      ...outside.filter(item => item.status !== 'completed').map(item => item.name)],
-    failing: [...statuses.filter(item => ['failure', 'error'].includes(item.state)).map(item => item.context),
-      ...outside.filter(item => FAILED.has(item.conclusion)).map(item => item.name)],
+  const groups = new Map();
+  const commitUrl = `https://github.com/${REPOSITORY}/commit/${sha}`;
+  const priority = { passing: 0, unknown: 1, pending: 2, failing: 3 };
+  const add = (rawName, kind, publisher, state, url) => {
+    const name = plainText(rawName);
+    const key = `check:${name}`.replace(/[^\w./ :()-]/g, '-').slice(0, 146);
+    // Use immutable GitHub publisher IDs and the original name, not the display label.
+    // An unbound result cannot prove recovery even if its name matches.
+    const source = Number.isSafeInteger(publisher) && publisher > 0 && typeof rawName === 'string'
+      ? createHash('sha256').update(JSON.stringify([kind, publisher, rawName])).digest('hex') : 'unbound';
+    const group = groups.get(key) ?? { key, name, outside: true, state, url, sources: {} };
+    if (priority[state] > priority[group.state]) Object.assign(group, { state, url });
+    if (!(source in group.sources) || priority[state] > priority[group.sources[source]]) group.sources[source] = state;
+    groups.set(key, group);
   };
-  // One entry for each name. A failure counts more than a check that is still running.
-  const states = new Map(['pending', 'failing'].flatMap(state => names[state].map(name => [plainText(name), state])));
-  return [...states].map(([name, state]) => ({
-    key: `check:${name}`.replace(/[^\w./ :()-]/g, '-').slice(0, 146), name, state, outside: true,
-    url: `https://github.com/${REPOSITORY}/commit/${sha}`,
-  }));
+  for (const item of statuses) {
+    const state = ['failure', 'error'].includes(item.state) ? 'failing'
+      : item.state === 'pending' ? 'pending' : item.state === 'success' ? 'passing' : 'unknown';
+    add(item.context, 'status', item.creator?.id, state, commitUrl);
+  }
+  for (const item of outside) {
+    const state = item.status !== 'completed' ? 'pending'
+      : FAILED.has(item.conclusion) ? 'failing' : item.conclusion === 'success' ? 'passing' : 'unknown';
+    const url = Number.isSafeInteger(item.id) && item.id > 0
+      ? `https://github.com/${REPOSITORY}/runs/${item.id}` : commitUrl;
+    add(item.name, 'check-run', item.app?.id, state, url);
+  }
+  return [...groups.values()];
 }
 
 /** Which commit of main the public API runs. It is a fact to show, never a reason to fail. */
@@ -210,12 +227,36 @@ export async function collect({ api, fetchLive, hasFile = existsSync }) {
   return { sha, results: [...results, ...outside], live, repairs };
 }
 
-export function buildQueue({ sha, results, live, repairs, firstSeen = {}, now }) {
-  const unknown = results.filter(item => item.state === 'unknown').length;
-  const queue = { sha, live, now, checked: results.length, unknown, open: [], watching: [], waiting: [], skipped: [], changed: [], byHand: [] };
+export function buildQueue({ sha, results, live, repairs, firstSeen = {}, priorSources = {}, now }) {
+  const unknown = results.filter(item => !item.outside && item.state === 'unknown').length;
+  const queue = { sha, live, now, checked: results.length, unknown, open: [], watching: [], waiting: [], skipped: [], changed: [], byHand: [], unverified: [], outsideSources: {} };
+  const outside = new Map(results.filter(item => item.outside).map(item => [item.key, item]));
+  const existingOutside = [...new Set([...Object.keys(firstSeen), ...Object.keys(priorSources)])].filter(key => key.startsWith('check:'));
+  for (const key of new Set([...outside.keys(), ...existingOutside])) {
+    const item = outside.get(key);
+    const observed = item?.sources ?? {};
+    const failed = Object.keys(observed).filter(source => observed[source] === 'failing');
+    const previouslyOpen = Object.hasOwn(firstSeen, key) || Object.hasOwn(priorSources, key);
+    if (!failed.length && !previouslyOpen) continue;
+    // A legacy marker does not identify its historical publisher. Even a newly observed
+    // same-name failure cannot establish that identity; retain the unbound history.
+    const prior = priorSources[key] ?? (previouslyOpen ? ['unbound'] : []);
+    const unresolved = [...new Set([...prior, ...failed])].filter(source =>
+      source === 'unbound' || observed[source] !== 'passing');
+    if (!unresolved.length) continue;
+    queue.outsideSources[key] = unresolved;
+    const entry = { key, name: item?.name ?? key.slice(6), outside: true,
+      required: false, since: firstSeen[key] ?? (previouslyOpen ? null : now), firstLook: !previouslyOpen,
+      repairs: [...(repairs.get(key) ?? [])],
+      url: item?.url ?? `https://github.com/${REPOSITORY}/commit/${sha}` };
+    if (failed.length) queue.open.push(entry);
+    else queue.unverified.push({ ...entry, reason: unresolved.includes('unbound')
+      ? 'source identity unverified; no verified passing result'
+      : unresolved.some(source => observed[source] === 'pending') ? 'current result pending' : !item || unresolved.some(source => !(source in observed))
+        ? 'no current result from the previously failing source' : 'no verified passing result' });
+  }
   for (const item of results) {
-    // An outside check that failed before and still runs on the newest commit has not passed yet.
-    if (item.state !== 'failing' && !(item.state === 'pending' && item.key in firstSeen)) continue;
+    if (item.outside || item.state !== 'failing') continue;
     const entry = {
       ...item, required: REQUIRED.has(item.path), since: item.since ?? firstSeen[item.key] ?? now, repairs: [...(repairs.get(item.key) ?? [])],
       // An outside check shows its result on one commit only. Until the list has seen it once, nobody knows how old the failure is.
@@ -233,14 +274,14 @@ export function buildQueue({ sha, results, live, repairs, firstSeen = {}, now })
       && Date.parse(now) - Date.parse(entry.since) < 2 * DAY) queue.watching.push(entry);
     else queue.open.push(entry);
   }
-  queue.open.sort((a, b) => Number(b.required) - Number(a.required) || Date.parse(a.since) - Date.parse(b.since));
+  queue.open.sort((a, b) => Number(b.required) - Number(a.required) || Date.parse(a.since ?? now) - Date.parse(b.since ?? now));
   return queue;
 }
 
 const day = iso => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
 const line = item => {
   const count = item.failedRuns ? `, ${item.atLeast ? 'at least ' : ''}${item.failedRuns} failed ${item.failedRuns === 1 ? 'run' : 'runs'}` : '';
-  return `**${item.name}**${item.required ? ' (required for merging)' : ''}: ${item.firstLook ? 'failing now' : `failing since ${day(item.since)}`}${count}.`
+  return `**${item.name}**${item.required ? ' (required for merging)' : ''}: ${item.firstLook ? 'failing now' : item.since ? `failing since ${day(item.since)}` : 'failing; first-seen date unavailable'}${count}.`
     + `${item.where ? ` Breaks at: ${item.where}.` : ''}${item.skipped ? ' It changed after that, and its newer run was skipped. The reason is not checked, so a repair is not proven.' : ''}${item.repairs.length ? ` Fix proposed in ${item.repairs.map(number => `#${number}`).join(', ')}.` : ''} [Newest result](${item.url}). Item: \`${item.key}\`.`;
 };
 
@@ -249,11 +290,12 @@ export function renderIssue(queue) {
   const { live } = queue;
   return [
     MARKER,
-    'This list shows what is failing on main now. It updates itself, and it closes when nothing is left to fix.',
+    'This list shows what is failing on main now. It closes only when no tracked repair or unresolved external result remains.',
     '',
     `## To fix: ${queue.open.length}`,
     '',
     ...(queue.open.length ? queue.open.map((item, index) => `${index + 1}. ${line(item)}`) : ['Nothing.']),
+    ...section('Previous external failure, not proven fixed', queue.unverified, item => `- **${item.name}**: ${item.reason}; ${item.since ? `first seen ${day(item.since)}` : 'first-seen date unavailable'}. [Current evidence](${item.url}). Item: \`${item.key}\`.`),
     ...section('Failed once, waiting for the next timed run', queue.watching, item => `- ${line(item)}`),
     ...section('Never got a machine', queue.waiting, item => `- ${line(item)} GitHub had no free machine, so a code change does not help.`),
     ...section('Changed and then skipped, not proven fixed', queue.skipped, item => `- ${line(item)}`),
@@ -270,12 +312,14 @@ export function renderIssue(queue) {
     '## How an item leaves this list',
     '',
     'Fix it in a pull request, get the review, merge, and let that workflow pass on main. Nobody ticks an item off.',
+    'External checks require a passing result from the previously failing source. Missing or inconclusive results are not repairs.',
     'A pull request says what it fixes with a line like `Repair item: workflow:ci.yml`. Its number then shows up next to that item.',
     'This list gives no permission to merge, deploy, spend or change access.',
     '',
     `Checked ${day(queue.now)} on ${queue.sha.slice(0, 7)}: ${queue.checked} workflows and outside checks.`
       + (queue.unknown ? ` ${queue.unknown} of them have no result on main yet, so this list cannot say if they work.` : ''),
-    `<!-- open:${JSON.stringify(Object.fromEntries(queue.open.map(item => [item.key, item.since])))} -->`,
+    `<!-- outside:${JSON.stringify(queue.outsideSources)} -->`,
+    `<!-- open:${JSON.stringify(Object.fromEntries([...queue.open, ...queue.unverified].filter(item => item.since).map(item => [item.key, item.since])))} -->`,
     '',
   ].join('\n');
 }
@@ -291,6 +335,34 @@ export function readOpen(body) {
   }
 }
 
+// The existing public readOpen helper remains tolerant for callers that inspect arbitrary
+// text. A bot-owned persisted issue is different: malformed evidence must stop writes.
+function readMarker(body, name, { optional = false, validate }) {
+  const text = body ?? '';
+  const starts = text.split('<!-- ' + name + ':').length - 1;
+  if (!starts && optional) return {};
+  const match = new RegExp('^<!-- ' + name + ':(\\{.*\\}) -->$', 'm').exec(text);
+  if (starts !== 1 || !match) throw new Error('Invalid repair queue ' + name + ' marker');
+  let parsed;
+  try { parsed = JSON.parse(match[1]); } catch { throw new Error('Invalid repair queue ' + name + ' marker'); }
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object'
+      || !Object.entries(parsed).every(([key, value]) => KEY.test(key) && validate(key, value))) {
+    throw new Error('Invalid repair queue ' + name + ' marker');
+  }
+  return parsed;
+}
+
+function readOpenStrict(body) {
+  return readMarker(body, 'open', { validate: (_key, since) =>
+    typeof since === 'string' && Number.isFinite(Date.parse(since)) });
+}
+
+function readOutsideSources(body) {
+  return readMarker(body, 'outside', { optional: true, validate: (key, sources) =>
+    key.startsWith('check:') && Array.isArray(sources) && sources.length > 0
+    && sources.every(source => typeof source === 'string' && (source === 'unbound' || /^[a-f0-9]{64}$/.test(source))) });
+}
+
 export async function findIssue(api) {
   const issues = await api(`/issues?state=all&labels=${QUEUE_LABEL}&per_page=100`);
   // Anyone can open an issue that looks like this one. Only the workflow's own issue is updated.
@@ -299,17 +371,18 @@ export async function findIssue(api) {
 
 export async function syncIssue({ api, queue, issue }) {
   const body = renderIssue(queue);
-  const state = queue.open.length ? 'open' : 'closed';
+  const state = queue.open.length || queue.unverified.length ? 'open' : 'closed';
   if (!issue) {
     if (state === 'closed') return 'nothing to report';
     await api('/labels', { method: 'POST', body: { name: QUEUE_LABEL, color: 'B60205', description: 'What is failing on main' }, allow: [422] });
     const made = await api('/issues', { method: 'POST', body: { title: QUEUE_TITLE, body, labels: [QUEUE_LABEL] } });
     return `opened #${made.number}`;
   }
-  const before = readOpen(issue.body);
+  const before = readOpenStrict(issue.body);
+  const priorSources = readOutsideSources(issue.body);
   // Editing an issue tells nobody. A comment does, so there is one only when something new breaks.
   // It goes first: the issue remembers what it lists, so a comment that fails is sent on the next run.
-  const fresh = queue.open.filter(item => !(item.key in before));
+  const fresh = queue.open.filter(item => !(item.key in before) && !(item.key in priorSources));
   if (fresh.length) {
     await api(`/issues/${issue.number}/comments`, { method: 'POST', body: { body: ['New on the list:', '', ...fresh.map(item => `- ${line(item)}`)].join('\n') } });
   }
@@ -322,7 +395,7 @@ export async function syncIssue({ api, queue, issue }) {
 /** An error while reading stops the run before any write, so a broken reader can never close the list. */
 export async function run({ api, fetchLive, hasFile, now }) {
   const [state, issue] = await Promise.all([collect({ api, fetchLive, hasFile }), findIssue(api)]);
-  const queue = buildQueue({ ...state, firstSeen: readOpen(issue?.body), now });
+  const queue = buildQueue({ ...state, firstSeen: issue ? readOpenStrict(issue.body) : {}, priorSources: readOutsideSources(issue?.body), now });
   return { queue, outcome: await syncIssue({ api, queue, issue }) };
 }
 

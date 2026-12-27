@@ -233,24 +233,124 @@ test('lists failing checks from outside GitHub Actions and remembers when each w
   assert.match(world.issues[0].body, /\*\*Mastra Deploy \(production\)\*\*: failing since 2026-12-25 18:00 UTC\./);
 });
 
-test('an outside check that failed stays on the list while it runs on the newest commit', async () => {
-  const statuses = [{ context: 'Deploy', state: 'failure' }, { context: 'Slow but fine', state: 'pending' }];
-  const checks = [{ name: 'Scan', conclusion: 'failure', app: { slug: 'other' } }, { name: 'Gone', conclusion: 'failure', app: { slug: 'other' } }];
-  const { check, writes } = github({ workflows: { 'ci.yml': [result('success', 1)] }, statuses, checks });
+test('an outside failure stays unresolved across absence, pending, or another source passing', async () => {
+  const statuses = [{ context: 'Deploy', state: 'failure', creator: { id: 1 } }, { context: 'Slow but fine', state: 'pending' }];
+  const checks = [{ name: 'Scan', conclusion: 'failure', app: { id: 2, slug: 'other' }, id: 22 }, { name: 'Gone', conclusion: 'failure', app: { id: 3, slug: 'other' } }];
+  const { check, writes, issues } = github({ workflows: { 'ci.yml': [result('success', 1)] }, statuses, checks });
   assert.deepEqual(names((await check()).queue.open), ['Deploy', 'Scan', 'Gone']);
+  assert.match(issues[0].body, /github.com\/GLORIFIER7\/GLORIFIER\/runs\/22/);
 
   statuses[0].state = 'pending';
   Object.assign(checks[0], { status: 'in_progress', conclusion: null });
   checks.pop();
   writes.length = 0;
-  assert.deepEqual(names((await check()).queue.open).sort(), ['Deploy', 'Scan']);
+  let queue = (await check()).queue;
+  assert.deepEqual(names(queue.open), []);
+  assert.deepEqual(names(queue.unverified).sort(), ['Deploy', 'Gone', 'Scan']);
+  assert.equal(issues[0].state, 'open');
+  assert.doesNotMatch(issues[0].body, /Gone\*\*: failing now/);
+  assert.match(issues[0].body, /no current result/);
+
+  // Same name from a different app cannot prove the original failure was repaired.
+  checks.push({ name: 'Gone', conclusion: 'success', app: { id: 4, slug: 'other' } });
   statuses[0].state = 'failure';
   await check();
   assert.deepEqual(writes.map(item => item.method), ['PATCH', 'PATCH'], 'the same failure is not announced again');
-
   statuses[0].state = 'success';
   Object.assign(checks[0], { status: 'completed', conclusion: 'success' });
-  assert.deepEqual((await check()).queue.open, []);
+  queue = (await check()).queue;
+  assert.deepEqual(names(queue.unverified), ['Gone']);
+  assert.equal(issues[0].state, 'open');
+
+  checks.push({ name: 'Gone', conclusion: 'neutral', app: { id: 3, slug: 'other' } });
+  assert.deepEqual(names((await check()).queue.unverified), ['Gone']);
+  checks.at(-1).conclusion = 'success';
+  assert.deepEqual((await check()).queue.unverified, []);
+  assert.equal(issues[0].state, 'closed');
+});
+
+test('disappearing last failure keeps the same issue open without a new repair alert', async () => {
+  const checks = [{ name: 'Deploy', conclusion: 'failure', app: { id: 3, slug: 'other' } }];
+  const { check, writes, issues } = github({ workflows: { 'ci.yml': [result('success', 1)] }, checks });
+  await check();
+  checks.pop();
+  writes.length = 0;
+  await check();
+  assert.equal(issues[0].state, 'open');
+  assert.deepEqual(writes.map(item => item.method), ['PATCH']);
+  assert.match(issues[0].body, /no current result/);
+});
+
+test('same-name success from a different status creator or interface cannot clear a failure', async () => {
+  const statuses = [{ context: 'Deploy', state: 'failure', creator: { id: 1 } }];
+  const checks = [];
+  const { check, issues } = github({ workflows: { 'ci.yml': [result('success', 1)] }, statuses, checks });
+  await check();
+  statuses[0] = { context: 'Deploy', state: 'success', creator: { id: 2 } };
+  checks.push({ name: 'Deploy', conclusion: 'success', app: { id: 1, slug: 'other' } });
+  assert.deepEqual(names((await check()).queue.unverified), ['Deploy']);
+  assert.equal(issues[0].state, 'open');
+  statuses[0].creator.id = 1;
+  assert.deepEqual((await check()).queue.unverified, []);
+  assert.equal(issues[0].state, 'closed');
+});
+
+test('legacy missing external result cannot be cleared by an unbound success', async () => {
+  const issue = { number: 7, state: 'open', user: { login: 'github-actions[bot]' }, body: MARKER + '\n<!-- open:{"check:Legacy":"' + NOW + '"} -->' };
+  const checks = [{ name: 'Legacy', conclusion: 'success', app: { id: 4, slug: 'other' } }];
+  const { check, writes } = github({ workflows: { 'ci.yml': [result('success', 1)] }, checks, issues: [issue] });
+  const { queue } = await check();
+  assert.deepEqual(names(queue.unverified), ['Legacy']);
+  assert.equal(issue.state, 'open');
+  assert.deepEqual(writes.map(x => x.method), ['PATCH']);
+});
+
+test('legacy failure identity cannot be inferred from a later same-name failure', async () => {
+  const issue = { number: 7, state: 'open', user: { login: 'github-actions[bot]' },
+    body: MARKER + '\n<!-- open:{"check:Deploy":"' + NOW + '"} -->' };
+  const checks = [{ name: 'Deploy', conclusion: 'failure', app: { id: 2, slug: 'other' } }];
+  const { check, writes } = github({ workflows: { 'ci.yml': [result('success', 1)] }, checks, issues: [issue] });
+  await check();
+  assert.deepEqual(writes.map(item => item.method), ['PATCH']);
+  assert.match(issue.body, /"unbound"/);
+  checks[0].conclusion = 'success';
+  assert.deepEqual(names((await check()).queue.unverified), ['Deploy']);
+  assert.equal(issue.state, 'open');
+});
+
+test('a valid prior source survives a missing first-seen entry without inventing its date or alerting again', async () => {
+  const checks = [{ name: 'Deploy', conclusion: 'failure', app: { id: 2, slug: 'other' } }];
+  const { check, issues, writes } = github({ workflows: { 'ci.yml': [result('success', 1)] }, checks });
+  await check();
+  issues[0].body = issues[0].body.replace(/<!-- open:.* -->/, '<!-- open:{} -->');
+  checks.pop();
+  writes.length = 0;
+  assert.deepEqual(names((await check()).queue.unverified), ['Deploy']);
+  assert.equal(issues[0].state, 'open');
+  assert.match(issues[0].body, /first-seen date unavailable/);
+  checks.push({ name: 'Deploy', conclusion: 'failure', app: { id: 2, slug: 'other' } });
+  await check();
+  assert.deepEqual(writes.map(item => item.method), ['PATCH', 'PATCH']);
+  checks[0].conclusion = 'success';
+  await check();
+  assert.equal(issues[0].state, 'closed');
+});
+
+test('malformed persisted queue markers stop before a write', async () => {
+  const validOpen = '<!-- open:{"check:Deploy":"' + NOW + '"} -->';
+  const validSource = '<!-- outside:{"check:Deploy":["' + 'a'.repeat(64) + '"]} -->';
+  for (const marker of [
+    validSource, validSource + '\n<!-- open:{broken} -->',
+    validOpen + '\n<!-- outside:{broken} -->',
+    validOpen + '\n<!-- outside:{"check:Deploy":["invalid"]} -->',
+    validOpen + '\n' + validOpen, validOpen + '\n' + validSource + '\n' + validSource,
+  ]) {
+    const issue = { number: 7, state: 'open', user: { login: 'github-actions[bot]' }, body: MARKER + '\n' + marker };
+    const { check, writes } = github({ workflows: { 'ci.yml': [result('success', 1)] }, issues: [issue] });
+    await assert.rejects(check(), /Invalid repair queue .* marker/);
+    assert.deepEqual(writes, []);
+    assert.equal(issue.state, 'open');
+  }
 });
 
 test('reads past the first 100 workflows, jobs, checks, statuses and pull requests', async () => {
