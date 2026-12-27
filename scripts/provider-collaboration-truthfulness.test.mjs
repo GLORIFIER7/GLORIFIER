@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { createInterface } from 'node:readline';
@@ -551,4 +551,51 @@ test('global sync cannot complete without the configured shared service token', 
   const cycle = await firstSupervisorCycle(t, [], {}, { GLORIFIER_INTERNAL_SERVICE_TOKEN: 'incorrect-fixture-token' });
   assert.equal(cycle.event, 'AUTONOMOUS_CYCLE_DEGRADED');
   assert.deepEqual(cycle.failedMissions, ['global-sync']);
+});
+
+test('every API address that a screen calls is one that the server has', () => {
+  const sources = (directory, extension) => readdirSync(new URL(directory, import.meta.url), { recursive: true })
+    .filter((name) => name.endsWith(extension) && !name.includes('.test.')).map((name) => [name, read(`${directory}${name}`)]);
+  const routes = [['server.ts', read('../server.ts')], ...sources('../src/lib/', '.ts')].flatMap(([, source]) =>
+    [...source.matchAll(/\b(?:app|\w*router)\.(?:get|post|put|patch|delete|all)\(\s*(\[[^\]]*\]|['"`][^'"`]+['"`])/gi)]
+      .flatMap(([, paths]) => [...paths.matchAll(/['"`](\/api\/[^'"`]*)['"`]/g)].map(([, path]) => path)));
+  // The value that a screen puts into an address stands for one path part, as a :parameter does in a route.
+  const parts = (path) => path.replace(/\$\{[^}]*\}/g, ':value').split('?')[0].split('/').filter(Boolean);
+  const served = (path) => routes.some((route) => {
+    const [asked, offered] = [parts(path), parts(route)];
+    if (path.endsWith('/')) asked.push(':value');
+    return asked.length <= offered.length && (path.endsWith('/') || asked.length === offered.length)
+      && asked.every((part, index) => part === offered[index] || offered[index].startsWith(':'));
+  });
+  const calls = [['App.tsx', read('../src/App.tsx')], ...sources('../src/components/', '.tsx')].flatMap(([screen, source]) =>
+    [...source.matchAll(/['"`](\/api\/[^'"`\s]*)['"`]/g)].map(([, path]) => `${screen}: ${path}`));
+  assert.ok(routes.length > 100 && calls.length > 50, 'the scan must find the routes and the calls');
+  assert.deepEqual(calls.filter((call) => !served(call.split(': ')[1])), []);
+});
+
+test('the data status counts every figure that its screen shows, and a Railway deployment as configured', () => {
+  const server = read('../server.ts');
+  const section = (start, end) => server.slice(server.indexOf(start), server.indexOf(end, server.indexOf(start)) + end.length);
+  const answer = (env) => {
+    let body;
+    runInNewContext(stripTypeScriptTypes([
+      section('function classifyIntegration(', '\n}\n'),
+      section('function railwayIntegrationStatus(', '\n}\n'),
+      section('const integrationStatus = [', '\n];\n'),
+      section("app.get('/api/data-status'", '\n});\n'),
+    ].join('\n')), {
+      process: { env },
+      app: { get: (_path, handler) => handler({}, { json: (data) => { body = JSON.parse(JSON.stringify(data)); } }) },
+    });
+    return body;
+  };
+  const railway = (env) => answer(env).data.find((item) => item.id === 'railway');
+  assert.equal(railway({ RAILWAY_PROJECT_ID: 'fixture' }).configurationStatus, 'configured');
+  assert.equal(railway({}).configurationStatus, 'available', 'another host must not be called a Railway deployment');
+
+  const { summary, data } = answer({});
+  const shown = [...read('../src/components/IntegrationControl.tsx').matchAll(/dataStatus\.summary\.(\w+)/g)].map(([, key]) => key);
+  assert.ok(shown.length >= 5);
+  for (const key of shown) assert.equal(typeof summary[key], 'number', key);
+  assert.equal(summary.total, data.length);
 });

@@ -395,7 +395,7 @@ type ConfigurationStatus = 'configured' | 'needs-configuration' | 'available' | 
 
 function classifyIntegration(item: { status: string; detail: string; id: string }) {
   const configured: ConfigurationStatus =
-    ['connected', 'configured', 'public-monitoring'].includes(item.status) ? 'configured' :
+    ['connected', 'connected-via-deployment', 'configured', 'public-monitoring'].includes(item.status) ? 'configured' :
     item.status === 'optional' ? 'optional' :
     item.status === 'available' || item.status === 'ready' ? 'available' :
     'needs-configuration';
@@ -529,11 +529,17 @@ app.post('/api/ai/finance-scientists', async (req: Request, res: Response) => {
   }
 });
 
+function railwayIntegrationStatus(): string {
+  if (process.env.RAILWAY_API_TOKEN) return 'configured';
+  // Railway sets RAILWAY_PROJECT_ID in every service that it runs; on another host it is absent.
+  return process.env.RAILWAY_PROJECT_ID ? 'connected-via-deployment' : 'available';
+}
+
 const integrationStatus = [
   { id: 'github', name: 'GitHub', category: 'code', status: 'connected', detail: 'Repository control and CI source', publicUrl: 'https://github.com/GLORIFIER7/GLORIFIER' },
   { id: 'npm', name: 'npm', category: 'package', status: 'connected', detail: 'Dependency and package monitoring', publicUrl: 'https://www.npmjs.com/~glorifier' },
   { id: 'gravatar', name: 'Gravatar', category: 'identity', status: process.env.GLORIFIER_GRAVATAR_EMAIL ? 'configured' : 'ready', detail: process.env.GLORIFIER_GRAVATAR_EMAIL ? 'Server-side avatar configured' : 'Awaiting server-side profile email', publicUrl: 'https://gravatar.com/' },
-  { id: 'railway', name: 'Railway', category: 'compute', status: process.env.RAILWAY_API_TOKEN ? 'configured' : 'connected-via-deployment', detail: 'Production backend/orchestrator', publicUrl: 'https://railway.app/' },
+  { id: 'railway', name: 'Railway', category: 'compute', status: railwayIntegrationStatus(), detail: 'Production backend/orchestrator', publicUrl: 'https://railway.app/' },
   { id: 'vercel', name: 'Vercel', category: 'frontend', status: process.env.VERCEL_TOKEN ? 'configured' : 'ready', detail: 'Frontend deployment target', publicUrl: 'https://vercel.com/' },
   { id: 'netlify', name: 'Netlify', category: 'frontend', status: 'available', detail: 'Existing public frontend deployment surface', publicUrl: 'https://www.netlify.com/' },
   { id: 'neon', name: 'Neon', category: 'data', status: process.env.DATABASE_URL ? 'configured' : 'needs-config', detail: process.env.DATABASE_URL ? 'PostgreSQL ledger configured' : 'DATABASE_URL required for authoritative ledger', publicUrl: 'https://neon.tech/' },
@@ -763,7 +769,8 @@ app.get('/api/data-status', (_req: Request, res: Response) => {
       verified: data.filter((x: any) => x.verificationStatus === 'verified').length,
       notVerified: data.filter((x: any) => x.verificationStatus === 'not-verified').length,
       configured: data.filter((x: any) => x.configurationStatus === 'configured').length,
-      needsConfiguration: data.filter((x: any) => x.configurationStatus === 'needs-configuration').length
+      needsConfiguration: data.filter((x: any) => x.configurationStatus === 'needs-configuration').length,
+      notObservable: data.filter((x: any) => x.configurationStatus === 'not-observable').length
     },
     data
   });
