@@ -74,6 +74,15 @@ main [class*="bg-gradient-"] {
   background-color: var(--g-surface) !important;
 }
 
+/* Dark or clipped gradient text needs a bright fill once the gradient is gone. */
+main [class*="bg-gradient-"][class*="text-slate-950"] {
+  background-color: var(--g-accent) !important;
+}
+
+main [class*="bg-gradient-"][class*="bg-clip-text"] {
+  background-color: var(--g-accent) !important;
+}
+
 /* Remove decorative color washes while retaining semantic status text. */
 main [class*="bg-emerald-500/"],
 main [class*="bg-cyan-500/"],
@@ -102,6 +111,13 @@ main a {
 main button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+/* Accent-filled buttons go neutral, not faded: their label also reports progress. */
+main button[class*="bg-gradient-"][class*="text-slate-950"]:disabled {
+  background-color: var(--g-surface-3) !important;
+  color: var(--g-text-soft);
+  opacity: 1;
 }
 
 main button:not(:disabled):hover {

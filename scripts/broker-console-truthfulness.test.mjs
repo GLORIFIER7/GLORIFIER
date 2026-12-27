@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { normalizeBrokerPolicyContext } from '../src/lib/ai/broker-policy-context.mjs';
 import { resetDisplayWeights } from '../src/lib/ai/model-council-display-preferences.mjs';
 
@@ -292,4 +292,48 @@ test('opening the broker screen leaves the page at the top: only the chat scroll
   assert.doesNotMatch(consoleSource, /scrollIntoView/);
   assert.match(consoleSource, /<div ref=\{chatListRef\} className="[^"]*overflow-y-auto/);
   assert.match(consoleSource, /chatList\?\.scrollTo\(\{ top: chatList\.scrollHeight/);
+});
+
+test('text written for a bright gradient keeps a bright fill where the theme removes gradients', async () => {
+  const css = (await readSource('src/index.css')).replace(/\/\*[\s\S]*?\*\//g, '');
+  const variables = new Map([...css.matchAll(/(--g-[\w-]+):\s*(#[0-9a-f]{6});/gi)].map(([, name, value]) => [name, value]));
+  // Later or more specific `main [class*="…"]` rules win, as they do in the browser.
+  const rules = [...css.matchAll(/main ((?:\[class\*="[^"]+"\])+)\s*\{([^}]*)\}/g)].map(([, selector, body], order) => ({
+    needles: [...selector.matchAll(/"([^"]+)"/g)].map(([, needle]) => needle),
+    fill: body.match(/background-color:\s*var\((--g-[\w-]+)\)\s*!important/)?.[1],
+    order,
+  })).filter(rule => rule.fill);
+  const fillOf = (classes) => rules
+    .filter(rule => rule.needles.every(needle => classes.includes(needle)))
+    .sort((a, b) => a.needles.length - b.needles.length || a.order - b.order)
+    .at(-1)?.fill;
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5].map(at => {
+      const value = parseInt(hex.slice(at, at + 2), 16) / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (light + 0.05) / (dark + 0.05);
+  };
+  const slate950 = '#020617';
+  const seen = { darkText: 0, clippedText: 0 };
+  const files = (await readdir(new URL('src/', repositoryRoot), { recursive: true })).filter(name => name.endsWith('.tsx'));
+  for (const name of files) {
+    const source = await readSource(`src/${name.replaceAll('\\', '/')}`);
+    for (const [classes] of source.matchAll(/(["'`])(?:(?!\1)[^\n])*\bbg-gradient-(?:(?!\1)[^\n])*\1/g)) {
+      const clipped = classes.includes('bg-clip-text');
+      if (!clipped && !classes.includes('text-slate-950')) continue;
+      seen[clipped ? 'clippedText' : 'darkText'] += 1;
+      const fill = variables.get(fillOf(classes));
+      assert.ok(fill, `${name}: no theme fill found for ${classes}`);
+      // Clipped text is painted with the fill itself; the lightest dark surface is its worst case.
+      const against = clipped ? variables.get('--g-surface-3') : slate950;
+      assert.ok(against, `${name}: the theme no longer defines --g-surface-3`);
+      assert.ok(contrast(fill, against) >= 4.5, `${name}: ${fill} on ${against} is unreadable for ${classes}`);
+    }
+  }
+  assert.ok(seen.darkText >= 12 && seen.clippedText >= 1, `expected to check every such text, saw ${JSON.stringify(seen)}`);
 });

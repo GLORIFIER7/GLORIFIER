@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 
 const localhost = 'http://127.0.0.1:4173';
 const desktopPrimaryIds = ['overview', 'workspace'];
@@ -26,6 +26,43 @@ test.beforeEach(async ({ page }) => {
     return route.fulfill({ status: 503, json: { ok: false } });
   });
 });
+
+// Reads the solid colors the browser really paints, on the element itself or its parent.
+const solidTextColors = (target: Locator, fill: 'self' | 'parent') => target.evaluate((element, fillFrom) => {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const context = canvas.getContext('2d', { colorSpace: 'srgb' });
+  if (!context) throw new Error('Cannot measure text contrast: no sRGB canvas.');
+  const srgb = (cssColor: string) => {
+    if (!CSS.supports('color', cssColor)) throw new Error(`Unsupported color in contrast measurement: ${cssColor}`);
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = cssColor;
+    context.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
+    if (a !== 255) throw new Error(`Expected a solid color for this contrast sample: ${cssColor}`);
+    return [r, g, b];
+  };
+  const filled = fillFrom === 'self' ? element : element.parentElement!;
+  return {
+    size: parseFloat(getComputedStyle(element).fontSize),
+    opacity: getComputedStyle(element).opacity,
+    fg: srgb(getComputedStyle(element).color),
+    bg: srgb(getComputedStyle(filled).backgroundColor),
+  };
+}, fill);
+
+const luminance = (rgb: number[]) => {
+  const channels = rgb.map(n => {
+    const x = n / 255;
+    return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+};
+
+const contrastRatio = (a: number[], b: number[]) => {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+};
 
 for (const width of [320, 390, 768, 1280]) {
   test(`homepage stays readable and actionable at ${width}px`, async ({ page }) => {
@@ -111,37 +148,39 @@ test('evidence notes meet minimum size and contrast without inferring availabili
   await page.goto('/');
   const note = page.getByText('The health endpoint says backend', { exact: false });
   await expect(note).toBeVisible();
-  const colors = await note.evaluate(element => {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 1;
-    const context = canvas.getContext('2d', { colorSpace: 'srgb' });
-    if (!context) throw new Error('Cannot measure text contrast: no sRGB canvas.');
-    const srgb = (cssColor: string) => {
-      if (!CSS.supports('color', cssColor)) throw new Error(`Unsupported color in contrast measurement: ${cssColor}`);
-      context.clearRect(0, 0, 1, 1);
-      context.fillStyle = cssColor;
-      context.fillRect(0, 0, 1, 1);
-      const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
-      if (a !== 255) throw new Error(`Expected a solid color for this contrast sample: ${cssColor}`);
-      return [r, g, b];
-    };
-    return {
-      size: parseFloat(getComputedStyle(element).fontSize),
-      fg: srgb(getComputedStyle(element).color),
-      bg: srgb(getComputedStyle(element.parentElement!).backgroundColor),
-    };
-  });
-  const luminance = (rgb: number[]) => {
-    const channels = rgb.map(n => {
-      const x = n / 255;
-      return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-  };
+  const colors = await solidTextColors(note, 'parent');
   expect(colors.size).toBeGreaterThanOrEqual(14);
-  expect((luminance(colors.fg) + 0.05) / (luminance(colors.bg) + 0.05)).toBeGreaterThanOrEqual(4.5);
+  expect(contrastRatio(colors.fg, colors.bg)).toBeGreaterThanOrEqual(4.5);
   await expect(page.getByText('NOT VERIFIED — REPORT UNAVAILABLE')).toBeVisible();
   await expect(page.getByText('AI inference', { exact: true })).toBeVisible();
+});
+
+test('the main buttons of the AI Broker screen and its windows have readable text', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#nav-more').click();
+  await page.locator('#tab-btn-broker').click();
+  const expectReadable = async (id: string) => {
+    const button = page.locator(id);
+    await expect(button).toBeVisible();
+    // The fill fades in, so wait for the color it settles on.
+    await expect.poll(async () => {
+      const colors = await solidTextColors(button, 'self');
+      return colors.opacity === '1' ? contrastRatio(colors.fg, colors.bg) : 0;
+    }).toBeGreaterThanOrEqual(4.5);
+  };
+  await expectReadable('#invite-all-ai-header-btn');
+  await page.locator('#ai-policy-optimizer-btn').click();
+  await expectReadable('#apply-optimized-policy-btn');
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.locator('#invite-all-ai-header-btn').click();
+  await expectReadable('#convene-council-btn');
+  // Leave the request unanswered: the disabled button must still show its progress.
+  await page.route('**/api/ai/registry', () => undefined);
+  await page.locator('#convene-council-btn').click();
+  await expect(page.locator('#convene-council-btn')).toBeDisabled();
+  await expect(page.locator('#convene-council-btn')).toContainText('Requesting council responses');
+  await expectReadable('#convene-council-btn');
 });
 
 test('the overview names the application server when that is what answers', async ({ page }) => {
