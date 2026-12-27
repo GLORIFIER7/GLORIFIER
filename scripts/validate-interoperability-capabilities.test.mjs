@@ -339,10 +339,23 @@ test('Issue 471 ledger rows agree with the newest runs that the other records na
   assert.ok(recorded?.includes(tally(result)), 'the first MCP run must be the one in the conformance record');
   assert.ok(line('MCP 2026-07-28').includes(mcp.evidence[0]));
 
+  // What production served later is its own observation, so nobody reads the staging run as that fresh.
+  assert.doesNotMatch(card.observation, /production/i);
+  assert.equal(card.later_observation.origin, 'PRODUCTION');
+  assert.match(card.observation, /Expiry and revocation of the card key were not tested/);
+
   // A refreshed row says when it was read. A row without its own time is as old as the ledger.
   for (const item of ledger.capabilities.filter((entry) => entry.observation_time_utc)) {
     assert.ok(Date.parse(item.observation_time_utc) > Date.parse(ledger.observation_time_utc), item.id);
-    assert.ok(item.evidence.length > 0, item.id);
+    for (const read of [item, item.later_observation].filter(Boolean)) {
+      assert.ok(read.evidence.length > 0, item.id);
+      for (const [day] of read.observation.matchAll(/\b20\d{2}-\d{2}-\d{2}\b/g)) {
+        assert.ok(day <= read.observation_time_utc.slice(0, 10), `${item.id} tells of ${day}, after its own time`);
+      }
+    }
+    if (item.later_observation) {
+      assert.ok(Date.parse(item.later_observation.observation_time_utc) > Date.parse(item.observation_time_utc), item.id);
+    }
   }
 });
 

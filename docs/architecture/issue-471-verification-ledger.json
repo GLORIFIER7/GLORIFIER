@@ -1056,8 +1056,8 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "The staging run has no checked list of the failures that belong to the sample catalog, so it cannot tell a new failure from an expected one.",
-      "next_executable_action": "Merge the checked expected-failures list (#1585), deploy that source to the isolated staging Worker and dispatch the external workflow once. Keep the raw counts beside the judged result.",
+      "remaining_blocker": "No staging run has been judged by the checked list of failures that belong to the sample catalog (#1585), so the last one cannot tell a new failure from an expected one.",
+      "next_executable_action": "Deploy a source that has the checked expected-failures list (#1585) to the isolated staging Worker and dispatch the external workflow once. Keep the raw counts beside the judged result.",
       "scope": "evidence readback"
     },
     {
@@ -1066,7 +1066,16 @@
       "acceptance_criterion": "Independently verify trusted signed Agent Card, expiry/revocation and credential/authority separation",
       "observation_time_utc": "2026-12-14T10:55:41Z",
       "origin": "OFFICIAL_STAGING",
-      "observation": "The staging Agent Card is signed. The official staging job checked its ES256 signature against the pinned staging public key before the suite started, and the endpoint refused a missing and a wrong bearer token. Expiry and revocation of the card key were not tested. The production card carries no signature (read 2026-12-27): the deployed source predates card signing. On December 4 no card was signed.",
+      "observation": "The staging Agent Card is signed. The official staging job checked its ES256 signature against the pinned staging public key before the suite started, and the endpoint refused a missing and a wrong bearer token. Expiry and revocation of the card key were not tested. On December 4 no card was signed.",
+      "later_observation": {
+        "observation_time_utc": "2026-12-27T11:29:08Z",
+        "origin": "PRODUCTION",
+        "observation": "The production Agent Card carries no signature. Its deployed source afb4244 predates card signing. This read says nothing about the staging key.",
+        "evidence": [
+          "https://glorifier.pages.dev/.well-known/agent-card.json",
+          "https://glorifier.pages.dev/api/build-info"
+        ]
+      },
       "commit_sha": "b70cac9c76c05b790047059e3753947e646c42bd",
       "evidence": [
         "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/49269863527/job/151585044380",
