@@ -36,6 +36,23 @@ Token documentation.
 
 The repository includes `.github/workflows/glorifier-solana-devnet.yml` for a controlled Devnet deployment and `.github/workflows/glorifier-solana-devnet-reconcile.yml` for read-only verification of an existing mint. The deployment workflow is manual (`workflow_dispatch`), requires the exact authorization string, requires a dedicated deployment keypair supplied by the repository owner as a GitHub Actions secret, automatically attempts official Devnet faucet recovery when the deployment wallet is below its minimum fee buffer, and has a replay lock that refuses a new mint after a prior successful deployment or unexpired deployment evidence is found. After a successful deployment, the read-only reconciliation workflow independently verifies the on-chain state and deployment provenance, then creates a dedicated canonical-identity branch and pull request containing the mint and transaction evidence; the canonical registry becomes published only after that pull request is merged. The private key must never be committed or pasted into ChatGPT. The workflows refuse non-Devnet RPC endpoints and upload evidence artifacts.
 
+## Devnet publication and recovery
+
+The publisher compares all receipts with freshly fetched main. A change in the run number or
+verification time alone needs no PR. If main moved and the facts differ, start a fresh verification.
+An open proposal with the same evidence stays pending. A conflicting proposal requires review.
+
+When a squash merge leaves the publication branch outside main's history, the publisher requires
+a merged PR from this repository with the exact branch tip and base `main`. It leaves that branch
+intact and proposes a successor named after the verification run already recorded on main.
+Missing or conflicting evidence stops publication. Never force-push or delete the old branch to retry.
+
+The existing workflow token must be able to create a GitHub-verified commit. The publisher checks
+the signature, parent and tree before moving a branch, then checks its remote tip before requesting
+draft review. If a write is inconclusive, inspect the ref and open PRs before another run.
+The offline regression suite runs with `bash solana/publish-verified-devnet-identity.test.sh`
+against temporary Git repositories and simulated GitHub responses.
+
 ## Safest deployment sequence
 
 1. Create a dedicated wallet you control.
