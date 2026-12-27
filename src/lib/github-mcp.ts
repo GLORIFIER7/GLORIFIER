@@ -765,7 +765,10 @@ const handleModernResource = (message: McpMessage, id: JsonRpcId, fixtures?: Mcp
       if (contents) return modernResourceResult(id, { contents: [contents] });
     }
   }
-  return rpcError(id, -32602, 'Resource not found.', 400);
+  // The 2026-07-28 revision names the missing resource in error.data.uri.
+  return jsonResponse({
+    jsonrpc: '2.0', id, error: { code: -32602, message: 'Resource not found.', data: { uri } },
+  }, 400);
 };
 
 // Static guidance uses the public tool catalog only. No inference or I/O.

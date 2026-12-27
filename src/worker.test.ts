@@ -2509,9 +2509,13 @@ const run = async (): Promise<void> => {
           );
           assert.equal(runtimeResponse.status, 200, neuralCase.name);
           const runtimeBody = await runtimeResponse.json() as {
-            checks: { neural?: { ok: boolean | null; status: string; code?: string } };
+            checks: { neural?: { ok: boolean | null; status: string; code?: string }; chains?: unknown };
           };
           assert.deepEqual(runtimeBody.checks.neural, neuralCase.expected, neuralCase.name);
+          // Leaving the chains out would read as if they had been checked.
+          assert.deepEqual(runtimeBody.checks.chains, {
+            ok: null, status: 'not-probed', reason: 'This probe contacts no Ethereum, BNB Smart Chain or Solana RPC.',
+          }, neuralCase.name);
           assert.deepEqual(
             requestedUrls,
             ['https://project.supabase.co/rest/v1/connection_registry?select=*&limit=0'],

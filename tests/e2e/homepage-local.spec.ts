@@ -256,3 +256,103 @@ test('the AI Broker windows can be closed with a named, full-size button on a ph
     await expect(page.getByRole('dialog')).toHaveCount(0);
   }
 });
+
+test('signing out removes a one-time host token from the screen', async ({ page }) => {
+  // Auth0 is the harder case: Firebase does not report the end of a session that it never had.
+  await page.addInitScript(() => {
+    sessionStorage.setItem('glorifier_auth0_access_token', 'local-test-session');
+    sessionStorage.setItem('glorifier_auth0_expires_at', String(Date.now() + 3_600_000));
+    sessionStorage.setItem('glorifier_auth0_principal', JSON.stringify({ uid: 'local-owner', email: null, displayName: 'Local owner' }));
+  });
+  const token = 'T'.repeat(43);
+  await page.route('**/api/linux/runtimes**', async route => {
+    if (!(await route.request().allHeaders()).authorization) return route.fulfill({ status: 401, json: { ok: false } });
+    if (route.request().method() === 'GET') return route.fulfill({ json: { ok: true, runtimes: [] } });
+    return route.fulfill({ status: 201, json: { ok: true, runtimeId: 'linux-123e4567-e89b-42d3-a456-426614174000', token } });
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  const signOut = page.getByRole('button', { name: 'Sign out' });
+  await expect(signOut).toBeVisible();
+  await page.locator('[aria-controls="mobile-navigation"]').click();
+  await page.locator('#mobile-tab-btn-connections').click();
+  const card = page.getByRole('region', { name: 'Linux hosts' });
+  await card.getByLabel('Host name').fill('Phone test');
+  await card.getByRole('button', { name: 'Enroll host' }).click();
+  await expect(card.locator('pre')).toContainText(token);
+
+  await signOut.click();
+  await expect(card.getByText('Sign in as the owner to manage Linux hosts.')).toBeVisible();
+  await expect(page.getByText(token)).toHaveCount(0);
+});
+
+test('the owner can enroll, check and revoke a Linux host on a phone', async ({ page }) => {
+  const id = 'linux-123e4567-e89b-42d3-a456-426614174000';
+  const token = 'T'.repeat(43);
+  const host = { id, displayName: 'Phone test', status: 'authorized', architecture: 'x86_64', lastVerifiedAt: null as string | null };
+  const task = { id: 'linux-task-1', action: 'memory.info', status: 'approved', expires_at: new Date(Date.now() + 120_000).toISOString() };
+  const sent: string[] = [];
+  let enrolled = false;
+  let tasks: object[] = [];
+  await page.route('**/api/linux/runtimes**', async route => {
+    const path = new URL(route.request().url()).pathname.replace('/api/linux/runtimes', '');
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: path ? { ok: true, tasks } : { ok: true, runtimes: enrolled ? [host] : [] } });
+    }
+    sent.push(`${path} ${route.request().postData()}`);
+    if (path === '/enroll') {
+      enrolled = true;
+      return route.fulfill({ status: 201, json: { ok: true, runtimeId: id, token } });
+    }
+    if (path === `/${id}/tasks`) tasks = [task];
+    if (path === `/${id}/revoke`) host.status = 'revoked';
+    return route.fulfill({ status: 202, json: { ok: true } });
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.locator('[aria-controls="mobile-navigation"]').click();
+  await page.locator('#mobile-tab-btn-connections').click();
+  const card = page.getByRole('region', { name: 'Linux hosts' });
+  await expect(card.getByText('No Linux host is enrolled.')).toBeVisible();
+
+  await card.getByLabel('Host name').fill('Phone test');
+  await card.getByRole('button', { name: 'Enroll host' }).click();
+  await expect(card.locator('pre')).toHaveText(
+    `GLORIFIER_API_ORIGIN=${localhost}\nGLORIFIER_LINUX_RUNTIME_ID=${id}\nGLORIFIER_LINUX_AGENT_TOKEN=${token}`,
+  );
+  await expect(card.getByText('Host enrolled.')).toBeVisible();
+  // A browser without a clipboard must say so instead of doing nothing.
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }));
+  await card.getByRole('button', { name: 'Copy lines' }).click();
+  await expect(card.getByText('Copying is blocked here.')).toBeVisible();
+  await card.getByRole('button', { name: 'I saved them, hide' }).click();
+  await expect(page.getByText(token)).toHaveCount(0);
+
+  const entry = card.getByRole('article', { name: 'Phone test' });
+  await expect(entry).toContainText('waiting for its first heartbeat');
+  await expect(entry.getByRole('button', { name: /^Run / })).toHaveCount(0);
+
+  Object.assign(host, { status: 'online', lastVerifiedAt: new Date().toISOString() });
+  await card.getByRole('button', { name: 'Refresh hosts' }).click();
+  await expect(entry).toContainText('Online');
+  await entry.getByRole('button', { name: 'Run memory.info' }).click();
+  await expect(entry).toContainText('the host has not picked it up yet');
+  tasks = [{ ...task, status: 'succeeded', completed_at: '2026-12-27T10:00:20Z', result: { totalKb: 2048 }, result_sha256: 'ab12' }];
+  await entry.getByRole('button', { name: 'Results' }).click();
+  await expect(entry).toContainText('totalKb: 2048');
+
+  // One press must not cut a host off.
+  await entry.getByRole('button', { name: 'Revoke' }).click();
+  expect(sent.some(request => request.includes('/revoke'))).toBe(false);
+  await entry.getByRole('button', { name: 'Press again to revoke' }).click();
+  await expect(entry).toContainText('Revoked');
+  await expect(entry.getByRole('button', { name: /revoke/i })).toHaveCount(0);
+  expect(sent).toEqual([
+    '/enroll {"displayName":"Phone test","architecture":"x86_64"}',
+    `/${id}/tasks {"action":"memory.info"}`,
+    `/${id}/revoke {}`,
+  ]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
