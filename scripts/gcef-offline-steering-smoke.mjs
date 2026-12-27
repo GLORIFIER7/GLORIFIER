@@ -37,8 +37,11 @@ with ExitStack() as stack:
         print(json.dumps(adapter.apply(frame, step)))
 `;
 
-const child = spawn('python3', ['-B', '-u', '-c', worker, mode], {
+// This disposable Linux smoke uses the system interpreter, not a PATH-selected
+// executable or user-site Python packages. Do not forward host credentials.
+const child = spawn('/usr/bin/python3', ['-B', '-u', '-E', '-s', '-c', worker, mode], {
   cwd: new URL('../agents/gcef/', import.meta.url), stdio: ['pipe', 'pipe', 'inherit'],
+  env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
 });
 const exited = once(child, 'close');
 const output = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -80,7 +83,7 @@ try {
   });
   console.log('Synthetic GEAS stores and GCEF', mode);
   for (const [index, command] of ['scroll to bottom', 'scroll to top', 'mark for review'].entries()) {
-    const receipt = await session.propose('c' + index, command, index);
+    const receipt = await session.propose('c' + index, command, current);
     assert.equal(receipt.status, 'completed');
     assert.equal(receipt.reconciliationRequired, false);
     assert.equal(current, index + 1);

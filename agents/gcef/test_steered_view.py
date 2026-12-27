@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 from active_view import ActiveView, InteractionDenied
 from steered_view import SteeredView
@@ -20,6 +20,14 @@ class SteeringTests(unittest.TestCase):
         for index, (action, expected) in enumerate([(BOTTOM, 'bottom'), (TOP, 'top'), (MARK, 'marked')]):
             self.assertEqual(self.adapter.apply(index, action), {'revision': index+1, 'observed': expected})
         self.assertEqual(self.view.actions, 3)
+        self.assertEqual(self.page.evaluate.call_args_list, [
+            call('window.scrollTo(0, document.scrollingElement.scrollHeight)'),
+            call('window.scrollY + window.innerHeight >= document.scrollingElement.scrollHeight - 1'),
+            call('window.scrollTo(0, 0)'),
+            call('window.scrollY === 0'),
+            call("document.getElementById('gcef-note').value === ''"),
+            call("document.getElementById('gcef-note').value === 'Needs review'"),
+        ])
         self.page.locator.assert_called_once_with('#gcef-note')
         self.page.locator.return_value.fill.assert_called_once_with('Needs review', timeout=5000)
         with self.assertRaises(InteractionDenied):
@@ -47,13 +55,14 @@ class SteeringTests(unittest.TestCase):
                               (0, {'action': 'screenshot'}), (0, dict(TOP, selector='#other')),
                               (0, dict(MARK, value='other')), (0, {'action': 'submit'})]:
             with self.subTest(frame=frame, action=action):
-                with self.assertRaises(InteractionDenied):
-                    with ActiveView(MagicMock(), {'title': 'Demo', 'text': 'Evidence'}) as isolated:
-                        SteeredView(isolated).apply(frame, action)
-                        isolated.page.evaluate.assert_not_called()
-        self.page.evaluate.assert_not_called()
-        self.page.locator.assert_not_called()
-        self.assertEqual(self.view.actions, 0)
+                with ActiveView(MagicMock(), {'title': 'Demo', 'text': 'Evidence'}) as isolated:
+                    page = isolated.page
+                    adapter = SteeredView(isolated)
+                    with self.assertRaises(InteractionDenied):
+                        adapter.apply(frame, action)
+                    page.evaluate.assert_not_called()
+                    page.locator.assert_not_called()
+                    self.assertEqual(isolated.actions, 0)
 
     def test_stop_during_preflight_blocks_fill(self):
         def takeover(_):

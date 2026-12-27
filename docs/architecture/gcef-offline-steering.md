@@ -43,7 +43,7 @@ python3 -B -m unittest discover -s agents/gcef -p 'test_*.py' -v
 node scripts/gcef-offline-steering-smoke.mjs --mock-page
 ```
 
-On a disposable unprivileged Linux host with trusted Playwright and sandboxed Debian Chromium already installed, run `node scripts/gcef-offline-steering-smoke.mjs --chromium` under an external supervisor. It uses a synthetic offline document and injected test grants. The mock mode supplies page observations and cannot verify rendering.
+On a disposable unprivileged Linux host with the system `/usr/bin/python3` (trusted system-installed Playwright, no user-site packages) and sandboxed Debian Chromium already installed, run `node scripts/gcef-offline-steering-smoke.mjs --chromium` under an external supervisor. It uses a synthetic offline document and injected test grants. The mock mode supplies page observations and cannot verify rendering.
 
 Before any live trial, run the repository harness, lint, build and applicable Rust checks on the reviewed revision. Measure successful postconditions, median and p95 observation-to-action time, stop-to-last-action time, memory and cost per successful task. Require zero admissions after stop, stale actions, duplicate effects and leaked private content in the test corpus. Independently prove the worker's stop-to-last-effect bound before claiming enforced termination. Exercise grant revocation, human takeover, delayed replies, hung workers and restarts. Require independent evidence and signed review. A future pilot should start with one authorized read-only app and preserve the offline path for rollback.
 
