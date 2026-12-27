@@ -53,6 +53,32 @@ export function parseOperationalReport(value: unknown): OperationalReport | null
   return { generatedAt, source: 'neon-hyperdrive', exactRowCounts: true, revenueStatus, counts };
 }
 
+export type ApplicationServerReport = {
+  generatedAt: string | null;
+  /** The source lists revenue that has qualifying evidence. The amount is not repeated here. */
+  listsVerifiedRevenue: boolean;
+};
+
+/**
+ * The application server answers the same address with another report, about revenue and work units.
+ * It has no row counts, so it can never stand in for the exact-count report.
+ */
+export function parseApplicationServerReport(
+  httpStatus: number | null,
+  payload: unknown,
+): ApplicationServerReport | null {
+  if (httpStatus === null || !(httpStatus >= 200 && httpStatus < 300)) return null;
+  if (!isRecord(payload) || payload.ok !== true || !isRecord(payload.summary) || !isRecord(payload.economicTruth)) return null;
+  const { verifiedRevenueUsd, workUnits } = payload.summary;
+  if (typeof verifiedRevenueUsd !== 'number' || typeof workUnits !== 'number') return null;
+  return {
+    generatedAt: typeof payload.generatedAt === 'string' && Number.isFinite(Date.parse(payload.generatedAt))
+      ? payload.generatedAt
+      : null,
+    listsVerifiedRevenue: verifiedRevenueUsd > 0,
+  };
+}
+
 export type EndpointSummary = {
   label: string;
   detail: string;
@@ -142,6 +168,13 @@ export function summarizeOperationalReportResponse(
     };
   }
 
+  if (parseApplicationServerReport(httpStatus, payload)) {
+    return {
+      label: 'NO ROW COUNTS ON THIS SERVER',
+      detail: 'The application server answered with its revenue and work-unit report. Only the Cloudflare Worker reports exact row counts. No counts are displayed.',
+    };
+  }
+
   const generic = summarizeEndpoint(httpStatus, payload);
   if (httpStatus !== null && httpStatus >= 200 && httpStatus < 300 &&
       isRecord(payload) && payload.ok === true) {
@@ -153,7 +186,21 @@ export function summarizeOperationalReportResponse(
   return generic;
 }
 
-export function summarizeRevenueEvidence(report: OperationalReport | null): EndpointSummary {
+export function summarizeRevenueEvidence(
+  report: OperationalReport | null,
+  serverReport: ApplicationServerReport | null = null,
+): EndpointSummary {
+  if (!report && serverReport) {
+    return serverReport.listsVerifiedRevenue
+      ? {
+          label: 'SOURCE REPORTS REVENUE · NOT VERIFIED HERE',
+          detail: 'The application server lists revenue with qualifying evidence. This check does not verify the amount, the settlement or the payment.',
+        }
+      : {
+          label: 'NO VERIFIED REVENUE ON RECORD',
+          detail: 'The application server lists no revenue with qualifying evidence. Missing evidence does not mean that revenue is zero.',
+        };
+  }
   if (!report) {
     return {
       label: 'NOT VERIFIED — REPORT UNAVAILABLE',

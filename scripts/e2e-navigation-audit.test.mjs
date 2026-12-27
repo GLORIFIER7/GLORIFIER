@@ -44,6 +44,12 @@ test('authentication icon controls have accessible names and errors are announce
   assert.match(authPanel, /aria-label=\{showPassword \? 'Hide password' : 'Show password'\}/);
   assert.match(authPanel, /role=\{message.type === 'error' \? 'alert' : 'status'\}/);
 });
+test('the sign-in window is drawn in the page body, not inside the header', () => {
+  // A backdrop blur keeps a fixed child inside its own box, so the header would cut the window off.
+  assert.match(header, /<header className="[^"]*backdrop-blur/);
+  assert.match(authPanel, /\{open && createPortal\(/);
+  assert.match(authPanel, /document\.body/);
+});
 test('navigation exposes the active location and brand text is not a page heading', () => {
   assert.match(header, /aria-current=\{active \? 'page' : undefined\}/);
   assert.doesNotMatch(header, /<h1\b/);

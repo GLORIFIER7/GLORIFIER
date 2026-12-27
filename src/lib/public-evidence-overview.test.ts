@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  parseApplicationServerReport,
   parseOperationalReport,
   parseOperationalReportResponse,
   runtimeDependenciesVerified,
@@ -219,4 +220,31 @@ test('calls the runtime dependencies verified only when the server says so and i
     { ...applicationServer.runtime, checks: { database: { ok: false } } },
     { ...fromWorker, checks: undefined },
   ]) assert.equal(runtimeDependenciesVerified(payload), false);
+});
+
+test('names the application server\'s revenue report instead of calling it broken evidence', () => {
+  const report = {
+    ok: true,
+    generatedAt: '2026-12-27T18:14:32.238Z',
+    summary: { verifiedRevenueUsd: 0, verifiedRevenueLabel: 'VERIFIED', workUnits: 0, workUnitEvents: 0 },
+    economicTruth: { missingEvidenceIsNotZero: true },
+  };
+  assert.equal(parseOperationalReportResponse(200, report), null, 'it has no row counts');
+  assert.equal(summarizeOperationalReportResponse(200, report).label, 'NO ROW COUNTS ON THIS SERVER');
+
+  const parsed = parseApplicationServerReport(200, report);
+  assert.deepEqual(parsed, { generatedAt: report.generatedAt, listsVerifiedRevenue: false });
+  const none = summarizeRevenueEvidence(null, parsed);
+  assert.equal(none.label, 'NO VERIFIED REVENUE ON RECORD');
+  assert.match(none.detail, /does not mean that revenue is zero/);
+  const some = summarizeRevenueEvidence(null, { generatedAt: null, listsVerifiedRevenue: true });
+  assert.match(some.label, /NOT VERIFIED HERE/);
+  assert.doesNotMatch(some.detail, /\$/);
+
+  // An exact-count report wins, and nothing else passes for this report.
+  assert.equal(summarizeRevenueEvidence(parseOperationalReport(validReport), parsed).label, 'NOT OBSERVABLE IN REPORTED TABLES');
+  assert.equal(parseApplicationServerReport(503, report), null);
+  for (const payload of [validReport, { ...report, economicTruth: null }, { ...report, summary: { workUnits: 0 } }, null]) {
+    assert.equal(parseApplicationServerReport(200, payload), null);
+  }
 });
