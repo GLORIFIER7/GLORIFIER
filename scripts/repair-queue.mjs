@@ -75,11 +75,17 @@ async function whereItBreaks(api, runId) {
   const jobs = await readAll(api, `/actions/runs/${runId}/jobs?filter=latest`, 'jobs');
   const broken = jobs.filter(job => FAILED.has(job.conclusion));
   if (broken.length) {
+    // Match a manual confirmation only when there is one unambiguous failed step.
+    // The display text below removes punctuation and can truncate distinct names.
+    const [job] = broken;
+    const steps = job.steps?.filter(step => FAILED.has(step.conclusion));
+    const failedStep = broken.length === 1 && steps?.length === 1 && job.name && steps[0].name
+      ? JSON.stringify([job.name, job.conclusion, steps[0].name, steps[0].number, steps[0].conclusion]) : null;
     const first = broken.slice(0, 3).map(job => {
       const step = job.steps?.find(item => FAILED.has(item.conclusion));
       return step ? `${plainText(job.name, 60)} → ${plainText(step.name, 60)}` : plainText(job.name, 60);
     });
-    return { neverStarted: false, where: first.join('; ') + (broken.length > 3 ? ` and ${broken.length - 3} more` : '') };
+    return { failedStep, neverStarted: false, where: first.join('; ') + (broken.length > 3 ? ` and ${broken.length - 3} more` : '') };
   }
   // No job failed, but some were cancelled before a machine ran any of their steps.
   const stopped = jobs.filter(job => job.conclusion === 'cancelled');
@@ -130,9 +136,15 @@ async function readWorkflow(api, workflow, mainSha) {
   if (newest.conclusion === 'success') return { ...base, state: 'passing' };
   const lastPass = own.findIndex(run => run.conclusion === 'success');
   const streak = lastPass === -1 ? own : own.slice(0, lastPass);
-  const [changed, place] = await Promise.all([
+  const [changed, { failedStep, ...place }] = await Promise.all([
     changedSince(api, workflow.path, newest.head_sha, mainSha), whereItBreaks(api, newest.id),
   ]);
+  // A manual run can confirm an existing failure, never start one. Check only the
+  // newest repeat, and keep timed streaks restricted to automatic runs.
+  const [latest] = runs;
+  const repeated = latest !== newest && latest.event === BY_HAND && newest.event !== 'schedule'
+    && latest.conclusion === newest.conclusion && SHA.test(newest.head_sha) && latest.head_sha === newest.head_sha
+    && failedStep != null && (await whereItBreaks(api, latest.id)).failedStep === failedStep;
   return {
     ...base,
     state: 'failing',
@@ -141,10 +153,10 @@ async function readWorkflow(api, workflow, mainSha) {
     // Without a change, the failure itself still stands.
     skipped: changed && await skippedSinceChange(api, runsOf, workflow.path, mainSha),
     since: streak.at(-1).created_at,
-    failedRuns: streak.length,
-    // Without a passing run on the page, the failures may go back further.
-    atLeast: lastPass === -1,
-    url: `https://github.com/${REPOSITORY}/actions/runs/${newest.id}`,
+    failedRuns: streak.length + Number(repeated),
+    // Earlier runs or additional manual repeats may not have been inspected.
+    atLeast: lastPass === -1 || (repeated && runs[1] !== newest),
+    url: `https://github.com/${REPOSITORY}/actions/runs/${repeated ? latest.id : newest.id}`,
     ...place,
   };
 }
@@ -197,9 +209,12 @@ async function readLiveApi(api, fetchLive, sha) {
   try {
     const info = await fetchLive();
     const commit = info?.git?.commit;
-    if (!SHA.test(commit ?? '')) return { known: false };
-    const { ahead_by: behind } = await api(`/compare/${commit}...${sha}`);
-    return Number.isSafeInteger(behind) ? { known: true, commit, behind } : { known: false };
+    if (typeof commit !== 'string' || !SHA.test(commit)) return { known: false };
+    if (commit === sha) return { known: true, commit, behind: 0 };
+    // ahead_by alone can be zero when the live build is ahead or positive on a fork.
+    const { status, ahead_by: behind, behind_by: extra } = await api(`/compare/${commit}...${sha}`);
+    const ancestor = status === 'ahead' && extra === 0 && Number.isSafeInteger(behind) && behind > 0;
+    return { known: true, commit, behind: ancestor ? behind : null };
   } catch {
     return { known: false };
   }
@@ -314,7 +329,8 @@ export function renderIssue(queue) {
     '',
     live.known
       ? `The public API runs [${live.commit.slice(0, 7)}](https://github.com/${REPOSITORY}/commit/${live.commit}), `
-        + (live.behind ? `${live.behind} commits behind main.` : 'the newest commit of main.')
+        + (live.behind === 0 ? 'the newest commit of main.' : live.behind == null
+          ? 'whose distance from main could not be confirmed.' : `${live.behind} commits behind main.`)
       : 'The commit of the public API could not be read.',
     '',
     '## How an item leaves this list',
