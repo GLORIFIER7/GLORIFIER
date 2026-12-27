@@ -19,7 +19,7 @@
   "metadataMint": "8W7eSf3hPyRMFJGKbCvwb9QMq6uok6rxSnRZqofeqnyd",
   "metadataUriInDisplay": true,
   "metadataPointerAuthorityRevocationTransaction": "2UTZTcuxQBfGbGTV2sfofGdyxDgXtXJEY3AsfzXpFnFm7EsafRaxVH6Lssjqy85j7aEiL6NmSV6stDZaFfg5HxCh",
-  "offChainMetadataSha256": "e85addef0a9297ac7e9fec72c476654bc3f7880c6875a06539446888c93e044a",
+  "offChainMetadataSha256": "d1177d9274d508f5e3581594e1287645dc8c27807dbabb8c4ff1da6702156cc4",
   "deploymentProvenanceVerified": true,
   "provenanceSource": "IMMUTABLE_GITHUB_ACTIONS_ARTIFACT",
   "transactionSemanticsVerified": true,
