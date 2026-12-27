@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, CircleHelp, RefreshCw, ShieldCheck, Workflow, Network, LockKeyhole } from 'lucide-react';
+import { runtimeDependenciesVerified, summarizeServingLayer } from '../lib/public-evidence-overview';
 
 type EvidenceStatus = 'verified' | 'partially-verified' | 'not-verified' | 'degraded' | 'not-observable';
 type CheckResult = { status: EvidenceStatus; label: string; detail: string; checkedAt?: string; source: string };
@@ -18,7 +19,7 @@ const unavailable = (source: string, detail = 'No qualifying evidence was return
 
 function classifyRuntime(payload: any, source: string, checkedAt: string): CheckResult {
   if (!payload || typeof payload !== 'object') return unavailable(source, 'Response was not a valid JSON object.');
-  if (payload.ok === true && payload.status === 'verified-for-probed-dependencies' && payload.checks?.database?.ok === true) {
+  if (runtimeDependenciesVerified(payload)) {
     return { status: 'verified', label: STATUS.verified.label, detail: 'The runtime endpoint reports successful checks for the dependencies it actually probed. This does not establish overall production readiness.', checkedAt, source };
   }
   if (payload.ok === true && payload.checks && typeof payload.checks === 'object') {
@@ -79,9 +80,10 @@ export const AutonomousCoreWidget: React.FC = () => {
           return [endpoint.key, { status, label: STATUS[status].label, detail: `HTTP ${response.status}. ${String(payload?.error || payload?.code || 'Endpoint did not return a successful response.')}`, checkedAt, source: endpoint.source }] as const;
         }
         if (endpoint.key === 'health') {
-          const workerReady = payload?.ok === true && payload?.status === 'worker-ready' && payload?.layer === 'cloudflare-worker';
-          const status: EvidenceStatus = workerReady ? 'verified' : 'partially-verified';
-          return [endpoint.key, { status, label: STATUS[status].label, detail: workerReady ? 'Cloudflare Worker health endpoint responded successfully. This verifies the Worker layer only, not backend, authentication, database, or AI provider health.' : 'An HTTP-success response was received, but the Worker health contract was not fully satisfied.', checkedAt, source: endpoint.source }] as const;
+          const servingLayer = summarizeServingLayer(payload);
+          const answered = payload?.ok === true && servingLayer.layer !== 'unknown';
+          const status: EvidenceStatus = answered ? 'verified' : 'partially-verified';
+          return [endpoint.key, { status, label: STATUS[status].label, detail: answered ? `${servingLayer.name} health endpoint responded successfully. ${servingLayer.scope}` : 'An HTTP-success response was received, but it does not match the health contract of either server.', checkedAt, source: endpoint.source }] as const;
         }
         return [endpoint.key, classifyRuntime(payload, endpoint.source, checkedAt)] as const;
       } catch (error) {
@@ -136,7 +138,7 @@ export const AutonomousCoreWidget: React.FC = () => {
     </section>
 
     <div className="grid gap-4 sm:grid-cols-2">
-      <EvidenceCard title="Worker health" description="Checks the frontend-serving Worker layer only." result={checks.health} icon={Activity} />
+      <EvidenceCard title="Serving layer health" description="Checks only the server that answers this page." result={checks.health} icon={Activity} />
       <EvidenceCard title="Runtime dependencies" description="Queries the configured runtime-verification contract without probing AI providers." result={checks.runtime} icon={CheckCircle2} />
       <EvidenceCard title="Verification CI" description="GitHub Actions must be connected through a trusted server-side adapter." result={checks.ci} icon={Workflow} />
       <EvidenceCard title="Security posture" description="Current dependency and security scan evidence is required." result={checks.security} icon={ShieldCheck} />

@@ -3,11 +3,13 @@ import test from 'node:test';
 import {
   parseOperationalReport,
   parseOperationalReportResponse,
+  runtimeDependenciesVerified,
   summarizeEndpoint,
   summarizeOperationalReportResponse,
   summarizeValuationEvidence,
   summarizeRevenueEvidence,
   summarizeRuntime,
+  summarizeServingLayer,
 } from './public-evidence-overview';
 
 const validReport = {
@@ -171,4 +173,50 @@ test('never labels failed or absent HTTP observations as exact counts', () => {
   }
   assert.deepEqual(parseOperationalReportResponse(200, validReport), parseOperationalReport(validReport));
   assert.equal(summarizeOperationalReportResponse(200, validReport).label, 'EXACT COUNTS OBSERVED');
+});
+
+// What server.ts answers. The same pages are also served by it, not only by the Cloudflare Worker.
+const applicationServer = {
+  health: { ok: true, status: 'ok', uptimeSeconds: 12, database: 'ok', databaseLatencyMs: 3 },
+  runtime: {
+    ok: true,
+    status: 'verified',
+    runtime: 'railway-backend',
+    checks: { database: { ok: true, latencyMs: 3, source: 'neon-postgresql' }, ai: { ok: null, executed: false } },
+  },
+};
+const workerHealth = { ok: true, status: 'worker-ready', layer: 'cloudflare-worker' };
+
+test('names the server that answered instead of always naming the Cloudflare Worker', () => {
+  assert.equal(summarizeServingLayer(workerHealth).name, 'Cloudflare Worker');
+  assert.match(summarizeServingLayer(workerHealth).scope, /database are not probed/);
+  assert.equal(summarizeServingLayer(applicationServer.health).name, 'Application server');
+  assert.match(summarizeServingLayer(applicationServer.health).scope, /also queried the database, which answered/);
+  assert.match(
+    summarizeServingLayer({ ...applicationServer.health, ok: false, database: 'error' }).scope,
+    /did not get an answer from the database/,
+  );
+  for (const payload of [null, [], 'text', { ok: true }]) assert.equal(summarizeServingLayer(payload).layer, 'unknown');
+});
+
+test('reads the application server\'s own answers: a passed database probe and a refused request', () => {
+  assert.equal(summarizeRuntime(applicationServer.runtime).database, 'READ-ONLY PROBE PASSED');
+  assert.equal(summarizeRuntime({ checks: { database: { ok: false, source: 'neon-postgresql' } } }).database, 'NOT VERIFIED');
+  assert.equal(summarizeEndpoint(401, { ok: false, error: 'Authentication required' }).label, 'PROTECTED');
+  // A 401 that is not this API's own answer, such as a proxy's page, still proves nothing.
+  assert.equal(summarizeEndpoint(401, null).label, 'HTTP 401');
+});
+
+test('calls the runtime dependencies verified only when the server says so and its database probe passed', () => {
+  const fromWorker = { ok: true, status: 'verified-for-probed-dependencies', checks: { database: { ok: true } } };
+  assert.equal(runtimeDependenciesVerified(applicationServer.runtime), true);
+  assert.equal(runtimeDependenciesVerified(fromWorker), true);
+  for (const payload of [
+    null,
+    { ...applicationServer.runtime, ok: false },
+    { ...applicationServer.runtime, status: 'ai-degraded' },
+    { ...applicationServer.runtime, runtime: undefined },
+    { ...applicationServer.runtime, checks: { database: { ok: false } } },
+    { ...fromWorker, checks: undefined },
+  ]) assert.equal(runtimeDependenciesVerified(payload), false);
 });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { createInterface } from 'node:readline';
@@ -15,6 +15,7 @@ import * as completion from '../src/lib/ai/completion.ts';
 import { isIndependentComputeFallbackAllowed, normalizeSavedModelPreference } from '../src/lib/ai/model-selection.ts';
 import { readPublicRepairList } from '../src/lib/ai/public-repair-list.ts';
 import { extractGreedyBracedText } from '../src/lib/linear-string.ts';
+import { dataStatusFigures } from '../src/lib/screen-results.ts';
 import { REPOSITORY, buildQueue, renderIssue } from './repair-queue.mjs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -551,4 +552,60 @@ test('global sync cannot complete without the configured shared service token', 
   const cycle = await firstSupervisorCycle(t, [], {}, { GLORIFIER_INTERNAL_SERVICE_TOKEN: 'incorrect-fixture-token' });
   assert.equal(cycle.event, 'AUTONOMOUS_CYCLE_DEGRADED');
   assert.deepEqual(cycle.failedMissions, ['global-sync']);
+});
+
+test('every API address that a screen calls is one that the server has', () => {
+  const sources = (directory, extension) => readdirSync(new URL(directory, import.meta.url), { recursive: true })
+    .filter((name) => name.endsWith(extension) && !name.includes('.test.')).map((name) => [name, read(`${directory}${name}`)]);
+  const routes = [['server.ts', read('../server.ts')], ...sources('../src/lib/', '.ts')].flatMap(([, source]) =>
+    [...source.matchAll(/\b(?:app|\w*router)\.(?:get|post|put|patch|delete|all)\(\s*(\[[^\]]*\]|['"`][^'"`]+['"`])/gi)]
+      .flatMap(([, paths]) => [...paths.matchAll(/['"`](\/api\/[^'"`]*)['"`]/g)].map(([, path]) => path)));
+  // The value that a screen puts into an address stands for one path part, as a :parameter does in a route.
+  const parts = (path) => path.replace(/\$\{[^}]*\}/g, ':value').split('?')[0].split('/').filter(Boolean);
+  const served = (path) => routes.some((route) => {
+    const [asked, offered] = [parts(path), parts(route)];
+    if (path.endsWith('/')) asked.push(':value');
+    return asked.length <= offered.length && (path.endsWith('/') || asked.length === offered.length)
+      && asked.every((part, index) => part === offered[index] || offered[index].startsWith(':'));
+  });
+  const calls = [['App.tsx', read('../src/App.tsx')], ...sources('../src/components/', '.tsx')].flatMap(([screen, source]) =>
+    [...source.matchAll(/['"`](\/api\/[^'"`\s]*)['"`]/g)].map(([, path]) => `${screen}: ${path}`));
+  // Some screens ask through a helper in src/lib, which holds server code too: only its requests count.
+  const helperCalls = sources('../src/lib/', '.ts').flatMap(([helper, source]) =>
+    [...source.matchAll(/\bfetch\w*\)?\(\s*['"`](\/api\/[^'"`\s]*)['"`]/g)].map(([, path]) => `${helper}: ${path}`));
+  assert.ok(helperCalls.length >= 6, 'the scan must find the requests of the shared helpers');
+  assert.ok(routes.length > 100 && calls.length > 50, 'the scan must find the routes and the calls');
+  assert.deepEqual([...calls, ...helperCalls].filter((call) => !served(call.split(': ')[1])), []);
+});
+
+test('the data status counts only states that occur, its screen shows only those, and Railway is configured where it runs', () => {
+  const server = read('../server.ts');
+  const section = (start, end) => server.slice(server.indexOf(start), server.indexOf(end, server.indexOf(start)) + end.length);
+  const answer = (env) => {
+    let body;
+    runInNewContext(stripTypeScriptTypes([
+      section('function classifyIntegration(', '\n}\n'),
+      section('function railwayIntegrationStatus(', '\n}\n'),
+      section('const integrationStatus = [', '\n];\n'),
+      section("app.get('/api/data-status'", '\n});\n'),
+    ].join('\n')), {
+      process: { env },
+      app: { get: (_path, handler) => handler({}, { json: (data) => { body = JSON.parse(JSON.stringify(data)); } }) },
+    });
+    return body;
+  };
+  const railway = (env) => answer(env).data.find((item) => item.id === 'railway');
+  assert.equal(railway({ RAILWAY_PROJECT_ID: 'fixture' }).configurationStatus, 'configured');
+  assert.equal(railway({}).configurationStatus, 'available', 'another host must not be called a Railway deployment');
+
+  // Every state that the server counts must be one that it can report: a figure that is always zero says nothing.
+  const { summary, data } = answer({});
+  const count = (state) => data.filter((item) => item.configurationStatus === state).length;
+  const { total, verified, notVerified, ...counted } = summary;
+  assert.deepEqual([total, verified, notVerified], [data.length, 0, data.length]);
+  assert.deepEqual(counted, { configured: count('configured'), needsConfiguration: count('needs-configuration') });
+  for (const [state, items] of Object.entries(counted)) assert.ok(items > 0, `${state} is never reported`);
+
+  assert.deepEqual(dataStatusFigures(summary).map(([label]) => label), ['Total', 'Verified', 'Not verified', 'Needs configuration']);
+  assert.deepEqual(dataStatusFigures({ ...summary, notObservable: 3 }).at(-1), ['Not observable', 3], 'the Worker does send this figure');
 });

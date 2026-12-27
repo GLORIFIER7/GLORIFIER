@@ -286,3 +286,10 @@ test('reset display weights preserves enabled state and provider configuration',
   assert.match(management, /resetDisplayWeights\(prev, INITIAL_NODES\)/);
   assert.doesNotMatch(management, /setNodes\(INITIAL_NODES\)/);
 });
+
+test('opening the broker screen leaves the page at the top: only the chat scrolls to its last message', async () => {
+  const consoleSource = await readSource('src/components/AiBrokerConsole.tsx');
+  assert.doesNotMatch(consoleSource, /scrollIntoView/);
+  assert.match(consoleSource, /<div ref=\{chatListRef\} className="[^"]*overflow-y-auto/);
+  assert.match(consoleSource, /chatList\?\.scrollTo\(\{ top: chatList\.scrollHeight/);
+});
