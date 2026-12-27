@@ -59,6 +59,10 @@ function actionRisk(step: Step): 'high' | 'low' {
   return step.action === 'fill' ? 'high' : 'low';
 }
 
+function refusedPlan(reason: 'invalid-plan' | 'unsupported-command') {
+  return Object.freeze({ status: 'refused' as const, reason, authorizesAction: false as const });
+}
+
 /**
  * Advisory rehearsal of a bounded sequence of literal offline commands.
  * This application-layer preview has no worker, view, grant, receipt or dispatch
@@ -66,33 +70,36 @@ function actionRisk(step: Step): 'high' | 'low' {
  * Each eventual action still needs a fresh observation and the existing gate.
  */
 export function rehearseOfflineSteering(commands: unknown) {
-  const count = Array.isArray(commands) ? commands.length : 0;
-  if (!Number.isSafeInteger(count) || count < 1 || count > OFFLINE_ACTION_LIMIT || !Array.isArray(commands)) {
-    return Object.freeze({ status: 'refused' as const, reason: 'invalid-plan' as const, authorizesAction: false as const });
-  }
-  const steps = [];
-  for (let index = 0; index < count; index++) {
-    // Reject sparse arrays and accessor values; input is expected to be JSON.
-    const item = Object.getOwnPropertyDescriptor(commands, String(index));
-    const action = item && Object.hasOwn(item, 'value') && typeof item.value === 'string' ? offlineActions.get(item.value) : undefined;
-    if (!action) {
-      return Object.freeze({ status: 'refused' as const, reason: 'unsupported-command' as const, authorizesAction: false as const });
+  try {
+    if (!Array.isArray(commands)) return refusedPlan('invalid-plan');
+    // Read once: a proxy can answer each read differently, or with NaN.
+    const count = commands.length;
+    if (!Number.isSafeInteger(count) || count < 1 || count > OFFLINE_ACTION_LIMIT) return refusedPlan('invalid-plan');
+    const steps = [];
+    for (let index = 0; index < count; index++) {
+      // Reject sparse arrays and accessor values; input is expected to be JSON.
+      const item = Object.getOwnPropertyDescriptor(commands, String(index));
+      const action = item && Object.hasOwn(item, 'value') && typeof item.value === 'string' ? offlineActions.get(item.value) : undefined;
+      if (!action) return refusedPlan('unsupported-command');
+      const risk = actionRisk(action.step);
+      steps.push(Object.freeze({
+        index,
+        capability: action.name,
+        risk,
+        geasGrantRequired: true as const,
+        humanApprovalRequired: risk === 'high',
+        freshObservationRequired: true as const,
+      }));
     }
-    const risk = actionRisk(action.step);
-    steps.push(Object.freeze({
-      index,
-      capability: action.name,
-      risk,
-      geasGrantRequired: true as const,
-      humanApprovalRequired: risk === 'high',
-      freshObservationRequired: true as const,
-    }));
+    return Object.freeze({
+      status: 'preview-only' as const,
+      authorizesAction: false as const,
+      steps: Object.freeze(steps),
+    });
+  } catch {
+    // A revoked proxy or a throwing trap is a refusal. Its error may carry input text.
+    return refusedPlan('invalid-plan');
   }
-  return Object.freeze({
-    status: 'preview-only' as const,
-    authorizesAction: false as const,
-    steps: Object.freeze(steps),
-  });
 }
 
 type Reply = GovernedToolReceipt | 'stopped' | 'busy' | 'unsupported' | 'stale-view' | 'action-limit';

@@ -314,6 +314,25 @@ test('offline rehearsal rejects entire invalid plans without returning arbitrary
   assert.ok(bounded.status === 'preview-only' && bounded.steps.length === 8);
 });
 
+test('offline rehearsal refuses, rather than throws, when reading the plan fails or its length lies', () => {
+  const fail = () => { throw new Error('private fixture text'); };
+  const revoked = Proxy.revocable([top], {});
+  revoked.revoke();
+  const withLength = (length: unknown) =>
+    new Proxy([top], { get: (plan, key) => key === 'length' ? length : Reflect.get(plan, key) });
+  for (const [plan, reason] of [
+    [revoked.proxy, 'invalid-plan'],
+    [new Proxy([top], { get: fail }), 'invalid-plan'],
+    [new Proxy([top], { getOwnPropertyDescriptor: fail }), 'invalid-plan'],
+    [withLength(Number.NaN), 'invalid-plan'],
+    [withLength(1.5), 'invalid-plan'],
+    [withLength('1'), 'invalid-plan'],
+    [withLength(2), 'unsupported-command'],
+  ] as const) {
+    assert.deepEqual(rehearseOfflineSteering(plan), { status: 'refused', reason, authorizesAction: false });
+  }
+});
+
 test('rehearsal does not consume a view, action budget, or revoke the real gate', async () => {
   const f = fixture({ resolveGrant: async () => null });
   assert.ok(rehearseOfflineSteering(Array(8).fill(top)).status === 'preview-only');
