@@ -22,6 +22,7 @@ export const PendingApprovalList: React.FC<ListProps> = ({ approvals, busy, onDe
   <ul className="grid gap-3">
     {approvals.map((approval) => {
       const name = approval.connectionName || approval.connectionId;
+      const approveLabel = approval.relatedTaskId ? 'Approve and run' : 'Approve';
       return (
         <li key={approval.id} className="rounded-sm border border-amber-500/30 bg-slate-900/50 p-4">
           <div className="font-semibold">{name}</div>
@@ -30,8 +31,8 @@ export const PendingApprovalList: React.FC<ListProps> = ({ approvals, busy, onDe
             {approval.relatedTaskId ? 'Approving runs the waiting task once.' : 'Approving records your decision and runs nothing.'}
           </p>
           <div className="mt-3 flex gap-2">
-            <button type="button" disabled={busy === approval.id} onClick={() => onDecide(approval, 'approved')} aria-label={`Approve the request for ${name}`} className="min-h-11 rounded-sm border border-emerald-500/30 px-3 text-xs text-emerald-300 disabled:opacity-50">
-              {approval.relatedTaskId ? 'Approve and run' : 'Approve'}
+            <button type="button" disabled={busy === approval.id} onClick={() => onDecide(approval, 'approved')} aria-label={`${approveLabel} the request for ${name}`} className="min-h-11 rounded-sm border border-emerald-500/30 px-3 text-xs text-emerald-300 disabled:opacity-50">
+              {approveLabel}
             </button>
             <button type="button" disabled={busy === approval.id} onClick={() => onDecide(approval, 'rejected')} aria-label={`Reject the request for ${name}`} className="min-h-11 rounded-sm border border-slate-700 px-3 text-xs text-slate-300 disabled:opacity-50">
               Reject

@@ -260,7 +260,8 @@ test('saves go out one at a time, so an older one cannot land last', async () =>
 test('an approval request says what a tap does, and its outcome is never better than the task', () => {
   const approval = { id: 'a1', connectionId: 'c1', connectionName: 'CRM', requestedBy: 'agent-1', action: 'agent-task', scope: ['research'], relatedTaskId: 't1', createdAt: '2026-01-01T00:00:00.000Z' };
   const markup = (relatedTaskId: string | null) => renderToStaticMarkup(createElement(PendingApprovalList, { approvals: [{ ...approval, relatedTaskId }], busy: null, onDecide: () => {} }));
-  assert.match(markup('t1'), /Approve and run/);
+  assert.match(markup('t1'), /aria-label="Approve and run the request for CRM"[^>]*>Approve and run<\/button>/);
+  assert.match(markup(null), /aria-label="Approve the request for CRM"[^>]*>Approve<\/button>/);
   assert.match(markup('t1'), /aria-label="Reject the request for CRM"/);
   assert.match(markup(null), /runs nothing/);
   assert.doesNotMatch(markup(null), /Approve and run/);
@@ -281,6 +282,14 @@ test('a mission report offers only the decisions its state allows, and is never 
   const markup = (report: MissionReport) => renderToStaticMarkup(createElement(MissionReportView, {
     report, busy: false, onCancel: () => {}, onReconcile: () => {}, onReview: () => {},
   }));
+  const steps = [...base.record.steps, { id: 'verify', objective: 'Verify the change.', status: 'reconciliation-required' }];
+  const multiple = markup({ ...base, record: { steps } });
+  for (const step of steps) {
+    assert.ok(multiple.includes(`>${step.objective}</legend>`));
+    for (const label of ['It happened', 'It did not happen', 'Where you saw that']) {
+      assert.ok(multiple.includes(`aria-label="${label} for step ${step.id}"`));
+    }
+  }
   assert.match(markup(base), /It did not happen/);
   assert.match(markup(base), /Cancel mission/);
   assert.doesNotMatch(markup(base), /Accept this report/);

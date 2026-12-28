@@ -45,12 +45,12 @@ export const MissionReportView: React.FC<ReportProps> = ({ report, busy, onCance
         <fieldset className="space-y-3 rounded-sm border border-amber-500/30 p-3">
           <legend className="px-1 text-xs font-bold">What happened to these steps?</legend>
           {open.map(step => (
-            <div key={step.id} className="space-y-1 text-xs">
-              <p>{step.objective}</p>
-              <label className="mr-4 inline-flex min-h-11 items-center gap-2"><input type="radio" name={`${report.missionId}-${step.id}`} onChange={() => update(step.id, { outcome: 'effect-confirmed' })} />It happened</label>
-              <label className="inline-flex min-h-11 items-center gap-2"><input type="radio" name={`${report.missionId}-${step.id}`} onChange={() => update(step.id, { outcome: 'effect-absent' })} />It did not happen</label>
-              <label className="block">Where you saw that<input className={field} value={findings[step.id]?.evidenceRef ?? ''} onChange={event => update(step.id, { evidenceRef: event.target.value })} /></label>
-            </div>
+            <fieldset key={step.id} className="min-w-0 space-y-1 text-xs">
+              <legend className="font-semibold">{step.objective}</legend>
+              <label className="mr-4 inline-flex min-h-11 items-center gap-2"><input type="radio" aria-label={`It happened for step ${step.id}`} name={`${report.missionId}-${step.id}`} onChange={() => update(step.id, { outcome: 'effect-confirmed' })} />It happened</label>
+              <label className="inline-flex min-h-11 items-center gap-2"><input type="radio" aria-label={`It did not happen for step ${step.id}`} name={`${report.missionId}-${step.id}`} onChange={() => update(step.id, { outcome: 'effect-absent' })} />It did not happen</label>
+              <label className="block">Where you saw that<input aria-label={`Where you saw that for step ${step.id}`} className={field} value={findings[step.id]?.evidenceRef ?? ''} onChange={event => update(step.id, { evidenceRef: event.target.value })} /></label>
+            </fieldset>
           ))}
           <button type="button" className={button} disabled={busy || !ready} onClick={() => onReconcile(open.map(step => ({ stepId: step.id, outcome: findings[step.id]!.outcome, evidenceRef: findings[step.id]!.evidenceRef })))}>Settle these steps</button>
         </fieldset>
@@ -136,7 +136,7 @@ export const MissionControl: React.FC = () => {
         </div>
       )}
       {isKnownEmpty({ loading, problem, count: missions.length })
-        ? <p className="text-sm text-slate-500">No missions yet.</p>
+        ? <p className="text-sm text-slate-400">No missions yet.</p>
         : missions.map(mission => (
           <article key={mission.id} className="rounded-sm border border-slate-800 bg-slate-900/50 p-4">
             <div className="font-semibold">{mission.title}</div>
@@ -147,7 +147,7 @@ export const MissionControl: React.FC = () => {
                   onCancel={reason => void decide('cancel', { reason })}
                   onReconcile={decisions => void decide('reconcile', { decisions })}
                   onReview={decision => void decide('review', { decision, reportSha256: report.reportSha256 })} />
-              : <button type="button" className={`${button} mt-3`} disabled={busy} onClick={() => void read(mission.id)} aria-label={`Open the report of ${mission.title}`}>Open report</button>}
+              : <button type="button" className={`${button} mt-3`} disabled={busy} onClick={() => void read(mission.id)} aria-label={`Open report for ${mission.title}`}>Open report</button>}
           </article>
         ))}
     </section>
