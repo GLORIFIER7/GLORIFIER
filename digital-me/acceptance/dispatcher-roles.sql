@@ -4,8 +4,12 @@
 -- preflight and admission contracts. This is not evidence of the live catalog.
 CREATE ROLE glorifier_worker_app_rw NOLOGIN;
 CREATE ROLE digital_me_dispatcher NOLOGIN;
-CREATE ROLE digital_me_dispatcher_login LOGIN PASSWORD 'local-acceptance-only' IN ROLE digital_me_dispatcher;
-CREATE ROLE digital_me_admission LOGIN PASSWORD 'local-acceptance-only';
+\getenv dispatcher_password DM_DISPATCHER_PASSWORD
+\getenv admission_password DM_ADMISSION_PASSWORD
+CREATE ROLE digital_me_dispatcher_login LOGIN PASSWORD :'dispatcher_password' IN ROLE digital_me_dispatcher;
+CREATE ROLE digital_me_admission LOGIN PASSWORD :'admission_password';
+\unset dispatcher_password
+\unset admission_password
 \ir ../../database/migrations/20261115_001_glorifier_autopilot_missions.sql
 GRANT SELECT ON public.glorifier_autopilot_missions TO digital_me_dispatcher, digital_me_admission;
 GRANT INSERT ON public.glorifier_autopilot_missions TO digital_me_admission;

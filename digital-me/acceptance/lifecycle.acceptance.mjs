@@ -189,7 +189,8 @@ describe('Digital Me governed mission lifecycle',{concurrency:4,skip,timeout:240
 
   test('two publication jobs at once produce one draft',granted(async(world,id)=>{
     assert.equal((await world.work('routine')).publicationRequired,true);
-    const reports = (await Promise.all([world.work('publish'),world.work('publish')])).map(run=>run.report.outcome.status).sort();
+    const reports = (await Promise.all([world.work('publish'),world.work('publish')])).map(run=>run.report.outcome.status)
+      .sort((left,right)=>left===right?0:left<right?-1:1);
     assert.equal(reports.filter(status=>status==='PUBLISHED').length,1,reports.join());
     assert.deepEqual(kinds(world),ONCE);await reviewAndReconcile(world,id);
   }));

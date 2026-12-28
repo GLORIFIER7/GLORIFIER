@@ -2,7 +2,7 @@
 // private PostgreSQL 16 ledger and a local GitHub stand-in, and can kill it at an exact
 // point. No network, no real credential, no real signature: local evidence only.
 import {execFileSync,spawn} from 'node:child_process';
-import {createHash,generateKeyPairSync} from 'node:crypto';
+import {createHash,generateKeyPairSync,randomBytes} from 'node:crypto';
 import {cpSync,chmodSync,chownSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -25,6 +25,16 @@ const gitEnv = {PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'
 const git = (cwd,args,env={}) => run('/usr/bin/git',args,{cwd,env:{...gitEnv,...env}});
 // PostgreSQL refuses to run as root, so a root caller hands the server to its own account.
 const asRoot = process.getuid?.() === 0;
+function giveToPostgres(path) {
+  if (asRoot) chownSync(path,Number(run('/usr/bin/id',['-u','postgres'])),Number(run('/usr/bin/id',['-g','postgres'])));
+}
+function roleUrl(host,role,password,sslmode) {
+  const url = new URL('postgresql://'+host+'/glorifier');
+  url.username=role;
+  url.password=password;
+  url.searchParams.set('sslmode',sslmode);
+  return url.href;
+}
 const pgRun = (tool,args,options) => asRoot ? run('/usr/sbin/runuser',['-u','postgres','--',join(pgBin,tool),...args],options) : run(join(pgBin,tool),args,options);
 const freePort = () => new Promise(done=>{const s = createServer().listen(0,'127.0.0.1',()=>{const {port} = s.address();s.close(()=>done(port));});});
 
@@ -38,18 +48,28 @@ export async function prepareSuite({repair}) {
   writeFileSync(join(tls,'san.cnf'),'subjectAltName=DNS:'+NEON+'\n');
   ssl('x509','-req','-days','2','-in','server.csr','-CA','ca.crt','-CAkey','ca.key','-CAcreateserial','-extfile','san.cnf','-out','server.crt');
   const template = join(dir,'template');mkdirSync(template);
-  if (asRoot) chownSync(template,Number(run('/usr/bin/id',['-u','postgres'])),Number(run('/usr/bin/id',['-g','postgres'])));
-  pgRun('initdb',['-D',template,'-U','postgres','-A','scram-sha-256','--pwfile='+passwordFile(dir),'--no-sync','-E','UTF8','--locale=C']);
+  giveToPostgres(template);
+  // Separate credentials per role and per throwaway suite. The scheduler never receives
+  // the administrator credential, and initdb gets only a private file path in its argv.
+  const credentials = {admin:randomBytes(32).toString('hex'),dispatcher:randomBytes(32).toString('hex'),admission:randomBytes(32).toString('hex')};
+  const passwordFile = join(dir,'pw');
+  try {
+    writeFileSync(passwordFile,credentials.admin+'\n',{flag:'wx',mode:0o600});
+    giveToPostgres(passwordFile);
+    pgRun('initdb',['-D',template,'-U','postgres','-A','scram-sha-256','--pwfile='+passwordFile,'--no-sync','-E','UTF8','--locale=C']);
+  } finally {rmSync(passwordFile,{force:true});}
   for (const name of ['server.crt','server.key']) {
     cpSync(join(tls,name),join(template,name));chmodSync(join(template,name),0o600);
-    if (asRoot) chownSync(join(template,name),Number(run('/usr/bin/id',['-u','postgres'])),Number(run('/usr/bin/id',['-g','postgres'])));
+    giveToPostgres(join(template,name));
   }
   const port = await freePort();
   startServer(template,port,dir);
-  const psql = (database,...args) => run(join(pgBin,'psql'),['-X','-q','-v','ON_ERROR_STOP=1','-h','127.0.0.1','-p',String(port),'-U','postgres','-d',database,...args],{env:{PGPASSWORD:'local-acceptance-only'}});
-  psql('postgres','-c','CREATE DATABASE glorifier');
-  psql('glorifier','-f',fileURLToPath(new URL('./dispatcher-roles.sql',import.meta.url)));
-  stopServer(template);
+  const psql = (database,...args) => run(join(pgBin,'psql'),['-X','-q','-v','ON_ERROR_STOP=1','-h','127.0.0.1','-p',String(port),'-U','postgres','-d',database,...args],{
+    env:{PGPASSWORD:credentials.admin,DM_DISPATCHER_PASSWORD:credentials.dispatcher,DM_ADMISSION_PASSWORD:credentials.admission}});
+  try {
+    psql('postgres','-c','CREATE DATABASE glorifier');
+    psql('glorifier','-f',fileURLToPath(new URL('./dispatcher-roles.sql',import.meta.url)));
+  } finally {stopServer(template);}
 
   // The code under test is the working tree as it stands, committed only inside this directory.
   const index = join(dir,'index');
@@ -67,11 +87,10 @@ export async function prepareSuite({repair}) {
   git(dir,['init','-q','--bare',origin]);
   git(root,['push','-q',origin,source+':refs/heads/main']);
   const {privateKey,publicKey} = generateKeyPairSync('rsa',{modulusLength:2048});
-  return {dir,tls,template,origin,source,publicKey,pem:privateKey.export({type:'pkcs1',format:'pem'}),close:()=>rmSync(dir,{recursive:true,force:true})};
+  return {dir,tls,template,origin,source,publicKey,credentials,pem:privateKey.export({type:'pkcs1',format:'pem'}),close:()=>rmSync(dir,{recursive:true,force:true})};
 }
-function passwordFile(dir) {const file = join(dir,'pw');writeFileSync(file,'local-acceptance-only\n');chmodSync(file,0o644);return file;}
 function startServer(data,port,logDir) {
-  const log = join(logDir,'pg-'+port+'.log');writeFileSync(log,'');chmodSync(log,0o666);
+  const log = join(logDir,'pg-'+port+'.log');writeFileSync(log,'',{mode:0o600});giveToPostgres(log);
   pgRun('pg_ctl',['-D',data,'-w','-t','30','-l',log,'-o',`-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c ssl=on -c fsync=off -c max_connections=40`,'start'],{stdio:'ignore'});
 }
 const stopServer = data => pgRun('pg_ctl',['-D',data,'-w','-m','immediate','stop'],{stdio:'ignore'});
@@ -82,7 +101,7 @@ export async function createWorld(suite) {
   const data = join(dir,'data'), port = await freePort();
   run('/usr/bin/cp',['-a',suite.template,data]);
   startServer(data,port,dir);
-  const connection = {host:'127.0.0.1',port,database:'glorifier',user:'postgres',password:'local-acceptance-only'};
+  const connection = {host:'127.0.0.1',port,database:'glorifier',user:'postgres',password:suite.credentials.admin};
   const admin = new pg.Pool({...connection,max:2});admin.on('error',()=>{});
   const gitDir = join(dir,'origin.git'), work = join(dir,'work');
   git(dir,['clone','-q','--bare',suite.origin,gitDir]);
@@ -104,7 +123,7 @@ export async function createWorld(suite) {
     const env = {PATH:process.env.PATH,HOME:dir,TMPDIR:dir,NODE_EXTRA_CA_CERTS:join(suite.tls,'ca.crt'),
       GITHUB_REPOSITORY:'GLORIFIER7/GLORIFIER',GITHUB_REF:'refs/heads/main',GITHUB_SHA:sha,GITHUB_RUN_ID:String(runs),GITHUB_RUN_ATTEMPT:'1',
       GITHUB_EVENT_NAME:'push',GITHUB_TOKEN:'local-read-token',GITHUB_OUTPUT:output,DIGITAL_ME_DISPATCHER_ENABLED:'true',DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED:'true',
-      DIGITAL_ME_DISPATCHER_MODE:mode,DIGITAL_ME_DISPATCHER_DATABASE_URL:'postgresql://digital_me_dispatcher_login:local-acceptance-only@'+NEON+'/glorifier?sslmode=require',
+      DIGITAL_ME_DISPATCHER_MODE:mode,DIGITAL_ME_DISPATCHER_DATABASE_URL:roleUrl(NEON,'digital_me_dispatcher_login',suite.credentials.dispatcher,'require'),
       DIGITAL_ME_RULESET_ATTESTATION:Buffer.from(JSON.stringify(attestation)).toString('base64'),
       ...(mode==='publish'?{DIGITAL_ME_APP_PRIVATE_KEY:suite.pem}:{}),
       ACCEPTANCE_GITHUB_PORT:String(github.port),ACCEPTANCE_PG_PORT:String(port),...(killAt?{ACCEPTANCE_KILL_AT:killAt}:{})};
@@ -131,10 +150,10 @@ export async function createWorld(suite) {
     async admit() {
       const sha = main(), {id} = github.comment('/glorifier fix',sha);
       const env = {DIGITAL_ME_ADMISSION_ENABLED:'true',GITHUB_REPOSITORY:'GLORIFIER7/GLORIFIER',GITHUB_EVENT_NAME:'issue_comment',GITHUB_REF:'refs/heads/main',GITHUB_ACTOR_ID:String(OWNER.id),GITHUB_TRIGGERING_ACTOR:OWNER.login,GITHUB_SHA:sha,GITHUB_TOKEN:'local-read-token',
-        DIGITAL_ME_ADMISSION_DATABASE_URL:'postgresql://digital_me_admission:local-acceptance-only@localhost/glorifier?sslmode=verify-full'};
+        DIGITAL_ME_ADMISSION_DATABASE_URL:roleUrl('localhost','digital_me_admission',suite.credentials.admission,'verify-full')};
       const event = {action:'created',repository:{full_name:'GLORIFIER7/GLORIFIER'},sender:OWNER,comment:{id,user:OWNER,body:'/glorifier fix'},issue:{number:471,state:'open'}};
       return runAdmission({env,event},{verifyTarget:context=>verifyCodingTarget({...context,fetcher:(url,init)=>{const u = new URL(url);return fetch('http://127.0.0.1:'+github.port+u.pathname+u.search,init);}}),
-        openStore:async()=>new WorkerAutopilotMissionStore({connectionString:'postgresql://local/glorifier'},{requester:'github:32674233',allowAll:false},()=>new pg.Client({...connection,user:'digital_me_admission'}))});
+        openStore:async()=>new WorkerAutopilotMissionStore({connectionString:'postgresql://local/glorifier'},{requester:'github:32674233',allowAll:false},()=>new pg.Client({...connection,user:'digital_me_admission',password:suite.credentials.admission}))});
     },
     /** The owner's own one-time grant template, with only the values it tells the owner to edit. */
     async grant(edit = sql=>sql.replaceAll('PASTE_MAIN_SHA_HERE',main()),file = 'DIGITAL-ME-REVIEWED-REPAIR-owner-grant.sql') {
