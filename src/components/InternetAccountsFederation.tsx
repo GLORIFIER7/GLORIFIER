@@ -314,7 +314,7 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
                         : 'bg-slate-800 text-slate-400 border border-slate-700'
                     }`}
                   >
-                    {selectedAccount.privacyShieldActive ? 'ON' : 'OFF'}
+                    {selectedAccount.privacyShieldActive ? 'Preference on' : 'Preference off'}
                   </button>
                 </div>
 
@@ -334,7 +334,7 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
                         : 'bg-slate-800 text-slate-400 border border-slate-700'
                     }`}
                   >
-                    {selectedAccount.autoSyncEnabled ? 'ON' : 'OFF'}
+                    {selectedAccount.autoSyncEnabled ? 'Preference on' : 'Preference off'}
                   </button>
                 </div>
               </div>
