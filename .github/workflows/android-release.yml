@@ -141,6 +141,15 @@ jobs:
           print("Pinned Gradle 9.8.2 to the locally verified binary archive.")
           PY
 
+      # Maven Central answers some of GitHub's shared addresses with 429 (too many requests), which failed
+      # this build before it compiled anything. Libraries that an earlier main build downloaded are reused.
+      - name: Restore downloaded Android libraries
+        uses: actions/cache@v6
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: android-libraries-${{ runner.os }}-${{ hashFiles('android/**/*.gradle', 'package-lock.json') }}
+          restore-keys: android-libraries-${{ runner.os }}-
+
       - name: Prepare Android release signing
         id: signing
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
