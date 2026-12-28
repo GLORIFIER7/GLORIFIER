@@ -232,6 +232,9 @@ test('a task interrupted shortly before a restart is failed once its grace perio
   assert.equal((await getAgentTask(live.id))?.status, 'running');
 });
 
+// CI runs only the database test files its workflow names, so this one brings the mission stores along.
+import './autopilot-mission-store.postgres.integration.test.ts';
+
 // CI runs only the database test files its workflow names, so these cases share this one.
 // They use the application's own pool, pointed at an empty schema: a new installation.
 test('features work on a database where nothing has been used yet', async t => {
