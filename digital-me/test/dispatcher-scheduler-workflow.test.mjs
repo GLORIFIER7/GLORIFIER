@@ -212,3 +212,8 @@ test('publication waits on a fail-closed check of the approval gate, run without
   assert.doesNotMatch(fresh,/needs: \[dispatcher, publication-approval\]/);
   assert.equal(count(workflow,'needs: [dispatcher, publication-approval]'),1);
 });
+
+test('new interruption recovery is not activated by the existing production workflow',()=>{
+  assert.doesNotMatch(workflow,/DIGITAL_ME_INTERRUPTION_RECOVERY_APPROVED_SOURCE_SHA/);
+  assert.match(entry,/const interrupted=await runApprovedInterruptionRecovery\(\{sourceSha:base,approvedSourceSha:env\.DIGITAL_ME_INTERRUPTION_RECOVERY_APPROVED_SOURCE_SHA\},async\(\)=>\{[\s\S]*return read\(/);
+});

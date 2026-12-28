@@ -112,7 +112,7 @@ export async function createWorld(suite) {
   let runs = 1000;
   const workers = new Set();
 
-  function startWorker(mode,{killAt,sha=main()}={}) {
+  function startWorker(mode,{killAt,sha=main(),recoveryApproved=true}={}) {
     git(work,['fetch','-q','origin','main']);
     const tree = join(dir,'run-'+(++runs));
     // Each GitHub job has its own clean checkout.
@@ -125,6 +125,7 @@ export async function createWorld(suite) {
       GITHUB_EVENT_NAME:'push',GITHUB_TOKEN:'local-read-token',GITHUB_OUTPUT:output,DIGITAL_ME_DISPATCHER_ENABLED:'true',DIGITAL_ME_DISPATCHER_FREE_TIER_CONFIRMED:'true',
       DIGITAL_ME_DISPATCHER_MODE:mode,DIGITAL_ME_DISPATCHER_DATABASE_URL:roleUrl(NEON,'digital_me_dispatcher_login',suite.credentials.dispatcher,'require'),
       DIGITAL_ME_RULESET_ATTESTATION:Buffer.from(JSON.stringify(attestation)).toString('base64'),
+      ...(recoveryApproved?{DIGITAL_ME_INTERRUPTION_RECOVERY_APPROVED_SOURCE_SHA:sha}:{}),
       ...(mode==='publish'?{DIGITAL_ME_APP_PRIVATE_KEY:suite.pem}:{}),
       ACCEPTANCE_GITHUB_PORT:String(github.port),ACCEPTANCE_PG_PORT:String(port),...(killAt?{ACCEPTANCE_KILL_AT:killAt}:{})};
     const child = spawn(process.execPath,['--import','tsx/esm','--import',fileURLToPath(new URL('./worker-preload.mjs',import.meta.url)),'digital-me/src/dispatcher-scheduler-entry.mjs'],{cwd:tree,env,detached:true,stdio:['ignore','pipe','pipe']});

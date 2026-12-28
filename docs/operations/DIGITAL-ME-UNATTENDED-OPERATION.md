@@ -60,3 +60,7 @@ That is **local** evidence. The ledger is real. GitHub, its signatures, its chec
 
 - **Running the acceptance suite in CI.** It needs a PostgreSQL service in a workflow, which is an owner-controlled file.
 - **A standing policy,** under which the scheduler would admit listed repairs without a comment and a grant for each. It needs a migration, a workflow change and a Founder decision on scope, expiry and a daily limit. The broader activation hold on #471 stays in place.
+
+## Activation boundary
+
+The new interruption-recovery path is disabled by default. Merging the source does not permit it to read or settle historical mission rows. The isolated acceptance harness supplies an exact-source opt-in; existing production workflows deliberately do not. Future activation requires a separately reviewed and Founder-authorized protected workflow, exact signed revision, scoped recovery authorization, durable acceptance evidence and verified zero-cost capacity. Existing lease quarantine and prior scheduler behavior are unchanged.

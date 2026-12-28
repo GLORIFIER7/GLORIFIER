@@ -335,6 +335,15 @@ export function createGithubEvidence({api,resolveManifest}={}){
   const final=await api(ROOT+'/commits/'+mergedHead),merged=await api(ROOT+'/commits/'+mergeSha);
   requireThat(signed(final,mergedHead)&&signed(merged,mergeSha)&&filesMatch(merged,expected)&&sha(final.commit?.tree?.sha)&&merged.commit?.tree?.sha===final.commit.tree.sha&&
     [1,2].includes(merged.parents?.length)&&(merged.parents.length===1||merged.parents[1]?.sha===mergedHead));
+  // Review metadata sometimes reattributes an older approval to a branch
+  // update. The exact final head must exist and be verified before its review
+  // and trusted checks; timestamps alone do not prove a review took place.
+  const committedAt=final.commit?.committer?.date,verifiedAt=final.commit?.verification?.verified_at;
+  requireThat(typeof committedAt==='string'&&typeof verifiedAt==='string');
+  const committedStamp=Date.parse(committedAt),verifiedStamp=Date.parse(verifiedAt);
+  requireThat(Number.isFinite(committedStamp)&&Number.isFinite(verifiedStamp));
+  const finalHeadLowerBound=Math.max(committedStamp,verifiedStamp);
+  requireThat(finalHeadLowerBound<stamp);
   const mergedOn=merged.parents[0]?.sha;
   if(updated){requireThat(sha(mergedOn));const moved=await api(ROOT+'/compare/'+base+'...'+mergedOn+'?per_page=1');requireThat(moved?.status==='ahead'&&moved.behind_by===0&&moved.base_commit?.sha===base&&moved.merge_base_commit?.sha===base);}
   else requireThat(mergedOn===base);
@@ -342,10 +351,10 @@ export function createGithubEvidence({api,resolveManifest}={}){
   const reviews=await api(ROOT+'/pulls/'+pr+'/reviews?per_page=100');
   requireThat(Array.isArray(reviews)&&reviews.length<100);
   const ownerReviews=reviews.filter(r=>r?.user?.id===32674233&&r.user.login==='GLORIFIER7'&&['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(r.state)).sort((a,b)=>a.id-b.id);
-  const review=ownerReviews.at(-1);requireThat(review?.state==='APPROVED'&&positive(review.id)&&review.commit_id===mergedHead&&Number.isFinite(Date.parse(review.submitted_at))&&Date.parse(review.submitted_at)<=stamp);
+  const review=ownerReviews.at(-1);requireThat(review?.state==='APPROVED'&&positive(review.id)&&review.commit_id===mergedHead&&Number.isFinite(Date.parse(review.submitted_at))&&Date.parse(review.submitted_at)>finalHeadLowerBound&&Date.parse(review.submitted_at)<=stamp);
   const checks=await api(ROOT+'/commits/'+mergedHead+'/check-runs?per_page=100');
   requireThat(Array.isArray(checks?.check_runs)&&checks.total_count===checks.check_runs.length&&checks.total_count<100);
-  const checkIds=CHECKS.map(name=>{const matching=checks.check_runs.filter(c=>c?.name===name&&c.app?.id===15368&&c.head_sha===mergedHead);requireThat(matching.length===1);const c=matching[0];requireThat(positive(c.id)&&c.status==='completed'&&c.conclusion==='success'&&Number.isFinite(Date.parse(c.completed_at))&&Date.parse(c.completed_at)<=stamp);return c.id;});
+  const checkIds=CHECKS.map(name=>{const matching=checks.check_runs.filter(c=>c?.name===name&&c.app?.id===15368&&c.head_sha===mergedHead);requireThat(matching.length===1);const c=matching[0];requireThat(positive(c.id)&&c.status==='completed'&&c.conclusion==='success'&&Number.isFinite(Date.parse(c.completed_at))&&Date.parse(c.completed_at)>finalHeadLowerBound&&Date.parse(c.completed_at)<=stamp);return c.id;});
   requireThat(new Set(checkIds).size===CHECKS.length);
   await verifyProtectedSource(sourceSha,expected);
   const after=await api(ROOT+'/pulls/'+pr);requireThat(match(after)&&after.head.sha===mergedHead&&after.merged===true&&after.state==='closed'&&after.draft===false&&after.merge_commit_sha===mergeSha&&after.merged_at===mergedAt&&(await readMain()).sha===sourceSha);

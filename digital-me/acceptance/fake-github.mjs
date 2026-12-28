@@ -41,7 +41,8 @@ export async function startFakeGithub({gitDir,publicKey}) {
 
   function commitJson(sha) {
     if (!sha) return null;
-    const [tree,parents,email,at] = text('show','-s','--format=%T%n%P%n%ae%n%at',sha).split('\n');
+    const [tree,parents,email,at,ct] = text('show','-s','--format=%T%n%P%n%ae%n%at%n%ct',sha).split('\n');
+    const committedAt=new Date(Number(ct)*1000).toISOString();
     const list = parents ? parents.split(' ') : [];
     const files = (list.length ? text('diff-tree','-r','--no-renames','--no-commit-id',list[0],sha) : '').split('\n').filter(Boolean).map(line=>{
       const [,, ,after,kind] = line.split('\t')[0].split(' ');
@@ -49,7 +50,7 @@ export async function startFakeGithub({gitDir,publicKey}) {
     });
     const author = state.authors.get(sha) ?? OWNER;
     return {sha,author,committer:WEB_FLOW,parents:list.map(parent=>({sha:parent})),files,
-      commit:{tree:{sha:tree},verification:{verified:true,reason:'valid',signature:'-----BEGIN PGP SIGNATURE-----\nstand-in\n',
+      commit:{tree:{sha:tree},committer:{date:committedAt},verification:{verified:true,reason:'valid',verified_at:committedAt,signature:'-----BEGIN PGP SIGNATURE-----\nstand-in\n',
         payload:`tree ${tree}\n${list.map(p=>'parent '+p+'\n').join('')}author ${author.login} <${email}> ${at} +0000\ncommitter GitHub <noreply@github.com> ${at} +0000\n\nmessage`}}};
   }
   function writeCommit({parents,treeSource,additions=[],message,author,ref,expected}) {
@@ -186,14 +187,17 @@ export async function startFakeGithub({gitDir,publicKey}) {
     comment(body,sha) {const number = id();state.comments.set(number,{id:number,body,user:OWNER,issue_url:'https://api.github.com'+ROOT+'/issues/471',created_at:'2026-12-28T00:00:00Z',updated_at:'2026-12-28T00:00:00Z'});return {id:number,sha};},
     /** A reviewer's work: CI finishes, the owner approves the exact head, and main takes a squash merge. */
     reviewAndMerge(number,{at=Date.now(),approver=OWNER}={}) {
-      const pr = state.pulls.get(number), before = new Date(at-60000).toISOString();
+      const pr = state.pulls.get(number);
       pr.headSha = resolve('refs/heads/'+pr.branch);
+      // Synthetic review/check times must strictly follow the final commit.
+      const observedAt=Math.max(at,Date.parse(commitJson(pr.headSha).commit.verification.verified_at)+2);
+      const before=new Date(observedAt-1).toISOString();
       state.checks.set(pr.headSha,CHECKS.map(name=>({id:id(),name,app:{id:15368},head_sha:pr.headSha,status:'completed',conclusion:'success',completed_at:before})));
       state.reviews.set(number,[{id:id(),user:approver,state:'APPROVED',commit_id:pr.headSha,submitted_at:before}]);
       const main = resolve('refs/heads/main');
       if (text('merge-base',main,pr.headSha)!==main) throw Error('Branch is not up to date with main');
       pr.mergeSha = writeCommit({parents:[main],treeSource:pr.headSha,message:pr.title,author:OWNER,ref:'refs/heads/main',expected:main});
-      Object.assign(pr,{state:'closed',draft:false,merged:true,mergedAt:new Date(at).toISOString()});
+      Object.assign(pr,{state:'closed',draft:false,merged:true,mergedAt:new Date(observedAt).toISOString()});
       return pr.mergeSha;
     },
     /** Something other than Digital Me writes to a branch. */

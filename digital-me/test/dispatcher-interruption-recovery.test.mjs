@@ -1,7 +1,7 @@
 import test from 'node:test';
 import {reconcileMergedMissions} from '../src/dispatcher-merge-reconciliation.mjs';
 import assert from 'node:assert/strict';
-import {MAX_SETTLEMENTS_PER_TICK,PUBLICATION_SETTLE_MS,readInterruption,recoverInterruptedMissions} from '../src/dispatcher-interruption-recovery.mjs';
+import {MAX_SETTLEMENTS_PER_TICK,PUBLICATION_SETTLE_MS,readInterruption,recoverInterruptedMissions,runApprovedInterruptionRecovery} from '../src/dispatcher-interruption-recovery.mjs';
 
 const now=Date.parse('2026-12-28T10:00:00Z'),ago=ms=>new Date(now-ms).toISOString(),minutes=n=>n*60_000;
 const base='a'.repeat(40),head='b'.repeat(40),digest='c'.repeat(64),recipeId='dispatcher-receipt-limit';
@@ -176,4 +176,17 @@ test('a merge between publication intent and recovery needs the exact independen
   const ready=await recover('REVIEW_READY');
   assert.equal((await ready.reconcile(verified)).pending,1,'a review-ready receipt cannot predate an existing merge');
   assert.equal((await ready.reconcile({...verified,mergedAt:ago(-minutes(1))})).reconciled,1);
+});
+
+test('new historical recovery is inert without exact source opt-in',async()=>{
+  const sourceSha='a'.repeat(40);
+  let calls=0;
+  const recover=async()=>{calls++;return {status:'fixture'};};
+  for(const approvedSourceSha of [undefined,'','true','b'.repeat(40),true]){
+    assert.deepEqual(await runApprovedInterruptionRecovery({sourceSha,approvedSourceSha},recover),
+      {status:'INTERRUPTION_RECOVERY_NOT_AUTHORIZED'});
+  }
+  assert.equal(calls,0);
+  assert.deepEqual(await runApprovedInterruptionRecovery({sourceSha,approvedSourceSha:sourceSha},recover),{status:'fixture'});
+  assert.equal(calls,1);
 });

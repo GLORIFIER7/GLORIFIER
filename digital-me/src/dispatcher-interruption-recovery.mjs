@@ -14,6 +14,14 @@
 import {isReviewedDispatcherRecipe} from './dispatcher-recipe-catalog.mjs';
 
 const repo='GLORIFIER7/GLORIFIER',owner='github:32674233';
+// A signed source merge must not activate new historical-row mutations. This
+// opt-in is intentionally not supplied by any existing production workflow.
+export async function runApprovedInterruptionRecovery({sourceSha,approvedSourceSha},recover){
+  if(typeof sourceSha!=='string'||!(/^[a-f0-9]{40}$/).test(sourceSha)||approvedSourceSha!==sourceSha)
+    return {status:'INTERRUPTION_RECOVERY_NOT_AUTHORIZED'};
+  return recover();
+}
+
 export const MAX_ATTEMPTS=2;
 export const MAX_SETTLEMENTS_PER_TICK=10;
 // The publication lease is five minutes and is not renewed. The rest covers a GitHub request
