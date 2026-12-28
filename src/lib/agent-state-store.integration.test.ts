@@ -5,6 +5,8 @@ import { once } from 'node:events';
 import { after, before, test } from 'node:test';
 import { Pool } from 'pg';
 import { PostgresAgentStateStore, type AgentStateQuery } from './agent-state-store.ts';
+// CI runs only the database test files its workflow names, so this one brings its neighbour along.
+import './database-connection-loss.postgres.integration.test.ts';
 
 let adminPool: Pool | undefined;
 let pool: Pool | undefined;
@@ -212,6 +214,29 @@ test('recovers stale running tasks without replaying them or interrupting fresh 
   );
 });
 
+test('a task interrupted shortly before a restart is failed once its grace period ends, without another restart', async () => {
+  const { getAgentTask, initializeAgentRuntimePersistence, recoverInterruptedAgentTasks } = await import('./agent-runtime.ts');
+  const interruptedAt = new Date(Date.now() - 5 * 60_000).toISOString();
+  const interrupted = { id: 'task-interrupted-' + randomUUID(), status: 'running', createdAt: interruptedAt, updatedAt: interruptedAt };
+  const live = { ...interrupted, id: 'task-live-' + randomUUID() };
+  await store.save('task', interrupted);
+  await store.save('task', live);
+  assert.equal(await initializeAgentRuntimePersistence(store), true);
+  assert.equal((await getAgentTask(interrupted.id))?.status, 'running', 'the restart itself is inside the grace period');
+
+  // The rest of the grace period passes; only the task whose process is alive has a heartbeat.
+  await pool!.query("UPDATE glorifier_agent_state SET updated_at = updated_at - INTERVAL '26 minutes' WHERE id = ANY($1)", [[interrupted.id, live.id]]);
+  assert.equal(await store.heartbeatRunningTask(live.id), true);
+  assert.equal(await recoverInterruptedAgentTasks(), 1);
+  const recovered = await getAgentTask(interrupted.id);
+  assert.equal(recovered?.status, 'failed');
+  assert.match(recovered?.error || '', /automatic replay is disabled/);
+  assert.equal((await getAgentTask(live.id))?.status, 'running');
+});
+
+// CI runs only the database test files its workflow names, so this one brings the mission stores along.
+import './autopilot-mission-store.postgres.integration.test.ts';
+
 // CI runs only the database test files its workflow names, so these cases share this one.
 // They use the application's own pool, pointed at an empty schema: a new installation.
 test('features work on a database where nothing has been used yet', async t => {
@@ -283,6 +308,29 @@ test('features work on a database where nothing has been used yet', async t => {
       assert.equal(row.evidence_status, 'not_verified');
       assert.equal(row.source, 'report-1');
       assert.equal(row.metadata.metricType, 'hours-saved');
+    });
+
+    await t.test('simultaneous AI requests never exceed the free allowance of the day', async () => {
+      const { initializeRepositoryProviderBudget, isRepositoryProviderDayUsed, reserveRepositoryProviderRequest, RepositoryProviderQuotaExhaustedError } =
+        await import('./ai/repository-provider-budget.ts');
+      await initializeRepositoryProviderBudget();
+      const reserve = (providerId: string, limits: { requestsPerDay: number; maxTokensPerDay: number }) =>
+        Promise.allSettled(Array.from({ length: 12 }, () => reserveRepositoryProviderRequest({
+          providerId, inputTokenUpperBound: 50, limits: { requestsPerMinute: 1_000, maxInputTokens: 100, maxOutputTokens: 50, ...limits },
+        })));
+      for (const [providerId, limits] of [
+        ['by-requests', { requestsPerDay: 5, maxTokensPerDay: 100_000 }],
+        ['by-tokens', { requestsPerDay: 1_000, maxTokensPerDay: 599 }],
+      ] as const) {
+        const requests = await reserve(providerId, limits);
+        assert.equal(requests.filter(request => request.status === 'fulfilled').length, 5, providerId);
+        assert.ok(requests.every(request => request.status === 'fulfilled' || request.reason instanceof RepositoryProviderQuotaExhaustedError));
+      }
+      assert.deepEqual((await getPostgresPool().query(
+        "SELECT window_kind, SUM(requests_used)::int AS requests, SUM(tokens_reserved)::int AS tokens FROM glorifier_repository_provider_usage WHERE provider_id = 'by-requests' GROUP BY window_kind ORDER BY window_kind")).rows,
+      [{ window_kind: 'day', requests: 5, tokens: 500 }, { window_kind: 'minute', requests: 5, tokens: 500 }],
+      'a refused request is counted in neither window');
+      assert.equal(await isRepositoryProviderDayUsed('by-requests', 5), true);
     });
 
     await t.test('a recorded outcome can be disputed', async () => {

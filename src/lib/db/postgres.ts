@@ -76,13 +76,38 @@ const getDatabaseSsl = () => {
   };
 };
 
-const createPostgresPool = (): Pool => new Pool({
+/**
+ * A server restart, a failover or a cut network ends pooled connections from the outside.
+ * pg reports that as an 'error' event, on the pool for an idle connection and on the client
+ * for one that a transaction holds. Without a listener Node ends the whole process.
+ * The query that was running still rejects, and pg never hands out the lost client again,
+ * so there is nothing to retry here: the outcome of a write is the caller's to reconcile.
+ */
+const surviveLostConnections = (created: Pool): Pool => {
+  created.on('connect', (client) => {
+    client.on('error', (error: Error & { code?: string }) => {
+      // Messages can contain server, account or query details. Limit diagnostics to
+      // five-character SQLSTATE values and known socket error names.
+      const code = typeof error.code === 'string' && /^(?:[0-9A-Z]{5}|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE)$/.test(error.code)
+        ? error.code : 'unknown';
+      console.warn('[PostgreSQL] connection lost:', code);
+    });
+  });
+  // The client's listener above has already reported it.
+  created.on('error', () => undefined);
+  return created;
+};
+
+const createPostgresPool = (): Pool => surviveLostConnections(new Pool({
   ...getDatabaseConnection(),
   max: Number(process.env.DB_POOL_MAX || 5),
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 10000,
+  // A cut network sends no reset. Without probes a query that is waiting for its answer waits forever.
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 10000,
   ssl: getDatabaseSsl(),
-});
+}));
 
 export const getPostgresPool = (): Pool => {
   if (!pool) pool = createPostgresPool();

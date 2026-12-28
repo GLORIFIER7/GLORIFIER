@@ -8,6 +8,7 @@ export type AppStatePgClient = {
     rowCount?: number | null;
   }>;
   end(): Promise<void>;
+  on?(event: 'error', listener: (error: Error) => void): unknown;
 };
 
 export type AppStatePgClientFactory = (
@@ -65,6 +66,8 @@ async function withClient<T>(
 ): Promise<T> {
   const connectionString = requireConnectionString(binding);
   const client = factory(connectionString, CLIENT_OPTIONS);
+  // The running query rejects as well; without a listener a lost connection would end the process.
+  client.on?.('error', () => undefined);
   let connected = false;
   try {
     await client.connect();
