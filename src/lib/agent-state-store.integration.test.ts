@@ -540,19 +540,23 @@ test('asset seeds commit atomically across fresh processes and refuse a conflict
     }
     process.send(result, () => process.disconnect());
   `;
-  const initialize = async () => {
-    const child = spawn(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', program], {
+  const runWorker = async (source: string) => {
+    const child = spawn(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', source], {
       env: { PATH: process.env.PATH, NODE_ENV: 'test', DATABASE_URL: url.toString() },
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
     children.push(child);
-    const stopped = once(child, 'exit', { signal: AbortSignal.timeout(15_000) });
-    const [result] = await once(child, 'message', { signal: AbortSignal.timeout(15_000) });
-    const [exit] = await stopped;
-    assert.equal(exit, 0);
+    // Close follows exit and IPC shutdown. A crash must not leave us waiting for a message.
+    let result: unknown;
+    child.once('message', message => { result = message; });
+    const [code, signal] = await once(child, 'close', { signal: AbortSignal.timeout(15_000) });
+    assert.equal(code, 0, `Asset seed worker failed (${signal ?? 'code ' + code})`);
+    assert.notEqual(result, undefined, 'Asset seed worker exited without a result');
     return result;
   };
 
+  await assert.rejects(runWorker('process.exit(17)'), /Asset seed worker failed \(code 17\)/);
+  const initialize = () => runWorker(program);
   assert.deepEqual(await Promise.all([initialize(), initialize()]), ['ok', 'ok']);
   assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM canonical_asset_registry')).rows[0].count, 3);
   assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM canonical_asset_deployments')).rows[0].count, 5);
