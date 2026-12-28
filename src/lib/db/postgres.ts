@@ -86,7 +86,11 @@ const getDatabaseSsl = () => {
 const surviveLostConnections = (created: Pool): Pool => {
   created.on('connect', (client) => {
     client.on('error', (error: Error & { code?: string }) => {
-      console.warn('[PostgreSQL] connection lost:', error.code ?? error.message);
+      // Messages can contain server, account or query details. Limit diagnostics to
+      // five-character SQLSTATE values and known socket error names.
+      const code = typeof error.code === 'string' && /^(?:[0-9A-Z]{5}|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE)$/.test(error.code)
+        ? error.code : 'unknown';
+      console.warn('[PostgreSQL] connection lost:', code);
     });
   });
   // The client's listener above has already reported it.
