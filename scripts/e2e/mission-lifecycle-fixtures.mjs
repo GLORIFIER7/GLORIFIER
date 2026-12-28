@@ -6,7 +6,8 @@ import http from 'node:http';
 const REPOSITORY = '/repos/GLORIFIER7/GLORIFIER';
 export const FIXTURE_MODEL = 'fixture-model';
 const DOCUMENT = 'docs/mission-e2e.md';
-const objectId = value => createHash('sha1').update(value).digest('hex');
+// Synthetic GitHub IDs must be 40 hex characters for the real route validators.
+const objectId = value => createHash('sha256').update(value).digest('hex').slice(0, 40);
 
 export async function startFixtures({ appId, appSlug }) {
   const mainSha = objectId('main');

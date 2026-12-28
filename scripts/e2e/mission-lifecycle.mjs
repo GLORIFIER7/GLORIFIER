@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -57,7 +57,7 @@ function findPostgres() {
   const candidates = ['/usr/lib/postgresql', '/opt/homebrew/opt', '/usr/local/opt']
     .filter(existsSync)
     .flatMap(base => readdirSync(base).map(entry => path.join(base, entry, 'bin')))
-    .concat((process.env.PATH ?? '').split(path.delimiter))
+    .concat(process.getuid?.() === 0 ? ['/usr/bin', '/usr/local/bin'] : (process.env.PATH ?? '').split(path.delimiter).filter(directory => path.isAbsolute(directory)))
     .filter(directory => existsSync(path.join(directory, 'initdb')) && existsSync(path.join(directory, 'postgres')));
   const newest = candidates.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
   if (!newest) throw new Error('PostgreSQL is not installed here. Install it, or set MISSION_E2E_DATABASE_URL to an empty test database.');
@@ -73,9 +73,12 @@ async function startPostgres() {
   const data = path.join(work, 'pg');
   // PostgreSQL refuses to run as root, so a root shell hands it to the packaged account.
   const account = process.getuid?.() === 0
-    ? { uid: Number(execFileSync('id', ['-u', 'postgres'])), gid: Number(execFileSync('id', ['-g', 'postgres'])) }
+    ? { uid: Number(execFileSync('/usr/bin/id', ['-u', 'postgres'])), gid: Number(execFileSync('/usr/bin/id', ['-g', 'postgres'])) }
     : {};
-  if (account.uid) execFileSync('install', ['-d', '-o', String(account.uid), '-g', String(account.gid), data]);
+  if (account.uid !== undefined) {
+    mkdirSync(data, { mode: 0o700 });
+    chownSync(data, account.uid, account.gid);
+  }
   execFileSync(path.join(bin, 'initdb'), ['-D', data, '-U', 'postgres', '-A', 'trust', '--no-sync', '-E', 'UTF8', '--locale=C'], { ...account, cwd: '/', stdio: 'pipe' });
   const port = await freePort();
   const server = spawn(path.join(bin, 'postgres'), ['-D', data, '-p', String(port), '-k', data, '-c', 'listen_addresses=127.0.0.1', '-c', 'fsync=off'], { ...account, cwd: '/', stdio: 'ignore' });
@@ -134,7 +137,7 @@ async function main() {
     const log = path.join(work, `server-${starts}.log`);
     const now = Date.now();
     const env = {
-      PATH: process.env.PATH, HOME: work, NODE_ENV: 'development', PORT: String(port),
+      PATH: '/usr/bin:/bin', HOME: work, NODE_ENV: 'development', PORT: String(port),
       NODE_OPTIONS: `--import=${path.join(root, 'scripts/e2e/loopback-only-preload.mjs')}`,
       MISSION_E2E_FIXTURE_URL: fixtures.url, MISSION_E2E_BLOCKED_LOG: blockedLog,
       GLORIFIER_LOOPBACK_ONLY: 'true', GLORIFIER_DAEMON_ENABLED: 'false', GLORIFIER_PUBLIC_URL: base,
@@ -383,7 +386,7 @@ async function main() {
   await stopServer();
   return {
     fixtureCalls: fixtures.counts,
-    refusedOutsideHosts: [...new Set(readFileSync(blockedLog, 'utf8').split('\n').filter(Boolean))].sort(),
+    refusedOutsideHosts: [...new Set(readFileSync(blockedLog, 'utf8').split('\n').filter(Boolean))].sort((a, b) => a.localeCompare(b, 'en')),
     serverStarts: starts,
     postgresVersion: (await pool.query('SHOW server_version')).rows[0].server_version,
   };
@@ -398,14 +401,17 @@ try {
 }
 for (const cleanup of cleanups) await Promise.resolve().then(cleanup).catch(error => console.warn('cleanup:', error.message));
 
-const git = (...parameters) => spawnSync('git', parameters, { cwd: root, encoding: 'utf8' }).stdout?.trim() || null;
+const git = (...parameters) => {
+  const run = spawnSync('/usr/bin/git', parameters, { cwd: root, encoding: 'utf8' });
+  return run.status === 0 ? run.stdout.trim() : null;
+};
 const result = {
   schemaVersion: 1,
   test: 'mission-lifecycle',
   evidenceClass: 'local-simulated',
   provesNothingAbout: ['staging', 'production', 'real GitHub responses', 'real model quality', 'Digital Me publication'],
   commit: git('rev-parse', 'HEAD'),
-  worktreeClean: git('status', '--porcelain') === null,
+  worktreeClean: git('status', '--porcelain') === '',
   startedAt: startedAt.toISOString(),
   durationMs: Date.now() - startedAt.getTime(),
   status: failure ? 'failed' : 'passed',
