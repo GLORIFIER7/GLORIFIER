@@ -100,7 +100,7 @@ test("one explicitly authorized provider is verified with a bounded request and 
       return new Response(JSON.stringify({ data: [{ id: "gpt-4o" }] }), { status: 200 });
     }
     return new Response(JSON.stringify({
-      choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" } }],
+      choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" }, finish_reason: "stop" }],
       usage: { prompt_tokens: 8, completion_tokens: 5, total_tokens: 13 },
     }), { status: 200 });
   };
@@ -144,7 +144,7 @@ test("Gemini uses its native generateContent contract and exact attested endpoin
     calls.push({ url: String(url), init });
     return init.method === "GET"
       ? new Response(JSON.stringify({ models: [{ name: "models/gemini-3.1-flash-lite", supportedGenerationMethods: ["generateContent"] }] }), { status: 200 })
-      : new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "GLORIFIER_RUNTIME_PROBE_OK" }] } }] }), { status: 200 });
+      : new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "GLORIFIER_RUNTIME_PROBE_OK" }] }, finishReason: "STOP" }] }), { status: 200 });
   };
   const result = await verifySelectedLiveAiProvider("gemini", {
     ALLOW_FREE_INFERENCE: "true",
@@ -170,10 +170,10 @@ test("the evidence keeps the attested model and the model that answered apart", 
   }, { now, fetchImpl: async (_url, init) => new Response(JSON.stringify(init.method === "GET" ? catalog : reply), { status: 200 }) });
   const gemini = (report) => verify("gemini", geminiAttestation, { GEMINI_API_KEY: "test-key" },
     { models: [{ name: "models/attested-model" }] },
-    { candidates: [{ content: { parts: [{ text: "GLORIFIER_RUNTIME_PROBE_OK" }] } }], ...report });
+    { candidates: [{ content: { parts: [{ text: "GLORIFIER_RUNTIME_PROBE_OK" }] }, finishReason: "STOP" }], ...report });
   const openai = (report) => verify("openai", attestation, { OPENAI_API_KEY: "test-key" },
     { data: [{ id: "gpt-4o" }] },
-    { choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" } }], ...report });
+    { choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" }, finish_reason: "stop" }], ...report });
   const models = (result) => [result.status, result.modelId, result.servedModel, result.servedModelVerification];
 
   assert.deepEqual(models(await gemini({ modelVersion: "another-model" })), ["VERIFIED", "attested-model", "another-model", "differs"]);
@@ -195,7 +195,7 @@ test("Anthropic model catalogue preserves its query string and uses the Messages
     calls.push({ url: String(url), init });
     return init.method === "GET"
       ? new Response(JSON.stringify({ data: [{ id: "claude-sonnet-4-5" }] }), { status: 200 })
-      : new Response(JSON.stringify({ content: [{ type: "text", text: "GLORIFIER_RUNTIME_PROBE_OK" }] }), { status: 200 });
+      : new Response(JSON.stringify({ content: [{ type: "text", text: "GLORIFIER_RUNTIME_PROBE_OK" }], stop_reason: "end_turn" }), { status: 200 });
   };
   const result = await verifySelectedLiveAiProvider("anthropic", {
     ALLOW_FREE_INFERENCE: "true",
@@ -236,7 +236,7 @@ test("probe bytes are not compared with the attested input-token count", async (
   const bounded = { ...attestation, maxInputTokens: 100 };
   const fetchImpl = async (_url, init) => init.method === "GET"
     ? new Response(JSON.stringify({ data: [{ id: "gpt-4o" }] }), { status: 200 })
-    : new Response(JSON.stringify({ choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" } }] }), { status: 200 });
+    : new Response(JSON.stringify({ choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" }, finish_reason: "stop" }] }), { status: 200 });
   const result = await verifySelectedLiveAiProvider("openai", {
     ALLOW_FREE_INFERENCE: "true", GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([bounded]),
     OPENAI_API_KEY: "test-key", OPENAI_MODEL: "gpt-4o",
@@ -248,7 +248,7 @@ test("Together AI uses its documented default base URL when no override is set",
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push(String(url));
-    return init.method === "GET" ? new Response(JSON.stringify({ data: [{ id: config.modelId }] }), { status: 200 }) : new Response(JSON.stringify({ choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" } }] }), { status: 200 });
+    return init.method === "GET" ? new Response(JSON.stringify({ data: [{ id: config.modelId }] }), { status: 200 }) : new Response(JSON.stringify({ choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" }, finish_reason: "stop" }] }), { status: 200 });
   };
   const result = await verifySelectedLiveAiProvider("together", { ALLOW_FREE_INFERENCE: "true", GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([config]), TOGETHER_API_KEY: "test-key", TOGETHER_MODEL: config.modelId }, { now, fetchImpl });
   assert.equal(result.status, "VERIFIED");
@@ -260,7 +260,7 @@ test("Fireworks uses its documented default base URL when no override is set", a
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push(String(url));
-    return init.method === "GET" ? new Response(JSON.stringify({ data: [{ id: config.modelId }] }), { status: 200 }) : new Response(JSON.stringify({ choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" } }] }), { status: 200 });
+    return init.method === "GET" ? new Response(JSON.stringify({ data: [{ id: config.modelId }] }), { status: 200 }) : new Response(JSON.stringify({ choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" }, finish_reason: "stop" }] }), { status: 200 });
   };
   const result = await verifySelectedLiveAiProvider("fireworks", { ALLOW_FREE_INFERENCE: "true", GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([config]), FIREWORKS_API_KEY: "test-key", FIREWORKS_MODEL: config.modelId }, { now, fetchImpl });
   assert.equal(result.status, "VERIFIED");
@@ -270,7 +270,7 @@ test("Fireworks uses its documented default base URL when no override is set", a
 test("OpenRouter inference request explicitly disables upstream provider fallback", async () => {
   const config = { ...attestation, providerId: "openrouter", mode: "free-model", evidenceUrl: "https://openrouter.ai/docs", endpointUrl: "https://openrouter.ai/api/v1", modelId: "openrouter/free", billingEnabled: false, creditsPurchased: false, requestsPerMinute: 20, requestsPerDay: 50 };
   let posted = null;
-  const fetchImpl = async (_url, init) => init.method === "GET" ? new Response(JSON.stringify({ data: [{ id: "openrouter/free" }] }), { status: 200 }) : (posted = JSON.parse(init.body), new Response(JSON.stringify({ choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" } }] }), { status: 200 }));
+  const fetchImpl = async (_url, init) => init.method === "GET" ? new Response(JSON.stringify({ data: [{ id: "openrouter/free" }] }), { status: 200 }) : (posted = JSON.parse(init.body), new Response(JSON.stringify({ choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" }, finish_reason: "stop" }] }), { status: 200 }));
   const result = await verifySelectedLiveAiProvider("openrouter", { ALLOW_FREE_INFERENCE: "true", GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([config]), OPENROUTER_API_KEY: "test-key", OPENROUTER_MODEL: "openrouter/free" }, { now, fetchImpl });
   assert.equal(result.status, "VERIFIED");
   assert.equal(posted.provider.allow_fallbacks, false);
@@ -316,4 +316,49 @@ test("provider errors never trigger a second provider or a hidden paid fallback"
   assert.deepEqual(calls.map((call) => call.init.method), ["GET", "POST"]);
   assert.ok(calls.every((call) => new URL(call.url).origin === "https://api.openai.com"));
   assert.equal(JSON.parse(calls[1].init.body).model, "gpt-4o");
+});
+
+test("marker alone cannot verify a missing or incomplete provider termination", async (t) => {
+  const marker = "GLORIFIER_RUNTIME_PROBE_OK";
+  const privateReason = "fixture-private-value";
+  const cases = [
+    ["openai", attestation, "OPENAI_API_KEY", { data: [{ id: attestation.modelId }] },
+      reason => ({ choices: [{ message: { content: marker }, finish_reason: reason }] }),
+      ["stop", "length", undefined, "tool_calls", privateReason]],
+    ["gemini", { ...attestation, providerId: "gemini", mode: "vendor-free-tier", modelFree: true,
+      evidenceUrl: "https://ai.google.dev/gemini-api/docs/rate-limits", endpointUrl: "https://generativelanguage.googleapis.com/v1beta",
+      modelId: "gemini-3.1-flash-lite" }, "GEMINI_API_KEY", { models: [{ name: "models/gemini-3.1-flash-lite" }] },
+      reason => ({ candidates: [{ content: { parts: [{ text: marker }] }, finishReason: reason === "fixture-continue" ? "STOP" : reason,
+        ...(reason === "fixture-continue" ? { continuationToken: privateReason } : {}) }] }),
+      ["STOP", "MAX_TOKENS", undefined, "CONTINUATION", "fixture-continue", privateReason]],
+    ["anthropic", { ...attestation, providerId: "anthropic", evidenceUrl: "https://platform.claude.com/docs/en/api/rate-limits",
+      endpointUrl: "https://api.anthropic.com/v1", modelId: "fixture-anthropic" }, "ANTHROPIC_API_KEY", { data: [{ id: "fixture-anthropic" }] },
+      reason => ({ content: [{ type: "text", text: marker }], stop_reason: reason }),
+      ["end_turn", "max_tokens", undefined, "pause_turn", privateReason]],
+    ["ollama", { ...attestation, providerId: "ollama", mode: "local-self-hosted", localExecution: true, endpointKind: "loopback",
+      cloudComputePaid: false, incrementalComputeCostUsd: 0, modelLicenseReviewed: true, networkEgress: false, evidenceUrl: "https://ollama.com",
+      endpointUrl: "http://localhost:11434", modelId: "fixture-local" }, "OLLAMA_AUTH_TOKEN", { models: [{ name: "fixture-local" }] },
+      reason => ({ message: { content: marker }, done: reason !== "fixture-not-done", done_reason: reason === "fixture-not-done" ? "stop" : reason }),
+      ["stop", "length", undefined, "other", "fixture-not-done", privateReason]],
+  ];
+  for (const [provider, owner, key, catalogue, reply, reasons] of cases) {
+    for (const [index, reason] of reasons.entries()) {
+      await t.test(provider + " / " + String(reason), async () => {
+        let calls = 0;
+        const result = await verifySelectedLiveAiProvider(provider, {
+          ALLOW_FREE_INFERENCE: "true", GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([owner]),
+          [key]: "fixture-only",
+        }, { now, fetchImpl: async (_url, init) => {
+          calls++;
+          return new Response(JSON.stringify(init.method === "GET" ? catalogue : reply(reason)), { status: 200 });
+        } });
+        assert.equal(calls, 2);
+        assert.equal(result.status, index === 0 ? "VERIFIED" : "FAILED");
+        assert.equal(result.inferenceExecuted, true);
+        assert.equal(result.completionStatus === "complete", index === 0);
+        if (index > 0) assert.equal(result.reason, "normal-provider-completion-not-verified");
+        assert.equal(JSON.stringify(result).includes(privateReason), false);
+      });
+    }
+  }
 });

@@ -54,6 +54,19 @@ class MemoryContractTests(unittest.TestCase):
                 validate_jsonl(Path('untrusted-records.jsonl'))
         self.assertEqual(stream.reads, 1)
 
+    def test_jsonl_rejects_duplicate_decoded_field_names(self):
+        record = json.loads(FIXTURES.read_text(encoding="utf-8"))["cases"][0]["record"]
+        valid = json.dumps(record, ensure_ascii=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "records.jsonl"
+            path.write_text(valid + "\n", encoding="utf-8")
+            self.assertEqual(validate_jsonl(path), 1)
+            for duplicate in ('"memoryKey"', r'"memory\u004bey"'):
+                with self.subTest(field=duplicate):
+                    path.write_text("{" + duplicate + ':"other-key",' + valid[1:] + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "duplicate memory JSON field"):
+                        validate_jsonl(path)
+
     def test_validates_bounded_jsonl_without_import(self):
         record = json.loads(FIXTURES.read_text(encoding="utf-8"))["cases"][0]["record"]
         with tempfile.TemporaryDirectory() as tmp:
