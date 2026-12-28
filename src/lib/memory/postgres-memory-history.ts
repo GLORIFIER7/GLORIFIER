@@ -306,16 +306,18 @@ export class PostgresMemoryHistoryStore {
     return { bundle, sha256: sha256(bundle), nextAfterKey: deferredKey === null ? null : String(kept.at(-1)!.memoryKey) };
   }
 
-  private async plan(query: MemoryQuery, scope: MemoryScope, bundle: Uint8Array) {
+  private async plan(query: MemoryQuery, scope: MemoryScope, bundle: Uint8Array, lockHeads = false) {
     const records = parseMemoryBundle(bundle, scope.tenantId, scope.subjectId);
     const owner = [scope.tenantId, scope.subjectId];
     const keys = [...new Set(records.map(record => record.memoryKey))];
+    // During apply, lock in key order through the upsert so an erase cannot turn
+    // an append into an insert without its earlier revisions. Preview stays read-only.
     const heads = await query(`SELECT head.memory_key AS "memoryKey", head.revision_sha256 AS "revisionSha256",
         head.record_id AS "recordId", revision.line FROM glorifier_memory_heads head
       JOIN glorifier_memory_revisions revision ON revision.tenant_id = head.tenant_id AND revision.subject_id = head.subject_id
         AND revision.memory_key = head.memory_key AND revision.version = head.version
       WHERE head.tenant_id = $1 AND head.subject_id = $2 AND (head.memory_key = ANY($3) OR head.record_id = ANY($4))
-      ORDER BY head.memory_key`, [...owner, keys, [...new Set(records.map(record => record.recordId))]]);
+      ORDER BY head.memory_key${lockHeads ? ' FOR UPDATE OF head' : ''}`, [...owner, keys, [...new Set(records.map(record => record.recordId))]]);
     const stored = await query(`SELECT memory_key AS "memoryKey", version, revision_sha256 AS "revisionSha256"
       FROM glorifier_memory_revisions JOIN unnest($3::text[], $4::bigint[]) AS wanted(memory_key, version) USING (memory_key, version)
       WHERE ${scopeFilter}`, [...owner, records.map(record => record.memoryKey), records.map(record => record.version)]);
@@ -369,7 +371,7 @@ export class PostgresMemoryHistoryStore {
   async applyImport(scope: MemoryScope, bundle: Uint8Array, reviewedPlanSha256: string): Promise<MemoryImportPlan> {
     return this.transaction(async query => {
       await query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1468))', [JSON.stringify([scope.tenantId, scope.subjectId])]);
-      const { plan, additions, before } = await this.plan(query, scope, bundle);
+      const { plan, additions, before } = await this.plan(query, scope, bundle, true);
       if (plan.planSha256 !== reviewedPlanSha256) throw new Error('memory import refused: the reviewed plan no longer matches');
       if (plan.conflicts.length > 0) throw new Error(`memory import refused: ${plan.conflicts.length} conflict(s)`);
       const owner = [scope.tenantId, scope.subjectId];

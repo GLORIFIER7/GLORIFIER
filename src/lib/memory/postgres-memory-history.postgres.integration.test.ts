@@ -233,6 +233,35 @@ test('an import that forks, reuses a record ID or lost a race changes nothing', 
   assert.equal((await store.get(mine, 'note'))!.content, 'someone was faster');
 });
 
+test('an erase cannot remove the reviewed history between planning and appending a revision', async () => {
+  const first = await stored(draft('note'));
+  const next = { ...first, content: 'later', version: 2, supersedesSha256: digest(first) };
+  const bundle = formatMemoryBundle([next]);
+  const preview = new PostgresMemoryHistoryStore(work => transaction(async query => {
+    await query('SET TRANSACTION READ ONLY');
+    return work(query);
+  }));
+  const plan = await preview.planImport(mine, bundle);
+  const eraser = new PostgresMemoryHistoryStore(work => transaction(async query => {
+    await query("SET LOCAL lock_timeout = '100ms'");
+    return work(query);
+  }));
+  let attempted = false;
+  const importer = new PostgresMemoryHistoryStore(work => transaction(query => work(async (sql, values) => {
+    // Pause the import before its first write. A second transaction must wait for the head.
+    if (sql.includes('INSERT INTO glorifier_memory_revisions')) {
+      attempted = true;
+      await assert.rejects(eraser.erase(mine, 'note', digest(first)), { code: '55P03' });
+    }
+    return query(sql, values);
+  })));
+  await importer.applyImport(mine, bundle, plan.planSha256);
+  assert.equal(attempted, true);
+  assert.equal(await store.erase(mine, 'note', digest(first)), false);
+  assert.deepEqual(await store.history(mine, 'note'), [next, first]);
+  assert.deepEqual(await store.get(mine, 'note'), next);
+});
+
 test('a failure or lost connection halfway through a write leaves no part of it', async () => {
   const first = await stored(draft('note'));
   const contents = await everything();
