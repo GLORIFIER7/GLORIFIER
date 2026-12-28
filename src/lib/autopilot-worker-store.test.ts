@@ -109,7 +109,7 @@ test('Worker Autopilot store creates missions idempotently within the authentica
   assert.equal(created.id, mission.id);
   const insert = fake.statements.find(statement => statement.sql.includes('INSERT INTO public.glorifier_autopilot_missions'));
   assert.ok(insert);
-  assert.match(insert.sql, /ON CONFLICT \(requester, idempotency_key\) DO NOTHING/);
+  assert.match(insert.sql, /ON CONFLICT DO NOTHING/);
   assert.equal(parameterValueForColumn(insert, 'requester'), 'owner-uid');
   assert.equal(fake.statements.some(statement => statement.sql.includes('glorifier.requester')), true);
 });
@@ -319,7 +319,7 @@ test('COORD-RESERVATION: distinguishes first insert from identical replay withou
   assert.ok(outcomes.every(result => result.mission.id === mission.id));
   const writes = fake.statements.filter(statement => statement.sql.includes('INSERT INTO'));
   assert.equal(writes.length, 2);
-  assert.ok(writes.every(statement => statement.sql.includes('ON CONFLICT (requester, idempotency_key) DO NOTHING')));
+  assert.ok(writes.every(statement => statement.sql.includes('ON CONFLICT DO NOTHING')));
   assert.equal(fake.statements.filter(statement => statement.sql.includes('SELECT payload FROM')).length, 1);
 });
 

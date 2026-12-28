@@ -47,7 +47,8 @@ export async function discoverGithubBounties(limit = 30) {
   await initializeGithubBountyPipeline();
   const q = encodeURIComponent('is:issue is:open (bounty OR reward OR paid OR funded) -label:spam');
   const response = await fetch('https://api.github.com/search/issues?q=' + q + '&per_page=' + Math.min(Math.max(limit, 1), 100), {
-    headers: { accept: 'application/vnd.github+json', 'user-agent': 'GLORIFIER-Bounty-Pipeline/1.0' }
+    headers: { accept: 'application/vnd.github+json', 'user-agent': 'GLORIFIER-Bounty-Pipeline/1.0' },
+    signal: AbortSignal.timeout(15_000)
   });
   if (!response.ok) throw new Error('GitHub bounty discovery failed: HTTP ' + response.status);
   const payload = await response.json() as any;

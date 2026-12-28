@@ -484,7 +484,7 @@ const publicList = [
 const standingJobs: StandingGeminiMission[] = ['agent-runtime', 'gpt-coworking'];
 
 /** A key that works, the owner's date, a clock, the public list, and the counting rows of PostgreSQL in memory. */
-async function freeGemini(t: TestContext, models = ['gemini-3.1-pro-preview', 'gemini-3.5-flash-lite'], list = () => Response.json([repairIssue()])) {
+async function freeGemini(t: TestContext, models = ['gemini-3.1-pro-preview', 'gemini-3.5-flash-lite'], list = () => Response.json([repairIssue()]), onQuotaCommit?: () => void) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-26T09:00:00Z') });
   const normalFetch = globalThis.fetch;
   t.after(() => {
@@ -507,6 +507,7 @@ async function freeGemini(t: TestContext, models = ['gemini-3.1-pro-preview', 'g
   const connect = t.mock.method(Pool.prototype, 'connect', async () => ({
     release() {},
     async query(sql: string, values?: unknown[]) {
+      if (sql === 'COMMIT') onQuotaCommit?.();
       const reads = sql.startsWith('SELECT');
       if (!reads && !sql.startsWith('INSERT')) return { rowCount: 0 };
       assert.equal(values?.[reads ? 1 : 3], 1, 'one request is the whole allowance of a slot');
@@ -578,6 +579,35 @@ test('without a recent confirmation for this very key no standing job reaches Ge
   delete process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED;
   assert.equal((await plan.run()).executionOutcome, 'not-dispatched', 'taking the confirmation away stops a job that is about to start');
   assert.deepEqual([sent, [...used]], [[], []]);
+});
+
+test('standing Gemini refuses a revoked confirmation after quota reservation', async (t) => {
+  const { sent, used } = await freeGemini(t, undefined, undefined, () => {
+    delete process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED;
+  });
+  const plan = await planStandingGeminiMission('agent-runtime');
+  assert.equal(plan.status, 'ready');
+  if (plan.status !== 'ready') return;
+  const result = await plan.run();
+  assert.equal(used.size, 2, 'the minute and day reservations remain counted');
+  assert.equal(result.executionOutcome, 'not-dispatched');
+  assert.equal(sent.length, 0);
+  assert.match(result.errors.join(), /must hold/);
+});
+
+test('standing Gemini refuses a confirmation expiring during quota reservation', async (t) => {
+  const { sent, used } = await freeGemini(t, undefined, undefined, () => {
+    t.mock.timers.setTime(Date.parse('2026-12-27T00:00:00.001Z'));
+  });
+  process.env.GLORIFIER_GEMINI_FREE_TIER_CONFIRMED = 'AbCd 2026-11-27';
+  const plan = await planStandingGeminiMission('gpt-coworking');
+  assert.equal(plan.status, 'ready');
+  if (plan.status !== 'ready') return;
+  const result = await plan.run();
+  assert.equal(used.size, 2, 'the minute and day reservations remain counted');
+  assert.equal(result.executionOutcome, 'not-dispatched');
+  assert.equal(sent.length, 0);
+  assert.match(result.errors.join(), /last confirmed on 2026-11-27/);
 });
 
 test('each standing job asks free Gemini at most six times a day', async (t) => {

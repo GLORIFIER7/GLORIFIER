@@ -51,7 +51,7 @@ export async function getWindsorSocialData(platformInput:string, fields:string[]
   const connector=WINDSOR_SOCIAL_CONNECTORS[platform];
   const url=new URL(`https://connectors.windsor.ai/${connector}`);
   url.searchParams.set('api_key',apiKey); url.searchParams.set('fields',fields.join(',')); url.searchParams.set('date_preset',datePreset);
-  const response=await fetch(url,{headers:{'User-Agent':'Windsor/1.0'}});
+  const response=await fetch(url,{headers:{'User-Agent':'Windsor/1.0'},signal:AbortSignal.timeout(15_000)});
   if(!response.ok) throw new Error(`Windsor data request failed: HTTP ${response.status}`);
   const data=await response.json();
   await getPostgresPool().query(`INSERT INTO social_gateway_events(id,platform,connector,event_type,status,metadata) VALUES($1,$2,$3,'data-sync','success',$4)`,

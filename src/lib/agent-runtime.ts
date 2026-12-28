@@ -125,16 +125,29 @@ export async function initializeAgentRuntimePersistence(storeOverride?: AgentRun
     persistenceMode = 'memory-fallback';
     return false;
   }
-  const recovered = await store.recoverInterruptedTasks(TASK_STALE_AFTER_MS / 60_000);
+  await failInterruptedTasks(store);
   // PostgreSQL is the durable source of truth; avoid retaining a duplicate
   // in-process copy of every task after persistence is enabled.
   tasks.clear();
   persistence = store;
   persistenceMode = 'postgres';
+  return true;
+}
+
+async function failInterruptedTasks(store: AgentRuntimePersistence): Promise<number> {
+  const recovered = await store.recoverInterruptedTasks(TASK_STALE_AFTER_MS / 60_000);
   if (recovered > 0) {
     console.warn(`[AgentRuntime] marked ${recovered} interrupted task(s) failed; automatic replay is disabled.`);
   }
-  return true;
+  return recovered;
+}
+
+/**
+ * Startup alone misses the tasks that were cut off less than the grace period before it, so
+ * the system daemon repeats the recovery. Every live task has a heartbeat well inside that period.
+ */
+export async function recoverInterruptedAgentTasks(): Promise<number> {
+  return persistence ? failInterruptedTasks(persistence) : 0;
 }
 
 export function getAgentRuntimePersistenceStatus() {
@@ -146,7 +159,8 @@ export function getAgentRuntimePersistenceStatus() {
       staleAfterMinutes: TASK_STALE_AFTER_MS / 60_000,
       heartbeatIntervalMs: TASK_HEARTBEAT_INTERVAL_MS,
       heartbeatCoverage: ['agent-task-inference', 'governance-cycle'],
-      startupRecoveryOnly: true,
+      startupRecoveryOnly: false,
+      periodicRecovery: 'glorifier-daemon-cycle',
       interruptedWithinGracePeriodMayRemainRunning: true,
       automaticReplay: false,
     },
