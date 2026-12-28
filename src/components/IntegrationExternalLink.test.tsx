@@ -10,6 +10,7 @@ import { createPolicyHolder, policyStore } from '../lib/policy-changes';
 import { approvalOutcome, filterAgents, isKnownEmpty, listReadProblem, readableAnalysis } from '../lib/screen-results';
 import { createSaveQueue } from '../lib/save-queue';
 import { requestSentinelPatch } from '../lib/sentinel-patch-request';
+import { missionVerdict, type MissionReport } from '../lib/mission-screen';
 import type { CodeSentinelError, DataFootprintSource, SentinelBotState } from '../types';
 import { AICeoControl } from './AICeoControl';
 import { AgentMinerDashboard } from './AgentMinerDashboard';
@@ -19,6 +20,7 @@ import { AgentNetworkDashboard } from './AgentNetworkDashboard';
 import { ConnectionAuthorizationDashboard } from './ConnectionAuthorizationDashboard';
 import { IntegrationExternalLink } from './IntegrationExternalLink';
 import { LinuxHostControl } from './LinuxHostControl';
+import { MissionControl, MissionReportView } from './MissionControl';
 import { PendingApprovalList } from './PendingConnectionApprovals';
 import { SocialSignInButton } from './SocialSignInButton';
 
@@ -267,4 +269,26 @@ test('an approval request says what a tap does, and its outcome is never better 
   assert.match(approvalOutcome('approved', false, { task: { status: 'failed', error: 'no provider' } }), /failed: no provider/);
   assert.match(approvalOutcome('approved', true, { executionStarted: false }), /Nothing was run/);
   assert.equal(approvalOutcome('approved', false, { error: 'Already decided' }), 'Already decided');
+});
+
+test('a mission report offers only the decisions its state allows, and is never called finished too early', () => {
+  const base: MissionReport = {
+    missionId: 'm1', final: false, status: 'reconciliation-required', reportSha256: 'a'.repeat(64), endToEndComplete: false,
+    outstanding: ['durable-receipt', 'reconciliation'],
+    stages: [{ stage: 'reconciliation', state: 'missing', detail: '1 step(s) have an unknown effect.' }],
+    record: { steps: [{ id: 'branch', objective: 'Create the branch.', status: 'reconciliation-required' }] },
+  };
+  const markup = (report: MissionReport) => renderToStaticMarkup(createElement(MissionReportView, {
+    report, busy: false, onCancel: () => {}, onReconcile: () => {}, onReview: () => {},
+  }));
+  assert.match(markup(base), /It did not happen/);
+  assert.match(markup(base), /Cancel mission/);
+  assert.doesNotMatch(markup(base), /Accept this report/);
+  assert.match(missionVerdict(base), /not final yet/);
+  const closed: MissionReport = { ...base, final: true, status: 'completed', outstanding: ['independent-review'], record: { steps: [] } };
+  assert.match(markup(closed), /Accept this report/);
+  assert.doesNotMatch(markup(closed), /Cancel mission|It did not happen/);
+  assert.equal(missionVerdict(closed), 'Completed. Still open: Independent review.');
+  assert.equal(missionVerdict({ ...closed, outstanding: [], endToEndComplete: true }), 'Finished and confirmed at every stage.');
+  assert.doesNotMatch(renderToStaticMarkup(createElement(MissionControl)), /No missions yet/, 'nothing was read at the first paint');
 });

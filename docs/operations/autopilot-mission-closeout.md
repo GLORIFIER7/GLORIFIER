@@ -15,6 +15,9 @@ starts, retries or approves execution.
 | `GET /api/autopilot/missions/:id/report` | One report with a stage for each part of the chain, from the objective to the outcome. |
 | `POST /api/autopilot/missions/:id/review` | Body `{ "decision": "accepted" or "rejected", "reportSha256": "...", "note"? }`. Records an independent decision on that exact report. |
 
+The AI CEO screen has a **Missions** part that uses these routes: ask for a mission, open its report,
+cancel it, settle interrupted steps and, for a second administrator, review it.
+
 ## Rules
 
 - **Cancelling never claims that a running write did nothing.** The mission goes to
