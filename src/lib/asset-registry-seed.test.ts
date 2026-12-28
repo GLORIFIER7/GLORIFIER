@@ -5,6 +5,7 @@ import {
 } from './asset-registry';
 import { getPostgresPool } from './db/postgres';
 import { test } from 'node:test';
+import type { PoolClient } from 'pg';
 
 test('asset-registry-seed regression suite', async () => {
 type QueryCall = { sql: string; values?: any[] };
@@ -102,20 +103,44 @@ test('the asset tables are set up once, and again only after a failure', async (
     if (previousUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = previousUrl;
   });
-  let setups = 0;
-  let databaseUp = false;
-  t.mock.method(getPostgresPool(), 'query', async (sql: string) => {
-    if (sql.includes('ALTER TABLE')) {
-      setups += 1;
-      if (!databaseUp) throw new Error('connection lost');
-    }
+  const transactions: Array<{ statements: string[]; discarded?: boolean }> = [];
+  let failure: 'schema' | 'seed' | null = 'schema';
+  const pool = getPostgresPool();
+  t.mock.method(pool, 'query', async (sql: string) => {
+    assert.doesNotMatch(sql, /ALTER TABLE|INSERT INTO canonical_asset/);
     return { rows: [] };
   });
+  t.mock.method(pool, 'connect', async () => {
+    const tx: (typeof transactions)[number] = { statements: [] };
+    transactions.push(tx);
+    return {
+      async query(sql: string) {
+        tx.statements.push(sql);
+        if (sql.includes('ALTER TABLE') && failure === 'schema') throw new Error('schema connection lost');
+        if (sql.includes('INSERT INTO canonical_asset_deployments') && failure === 'seed') {
+          throw new Error('seed identity conflict');
+        }
+        return { rows: [] };
+      },
+      release(discard: boolean) { tx.discarded = discard; },
+    } as unknown as PoolClient;
+  });
 
-  await assert.rejects(listAssetAccounts(), /connection lost/);
-  databaseUp = true;
+  await assert.rejects(listAssetAccounts(), /schema connection lost/);
+  failure = 'seed';
+  await assert.rejects(listAssetAccounts(), /seed identity conflict/);
+  failure = null;
   // ALTER TABLE takes an exclusive lock. Before every read, it made two reads deadlock each other.
   await Promise.all([listAssetAccounts(), listAssetHoldings(), listCanonicalAssets()]);
   await listAssetAccounts();
-  assert.equal(setups, 2, 'one failed setup and one that worked');
+  assert.equal(transactions.length, 3, 'only the two failed attempts are retried');
+  for (const tx of transactions) {
+    assert.equal(tx.statements[0], 'BEGIN');
+    assert.match(tx.statements[1], /SET LOCAL lock_timeout = '5s';[\s\S]*pg_advisory_xact_lock/);
+    assert.match(tx.statements[1], /ALTER TABLE/);
+  }
+  assert.deepEqual(transactions.map(tx => tx.discarded), [true, true, false]);
+  assert.deepEqual(transactions.map(tx => tx.statements.at(-1)), ['ROLLBACK', 'ROLLBACK', 'COMMIT']);
+  assert.equal(transactions[2].statements.filter(sql => sql.includes('INSERT INTO canonical_asset')).length, 8);
+  assert.equal(transactions[2].statements.filter(sql => sql === 'COMMIT').length, 1);
 });
