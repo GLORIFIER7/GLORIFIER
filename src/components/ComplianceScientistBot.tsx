@@ -342,6 +342,7 @@ AI-generated responses, when available, are advisory and require human review.`
               <Cpu className="w-3.5 h-3.5 text-amber-400" />
               <span className="text-slate-400 text-[11px]">Requested model:</span>
               <select
+                aria-label="Requested model"
                 value={aiModel}
                 onChange={(e) => setAiModel(e.target.value as any)}
                 className="bg-transparent text-amber-400 font-mono text-[11px] font-semibold focus:outline-none cursor-pointer"

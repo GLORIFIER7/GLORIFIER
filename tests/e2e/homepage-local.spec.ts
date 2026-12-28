@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 const localhost = 'http://127.0.0.1:4173';
 const desktopPrimaryIds = ['overview', 'workspace'];
@@ -26,6 +26,25 @@ test.beforeEach(async ({ page }) => {
     return route.fulfill({ status: 503, json: { ok: false } });
   });
 });
+
+const signInBeforeLoading = (page: Page) => page.addInitScript(() => {
+  sessionStorage.setItem('glorifier_auth0_access_token', 'local-test-session');
+  sessionStorage.setItem('glorifier_auth0_expires_at', String(Date.now() + 3_600_000));
+  sessionStorage.setItem('glorifier_auth0_principal', JSON.stringify({ uid: 'local-user', email: null, displayName: 'Local user' }));
+});
+
+/** Answers only a request that carries the session, as the server does for an account's own records. */
+const answerSignedIn = (page: Page, path: string, json: unknown) => page.route(`**${path}`, async route => {
+  if (route.request().method() !== 'GET') return route.fallback();
+  const signedIn = Boolean((await route.request().allHeaders()).authorization);
+  return route.fulfill(signedIn ? { json } : { status: 401, json: { ok: false, code: 'AUTHENTICATION_REQUIRED' } });
+});
+
+const registeredConnection = {
+  id: 'conn-1', provider: 'github', displayName: 'Local test connection', authType: 'oauth2', status: 'authorized',
+  scopes: ['repo:read'], risk: 'medium', accountRef: null, expiresAt: null, lastVerifiedAt: null,
+  requiresHumanApproval: true, metadata: {},
+};
 
 // Reads the solid colors the browser really paints, on the element itself or its parent.
 const solidTextColors = (target: Locator, fill: 'self' | 'parent') => target.evaluate((element, fillFrom) => {
@@ -248,10 +267,9 @@ test('the AI Broker windows can be closed with a named, full-size button on a ph
     await page.locator(opener).click();
     const close = page.getByRole('dialog').getByRole('button', { name: 'Close window', exact: true });
     await expect(close).toBeVisible();
-    // The 20px icon plus its padding: a squeezed button is narrower than it is tall.
     const box = await close.boundingBox();
-    expect(box?.width).toBeGreaterThanOrEqual(32);
-    expect(box?.height).toBeGreaterThanOrEqual(32);
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+    expect(box?.height).toBeGreaterThanOrEqual(44);
     await close.click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
   }
@@ -466,4 +484,129 @@ test('the owner can enroll, check and revoke a Linux host on a phone', async ({ 
     `/${id}/revoke {}`,
   ]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('the overview asks for the app state as a visitor, also when an account is signed in', async ({ page }) => {
+  await signInBeforeLoading(page);
+  await answerSignedIn(page, '/api/app-state', { ok: true, state: {} });
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  const refresh = page.getByRole('button', { name: 'Refresh evidence' });
+  await expect(refresh, 'the first check, made before the sign-in code had loaded, is over').toBeEnabled();
+  const answer = page.waitForResponse(response => new URL(response.url()).pathname === '/api/app-state');
+  await refresh.click();
+  expect((await answer).status(), 'an answer to the account would look like an open door').toBe(401);
+  const card = page.getByText('Unauthenticated app-state boundary', { exact: true }).locator('..');
+  await expect(card.getByText('PROTECTED', { exact: true })).toBeVisible();
+  const statuses = await page.evaluate(async () => {
+    const asVisitor = await fetch(new Request('/api/app-state', { credentials: 'omit' }));
+    const asAccount = await fetch(new Request('/api/app-state'));
+    return [asVisitor.status, asAccount.status];
+  });
+  expect(statuses, 'a Request object says it the same way').toEqual([401, 200]);
+});
+
+test('an open screen shows an account its records once it signs in, and keeps none after it signs out', async ({ page }) => {
+  await signInBeforeLoading(page);
+  await answerSignedIn(page, '/api/connections', { ok: true, connections: [registeredConnection] });
+  // The page finds the session only with the sign-in code. Until that arrives, it is a visitor's page.
+  let releaseSignIn = () => {};
+  const signInCode = new Promise<void>(resolve => { releaseSignIn = resolve; });
+  let held = 0;
+  await page.route(/\/assets\/firebase[^/]*\.js$/, async route => {
+    held += 1;
+    await signInCode;
+    return route.fallback();
+  });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await page.locator('#nav-more').click();
+  await page.locator('#tab-btn-connections').click();
+  const visitorText = page.getByText('Sign in to see the registered connections.', { exact: true });
+  const record = page.getByText(registeredConnection.displayName, { exact: true });
+  await expect(visitorText).toBeVisible();
+  expect(held, 'the build must still put the sign-in code in a file of its own').toBeGreaterThan(0);
+
+  releaseSignIn();
+  await expect(record).toBeVisible();
+  await expect(visitorText).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(visitorText).toBeVisible();
+  await expect(record).toHaveCount(0);
+});
+
+test('every screen opens for a signed-in account on a phone, inside the page and with named controls', async ({ page }) => {
+  test.setTimeout(90_000);
+  const failures: string[] = [];
+  let screen = 'start';
+  page.on('pageerror', error => failures.push(`${screen}: ${error.message}`));
+  await signInBeforeLoading(page);
+  await answerSignedIn(page, '/api/app-state', { ok: true, state: {
+    grants: [{
+      id: 'local-grant', dataPointName: 'Reading list', category: 'browsing', sharedFields: ['title'], recipientOrg: 'Local test lab',
+      recipientCategory: 'Research', purpose: 'Local test', protectionTech: 'Differential Privacy', epsilonLevel: 0.3,
+      compensationModel: 'per_query', rateDescription: 'Not agreed', grantedAt: '2026-12-01T00:00:00Z', expiresAt: '2027-01-01T00:00:00Z',
+      ttlHoursRemaining: 24, status: 'active', verifiableToken: 'local', totalQueriesServed: 0, revenueAccruedUsd: 0,
+    }],
+    footprints: [{
+      id: 'local-footprint', name: 'Reading list', category: 'browsing', platform: 'Local test', iconName: 'Globe', dataPointsMonthly: 0,
+      marketMonthlyValueUsd: 0, userMonthlyCompUsd: 0, isMonetized: false, privacyTier: 'differential-privacy', privacyEpsilon: 0.3,
+      status: 'configured-not-verified', lastSync: 'Never', description: 'Local test record', leakRiskScore: 0, samples: [],
+    }],
+  } });
+  await answerSignedIn(page, '/api/connections', { ok: true, connections: [registeredConnection] });
+  await answerSignedIn(page, '/api/agents/registry', { ok: true, agents: [{
+    id: 'local-agent', name: 'Local test agent', provider: 'glorifier', role: 'research', protocol: 'GLORIFIER-A2A-v1',
+    capabilities: ['research', 'evidence-review'], status: 'discovered', risk: 'low', scopes: ['public:read'],
+    requiresHumanApproval: true, connectionId: 'conn-1', lastVerifiedAt: null, metadata: {},
+  }] });
+  await answerSignedIn(page, '/api/governance/geas/architecture', { ok: true, model: {
+    patterns: [{ id: 'p1', title: 'Evidence first', domain: 'governance', pattern: 'Observe before acting', evidenceUrl: 'https://example.com/evidence' }],
+    controls: [{ id: 'c1' }],
+  }, latestScan: {
+    completedAt: '2026-12-01T00:00:00.000Z', sources: [{ sourceId: 's1', ok: true }],
+    drift: [{ id: 'd1', controlId: 'c1', recommendation: 'Collect evidence', status: 'unknown', severity: 'low' }],
+  } });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  for (const id of moduleIds) {
+    screen = id;
+    await page.locator('[aria-controls="mobile-navigation"]').click();
+    await page.locator(`#mobile-tab-btn-${id}`).click();
+    await expect(page.locator(`#mobile-tab-btn-${id}`)).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByText('Loading module…', { exact: false })).toHaveCount(0);
+    const problems = await page.locator('main').evaluate(async main => {
+      // The answers are local, so what a screen reads is on it well within this pause.
+      await new Promise(resolve => { setTimeout(resolve, 300); });
+      const found: string[] = [];
+      if (main.textContent?.includes('This module is unavailable')) found.push('failed to render');
+      const describe = (element: Element) => `<${element.tagName.toLowerCase()} class="${(element.getAttribute('class') ?? '').slice(0, 80)}">`;
+      // The page hides what runs past its right edge, so its own width says nothing. Lists that scroll sideways are fine.
+      const viewport = document.documentElement.clientWidth;
+      const scrollsInside = (element: Element) => {
+        for (let up = element.parentElement; up && up !== main; up = up.parentElement) {
+          if (getComputedStyle(up).overflowX !== 'visible') return true;
+        }
+        return false;
+      };
+      const cutOff = [...main.querySelectorAll('*')].filter(element => {
+        const { width, right } = element.getBoundingClientRect();
+        return width > 0 && right > viewport + 1 && !scrollsInside(element);
+      });
+      if (cutOff.length) found.push(`is cut off at the right edge: ${cutOff.slice(0, 3).map(describe).join(' ')}`);
+      for (const control of main.querySelectorAll<HTMLElement>('button, a[href], input:not([type="hidden"]), select, textarea')) {
+        if (!control.getClientRects().length) continue;
+        if (control.tagName === 'BUTTON' && control.getBoundingClientRect().height < 44) found.push(`has a button under 44px high: ${describe(control)}`);
+        const labels = (control as HTMLInputElement).labels;
+        const name = [control.getAttribute('aria-label'), control.getAttribute('aria-labelledby'), control.title,
+          control.tagName === 'SELECT' ? null : control.textContent, control.getAttribute('placeholder'), control.querySelector('img')?.alt, ...[...labels ?? []].map(label => label.textContent)];
+        if (!name.some(text => text?.trim())) found.push(`has a control without a name: ${describe(control)}`);
+      }
+      return found;
+    });
+    failures.push(...problems.map(problem => `${id}: ${problem}`));
+  }
+  expect(failures).toEqual([]);
 });

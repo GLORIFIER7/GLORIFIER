@@ -9,7 +9,8 @@ const presets = read('../src/components/WorkTogetherWithGptStudio.tsx');
 const roster = read('../src/components/AiModelsCollaborationManagement.tsx');
 const globalSync = read('../src/lib/global-sync.ts');
 const privacyLab = read('../src/components/PrivacyTechLab.tsx');
-const claimSurfaces = [ui, presets, roster, globalSync, privacyLab].join('\n');
+const accountsHub = read('../src/components/InternetAccountsFederation.tsx');
+const claimSurfaces = [ui, presets, roster, globalSync, privacyLab, accountsHub].join('\n');
 
 test('visible compliance UI, presets, and roster do not assert unsupported legal or privacy claims', () => {
   for (const claim of [
@@ -28,6 +29,8 @@ test('visible compliance UI, presets, and roster do not assert unsupported legal
     /GDPR Article 25 Invariant/i,
     /Chief Compliance Officer & Regulatory Data Privacy Scientist|Regulatory Counsel & Data Privacy Science Terminal|Formal DPA & CPPA Filing Opinions/i,
     /Binding CCPA § 1798\.105 Deletion Demand/i,
+    /eliminates re-identification/i,
+    /Every account across the internet is unified/i,
   ]) {
     assert.doesNotMatch(claimSurfaces, claim, 'Unsupported claim remains in a visible surface: ' + String(claim));
   }

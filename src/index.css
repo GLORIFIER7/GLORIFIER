@@ -202,7 +202,8 @@ main table { display: block; max-width: 100%; overflow-x: auto; }
 @media (max-width: 767px) {
   header .max-w-7xl { padding-left: .75rem; padding-right: .75rem; }
   main { padding-left: .75rem; padding-right: .75rem; }
-  main input, main textarea, main select, main button { min-height: 40px; }
+  /* This rule outranks the min-h-* utilities, so it sets the full touch size itself. */
+  main input, main textarea, main select, main button { min-height: 44px; }
 }
 @media (max-width: 420px) {
   main { font-size: .9rem; }
