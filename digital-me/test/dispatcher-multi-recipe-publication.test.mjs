@@ -22,7 +22,7 @@ const output=(path)=>{const c=changes.find(f=>f.path===path);assert.ok(c);return
 const files=changes.map(f=>({filename:f.path,sha:f.after,status:'modified'}));
 const verification={verified:true,reason:'valid',signature:'-----BEGIN PGP SIGNATURE-----',payload:'author '+bot+' <359913464+'+bot+'@users.noreply.github.com> 123 +0000\ncommitter GitHub <noreply@github.com> 123 +0000\n\nmessage'};
 const commit={sha:head,author:{login:bot,id:359913464},committer:{login:'web-flow',id:19864447},parents:[{sha:base}],files,commit:{tree:{sha:tree},verification}};
-const draft={number:pr,state:'open',draft:true,user:{login:bot,id:359913464},base:{ref:'main',sha:base,repo:{full_name:repo,id:1377237797}},head:{ref:branch,sha:head,repo:{full_name:repo,id:1377237797}}};
+const draft={number:pr,state:'open',draft:true,merged:false,user:{login:bot,id:359913464},base:{ref:'main',sha:base,repo:{full_name:repo,id:1377237797}},head:{ref:branch,sha:head,repo:{full_name:repo,id:1377237797}}};
 const contentMatch=(path,revision)=>path.startsWith(root+'/contents/')&&path.endsWith('?ref='+revision);
 const contentPath=path=>path.slice((root+'/contents/').length,path.indexOf('?ref='));
 function publisherFixture({tamper=false}={}){
@@ -188,7 +188,7 @@ test('a branch or draft that is not exactly this mission\'s own work is never wr
  // A closed draft is a reviewer's decision: it is reported, never published again.
  const closed=rememberingGithub({tip:head,pull:{...draft,state:'closed',draft:false}});
  await assert.rejects(()=>closed.publish(candidate,fence),/SIGNED_RECEIPT_PUBLICATION_DENIED/);
- assert.deepEqual(closed.state.effects,[]);assert.equal((await closed.look()).status,'DRAFT');
+ assert.deepEqual(closed.state.effects,[]);assert.equal((await closed.look()).status,'CLOSED_UNMERGED');
 });
 test('a draft counts as published only once its CI started, and may carry signed updates from main',async()=>{
  const idle=rememberingGithub({tip:head,pull:draft});idle.suite.app.id=1;
@@ -242,5 +242,21 @@ test('a synthetic build is refused if its test merge changes while CI is read',a
   f.state.afterBuild=afterBuild;
   await assert.rejects(()=>f.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
   assert.deepEqual(f.state.effects,[]);
+ }
+});
+
+test('only a live draft is called a draft, including at the final read',async()=>{
+ const look=over=>rememberingGithub({tip:head,pull:{...draft,...over}});
+ const merged={state:'closed',draft:false,merged:true,merged_at:mergedAt,merge_commit_sha:merge};
+ assert.equal((await look({draft:false}).look()).status,'REVIEW_READY');
+ assert.deepEqual(await look(merged).look(),{status:'MERGE_OBSERVED',head,pr,signatureVerified:true,ciJobsCreated:true,mergeSha:merge,mergedAt});
+ const closed=look({state:'closed'});closed.jobs.jobs=[];
+ assert.equal((await closed.look()).status,'CLOSED_UNMERGED');
+ for(const invalid of [{draft:undefined},{merged:undefined},{merged:true},{...merged,draft:true},{...merged,merged_at:null}]){
+  await assert.rejects(()=>look(invalid).look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ }
+ for(const after of [{draft:false},{state:'closed'},merged,{user:{id:3,login:'unrelated'}}]){
+  const f=look({});f.state.afterBuild=after;
+  await assert.rejects(()=>f.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
  }
 });

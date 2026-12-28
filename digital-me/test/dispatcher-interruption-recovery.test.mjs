@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {reconcileMergedMissions} from '../src/dispatcher-merge-reconciliation.mjs';
 import assert from 'node:assert/strict';
 import {MAX_SETTLEMENTS_PER_TICK,PUBLICATION_SETTLE_MS,readInterruption,recoverInterruptedMissions} from '../src/dispatcher-interruption-recovery.mjs';
 
@@ -22,7 +23,7 @@ function world(rows,read=async()=>assert.fail('GitHub must not be read')){
   return {saved,writes,row:id=>saved.get(id??missionId()),store,
     run:(over={})=>recoverInterruptedMissions({rows:rows.map(row=>structuredClone(row)),store,now,workerId:'github-run-9',readInterruptedPublication:read,...over})};
 }
-const none={retryable:0,adopted:0,exhausted:0,settling:0,unresolved:0,raced:0,deferred:0};
+const none={retryable:0,adopted:0,closed:0,exhausted:0,settling:0,unresolved:0,raced:0,deferred:0};
 
 test('a run that died before its publication intent returns to the bounded retry without asking GitHub',async()=>{
   const lease={leaseOwner:'github-run-1',leaseExpiresAt:ago(1)};
@@ -104,7 +105,7 @@ test('rows that are not a plain owner mission, or whose receipts do not add up, 
 test('missions that stay unclear do not keep later ones from being settled',async()=>{
   const unclear=Array.from({length:MAX_SETTLEMENTS_PER_TICK},(_,n)=>stopped({id:missionId(n),intent:true}));
   const f=world([...unclear,stopped({id:missionId(99)})],async()=>{throw Error('unclear');});
-  for(let tick=0;tick<MAX_SETTLEMENTS_PER_TICK+1&&f.writes.length===0;tick++)await f.run({now:now+tick*minutes(1)});
+  for(let tick=0;tick<MAX_SETTLEMENTS_PER_TICK+1&&f.writes.length===0;tick++)await f.run({now:now+tick*minutes(60)});
   assert.deepEqual(f.writes,[missionId(99)]);
 });
 
@@ -113,4 +114,66 @@ test('one tick settles a bounded number and says how many it left',async()=>{
   assert.deepEqual(await f.run(),{...none,retryable:MAX_SETTLEMENTS_PER_TICK,deferred:3});
   for(const over of [{rows:Array(101).fill(null)},{now:0},{workerId:'other'},{store:{}},{readInterruptedPublication:null}])
     await assert.rejects(()=>f.run(over),/INTERRUPTION_RECOVERY_DENIED/);
+});
+
+test('hourly runs at the same minute cover every page even when all earlier reads are unclear',async()=>{
+  const at=Date.parse('2026-12-28T10:22:00Z');
+  for(const size of [20,60,99,100]){
+    const rows=Array.from({length:size},(_,n)=>stopped({id:missionId(n),intent:true}));
+    const seen=new Set();
+    const f=world(rows,async request=>{seen.add(request.missionId);throw Error('unclear');});
+    for(let hour=0;hour<Math.ceil(size/MAX_SETTLEMENTS_PER_TICK);hour++){
+      const result=await f.run({now:at+hour*minutes(60)});
+      assert.equal(result.unresolved,MAX_SETTLEMENTS_PER_TICK);
+    }
+    assert.equal(seen.size,size);
+    assert.deepEqual(f.writes,[]);
+  }
+});
+
+test('an interrupted publication records closure or review readiness without inventing a draft',async()=>{
+  const signed={pr:41,head,signatureVerified:true};
+  const closed=world([stopped({intent:true})],async()=>({...signed,status:'CLOSED_UNMERGED'}));
+  assert.deepEqual(await closed.run(),{...none,closed:1});
+  assert.equal(closed.row().status,'failed');
+  assert.equal(closed.row().dispatcher.phase,'closed-unmerged');
+  assert.equal(closed.row().dispatcher.provenance.at(-1).outcome,'DRAFT_CLOSED_UNMERGED');
+  const ready=world([stopped({intent:true})],async()=>({...signed,status:'REVIEW_READY',ciJobsCreated:true}));
+  assert.deepEqual(await ready.run(),{...none,adopted:1});
+  assert.equal(ready.row().dispatcher.phase,'awaiting-review');
+  assert.equal(ready.row().dispatcher.provenance.at(-1).outcome,'SIGNED_PULL_VERIFIED');
+});
+
+test('a merge between publication intent and recovery needs the exact independent proof',async()=>{
+  const sourceSha='d'.repeat(40),mergeSha='e'.repeat(40),mergedAt=ago(minutes(10));
+  const verified={status:'MERGED',recipeId,pr:41,head,base,mergeSha,mainSha:sourceSha,digest,mergedAt,reviewerId:32674233,
+    protectedSourceVerified:true,checkIds:[1,2,3,4,5,6]};
+  const recover=async(status,at=mergedAt)=>{
+    const row=stopped({intent:true,phase:'publishing'});
+    row.dispatcher.provenance.at(-1).candidateVerification={baselinePassed:true,redReproduced:true,greenPassed:true,independentVerifierPassed:true};
+    const f=world([row],async()=>({status,pr:41,head,signatureVerified:true,ciJobsCreated:true,mergeSha,mergedAt:at}));
+    const report=await f.run();
+    return {f,report,reconcile:(proof,passed=true)=>reconcileMergedMissions({rows:[structuredClone(f.row())],store:f.store,now:now+minutes(5),
+      sourceSha,workerId:'github-run-10',readMerge:async()=>proof,verifyRuntime:async()=>passed})};
+  };
+  const {f,report,reconcile}=await recover('MERGE_OBSERVED');
+  assert.equal(report.adopted,1);
+  assert.equal(f.row().dispatcher.phase,'awaiting-merge-proof');
+  assert.equal(f.row().dispatcher.provenance.at(-1).outcome,'MERGE_OBSERVED');
+  assert.equal(f.row().dispatcher.provenance.at(-1).at,ago(0));
+  for(const edit of [{mergeSha:head},{mergedAt:ago(minutes(12))},{reviewerId:7},{checkIds:[]},{status:'CLOSED_UNMERGED'}]){
+    assert.equal((await reconcile({...verified,...edit})).pending,1);
+  }
+  assert.equal((await reconcile(verified,false)).pending,1);
+  assert.equal(f.row().status,'blocked');
+  assert.equal((await reconcile(verified)).reconciled,1);
+  assert.equal(f.row().status,'completed');
+  for(const at of [ago(minutes(35)),ago(-1)]){
+    const invalid=await recover('MERGE_OBSERVED',at);
+    assert.equal(invalid.report.unresolved,1);
+    assert.deepEqual(invalid.f.writes,[]);
+  }
+  const ready=await recover('REVIEW_READY');
+  assert.equal((await ready.reconcile(verified)).pending,1,'a review-ready receipt cannot predate an existing merge');
+  assert.equal((await ready.reconcile({...verified,mergedAt:ago(-minutes(1))})).reconciled,1);
 });

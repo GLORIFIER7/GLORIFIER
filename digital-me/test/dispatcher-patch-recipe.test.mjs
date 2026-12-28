@@ -74,6 +74,8 @@ test('a changed, repeated or half-applied place is refused, never guessed at',()
     [Buffer.from(before[0].toString().replace('slice(-5)','slice(-6)')),before[1]],
     [Buffer.concat([before[0],before[0]]),before[1]],
     [done[0],before[1]],[before[0],done[1]],
+    [Buffer.concat([done[0],before[0]]),done[1]],
+    [done[0],Buffer.concat([done[1],before[1]])],
     [Buffer.from([0xff,0xfe]),before[1]],
   ])assert.throws(()=>recipe.repairStatus(files),/REPAIR_RULE_DENIED/);
   assert.throws(()=>recipe.repairStatus([before[0]]),/REPAIR_FILES_INVALID/);
