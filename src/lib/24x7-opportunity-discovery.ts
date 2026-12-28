@@ -89,10 +89,13 @@ export function isPublicInterestCandidate(finding: DiscoveryFinding): boolean {
   return /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9][0-9]*$/.test(finding.url);
 }
 
+/** Hugging Face names an item only in its id, such as "openai/whisper". A number names nothing. */
+const itemName = (id: unknown): string => typeof id === 'string' ? id.trim() : '';
+
 function extractFindings(source: DiscoverySource, payload: any): DiscoveryFinding[] {
   const items = Array.isArray(payload) ? payload : Array.isArray(payload?.items) ? payload.items : [];
   const observedAt = new Date().toISOString();
-  return items.slice(0, 50).map((item: any, i: number) => ({ sourceId: source.id, title: String(item?.title || item?.name || source.name + ' opportunity signal ' + (i + 1)).slice(0, 500), url: String(item?.html_url || item?.url || source.url), description: textOf(item), category: source.category, observedAt }));
+  return items.slice(0, 50).map((item: any, i: number) => ({ sourceId: source.id, title: String(item?.title || item?.name || itemName(item?.id) || source.name + ' opportunity signal ' + (i + 1)).slice(0, 500), url: String(item?.html_url || item?.url || source.url), description: textOf(item), category: source.category, observedAt }));
 }
 
 async function fetchSource(source: DiscoverySource): Promise<DiscoveryFinding[]> {

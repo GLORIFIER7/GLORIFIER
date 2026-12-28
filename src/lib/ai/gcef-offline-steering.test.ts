@@ -76,6 +76,19 @@ test('unsupported text, invalid revisions and invalid view identifiers never rea
   assert.equal(f.steps.length, 0);
 });
 
+test('an owner, session or mission id that the gate would always refuse is refused at setup', async () => {
+  const f = fixture();
+  for (const key of ['principal', 'sessionId', 'missionId']) {
+    for (const bad of ['', ' owner', 'two words', '-owner', 'x'.repeat(241), 7, null, undefined]) {
+      assert.throws(() => createOfflineSteering({ ...binding, [key]: bad } as unknown as typeof binding, f.stores, f.view),
+        /Invalid offline session binding/);
+    }
+  }
+  // The refused setups leave the view free, and ids in the forms that hosts use still work.
+  const ids = { principal: 'owner@example.com', sessionId: 's:1/2', missionId: 'x'.repeat(240) };
+  assert.doesNotThrow(() => createOfflineSteering({ ...binding, ...ids }, f.stores, f.view));
+});
+
 test('no grant, wrong owner, or exhausted quota prevents an action', async () => {
   for (const stores of [{ resolveGrant: async () => null }, { resolveSessionPrincipal: async () => 'other' },
     { consumeQuota: async () => false }]) {
