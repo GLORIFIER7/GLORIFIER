@@ -183,7 +183,7 @@ export const AiPolicyOptimizerModal: React.FC<AiPolicyOptimizerModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="shrink-0 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
             title="Close"
             aria-label="Close window"
           >

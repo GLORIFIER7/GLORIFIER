@@ -165,7 +165,8 @@ const createAuthenticatedHeaders = async (input: RequestInfo | URL, init: Reques
 if (typeof window !== 'undefined' && nativeFetch) {
   window.fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const requestUrl = resolveRequestUrl(input);
-    if (!requestUrl || !isTrustedApiUrl(requestUrl)) return nativeFetch(input, init);
+    // A call that omits credentials asks what a visitor gets, so it must not carry the user's token.
+    if (init.credentials === 'omit' || !requestUrl || !isTrustedApiUrl(requestUrl)) return nativeFetch(input, init);
     const headers = await createAuthenticatedHeaders(input, init);
     return nativeFetch(input, { ...init, headers });
   };
