@@ -38,9 +38,11 @@ async function takeAiRequest(customer: string): Promise<boolean> {
 
   const id = `gwu-${crypto.randomUUID()}`;
   const client = await pool.connect();
+  let inTransaction = false;
   let discard = false;
   try {
     await client.query('BEGIN');
+    inTransaction = true;
     // One request of a customer at a time, or requests sent together would pass the limit together.
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [customer]);
     const free = await client.query(
@@ -49,10 +51,17 @@ async function takeAiRequest(customer: string): Promise<boolean> {
       [customer, id, FREE_AI_REQUESTS],
     );
     await client.query('COMMIT');
+    inTransaction = false;
     return free.rowCount === 1;
   } catch (error) {
-    // A failed rollback leaves this session unfit for another reservation.
-    try { await client.query('ROLLBACK'); } catch { discard = true; }
+    // A rejected BEGIN is ambiguous; never issue more statements on that client.
+    discard = true;
+    if (inTransaction) {
+      try {
+        await client.query('ROLLBACK');
+        discard = false;
+      } catch { /* retain the original reservation failure */ }
+    }
     throw error;
   } finally {
     client.release(discard);

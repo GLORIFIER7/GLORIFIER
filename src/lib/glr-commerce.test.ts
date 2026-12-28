@@ -737,6 +737,27 @@ test('failed free-credit rollback discards its client and refuses dispatch witho
   assert.deepEqual(releases, [true]);
 });
 
+test('free-credit BEGIN rejection discards the uncertain client without retry or dispatch', async t => {
+  useEnvironment(t, { DATABASE_URL: 'postgresql://test:test@127.0.0.1:1/test', PAYPAL_ENV: 'sandbox' });
+  t.mock.method(console, 'warn', () => {});
+  const pool = getPostgresPool();
+  t.mock.method(pool, 'query', async () => ({ rowCount: 0, rows: [] }));
+  const releases: boolean[] = [];
+  const statements: string[] = [];
+  t.mock.method(pool, 'connect', async () => ({
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql === 'BEGIN') throw new Error('fixture lost BEGIN acknowledgment');
+      return { rowCount: 0, rows: [] };
+    },
+    release(discard?: boolean) { releases.push(Boolean(discard)); },
+  }));
+  assert.deepEqual(await reserveCustomerAiRequest('offline-customer-fixture'),
+    { ok: false, status: 503, error: 'AI quota reservation unavailable' });
+  assert.deepEqual(statements, ['BEGIN'], 'no statements after uncertain BEGIN');
+  assert.deepEqual(releases, [true]);
+});
+
 test('two payout requests at the same time cannot reserve the same earnings', async (t) => {
   useEnvironment(t, { DATABASE_URL: 'postgresql://test:test@127.0.0.1:1/test' });
   const requests: Array<{ user: unknown; amountMinor: number }> = [];
