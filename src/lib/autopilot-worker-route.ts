@@ -12,7 +12,7 @@ import {
 } from './autopilot-worker-store';
 import type { AutopilotMission, AutopilotMissionStore } from './autopilot-mission-control';
 import {
-  assertSameMissionRequest,
+  missionRequestOutcome,
   AutopilotMissionIdempotencyConflictError,
   evaluateAutopilotMissionAdmission,
 } from './autopilot-admission';
@@ -416,7 +416,7 @@ export async function handleAutopilotWorkerRequest(
 
     try {
       const stored = await store.create(mission);
-      const created = assertSameMissionRequest(stored, mission);
+      const created = missionRequestOutcome(stored, mission) === 'created';
       return jsonResponse({
         ok: true, accepted: true, duplicate: !created, executionStarted: false, mission: stored,
       }, created ? 201 : 200);

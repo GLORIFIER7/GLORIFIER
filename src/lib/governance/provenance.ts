@@ -64,9 +64,7 @@ export function isProvenanceEventIntact(event: ProvenanceEvent): boolean {
 }
 
 async function ensureTable() {
-  // Two first requests on an empty database would otherwise race to create the same type.
   await getPostgresPool().query(`
-    SELECT pg_advisory_xact_lock(hashtext('glorifier_provenance_schema_v1')::bigint);
     CREATE TABLE IF NOT EXISTS glorifier_provenance_events (
       sequence BIGSERIAL PRIMARY KEY,
       id TEXT NOT NULL UNIQUE,

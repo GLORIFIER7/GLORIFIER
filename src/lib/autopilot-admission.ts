@@ -62,14 +62,17 @@ export function evaluateAutopilotMissionAdmission(input: {
   };
 }
 
-/** True for a new mission, false for a faithful replay; throws when the key was reused for other work. */
-export function assertSameMissionRequest(
+/**
+ * Tell what storing a request led to. The store keeps the first mission of a key, so a stored row
+ * with the requested id is new, and one with another id is either a replay or a reused key.
+ */
+export function missionRequestOutcome(
   stored: AutopilotMission,
   requested: AutopilotMission,
-): boolean {
-  if (stored.id === requested.id) return true;
+): 'created' | 'replayed' {
+  if (stored.id === requested.id) return 'created';
   if (stored.objective !== requested.objective || stored.title !== requested.title) {
     throw new AutopilotMissionIdempotencyConflictError(stored);
   }
-  return false;
+  return 'replayed';
 }

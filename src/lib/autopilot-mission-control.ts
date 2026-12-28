@@ -10,7 +10,7 @@ import { redactCredentials } from './credential-redaction';
 import { MAX_GRAPH_NODES, MAX_LEGACY_MISSION_STEPS, normalizeAutopilotGraph } from './autopilot-graph';
 import { listControlledAgents } from './governance/agent-control-plane';
 import {
-  assertSameMissionRequest,
+  missionRequestOutcome,
   evaluateAutopilotMissionAdmission,
   type AutopilotMissionActorType,
   type AutopilotMissionAdmission,
@@ -524,7 +524,7 @@ export async function admitAutopilotMission(
     ...(nextRunAt ? { nextRunAt } : {}),
   };
   const stored = await store.create(mission);
-  return { mission: stored, created: assertSameMissionRequest(stored, mission) };
+  return { mission: stored, created: missionRequestOutcome(stored, mission) === 'created' };
 }
 
 export async function getAutopilotMission(
