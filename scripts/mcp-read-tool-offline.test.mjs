@@ -528,3 +528,130 @@ function makeVersionedRequest(version, method, params = {}, withId = true) {
     body: JSON.stringify({ jsonrpc: '2.0', ...(withId ? { id: 'rpc-envelope' } : {}), method, params }),
   });
 }
+
+test('closing a progress SSE stream aborts the underlying GitHub read', async (t) => {
+  for (const [name, args] of [
+    ['github_get_repository', {}],
+    ['github_list_open_pull_requests', {}],
+    ['github_list_workflow_runs', {}],
+    ['github_read_file', { path: 'README.md' }],
+  ]) {
+    let observedSignal;
+    let resolveFetch;
+    let rejectFetch;
+    const pending = new Promise((resolve, reject) => { resolveFetch = resolve; rejectFetch = reject; });
+    const fetchMock = t.mock.method(globalThis, 'fetch', (_input, init) => {
+      observedSignal = init.signal;
+      observedSignal.addEventListener('abort', () => rejectFetch(observedSignal.reason), { once: true });
+      return pending;
+    });
+    try {
+      const request = makeVersionedRequest('2026-07-28', 'tools/call', { name, arguments: args });
+      const envelope = await request.json();
+      envelope.params._meta.progressToken = 'cancel-test';
+      const response = await githubMcpRoute(new Request(request.url, {
+        method: 'POST', headers: request.headers, body: JSON.stringify(envelope),
+      }), rateLimiter);
+      assert.match(response.headers.get('content-type'), /^text\/event-stream/);
+      const reader = response.body.getReader();
+      assert.match(new TextDecoder().decode((await reader.read()).value), /notifications\/progress/);
+      assert.equal(fetchMock.mock.callCount(), 1);
+      assert.equal(observedSignal.aborted, false);
+      await reader.cancel();
+      assert.equal(observedSignal.aborted, true, name);
+    } finally {
+      resolveFetch(Response.json({}));
+      fetchMock.mock.restore();
+    }
+  }
+});
+
+test('cancelling one progress response keeps another GitHub read active', async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', (_input, init) => new Promise((resolve, reject) => {
+    requests.push({ signal: init.signal, resolve });
+    init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+  }));
+  const open = async token => {
+    const request = makeVersionedRequest('2026-07-28', 'tools/call', {
+      name: 'github_get_repository', arguments: {},
+    });
+    const envelope = await request.json();
+    envelope.params._meta.progressToken = token;
+    return githubMcpRoute(new Request(request.url, {
+      method: 'POST', headers: request.headers, body: JSON.stringify(envelope),
+    }), rateLimiter);
+  };
+  const [first, second] = await Promise.all([open('first'), open('second')]);
+  const reader = first.body.getReader();
+  await reader.read();
+  try {
+    await reader.cancel();
+    assert.equal(requests[0].signal.aborted, true);
+    assert.equal(requests[1].signal.aborted, false);
+    requests[1].resolve(Response.json({ full_name: 'GLORIFIER7/GLORIFIER' }));
+    const result = await second.text();
+    assert.match(result, /"progressToken":"second"/);
+    assert.match(result, /GLORIFIER7\/GLORIFIER/);
+    assert.doesNotMatch(result, /"isError":true/);
+  } finally {
+    for (const request of requests) request.resolve(Response.json({}));
+  }
+});
+
+test('legacy 2025-11-25 disconnect does not abort the underlying read', async (t) => {
+  let upstreamSignal;
+  let finish;
+  t.mock.method(globalThis, 'fetch', (_input, init) => {
+    upstreamSignal = init.signal;
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const disconnect = new AbortController();
+  const request = makeVersionedRequest('2025-11-25', 'tools/call', {
+    name: 'github_get_repository', arguments: {}, _meta: { progressToken: 'legacy' },
+  });
+  const response = await githubMcpRoute(new Request(request, { signal: disconnect.signal }), rateLimiter);
+  const reader = response.body.getReader();
+  try {
+    assert.match(response.headers.get('content-type'), /^text\/event-stream/);
+    assert.match(new TextDecoder().decode((await reader.read()).value), /notifications\/progress/);
+    disconnect.abort();
+    assert.equal(upstreamSignal.aborted, false);
+    await reader.cancel();
+    assert.equal(upstreamSignal.aborted, false);
+  } finally {
+    finish(Response.json({ full_name: 'GLORIFIER7/GLORIFIER' }));
+  }
+});
+
+test('modern request abort before body cancellation aborts work and closes without a result', async (t) => {
+  let upstreamSignal;
+  let finish;
+  t.mock.method(globalThis, 'fetch', (_input, init) => {
+    upstreamSignal = init.signal;
+    return new Promise((resolve, reject) => {
+      finish = resolve;
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+    });
+  });
+  const disconnect = new AbortController();
+  const request = makeVersionedRequest('2026-07-28', 'tools/call', {
+    name: 'github_get_repository', arguments: {},
+  });
+  const envelope = await request.json();
+  envelope.params._meta.progressToken = 'modern-disconnect';
+  const response = await githubMcpRoute(new Request(request.url, {
+    method: 'POST', headers: request.headers, body: JSON.stringify(envelope), signal: disconnect.signal,
+  }), rateLimiter);
+  const reader = response.body.getReader();
+  try {
+    assert.match(new TextDecoder().decode((await reader.read()).value), /notifications\/progress/);
+    const pending = reader.read();
+    disconnect.abort();
+    assert.equal(upstreamSignal.aborted, true);
+    assert.deepEqual(await pending, { done: true, value: undefined });
+    await reader.cancel();
+  } finally {
+    finish(Response.json({ full_name: 'GLORIFIER7/GLORIFIER' }));
+  }
+});
