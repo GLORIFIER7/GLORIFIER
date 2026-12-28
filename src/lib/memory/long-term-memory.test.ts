@@ -183,3 +183,14 @@ test('memory rejects lossy UTF-16 before portable validation and persistence', a
   }
   assert.equal(calls.length, 0, 'rejected text and identifiers must not reach persistence');
 });
+
+test('reports malformed Unicode before UTF-8 size errors at each text limit', async () => {
+  const { store, calls } = fixture();
+  for (const [field, limit] of [['content', 8192], ['sourceRef', 1024]] as const) {
+    const prefix = 'x'.repeat(limit - 1);
+    await assert.rejects(() => store.create({ ...good, [field]: prefix + '\ud800' }), /well-formed Unicode/);
+    await assert.rejects(() => store.create({ ...good, [field]: prefix + '\ufffd' }), /size limit/);
+  }
+  await assert.rejects(() => store.search(good.tenantId, good.subjectId, 'x'.repeat(255) + '\udc00'), /well-formed Unicode/);
+  assert.equal(calls.length, 0);
+});
