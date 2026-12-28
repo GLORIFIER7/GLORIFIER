@@ -1,7 +1,7 @@
 import { stripTrailingSlashes } from './linear-string.mjs';
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { servedModelEvidence } from "../src/lib/ai/completion.ts";
+import { servedModelEvidence, completionEvidence, normalizeOpenAIFinishReason, normalizeAnthropicStopReason, normalizeGeminiFinishReason } from "../src/lib/ai/completion.ts";
 import { evaluateRepositoryProviderAttestation, normalizeRepositoryProviderEndpoint } from "../src/lib/ai/repository-contributor-policy.mjs";
 
 const PROBE = "Return exactly this token and nothing else: GLORIFIER_RUNTIME_PROBE_OK";
@@ -291,8 +291,22 @@ export async function verifySelectedLiveAiProvider(providerId, env = process.env
       responseChars: answer.length };
   }
 
+  const completion = config.kind === "gemini"
+    ? normalizeGeminiFinishReason(inference.payload.candidates?.[0]?.finishReason, inference.payload.candidates?.[0]?.continuationToken)
+    : config.kind === "anthropic" ? normalizeAnthropicStopReason(inference.payload.stop_reason)
+    : config.kind === "ollama" ? normalizeOpenAIFinishReason(inference.payload.done === true ? inference.payload.done_reason : undefined)
+    : normalizeOpenAIFinishReason(inference.payload.choices?.[0]?.finish_reason);
+  if (completion.status !== "complete") {
+    // Keep only the normalized classification, never arbitrary upstream stop text.
+    return { status: "FAILED", providerId, providerName: config.name, observedAt,
+      stage: "live-inference", httpStatus: inference.status, latencyMs: inferenceLatencyMs,
+      reason: "normal-provider-completion-not-verified", inferenceExecuted: true,
+      completionStatus: completion.status, completionReason: completion.reason };
+  }
+
   return {
     status: "VERIFIED", providerId, providerName: config.name, observedAt,
+    ...completionEvidence(completion),
     modelId: model,
     ...servedModelEvidence(model, config.kind === "gemini" ? inference.payload.modelVersion : inference.payload.model),
     inferenceExecuted: true, expectedMarkerReturned: true,
