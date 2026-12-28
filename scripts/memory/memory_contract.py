@@ -55,6 +55,13 @@ def parse_memory_record(value: Any) -> dict[str, Any]:
     return {**value, "version": int(version)}
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate memory JSON field")
+    return result
+
+
 def validate_jsonl(path: Path) -> int:
     """Read and validate a bounded line-oriented export, without executing it."""
     count = 0
@@ -69,7 +76,7 @@ def validate_jsonl(path: Path) -> int:
                 raise ValueError("memory record line exceeds 16 KiB")
             if not raw.strip():
                 continue
-            parse_memory_record(json.loads(raw.decode("utf-8")))
+            parse_memory_record(json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object))
             count += 1
     return count
 
