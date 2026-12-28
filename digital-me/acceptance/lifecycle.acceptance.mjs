@@ -67,6 +67,32 @@ describe('Digital Me governed mission lifecycle',{concurrency:4,skip,timeout:240
     assert.equal((await world.mission(id)).version,1);assert.deepEqual(kinds(world),[]);
   }));
 
+  test('historical interruption recovery cannot settle a quarantined mission without the exact-source opt-in',granted(async(world,id)=>{
+    const {publish} = await world.tick({killAt:'preparing:after'});
+    assert.equal(publish.signal,'SIGKILL',publish.log);
+    await world.age(id);
+    // The existing generic lease quarantine is still authorized to mark an expired row.
+    const quarantine = await world.work('routine',{recoveryApproved:false});
+    assert.equal(quarantine.code,0,quarantine.log);
+    assert.equal(quarantine.report.interrupted.status,'INTERRUPTION_RECOVERY_NOT_AUTHORIZED');
+    const quarantined = await world.mission(id);
+    assert.equal(quarantined.status,'reconciliation-required');
+    assert.deepEqual(kinds(world),[]);
+
+    // Now the stored mission is already quarantined: the new recovery path must do nothing.
+    const denied = await world.work('routine',{recoveryApproved:false});
+    assert.equal(denied.code,0,denied.log);
+    assert.equal(denied.report.interrupted.status,'INTERRUPTION_RECOVERY_NOT_AUTHORIZED');
+    assert.deepEqual(await world.mission(id),quarantined);
+    assert.deepEqual(kinds(world),[]);
+
+    const permitted = await world.work('routine',{recoveryApproved:true});
+    assert.equal(permitted.code,0,permitted.log);
+    assert.equal(permitted.report.interrupted.retryable,1);
+    assert.deepEqual(await phase(world,id),['blocked','retryable']);
+    assert.deepEqual(kinds(world),[],'routine recovery cannot publish');
+  }));
+
   // Killed around each ledger write that records progress.
   for (const point of ['preparing:before','preparing:after','publishing:before','publishing:after','awaiting-review:before','awaiting-review:after'])
     test('a worker killed at '+point+' loses nothing and repeats nothing outside',granted(async(world,id)=>{

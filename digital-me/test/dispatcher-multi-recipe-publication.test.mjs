@@ -20,8 +20,8 @@ const file=(path,sha,bytes)=>({type:'file',path,sha,encoding:'base64',content:by
 const source=(path)=>{const i=recipe.recipePaths.indexOf(path);assert.ok(i>=0);return file(path,changes[i].before,sourceBytes[i]);};
 const output=(path)=>{const c=changes.find(f=>f.path===path);assert.ok(c);return file(path,c.after,Buffer.from(c.contents,'base64'));};
 const files=changes.map(f=>({filename:f.path,sha:f.after,status:'modified'}));
-const verification={verified:true,reason:'valid',signature:'-----BEGIN PGP SIGNATURE-----',payload:'author '+bot+' <359913464+'+bot+'@users.noreply.github.com> 123 +0000\ncommitter GitHub <noreply@github.com> 123 +0000\n\nmessage'};
-const commit={sha:head,author:{login:bot,id:359913464},committer:{login:'web-flow',id:19864447},parents:[{sha:base}],files,commit:{tree:{sha:tree},verification}};
+const verification={verified:true,reason:'valid',verified_at:'2026-11-28T16:13:41Z',signature:'-----BEGIN PGP SIGNATURE-----',payload:'author '+bot+' <359913464+'+bot+'@users.noreply.github.com> 123 +0000\ncommitter GitHub <noreply@github.com> 123 +0000\n\nmessage'};
+const commit={sha:head,author:{login:bot,id:359913464},committer:{login:'web-flow',id:19864447},parents:[{sha:base}],files,commit:{tree:{sha:tree},committer:{date:'2026-11-28T16:13:40Z'},verification}};
 const draft={number:pr,state:'open',draft:true,merged:false,user:{login:bot,id:359913464},base:{ref:'main',sha:base,repo:{full_name:repo,id:1377237797}},head:{ref:branch,sha:head,repo:{full_name:repo,id:1377237797}}};
 const contentMatch=(path,revision)=>path.startsWith(root+'/contents/')&&path.endsWith('?ref='+revision);
 const contentPath=path=>path.slice((root+'/contents/').length,path.indexOf('?ref='));
@@ -106,17 +106,17 @@ test('generic merge proof denies wrong recipe, wrong digest, changed source and 
 
 // Main moved while the draft waited, so its branch was updated and that head was merged.
 function updatedMergeFixture(change={}){
- const moved='9'.repeat(40),mergedHead='8'.repeat(40),mergedTree='7'.repeat(40),ok={verified:true,reason:'valid'};
- const state={update:{sha:mergedHead,parents:[{sha:head},{sha:moved}],commit:{tree:{sha:mergedTree},verification:ok}},
-  merged:{sha:merge,parents:[{sha:moved}],files,commit:{tree:{sha:mergedTree},verification:ok}},reviewed:mergedHead,checked:mergedHead,moved:{status:'ahead',behind_by:0,base_commit:{sha:base},merge_base_commit:{sha:base}},...change};
+ const moved='9'.repeat(40),mergedHead='8'.repeat(40),mergedTree='7'.repeat(40),ok={verified:true,reason:'valid',verified_at:'2026-11-28T16:13:44Z'};
+ const state={update:{sha:mergedHead,parents:[{sha:head},{sha:moved}],commit:{tree:{sha:mergedTree},committer:{date:'2026-11-28T16:13:43Z'},verification:ok}},
+  merged:{sha:merge,parents:[{sha:moved}],files,commit:{tree:{sha:mergedTree},verification:ok}},reviewed:mergedHead,checked:mergedHead,reviewAt,checkAt:reviewAt,moved:{status:'ahead',behind_by:0,base_commit:{sha:base},merge_base_commit:{sha:base}},...change};
  const pull={...draft,state:'closed',draft:false,merged:true,merge_commit_sha:merge,merged_at:mergedAt,base:{...draft.base,sha:moved},head:{...draft.head,sha:mergedHead}};
  const read=mergeFixture({routes:p=>{
   if(p===root+'/pulls/'+pr)return pull;
   if(p===root+'/commits/'+mergedHead)return state.update;
   if(p===root+'/commits/'+merge)return state.merged;
   if(p===root+'/compare/'+base+'...'+moved+'?per_page=1')return state.moved;
-  if(p===root+'/pulls/'+pr+'/reviews?per_page=100')return [{id:1,state:'APPROVED',user:{id:32674233,login:'GLORIFIER7'},commit_id:state.reviewed,submitted_at:reviewAt}];
-  if(p===root+'/commits/'+mergedHead+'/check-runs?per_page=100')return {total_count:6,check_runs:checks.map((name,i)=>({name,id:i+1,app:{id:15368},head_sha:state.checked,status:'completed',conclusion:'success',completed_at:reviewAt}))};
+  if(p===root+'/pulls/'+pr+'/reviews?per_page=100')return [{id:1,state:'APPROVED',user:{id:32674233,login:'GLORIFIER7'},commit_id:state.reviewed,submitted_at:state.reviewAt}];
+  if(p===root+'/commits/'+mergedHead+'/check-runs?per_page=100')return {total_count:6,check_runs:checks.map((name,i)=>({name,id:i+1,app:{id:15368},head_sha:state.checked,status:'completed',conclusion:'success',completed_at:state.checkAt}))};
  }});
  return {read,mergedHead,state};
 }
@@ -124,7 +124,7 @@ test('a draft merged after a signed update from main is certified on the head th
  const f=updatedMergeFixture(),result=await f.read();
  assert.equal(result.status,'MERGED');assert.equal(result.head,head);assert.equal(result.mergedHead,f.mergedHead);
  const good=f.state,extra={...good.merged,files:[...files,{filename:'other.mjs',sha:tree,status:'modified'}]};
- for(const change of [{reviewed:head},{checked:head},{merged:extra},{merged:{...good.merged,commit:{...good.merged.commit,tree:{sha:tree}}}},
+ for(const change of [{reviewed:head},{checked:head},{reviewAt:'2026-11-28T16:13:43Z'},{checkAt:'2026-11-28T16:13:44Z'},{merged:extra},{merged:{...good.merged,commit:{...good.merged.commit,tree:{sha:tree}}}},
   {update:{...good.update,parents:[{sha:head}]}},{update:{...good.update,commit:{...good.update.commit,verification:{verified:false,reason:'unsigned'}}}},
   {moved:{...good.moved,status:'diverged'}}])
   await assert.rejects(()=>updatedMergeFixture(change).read(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/,JSON.stringify(Object.keys(change)));
