@@ -55,6 +55,10 @@ function validateText(value: unknown, label: string, maxBytes: number): asserts 
   if (Buffer.byteLength(value, 'utf8') > maxBytes || value.includes('\0')) {
     throw new Error(`${label} exceeds its size limit or contains NUL`);
   }
+  // A lone UTF-16 surrogate would otherwise be silently replaced during UTF-8 encoding.
+  if (Buffer.from(value, 'utf8').toString('utf8') !== value) {
+    throw new Error(`${label} must contain well-formed Unicode`);
+  }
 }
 
 function validateInput(input: MemoryInput): void {
