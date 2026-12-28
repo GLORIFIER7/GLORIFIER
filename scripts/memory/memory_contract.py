@@ -20,6 +20,12 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\Z")
 CATEGORIES = frozenset({"identity", "fact", "decision", "episode"})
 MAX_JSONL_LINE_BYTES = 16_384
+# What JavaScript's String.trim() removes. str.strip() differs only on U+001C-U+001F,
+# U+0085 and U+FEFF, so text must stay non-blank under both rules.
+JAVASCRIPT_BLANK = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 
 def parse_memory_record(value: Any) -> dict[str, Any]:
@@ -33,7 +39,8 @@ def parse_memory_record(value: Any) -> dict[str, Any]:
         raise ValueError("invalid category")
     for name, limit in (("content", 8192), ("sourceRef", 1024)):
         text = value[name]
-        if not isinstance(text, str) or not text.strip() or "\0" in text or len(text.encode("utf-8")) > limit:
+        if (not isinstance(text, str) or not text.strip() or not text.strip(JAVASCRIPT_BLANK)
+                or "\0" in text or len(text.encode("utf-8")) > limit):
             raise ValueError(f"invalid {name}")
     if value["status"] != "NOT VERIFIED":
         raise ValueError("invalid status")
@@ -74,7 +81,7 @@ def validate_jsonl(path: Path) -> int:
                 break
             if len(raw) > MAX_JSONL_LINE_BYTES:
                 raise ValueError("memory record line exceeds 16 KiB")
-            if not raw.strip():
+            if not raw.strip(b" \t\r\n"):  # JSON whitespace only, as in C and Rust
                 continue
             parse_memory_record(json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object))
             count += 1
