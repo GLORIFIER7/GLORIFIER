@@ -498,6 +498,12 @@ test('the overview asks for the app state as a visitor, also when an account is 
   expect((await answer).status(), 'an answer to the account would look like an open door').toBe(401);
   const card = page.getByText('Unauthenticated app-state boundary', { exact: true }).locator('..');
   await expect(card.getByText('PROTECTED', { exact: true })).toBeVisible();
+  const statuses = await page.evaluate(async () => {
+    const asVisitor = await fetch(new Request('/api/app-state', { credentials: 'omit' }));
+    const asAccount = await fetch(new Request('/api/app-state'));
+    return [asVisitor.status, asAccount.status];
+  });
+  expect(statuses, 'a Request object says it the same way').toEqual([401, 200]);
 });
 
 test('an open screen shows an account its records once it signs in, and keeps none after it signs out', async ({ page }) => {

@@ -116,7 +116,7 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
                   </span>
                 </div>
                 <p className="text-xs sm:text-sm text-slate-400">
-                  A list of the accounts you add, with your preferences for each. This screen signs in to no account, approves nothing and sells no data.
+                  A list of the accounts you add, with your preferences for each. This list approves nothing and sells no data.
                 </p>
               </div>
             </div>
@@ -141,6 +141,7 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
             </div>
 
             <button
+              type="button"
               onClick={onAuthenticateAll}
               className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-indigo-500 hover:bg-indigo-400 text-white shadow-md shadow-indigo-500/20 transition-all"
             >
@@ -299,10 +300,13 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
                 
                 <div className="flex items-center justify-between p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs">
                   <div className="space-y-0.5">
-                    <div className="text-white font-medium">Differential Privacy Shield (ε-Noise)</div>
-                    <div className="text-[11px] text-slate-400">A saved preference. No noise is added here, and noise lowers the risk of re-identification without removing it.</div>
+                    <div className="text-white font-medium">Privacy shield preference</div>
+                    <div className="text-[11px] text-slate-400">Saved with the account. This screen adds no noise to any data.</div>
                   </div>
                   <button
+                    type="button"
+                    aria-label="Privacy shield preference"
+                    aria-pressed={selectedAccount.privacyShieldActive}
                     onClick={() => handleTogglePrivacyShield(selectedAccount)}
                     className={`px-3 py-1 rounded text-xs font-bold transition-colors ${
                       selectedAccount.privacyShieldActive
@@ -316,10 +320,13 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
 
                 <div className="flex items-center justify-between p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs">
                   <div className="space-y-0.5">
-                    <div className="text-white font-medium">Continuous Telemetry Sync</div>
-                    <div className="text-[11px] text-slate-400">A saved preference. It starts no sync and licenses nothing.</div>
+                    <div className="text-white font-medium">Sync preference</div>
+                    <div className="text-[11px] text-slate-400">Saved with the account. It starts no sync and licenses nothing.</div>
                   </div>
                   <button
+                    type="button"
+                    aria-label="Sync preference"
+                    aria-pressed={selectedAccount.autoSyncEnabled}
                     onClick={() => handleToggleAutoSync(selectedAccount)}
                     className={`px-3 py-1 rounded text-xs font-bold transition-colors ${
                       selectedAccount.autoSyncEnabled
