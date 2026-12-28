@@ -159,6 +159,8 @@ export interface AutopilotMissionStore {
   create(mission: AutopilotMission): Promise<AutopilotMission>;
   get(id: string): Promise<AutopilotMission | null>;
   list(requester: string | undefined, limit: number, allowAll?: boolean): Promise<AutopilotMission[]>;
+  /** Server startup only. Page by immutable mission ID independently of activity order. */
+  listReceiptPage?(limit: number, afterId: string | null): Promise<AutopilotMission[]>;
   /** Bounded fair rotation of quarantined missions. Absent means automatic retry is unsupported. */
   listReconciliationRequired?(limit: number): Promise<AutopilotMission[]>;
   findByIdempotencyKey?(requester: string, idempotencyKey: string): Promise<AutopilotMission | null>;
@@ -249,6 +251,23 @@ class PostgresAutopilotMissionStore implements AutopilotMissionStore {
     return result.rows
       .filter((row) => row.payload !== undefined && row.payload !== null)
       .map((row) => parseMission(row.payload));
+  }
+
+  async listReceiptPage(limit: number, afterId: string | null): Promise<AutopilotMission[]> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid receipt page size.');
+    const result = await getPostgresPool().query(
+      `SELECT id, payload FROM glorifier_autopilot_missions
+       WHERE status IN ('completed', 'failed', 'cancelled')
+         AND requester !~ '^github:[0-9]+$' AND jsonb_typeof(payload->'admission') = 'object'
+         AND ($1::text IS NULL OR id > $1::text)
+       ORDER BY id ASC LIMIT $2`,
+      [afterId, limit],
+    );
+    return result.rows.map(row => {
+      const mission = parseMission(row.payload);
+      if (mission.id !== row.id) throw new Error('Stored receipt mission ID mismatch.');
+      return mission;
+    });
   }
 
   async listReconciliationRequired(limit: number): Promise<AutopilotMission[]> {
@@ -1082,6 +1101,7 @@ export function getAutopilotMissionControlStatus(options: {
   const writeCredentialConfigured = hasGithubAppWriteConfiguration(env);
   return {
     mode: autopilotPersistenceMode,
+    closeoutAvailable: true,
     available: autopilotStore !== null,
     durable: autopilotPersistenceMode === 'postgres',
     missionQueue: autopilotStore !== null,

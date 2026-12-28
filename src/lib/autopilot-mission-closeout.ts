@@ -401,15 +401,27 @@ export async function backfillAutopilotMissionReceipts(
   receipts: AutopilotReceiptLedger = provenanceReceiptLedger,
   limit = 100,
 ): Promise<number> {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid receipt page size.');
   let written = 0;
-  for (const mission of await store.list(undefined, limit, true)) {
-    // Missions closed before admission records existed keep their history as it was.
-    if (!isTerminalAutopilotMission(mission) || isManagedByDigitalMe(mission) || !mission.admission) continue;
-    if (await receipts.find(mission.id)) continue;
-    await recordAutopilotMissionReceipt(mission, 'glorifier-autopilot-startup', receipts);
-    written += 1;
+  let afterId: string | null = null;
+  // Receipt writes must not move the cursor. Only the server has cross-requester
+  // recovery access, and the normal newest-first list remains unchanged.
+  if (!store.listReceiptPage) throw new Error('This mission store cannot page receipt recovery.');
+  for (;;) {
+    const page: AutopilotMission[] = await store.listReceiptPage(limit, afterId);
+    if (page.length > limit) throw new Error('Receipt page exceeded the requested limit.');
+    for (const mission of page) {
+      // Missions closed before admission records existed keep their history as it was.
+      if (!isTerminalAutopilotMission(mission) || isManagedByDigitalMe(mission) || !mission.admission) continue;
+      if (await receipts.find(mission.id)) continue;
+      await recordAutopilotMissionReceipt(mission, 'glorifier-autopilot-startup', receipts);
+      written += 1;
+    }
+    if (page.length < limit) return written;
+    const lastId = page[page.length - 1].id;
+    if (!lastId || lastId === afterId) throw new Error('Receipt recovery cursor did not advance.');
+    afterId = lastId;
   }
-  return written;
 }
 
 /** Everyone who asked for, ran, approved or closed the mission. None of them can review it. */

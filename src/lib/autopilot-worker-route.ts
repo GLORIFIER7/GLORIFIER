@@ -153,9 +153,10 @@ function isJsonContentType(value: string): boolean {
     (mediaType.startsWith('application/') && mediaType.endsWith('+json'));
 }
 
-function buildWorkerControl() {
+function buildWorkerControl(closeoutAvailable: boolean) {
   return {
     mode: 'cloudflare-hyperdrive',
+    closeoutAvailable,
     available: true,
     durable: true,
     missionQueue: true,
@@ -312,6 +313,7 @@ export async function handleAutopilotWorkerRequest(
   pathname: string,
   environment: AutopilotWorkerRouteEnvironment,
   dependencies: AutopilotWorkerRouteDependencies = defaultDependencies,
+  closeoutProxyReady = false,
 ): Promise<Response | null> {
   if (!isAutopilotPath(pathname)) return null;
   if (pathname === STATUS_PATH && request.method !== 'GET') {
@@ -343,6 +345,8 @@ export async function handleAutopilotWorkerRequest(
     }, 401, AUTH_HEADERS);
   }
 
+  // This describes the route only. The backend must still authorize each close-out action.
+  const closeoutAvailable = ownerAccess && closeoutProxyReady === true;
   const binding = environment.APP_STATE_HYPERDRIVE;
   if (!binding?.connectionString?.trim()) {
     return jsonResponse({
@@ -366,7 +370,7 @@ export async function handleAutopilotWorkerRequest(
       ok: true,
       product: 'GLORIFIER Autopilot',
       purpose: 'Durable, governed mission intake on Cloudflare Workers.',
-      control: buildWorkerControl(),
+      control: buildWorkerControl(closeoutAvailable),
       orchestration: buildWorkerOrchestration(environment),
     });
   }
@@ -436,7 +440,7 @@ export async function handleAutopilotWorkerRequest(
   if (pathname === MISSIONS_PATH) {
     try {
       const missions = await store.list(access.requester.trim(), 50, access.allowAll === true);
-      return jsonResponse({ ok: true, missions, control: buildWorkerControl() });
+      return jsonResponse({ ok: true, missions, control: buildWorkerControl(closeoutAvailable) });
     } catch (error) {
       return unavailableStoreResponse(error);
     }

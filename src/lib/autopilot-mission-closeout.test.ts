@@ -55,6 +55,10 @@ class MemoryStore implements AutopilotMissionStore {
   async list(requester: string | undefined, limit: number, allowAll = false) {
     return [...this.records.values()].filter(item => allowAll || item.requester === requester).slice(0, limit).map(item => structuredClone(item));
   }
+  async listReceiptPage(limit: number, afterId: string | null) {
+    return [...this.records.keys()].sort((a, b) => a === b ? 0 : a < b ? -1 : 1)
+      .filter(id => afterId === null || id > afterId).slice(0, limit).map(id => structuredClone(this.records.get(id)!));
+  }
   async listReconciliationRequired(limit: number) {
     return [...this.records.values()].filter(item => item.status === 'reconciliation-required').slice(0, limit).map(item => structuredClone(item));
   }
@@ -378,6 +382,30 @@ test('start-up writes the receipts that a crash left out, once, and leaves older
   assert.equal(await backfillAutopilotMissionReceipts(store, ledger), 1);
   assert.equal(await backfillAutopilotMissionReceipts(store, ledger), 0);
   assert.equal(ledger.appends, 1);
+});
+
+test('start-up reaches old receipt gaps past two full pages without replaying closed missions', async () => {
+  const store = new MemoryStore();
+  const ledger = new MemoryLedger();
+  const template = await completedMission(store);
+  store.records.clear();
+  for (let i = 0; i < 208; i++) {
+    const id = 'mission-' + String(i).padStart(3, '0');
+    const mission = { ...template, id, updatedAt: i >= 200 ? T0 : T2 };
+    store.records.set(id, mission);
+    if (i < 200) await recordAutopilotMissionReceipt(mission, OWNER, ledger);
+  }
+  store.records.get('mission-201')!.status = 'queued';
+  store.records.get('mission-202')!.requester = 'github:123';
+  store.records.get('mission-203')!.admission = undefined;
+  store.records.get('mission-204')!.status = 'failed';
+  store.records.get('mission-205')!.status = 'cancelled';
+  const before = structuredClone(store.records);
+  assert.equal(await backfillAutopilotMissionReceipts(store, ledger), 5);
+  assert.equal(await backfillAutopilotMissionReceipts(store, ledger, 13), 0);
+  assert.equal(ledger.appends, 205);
+  assert.deepEqual([...ledger.events.keys()].slice(200), ['mission-200', 'mission-204', 'mission-205', 'mission-206', 'mission-207']);
+  assert.deepEqual(store.records, before);
 });
 
 test('a failure that repeats joins its open mission, and opens a new one only after that is closed', async () => {

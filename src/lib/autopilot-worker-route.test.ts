@@ -363,3 +363,20 @@ test('Autopilot mission intake returns a sanitized 503 when durable storage fail
   assert.equal(body.error, 'The Cloudflare Autopilot mission store could not be reached.');
   assert.doesNotMatch(JSON.stringify(body), /sensitive database permission|credential details/i);
 });
+
+test('mission close-out requires an owner and a configured backend proxy', async () => {
+  const fixture = createDependencies();
+  const service = { source: 'internal-service', requester: 'glorifier-internal-service', allowAll: false };
+  for (const access of [fixture.access, service]) {
+    for (const proxyReady of [undefined, false, true]) {
+      const path = '/api/autopilot/missions';
+      const response = await handleAutopilotWorkerRequest(
+        new Request('https://glorifier.pages.dev' + path), path, env,
+        { ...fixture.dependencies, authorize: async () => access } as never, proxyReady,
+      );
+      assert.equal(response?.status, 200);
+      const body = await response!.json() as { control: { closeoutAvailable: boolean } };
+      assert.equal(body.control.closeoutAvailable, access.source === 'owner' && proxyReady === true);
+    }
+  }
+});
