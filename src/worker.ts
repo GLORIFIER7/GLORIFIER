@@ -1236,7 +1236,7 @@ export default {
         .trim()
         .toLowerCase();
       if (a2aMediaType !== 'application/json' && a2aMediaType !== 'application/a2a+json') {
-        return errorResponse(415, -32600, 'Content-Type must be application/a2a+json or application/json.');
+        return errorResponse(415, -32005, 'Content-Type must be application/a2a+json or application/json.');
       }
       let body: ArrayBuffer;
       try {
@@ -1250,7 +1250,7 @@ export default {
       try {
         JSON.parse(new TextDecoder().decode(body));
       } catch {
-        return errorResponse(400, -32600, 'Invalid JSON-RPC request body.');
+        return errorResponse(400, -32700, 'Parse error: request body must be valid JSON.');
       }
       const headers = new Headers({
         Authorization: normalizedAuthorization,
