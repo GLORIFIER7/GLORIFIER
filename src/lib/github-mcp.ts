@@ -333,7 +333,7 @@ const isTrustedGithubApiUrl = (url: URL): boolean =>
   && !url.username
   && !url.password;
 
-const fetchGithubApi = (url: URL, readToken?: string): Promise<Response> => {
+const fetchGithubApi = (url: URL, readToken?: string, signal?: AbortSignal): Promise<Response> => {
   if (!isTrustedGithubApiUrl(url)) {
     throw new Error('Blocked GitHub API request outside the trusted HTTPS origin.');
   }
@@ -356,7 +356,7 @@ const fetchGithubApi = (url: URL, readToken?: string): Promise<Response> => {
     method: 'GET',
     headers: requestHeaders,
     redirect: 'manual',
-    signal: AbortSignal.timeout(8_000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000),
   });
 };
 
@@ -374,9 +374,9 @@ const parseGithubJson = (text: string): unknown => {
   }
 };
 
-const readGithubJson = async (pathname: string, query?: URLSearchParams, readToken?: string): Promise<unknown> => {
+const readGithubJson = async (pathname: string, query?: URLSearchParams, readToken?: string, signal?: AbortSignal): Promise<unknown> => {
   const url = createGithubApiUrl(pathname, query);
-  const response = await fetchGithubApi(url, readToken);
+  const response = await fetchGithubApi(url, readToken, signal);
   const successfulResponse = await assertGithubApiSuccess(response);
   const body = await readBoundedResponseText(successfulResponse);
   return parseGithubJson(body);
@@ -425,39 +425,39 @@ const decodeGithubTextFile = (data: JsonRecord): string => {
   return decodeUtf8(bytes, 'GitHub file content was not valid UTF-8.');
 };
 
-const readGithubFile = async (path: string, ref: string, readToken?: string): Promise<{ path: string; ref: string; content: string }> => {
+const readGithubFile = async (path: string, ref: string, readToken?: string, signal?: AbortSignal): Promise<{ path: string; ref: string; content: string }> => {
   repositoryPathSegments(path);
   assertValidGitReference(ref);
   const encodedPath = encodeURIComponent(path).replaceAll('%2F', '/');
-  const data = await readGithubJson(`/repos/${OWNER}/${REPOSITORY}/contents/${encodedPath}`, new URLSearchParams({ ref }), readToken);
+  const data = await readGithubJson(`/repos/${OWNER}/${REPOSITORY}/contents/${encodedPath}`, new URLSearchParams({ ref }), readToken, signal);
   if (!isRecord(data)) throw new Error('The requested path is not a supported text file.');
   return { path, ref, content: decodeGithubTextFile(data) };
 };
 
-const getRepositoryTool = (readToken?: string): Promise<unknown> =>
-  readGithubJson(`/repos/${OWNER}/${REPOSITORY}`, undefined, readToken);
+const getRepositoryTool = (readToken?: string, signal?: AbortSignal): Promise<unknown> =>
+  readGithubJson(`/repos/${OWNER}/${REPOSITORY}`, undefined, readToken, signal);
 
 const isValidPerPage = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 20;
 
-const listPullRequestsTool = (input: JsonRecord, readToken?: string): Promise<unknown> => {
+const listPullRequestsTool = (input: JsonRecord, readToken?: string, signal?: AbortSignal): Promise<unknown> => {
   const state = (input.state === undefined ? 'open' : input.state) as string;
   const perPage = (input.per_page === undefined ? 10 : input.per_page) as number;
   return readGithubJson(`/repos/${OWNER}/${REPOSITORY}/pulls`, new URLSearchParams({
     state,
     per_page: String(perPage),
-  }), readToken);
+  }), readToken, signal);
 };
 
-const listWorkflowRunsTool = (input: JsonRecord, readToken?: string): Promise<unknown> => {
+const listWorkflowRunsTool = (input: JsonRecord, readToken?: string, signal?: AbortSignal): Promise<unknown> => {
   const perPage = (input.per_page === undefined ? 10 : input.per_page) as number;
-  return readGithubJson(`/repos/${OWNER}/${REPOSITORY}/actions/runs`, new URLSearchParams({ per_page: String(perPage) }), readToken);
+  return readGithubJson(`/repos/${OWNER}/${REPOSITORY}/actions/runs`, new URLSearchParams({ per_page: String(perPage) }), readToken, signal);
 };
 
-const readFileTool = (input: JsonRecord, readToken?: string): Promise<unknown> => {
+const readFileTool = (input: JsonRecord, readToken?: string, signal?: AbortSignal): Promise<unknown> => {
   const path = input.path as string;
   const ref = (input.ref === undefined ? 'main' : input.ref) as string;
-  return readGithubFile(path, ref, readToken);
+  return readGithubFile(path, ref, readToken, signal);
 };
 
 const getToolArgumentError = (name: string, input: JsonRecord): string | null => {
@@ -513,19 +513,19 @@ const validateToolArguments = (name: string, args: unknown = {}): { input: JsonR
   return error ? { error } : { input: args };
 };
 
-const callTool = (name: string, args: unknown, readToken?: string): Promise<unknown> => {
+const callTool = (name: string, args: unknown, readToken?: string, signal?: AbortSignal): Promise<unknown> => {
   const validated = validateToolArguments(name, args);
   if ('error' in validated) throw new Error(validated.error);
   const { input } = validated;
   switch (name) {
     case 'github_get_repository':
-      return getRepositoryTool(readToken);
+      return getRepositoryTool(readToken, signal);
     case 'github_list_open_pull_requests':
-      return listPullRequestsTool(input, readToken);
+      return listPullRequestsTool(input, readToken, signal);
     case 'github_list_workflow_runs':
-      return listWorkflowRunsTool(input, readToken);
+      return listWorkflowRunsTool(input, readToken, signal);
     case 'github_read_file':
-      return readFileTool(input, readToken);
+      return readFileTool(input, readToken, signal);
     default:
       throw new Error('Unknown or unsupported GitHub tool. This MCP server exposes read-only tools only.');
   }
@@ -937,6 +937,7 @@ const handleToolCall = async (
   readToken?: string,
   onProgress?: (value: number) => void,
   fixtures?: McpConformanceFixtures,
+  signal?: AbortSignal,
 ): Promise<Response> => {
   const params = isRecord(paramsValue) ? paramsValue : {};
   const respondWithToolResult = (result: JsonRecord): Response => jsonResponse({
@@ -970,7 +971,7 @@ const handleToolCall = async (
       content = outcome as JsonRecord[];
       onProgress?.(1);
     } else {
-      const result = await callTool(params.name, params.arguments, readToken);
+      const result = await callTool(params.name, params.arguments, readToken, signal);
       onProgress?.(1);
       content = [{ type: 'text', text: resultText(result) }];
       if (params.name === 'github_get_repository' && isRecord(params.arguments)) {
@@ -1016,23 +1017,47 @@ const handleProgressToolCall = (
   }
   const encoder = new TextEncoder();
   let cancelled = false;
+  // The modern transport treats disconnect as cancellation. Legacy clients
+  // may resume after a disconnect; retain their existing execution behavior.
+  const cancellation = modern ? new AbortController() : undefined;
+  let removeAbortListener = () => {};
   const body = new ReadableStream<Uint8Array>({
     async start(controller) {
+      if (cancellation) {
+        const onAbort = () => {
+          if (cancelled) return;
+          cancelled = true;
+          cancellation.abort();
+          controller.close();
+        };
+        if (request.signal.aborted) {
+          onAbort();
+          return;
+        }
+        request.signal.addEventListener('abort', onAbort, { once: true });
+        removeAbortListener = () => request.signal.removeEventListener('abort', onAbort);
+      }
       const send = (message: unknown) => {
         if (!cancelled) controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(message)}\n\n`));
       };
       const progress = (value: number) => send({ jsonrpc: '2.0', method: 'notifications/progress',
         params: { progressToken: token, progress: value, total: 2 } });
       try {
-        const response = await handleToolCall(id, paramsValue, modern, readToken, progress, fixtures);
+        const response = await handleToolCall(id, paramsValue, modern, readToken, progress, fixtures, cancellation?.signal);
         if (!cancelled) send(await response.json());
       } catch (error) {
         if (!cancelled) controller.error(error);
         return;
+      } finally {
+        removeAbortListener();
       }
       if (!cancelled) controller.close();
     },
-    cancel() { cancelled = true; },
+    cancel() {
+      cancelled = true;
+      removeAbortListener();
+      cancellation?.abort();
+    },
   });
   return new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
