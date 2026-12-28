@@ -126,7 +126,7 @@ async function main(env){
       AND payload->>'title'='GitHub fix #471'
       AND NOT (payload->'dispatcher' ? 'codexScope')
       AND lease_owner IS NULL AND lease_expires_at IS NULL
-      AND payload->'dispatcher'->>'phase'='awaiting-review'
+      AND (payload->'dispatcher'->>'phase'='awaiting-review' OR payload->'dispatcher'->>'phase'='awaiting-merge-proof')
       AND (payload->'dispatcher'->>'recipeId') = ANY($2::text[])
     ORDER BY created_at,id LIMIT 101`,[owner,reviewedDispatcherRecipeIds]);
   requireThat(awaiting.length<=100);

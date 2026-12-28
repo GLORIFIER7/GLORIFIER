@@ -77,7 +77,10 @@ export function createPatchRecipe(definition,patch){
     if(!Array.isArray(sources)||sources.length!==files.length||!sources.every(bytes=>Buffer.isBuffer(bytes)))throw Error('REPAIR_FILES_INVALID');
     const texts=sources.map(read);
     const every=check=>files.every((file,index)=>file.hunks.every(hunk=>check(texts[index],hunk)));
-    if(every((text,hunk)=>count(text,hunk.after)===1))return 'already-applied';
+    // An insertion may retain its entire old context inside the new hunk. Any old
+    // occurrence outside that unique replacement is an ambiguous, unfixed copy.
+    if(every((text,hunk)=>count(text,hunk.after)===1&&
+      count(text,hunk.before)===count(hunk.after,hunk.before)))return 'already-applied';
     // A moved anchor, a second match or a half-applied change is never guessed at.
     if(every((text,hunk)=>count(text,hunk.before)===1&&count(text,hunk.after)===0))return 'repair-required';
     throw Error('REPAIR_RULE_DENIED');

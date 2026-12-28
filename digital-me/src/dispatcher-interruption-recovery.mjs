@@ -50,7 +50,7 @@ export function readInterruption(row,now){
     return own.some(event=>event.outcome==='CLAIMED')?{kind:'before-publication',spent}:null;
   const at=Date.parse(intent[0]?.at);
   if(intent.length!==1||!hash(d.digest)||intent[0].candidateDigest!==d.digest||!Number.isFinite(at)||at>now)return null;
-  return {kind:'publication',spent,settled:now-at>=PUBLICATION_SETTLE_MS};
+  return {kind:'publication',spent,intentAt:at,settled:now-at>=PUBLICATION_SETTLE_MS};
 }
 
 function settle(row,{now,workerId,phase,status,outcome,extra={},details={}}){
@@ -62,7 +62,7 @@ function settle(row,{now,workerId,phase,status,outcome,extra={},details={}}){
   if(status==='failed')next.lastError=outcome;
   // The generic lease recovery may have left its own marks on a row it cannot interpret.
   if(status==='blocked'){delete next.lastError;next.verificationState='not-started';}
-  if(phase==='awaiting-review'){
+  if(phase==='awaiting-review'||phase==='awaiting-merge-proof'){
     next.verificationState='pending-external-evidence';
     next.evidenceRefs=[...new Set([...(Array.isArray(row.evidenceRefs)?row.evidenceRefs:[]),
       `https://github.com/${repo}/pull/${extra.pr}`,`https://github.com/${repo}/commit/${extra.head}`])];
@@ -74,10 +74,12 @@ function settle(row,{now,workerId,phase,status,outcome,extra={},details={}}){
 export async function recoverInterruptedMissions({rows,store,now,workerId,readInterruptedPublication}){
   if(!Array.isArray(rows)||rows.length>100||!positive(now)||!/^github-run-\d+$/.test(workerId??'')||
      typeof store?.get!=='function'||typeof store?.save!=='function'||typeof readInterruptedPublication!=='function')throw Error('INTERRUPTION_RECOVERY_DENIED');
-  const out={retryable:0,adopted:0,exhausted:0,settling:0,unresolved:0,raced:0,deferred:0};
+  const out={retryable:0,adopted:0,closed:0,exhausted:0,settling:0,unresolved:0,raced:0,deferred:0};
   let settled=0;
-  // Start somewhere else each time, or ten missions that stay unclear would use up every run.
-  const start=rows.length?Math.floor(now/60_000)%rows.length:0;
+  // At the scheduled hourly cadence every stable row gets a turn within one full
+  // rotation. Advancing by minutes instead can repeat the same ten rows forever.
+  const pages=Math.ceil(rows.length/MAX_SETTLEMENTS_PER_TICK);
+  const start=pages?(Math.floor(now/3_600_000)%pages)*MAX_SETTLEMENTS_PER_TICK:0;
   for(const observed of [...rows.slice(start),...rows.slice(0,start)]){
     const found=readInterruption(observed,now);
     if(!found){out.unresolved++;continue;}
@@ -96,10 +98,21 @@ export async function recoverInterruptedMissions({rows,store,now,workerId,readIn
       };
       if(found.kind==='publication'){
         const seen=await readInterruptedPublication({missionId:row.id,base:d.base,digest:d.digest,recipeId:d.recipeId});
-        if(seen?.status==='DRAFT'&&positive(seen.pr)&&sha(seen.head)&&seen.head!==d.base&&seen.signatureVerified===true&&seen.ciJobsCreated===true){
+        const ownPull=positive(seen?.pr)&&sha(seen.head)&&seen.head!==d.base&&seen.signatureVerified===true;
+        if(ownPull&&seen.status==='CLOSED_UNMERGED'){
+          counter='closed';
+          const publication={pr:seen.pr,head:seen.head};
+          next=settle(row,{...base,phase:'closed-unmerged',status:'failed',outcome:'DRAFT_CLOSED_UNMERGED',
+            extra:publication,details:{...publication,signatureVerified:true}});
+        }else if(ownPull&&seen.ciJobsCreated===true&&['DRAFT','REVIEW_READY','MERGE_OBSERVED'].includes(seen.status)){
+          const merged=seen.status==='MERGE_OBSERVED';
+          if(merged&&!(sha(seen.mergeSha)&&typeof seen.mergedAt==='string'&&Date.parse(seen.mergedAt)>=found.intentAt&&Date.parse(seen.mergedAt)<=now))
+            throw Error('INTERRUPTED_PUBLICATION_UNCLEAR');
           counter='adopted';
-          next=settle(row,{...base,phase:'awaiting-review',status:'blocked',outcome:'SIGNED_DRAFT_VERIFIED',extra:{pr:seen.pr,head:seen.head},
-            details:{pr:seen.pr,head:seen.head,signatureVerified:true,ciJobsCreated:true}});
+          next=settle(row,{...base,phase:merged?'awaiting-merge-proof':'awaiting-review',status:'blocked',
+            outcome:merged?'MERGE_OBSERVED':seen.status==='DRAFT'?'SIGNED_DRAFT_VERIFIED':'SIGNED_PULL_VERIFIED',
+            extra:{pr:seen.pr,head:seen.head},details:{pr:seen.pr,head:seen.head,signatureVerified:true,ciJobsCreated:true,
+              ...(merged?{mergeSha:seen.mergeSha,mergedAt:seen.mergedAt}:{})}});
         }else if(Object.hasOwn(PARTIAL,seen?.status??''))next=retry(PARTIAL[seen.status],{publication:PARTIAL[seen.status]});
         else throw Error('INTERRUPTED_PUBLICATION_UNCLEAR');
       }else next=retry(found.kind==='exhausted'?'RETRY_LIMIT_REACHED':'INTERRUPTED_BEFORE_PUBLICATION');

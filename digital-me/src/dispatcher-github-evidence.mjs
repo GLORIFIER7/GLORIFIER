@@ -234,6 +234,9 @@ export function createGithubEvidence({api,resolveManifest}={}){
   requireThat(pull?.number===number&&['open','closed'].includes(pull.state)&&pull.user?.login===BOT&&pull.user.id===BOT_ID&&
     pull.base?.ref==='main'&&pull.base.repo?.id===REPOSITORY_ID&&pull.head?.ref===branch&&pull.head.repo?.id===REPOSITORY_ID&&sha(pull.head.sha));
   // The App's commit is the first commit of the pull request; anything above it is an update of the branch.
+  requireThat(typeof pull.draft==='boolean'&&typeof pull.merged==='boolean');
+  if(pull.merged)requireThat(pull.state==='closed'&&!pull.draft&&sha(pull.merge_commit_sha)&&Number.isFinite(Date.parse(pull.merged_at)));
+  else requireThat(pull.merged_at==null);
   const commits=await api(ROOT+'/pulls/'+number+'/commits?per_page=100');
   requireThat(Array.isArray(commits)&&commits.length>0&&commits.length<100);
   const own=commits.filter(commit=>commit?.author?.id===BOT_ID);
@@ -250,12 +253,22 @@ export function createGithubEvidence({api,resolveManifest}={}){
    if(merge?.sha===pull.merge_commit_sha&&merge.parents?.length===2&&
       merge.parents[0]?.sha===pull.base.sha&&merge.parents[1]?.sha===pull.head.sha)tested=merge.sha;
   }
-  const run=await requireStartedBuild({pr:number,base:pull.base.sha,head:pull.head.sha,branch,tested});
+  // Refusal is terminal even if CI never ran. It grants no publication or merge credit.
+  const closed=pull.state==='closed'&&!pull.merged;
+  const run=closed?null:await requireStartedBuild({pr:number,base:pull.base.sha,head:pull.head.sha,branch,tested});
   const finalPull=await api(ROOT+'/pulls/'+number);
   requireThat(finalPull?.number===number&&finalPull.head?.sha===pull.head.sha&&finalPull.head.ref===branch&&
     finalPull.head.repo?.id===REPOSITORY_ID&&finalPull.base?.sha===pull.base.sha&&finalPull.base.ref==='main'&&finalPull.base.repo?.id===REPOSITORY_ID&&
-    (run.head_sha===pull.head.sha||(finalPull.state==='open'&&finalPull.merge_commit_sha===tested)));
-  return {status:'DRAFT',pr:number,head,signatureVerified:true,ciJobsCreated:true};
+    finalPull.user?.login===BOT&&finalPull.user.id===BOT_ID&&finalPull.state===pull.state&&finalPull.draft===pull.draft&&
+    finalPull.merged===pull.merged&&finalPull.merged_at===pull.merged_at);
+  if(closed)return {status:'CLOSED_UNMERGED',pr:number,head,signatureVerified:true};
+  requireThat(run.head_sha===pull.head.sha||(finalPull.state==='open'&&finalPull.merge_commit_sha===tested));
+  const verified={pr:number,head,signatureVerified:true,ciJobsCreated:true};
+  if(pull.merged){
+   requireThat(finalPull.merge_commit_sha===pull.merge_commit_sha);
+   return {...verified,status:'MERGE_OBSERVED',mergeSha:pull.merge_commit_sha,mergedAt:pull.merged_at};
+  }
+  return {...verified,status:pull.draft?'DRAFT':'REVIEW_READY'};
  }
  // A signed descendant proves merge ancestry, but its tree also needs to
  // retain the repair. A later deletion, revert, or mode change is evidence drift.

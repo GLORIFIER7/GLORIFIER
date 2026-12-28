@@ -23,20 +23,29 @@ function validate(row){
   if(!row)throw Error('MERGE_RECONCILIATION_DENIED');
   const p=row.dispatcher;
   if(!p)throw Error('MERGE_RECONCILIATION_DENIED');
-  requireThat(/^mission-coding-[a-f0-9]{64}$/.test(row.id??'')&&row.requester===owner&&(row.title==='GitHub fix #471'||p.codexScope)&&row.status==='blocked'&&positive(row.version)&&!row.leaseOwner&&!row.leaseExpiresAt&&p.phase==='awaiting-review'&&isReviewedDispatcherRecipe(p.recipeId)&&sha(p.base)&&sha(p.head)&&p.base!==p.head&&positive(p.pr)&&hash(p.digest)&&[1,2].includes(p.attempts)&&historicGrantMatches(row,p)&&Array.isArray(p.provenance)&&p.provenance.length<=5);
+  requireThat(/^mission-coding-[a-f0-9]{64}$/.test(row.id??'')&&row.requester===owner&&(row.title==='GitHub fix #471'||p.codexScope)&&row.status==='blocked'&&positive(row.version)&&!row.leaseOwner&&!row.leaseExpiresAt&&['awaiting-review','awaiting-merge-proof'].includes(p.phase)&&isReviewedDispatcherRecipe(p.recipeId)&&sha(p.base)&&sha(p.head)&&p.base!==p.head&&positive(p.pr)&&hash(p.digest)&&[1,2].includes(p.attempts)&&historicGrantMatches(row,p)&&Array.isArray(p.provenance)&&p.provenance.length<=5);
   const match=e=>e?.schemaVersion===1&&e.missionId===row.id&&e.repository===repo&&e.base===p.base&&e.recipeId===p.recipeId&&e.grantId===p.grantId&&e.attempt===p.attempts&&e.maximumCostMicrousd===0&&e.candidateDigest===p.digest&&Number.isFinite(Date.parse(e.at));
   // A publication that was interrupted and then recovered keeps its quarantine receipts
   // between the two proofs. Nothing else may stand there.
   const intent=p.provenance.findLastIndex(e=>e?.outcome==='CANDIDATE_VERIFIED');
   const last=p.provenance.at(-1),candidate=p.provenance[intent];
   requireThat(p.provenance.slice(intent+1,-1).every(e=>match(e)&&e.phase==='quarantined'&&e.outcome==='RECONCILIATION_REQUIRED'));
-  requireThat(match(last)&&last.outcome==='SIGNED_DRAFT_VERIFIED'&&last.phase==='awaiting-review'&&last.head===p.head&&last.pr===p.pr&&last.signatureVerified===true&&last.ciJobsCreated===true&&match(candidate)&&candidate.outcome==='CANDIDATE_VERIFIED'&&candidate.phase==='publishing'&&['baselinePassed','redReproduced','greenPassed','independentVerifierPassed'].every(k=>candidate.candidateVerification?.[k]===true));
+  const recoveredOwner=last?.recovered===true&&!Object.hasOwn(p,'codexScope');
+  const observed=p.phase==='awaiting-merge-proof';
+  requireThat(observed
+    ? recoveredOwner&&last.outcome==='MERGE_OBSERVED'&&sha(last.mergeSha)&&Date.parse(last.mergedAt)>=Date.parse(candidate?.at)&&Date.parse(last.mergedAt)<=Date.parse(last.at)
+    : last?.outcome==='SIGNED_DRAFT_VERIFIED'||(recoveredOwner&&last.outcome==='SIGNED_PULL_VERIFIED'));
+  requireThat(match(last)&&last.phase===p.phase&&last.head===p.head&&last.pr===p.pr&&last.signatureVerified===true&&last.ciJobsCreated===true&&match(candidate)&&candidate.outcome==='CANDIDATE_VERIFIED'&&candidate.phase==='publishing'&&['baselinePassed','redReproduced','greenPassed','independentVerifierPassed'].every(k=>candidate.candidateVerification?.[k]===true));
   return p;
 }
 async function readVerifiedMerge(row,p,{now,sourceSha,readMerge,verifyRuntime}){
   const proof=await readMerge({missionId:row.id,base:p.base,head:p.head,pr:p.pr,digest:p.digest,sourceSha,recipeId:p.recipeId});
-  if(proof?.status==='CLOSED_UNMERGED')return {closed:true};
-  if(proof?.status!=='MERGED'||proof.recipeId!==p.recipeId||proof.pr!==p.pr||proof.head!==p.head||proof.base!==p.base||proof.digest!==p.digest||proof.mainSha!==sourceSha||!sha(proof.mergeSha)||proof.reviewerId!==32674233||proof.protectedSourceVerified!==true||!Array.isArray(proof.checkIds)||proof.checkIds.length!==6||!proof.checkIds.every(positive)||new Set(proof.checkIds).size!==6||!Number.isFinite(Date.parse(proof.mergedAt))||Date.parse(proof.mergedAt)<Date.parse(p.provenance.at(-1).at)||Date.parse(proof.mergedAt)>now)return null;
+  const last=p.provenance.at(-1),observed=p.phase==='awaiting-merge-proof';
+  // An already merged PR still needs the full independent proof. It can predate the
+  // recovery observation, never the verified publication intent or its exact merge.
+  if(observed&&(proof?.mergeSha!==last.mergeSha||proof.mergedAt!==last.mergedAt))return null;
+  if(proof?.status==='CLOSED_UNMERGED')return observed?null:{closed:true};
+  if(proof?.status!=='MERGED'||proof.recipeId!==p.recipeId||proof.pr!==p.pr||proof.head!==p.head||proof.base!==p.base||proof.digest!==p.digest||proof.mainSha!==sourceSha||!sha(proof.mergeSha)||proof.reviewerId!==32674233||proof.protectedSourceVerified!==true||!Array.isArray(proof.checkIds)||proof.checkIds.length!==6||!proof.checkIds.every(positive)||new Set(proof.checkIds).size!==6||!Number.isFinite(Date.parse(proof.mergedAt))||(!observed&&Date.parse(proof.mergedAt)<Date.parse(last.at))||Date.parse(proof.mergedAt)>now)return null;
   if(Object.hasOwn(proof,'mergedHead')&&!(sha(proof.mergedHead)&&proof.mergedHead!==p.head))return null;
   const bounded=Object.freeze({mergeSha:proof.mergeSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,
     ...(proof.mergedHead?{mergedHead:proof.mergedHead}:{}),checkIds:Object.freeze([...proof.checkIds])});
