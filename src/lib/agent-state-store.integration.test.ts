@@ -308,6 +308,29 @@ test('features work on a database where nothing has been used yet', async t => {
       assert.equal(row.metadata.metricType, 'hours-saved');
     });
 
+    await t.test('simultaneous AI requests never exceed the free allowance of the day', async () => {
+      const { initializeRepositoryProviderBudget, isRepositoryProviderDayUsed, reserveRepositoryProviderRequest, RepositoryProviderQuotaExhaustedError } =
+        await import('./ai/repository-provider-budget.ts');
+      await initializeRepositoryProviderBudget();
+      const reserve = (providerId: string, limits: { requestsPerDay: number; maxTokensPerDay: number }) =>
+        Promise.allSettled(Array.from({ length: 12 }, () => reserveRepositoryProviderRequest({
+          providerId, inputTokenUpperBound: 50, limits: { requestsPerMinute: 1_000, maxInputTokens: 100, maxOutputTokens: 50, ...limits },
+        })));
+      for (const [providerId, limits] of [
+        ['by-requests', { requestsPerDay: 5, maxTokensPerDay: 100_000 }],
+        ['by-tokens', { requestsPerDay: 1_000, maxTokensPerDay: 599 }],
+      ] as const) {
+        const requests = await reserve(providerId, limits);
+        assert.equal(requests.filter(request => request.status === 'fulfilled').length, 5, providerId);
+        assert.ok(requests.every(request => request.status === 'fulfilled' || request.reason instanceof RepositoryProviderQuotaExhaustedError));
+      }
+      assert.deepEqual((await getPostgresPool().query(
+        "SELECT window_kind, SUM(requests_used)::int AS requests, SUM(tokens_reserved)::int AS tokens FROM glorifier_repository_provider_usage WHERE provider_id = 'by-requests' GROUP BY window_kind ORDER BY window_kind")).rows,
+      [{ window_kind: 'day', requests: 5, tokens: 500 }, { window_kind: 'minute', requests: 5, tokens: 500 }],
+      'a refused request is counted in neither window');
+      assert.equal(await isRepositoryProviderDayUsed('by-requests', 5), true);
+    });
+
     await t.test('a recorded outcome can be disputed', async () => {
       const { disputeOutcome, recordVerifiedOutcome } = await import('./verified-outcomes.ts');
       const outcome = await recordVerifiedOutcome({
