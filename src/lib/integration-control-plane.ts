@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { listConnections } from './connection-registry';
 import { listRegisteredAgents } from './agent-registry';
 import { listProviders } from './ai/registry';
@@ -42,7 +43,7 @@ let schemaReady: Promise<void> | null = null;
 const ensureTable = (): Promise<void> => {
   if (!schemaReady) {
     schemaReady = (async () => {
-      await getPostgresPool().query(`
+      await applySchema(getPostgresPool(), `
         CREATE TABLE IF NOT EXISTS integration_control_snapshots (
           id TEXT PRIMARY KEY,
           synchronized_at TIMESTAMPTZ NOT NULL,

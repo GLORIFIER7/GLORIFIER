@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export type LinuxRuntimeStatus = 'discovered' | 'authorized' | 'online' | 'degraded' | 'offline' | 'revoked';
 export type LinuxExecutionRisk = 'low' | 'medium' | 'high' | 'critical';
@@ -22,7 +23,7 @@ export interface LinuxRuntimeRecord {
 
 export async function initializeLinuxRuntimeRegistry() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS linux_runtime_registry (
       id TEXT PRIMARY KEY,
       display_name TEXT NOT NULL,

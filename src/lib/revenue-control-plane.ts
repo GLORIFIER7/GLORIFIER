@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { runGovernanceCycle, getGovernanceLoopPolicy } from './governance-loop';
 import { buildMonetizationDashboard, listMonetizationOpportunities } from './monetization-engine';
 import { scanClaimableFocus } from './claimable-assets';
@@ -35,7 +36,7 @@ export interface RevenueGovernanceRequest {
 
 export async function initializeRevenueControlPlane() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS glorifier_revenue_governance_events (
       id TEXT PRIMARY KEY,
       machine TEXT NOT NULL,

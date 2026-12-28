@@ -1,6 +1,7 @@
 import { stripHtmlTags } from '../linear-string.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { getPostgresPool } from '../db/postgres';
+import { applySchema } from '../db/schema-setup';
 import { GLORIFIER_ARCHITECTURE_MODEL } from './glorifier-architecture';
 import type {
   IndependentVerificationEvidence as ReconciliationVerificationEvidence,
@@ -1969,7 +1970,7 @@ const drift = (): DriftFinding[] => {
 };
 export const initializeGeasArchitectureScientist = async (): Promise<void> => {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS geas_architecture_scans (
       scan_id TEXT PRIMARY KEY,
       started_at TIMESTAMPTZ NOT NULL,

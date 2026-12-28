@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { getPassiveBackgroundIntervalMs } from './background-cadence';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { MONETIZATION_SCIENTISTS, createMonetizationOpportunity, findMonetizationOpportunityByEvidence } from './monetization-sprint';
 import { listAgentCards } from './agent-runtime';
 
@@ -109,7 +110,7 @@ async function fetchSource(source: DiscoverySource): Promise<DiscoveryFinding[]>
 }
 
 export async function initialize24x7OpportunityDiscovery() {
-  await getPostgresPool().query([
+  await applySchema(getPostgresPool(), [
     'CREATE TABLE IF NOT EXISTS glorifier_discovery_runs (id TEXT PRIMARY KEY, actor TEXT NOT NULL, status TEXT NOT NULL, sources_scanned INTEGER NOT NULL DEFAULT 0, findings_observed INTEGER NOT NULL DEFAULT 0, opportunities_created INTEGER NOT NULL DEFAULT 0, details JSONB NOT NULL DEFAULT \'{}\'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())',
     'CREATE TABLE IF NOT EXISTS glorifier_discovery_findings (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, description TEXT NOT NULL, category TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE, scientist_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT \'observed\', evidence JSONB NOT NULL DEFAULT \'{}\'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())',
     'CREATE INDEX IF NOT EXISTS glorifier_discovery_findings_status_idx ON glorifier_discovery_findings(status, created_at DESC)',

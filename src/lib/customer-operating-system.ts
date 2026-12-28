@@ -1,13 +1,16 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { recordWorkUnit, getWorkUnitSummary, recordCustomerRoi, getCustomerRoi, upsertOpportunityNode } from './business-model';
-import { createSaasSubscription, registerSaasTenant } from './saas-registry';
+import { createSaasSubscription, initializeSaasRegistry, registerSaasTenant } from './saas-registry';
 
 export const GLORIFIER_CUSTOMER_OPERATING_SYSTEM_VERSION = 'GCOS-1.0';
 const stages = ['signup','tenant','plan','subscription','usage','work-units','roi','opportunities','billing','retention','expansion'] as const;
 
 export async function initializeCustomerOperatingSystem() {
-  await getPostgresPool().query(`CREATE TABLE IF NOT EXISTS glorifier_customer_profiles (
+  // These tables refer to saas_tenants.
+  await initializeSaasRegistry();
+  await applySchema(getPostgresPool(), `CREATE TABLE IF NOT EXISTS glorifier_customer_profiles (
     id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL UNIQUE REFERENCES saas_tenants(id) ON DELETE CASCADE,
     owner_ref TEXT, lifecycle_stage TEXT NOT NULL DEFAULT 'signup', health_status TEXT NOT NULL DEFAULT 'unknown',
     last_activity_at TIMESTAMPTZ, metadata JSONB NOT NULL DEFAULT '{}',

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export const GLOBAL_RESOLUTION_VERSION = 'GRI-1.0';
 
@@ -32,7 +33,7 @@ const TRANSITIONS: Record<ResolutionStage, ResolutionStage[]> = {
 
 export async function initializeGlobalResolutionEngine() {
   const db = getPostgresPool();
-  await db.query([
+  await applySchema(db, [
     'CREATE TABLE IF NOT EXISTS glorifier_global_resolution_cases (id TEXT PRIMARY KEY, source_finding_id TEXT, source_url TEXT NOT NULL, title TEXT NOT NULL, category TEXT NOT NULL, stage TEXT NOT NULL, estimated_value_minor BIGINT, currency TEXT, funding_verified BOOLEAN NOT NULL DEFAULT FALSE, eligibility_verified BOOLEAN NOT NULL DEFAULT FALSE, payout_path_verified BOOLEAN NOT NULL DEFAULT FALSE, authorization_observed BOOLEAN NOT NULL DEFAULT FALSE, acceptance_observed BOOLEAN NOT NULL DEFAULT FALSE, settlement_verified BOOLEAN NOT NULL DEFAULT FALSE, evidence JSONB NOT NULL DEFAULT \'{}\'::jsonb, metadata JSONB NOT NULL DEFAULT \'{}\'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())',
     'CREATE UNIQUE INDEX IF NOT EXISTS glorifier_global_resolution_source_idx ON glorifier_global_resolution_cases(source_finding_id) WHERE source_finding_id IS NOT NULL',
     'CREATE INDEX IF NOT EXISTS glorifier_global_resolution_stage_idx ON glorifier_global_resolution_cases(stage, updated_at DESC)'

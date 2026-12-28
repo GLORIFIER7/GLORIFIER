@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { initializeAssetRegistry, registerAssetAccount, recordAssetEvidence, recordAssetHolding } from './asset-registry';
 import { registerConnection, recordConnectionEvent, initializeConnectionRegistry } from './connection-registry';
 
@@ -85,7 +86,7 @@ function hashState(state: string) {
 
 export async function initializeAlpacaBrokerOAuth() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS broker_oauth_states (
       state_hash TEXT PRIMARY KEY,
       provider TEXT NOT NULL,

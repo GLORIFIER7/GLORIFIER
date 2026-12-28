@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { toUpsertBatches } from './db/upsert-batches';
 import { listRegisteredAgents } from './agent-registry';
 import { listModelNetworkIdentities, runModelNetworkDiscovery } from './model-network';
@@ -31,7 +32,7 @@ const SYNC_TABLE = 'glorifier_ai_web_sync_runs';
 
 export async function initializeAIWebNetwork() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS ${NODE_TABLE} (
       id TEXT PRIMARY KEY,
       node_type TEXT NOT NULL,

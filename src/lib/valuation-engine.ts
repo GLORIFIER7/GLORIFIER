@@ -10,6 +10,7 @@ import { initializeMonetizationEngine } from './monetization-engine';
 import { getVerifiedRevenueUsd } from './revenue/engine';
 import { initializeSaasRegistry } from './saas-registry';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 /**
  * GLORIFIER Valuation Engine
@@ -86,7 +87,7 @@ const SCORECARD_WEIGHTS = {
 
 export async function initializeValuationEngine() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS glorifier_valuation_evidence (
       id TEXT PRIMARY KEY,
       category TEXT NOT NULL,

@@ -1,4 +1,5 @@
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import crypto from 'node:crypto';
 import {
   registerConnection,
@@ -62,8 +63,8 @@ function redirectUri(provider: SocialProvider) {
 }
 
 export async function initializeSocialIntegrations() {
-  await query(`CREATE TABLE IF NOT EXISTS social_oauth_states (state_hash TEXT PRIMARY KEY, provider TEXT NOT NULL, connection_id TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
-  await query(`CREATE INDEX IF NOT EXISTS idx_social_oauth_states_expiry ON social_oauth_states(expires_at)`);
+  await applySchema(getPostgresPool(), `CREATE TABLE IF NOT EXISTS social_oauth_states (state_hash TEXT PRIMARY KEY, provider TEXT NOT NULL, connection_id TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
+  await applySchema(getPostgresPool(), `CREATE INDEX IF NOT EXISTS idx_social_oauth_states_expiry ON social_oauth_states(expires_at)`);
   for (const provider of Object.keys(socialIntegrations) as SocialProvider[]) {
     const c = cfg(provider);
     await registerConnection({

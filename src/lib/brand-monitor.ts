@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export type BrandTermType = 'brand' | 'phrase' | 'slogan' | 'product' | 'domain' | 'social_handle';
 export type BrandObservationClassification = 'owned_or_authorized' | 'likely_unrelated' | 'possible_confusion_or_infringement' | 'needs_review';
@@ -24,7 +25,7 @@ export const DEFAULT_BRAND_TERMS: BrandTerm[] = [
 
 export async function initializeBrandMonitorTables() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS brand_terms (
       id TEXT PRIMARY KEY, term TEXT NOT NULL UNIQUE, term_type TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'monitored', jurisdictions JSONB NOT NULL DEFAULT '[]',
@@ -48,7 +49,7 @@ export async function initializeBrandMonitorTables() {
   `);
   for (const term of DEFAULT_BRAND_TERMS) {
     await db.query(`INSERT INTO brand_terms(id,term,term_type,status,jurisdictions,ownership_evidence,notes)
-      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(term) DO NOTHING`,
+      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
       [term.id, term.term, term.termType, term.status, JSON.stringify(term.jurisdictions), JSON.stringify(term.ownershipEvidence), term.notes]);
   }
 }

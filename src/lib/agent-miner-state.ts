@@ -1,8 +1,9 @@
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export async function initializeAgentMinerState() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS agent_miner_state (
       id TEXT PRIMARY KEY,
       status TEXT NOT NULL,

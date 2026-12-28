@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { getPostgresPool } from '../db/postgres';
+import { applySchema } from '../db/schema-setup';
 
 export type GeasTruthState = 'intended' | 'deployed' | 'observed' | 'approved-exception' | 'executed-outcome';
 export type GeasEvidenceState = 'pass' | 'fail' | 'missing' | 'stale' | 'contradicted' | 'requires-human-decision' | 'waived';
@@ -327,7 +328,7 @@ export function reconcileGeasArchitecture(
 
 export async function initializeGeasReconciliation() {
   const db = getPostgresPool();
-  await db.query(
+  await applySchema(db,
     "CREATE TABLE IF NOT EXISTS geas_architecture_manifests (manifest_id TEXT NOT NULL, revision TEXT NOT NULL, manifest JSONB NOT NULL, content_hash TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(manifest_id, revision));" +
     "CREATE TABLE IF NOT EXISTS geas_authority_envelopes (delegation_id TEXT PRIMARY KEY, context_id TEXT NOT NULL, envelope JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());" +
     "CREATE TABLE IF NOT EXISTS geas_telemetry_envelopes (context_id TEXT NOT NULL, trace_id TEXT NOT NULL, span_id TEXT NOT NULL DEFAULT '', envelope JSONB NOT NULL, observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(context_id, trace_id, span_id));" +

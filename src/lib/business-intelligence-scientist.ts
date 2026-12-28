@@ -1,4 +1,5 @@
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import crypto from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -27,7 +28,7 @@ export const BI_WORK_CYCLE = [
 
 export async function initializeBusinessIntelligenceScientist() {
   const db=getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS glorifier_bi_observations (
       id TEXT PRIMARY KEY, domain TEXT NOT NULL, source TEXT NOT NULL, source_ref TEXT,
       subject TEXT NOT NULL, metric TEXT, value NUMERIC, unit TEXT, observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

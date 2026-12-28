@@ -1,5 +1,6 @@
 import { extractFirstFencedContent, stripHtmlTags } from './linear-string.js';
 import { getOptionalPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export type IntelligenceEvidence = {
   id: string;
@@ -40,7 +41,7 @@ const ensureSchema = async () => {
   if (initialized) return;
   const db = getPool();
   if (!db) return;
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS intelligence_reports (
       id TEXT PRIMARY KEY,
       generated_at TIMESTAMPTZ NOT NULL,

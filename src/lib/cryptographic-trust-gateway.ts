@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { authorizeCapability } from './capability-authorization';
 import { getConnection, recordConnectionEvent } from './connection-registry';
 
@@ -58,7 +59,7 @@ const HIGH_RISK = new Set<CryptoOperation>([
 
 export async function initializeCryptographicTrustGateway() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS cryptographic_trust_operations (
       id TEXT PRIMARY KEY,
       operation TEXT NOT NULL,

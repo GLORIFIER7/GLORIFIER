@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { createMemoizedAsyncInitializer } from './connection-approval';
 import { registerConnection } from './connection-registry';
 
@@ -8,12 +9,12 @@ type SocialPlatform = keyof typeof WINDSOR_SOCIAL_CONNECTORS;
 
 const initializeSocialGatewayEvents = createMemoizedAsyncInitializer(async () => {
   const db = getPostgresPool();
-  await db.query(`CREATE TABLE IF NOT EXISTS social_gateway_events (
+  await applySchema(db, `CREATE TABLE IF NOT EXISTS social_gateway_events (
     id TEXT PRIMARY KEY, platform TEXT NOT NULL, connector TEXT NOT NULL,
     event_type TEXT NOT NULL, status TEXT NOT NULL, evidence_ref TEXT,
     metadata JSONB NOT NULL DEFAULT '{}', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`);
-  await db.query(`CREATE INDEX IF NOT EXISTS idx_social_gateway_events_platform ON social_gateway_events(platform, created_at DESC)`);
+  await applySchema(db, `CREATE INDEX IF NOT EXISTS idx_social_gateway_events_platform ON social_gateway_events(platform, created_at DESC)`);
 });
 
 export async function initializeWindsorSocialGateway() {

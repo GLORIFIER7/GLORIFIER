@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { governRevenueAction } from './revenue-control-plane';
 import { ACCOUNTED_LEDGER_ENTRY } from './revenue/ledger-fees';
 import { getVerifiedRevenueUsd, initializeRevenueLedger } from './revenue/engine';
@@ -13,7 +14,7 @@ export type CommercialStatus = 'draft' | 'active' | 'proposed' | 'accepted' | 'c
 
 export async function initializeEconomicOperatingSystem() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS glorifier_pricing_catalog (
       id TEXT PRIMARY KEY, product_ref TEXT NOT NULL, name TEXT NOT NULL, pricing_model TEXT NOT NULL,
       unit TEXT, currency TEXT DEFAULT 'USD', amount NUMERIC, tiers JSONB NOT NULL DEFAULT '[]',
