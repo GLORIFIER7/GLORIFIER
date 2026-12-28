@@ -330,7 +330,8 @@ static int backup(sqlite3 *db, const char *destination) {
  * an idempotent no-op and any difference is a conflict that rolls back the
  * whole batch. Nothing is synchronized automatically. */
 #define IMPORT_MAX_RECORDS 1000
-#define IMPORT_MAX_LINE 16384
+#define IMPORT_MAX_LINE 16384 /* bytes, including the line feed */
+#define IMPORT_MAX_INPUT (16L * 1024 * 1024)
 
 enum {
     F_TENANT = 0, F_SUBJECT, F_KEY, F_CATEGORY, F_CONTENT,
@@ -378,11 +379,30 @@ static int valid_identifier(const char *s) {
     return 1;
 }
 
-static int has_nonspace(const char *s) {
+/* Code points that both str.strip() in Python and trim() in JavaScript remove. */
+static int blank_everywhere(unsigned long cp) {
+    return (cp >= 0x09 && cp <= 0x0D) || cp == 0x20 || cp == 0xA0 || cp == 0x1680 ||
+        (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 ||
+        cp == 0x202F || cp == 0x205F || cp == 0x3000;
+}
+
+/* Text must stay non-blank under both rules, as in the Rust reader. Python also
+ * strips U+001C-U+001F and U+0085; JavaScript also trims U+FEFF. */
+static int has_visible_text(const char *s) {
+    static const unsigned char lead_mask[] = {0, 0x7F, 0x1F, 0x0F, 0x07};
     const unsigned char *p = (const unsigned char *)s;
+    int python = 0, javascript = 0;
     while (*p) {
-        if (*p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && *p != '\f' && *p != '\v') return 1;
-        ++p;
+        size_t width = utf8_width(p), i;
+        unsigned long cp;
+        if (!width) return 0;
+        cp = (unsigned long)(p[0] & lead_mask[width]);
+        for (i = 1; i < width; ++i) cp = (cp << 6) | (unsigned long)(p[i] & 0x3F);
+        p += width;
+        if (blank_everywhere(cp)) continue;
+        if (cp != 0x85 && !(cp >= 0x1C && cp <= 0x1F)) python = 1;
+        if (cp != 0xFEFF) javascript = 1;
+        if (python && javascript) return 1;
     }
     return 0;
 }
@@ -518,11 +538,11 @@ static int parse_json_string(JsonCursor *c, char *out, size_t outsz) {
     return 0;
 }
 
-/* Accept JSON numbers whose exact value is an integer in the safe range. */
+/* Accept JSON numbers whose value is an integer in the safe range, whatever
+ * their length: the line itself is bounded and NUL-terminated by the loader. */
 static int parse_json_integer(JsonCursor *c, long long *out) {
-    const unsigned char *start = c->p;
-    size_t n;
-    char buf[65], *endp;
+    const char *start = (const char *)c->p;
+    char *endp;
     double value;
     long long integer;
     if (c->p < c->end && *c->p == '-') ++c->p;
@@ -540,12 +560,9 @@ static int parse_json_integer(JsonCursor *c, long long *out) {
         if (c->p >= c->end || !is_digit(*c->p)) return 0;
         while (c->p < c->end && is_digit(*c->p)) ++c->p;
     }
-    n = (size_t)(c->p - start);
-    if (n == 0 || n >= sizeof buf) return 0;
-    memcpy(buf, start, n);
-    buf[n] = '\0';
-    value = strtod(buf, &endp);
-    if (endp != buf + n) return 0;
+    /* strtod() must stop exactly where the JSON grammar did (it also reads 0x1). */
+    value = strtod(start, &endp);
+    if ((const unsigned char *)endp != c->p) return 0;
     if (!(value >= 1.0 && value <= 9007199254740991.0)) return 0;
     integer = (long long)value;
     if ((double)integer != value) return 0;
@@ -620,8 +637,8 @@ static int validate_import_record(const ImportRecord *rec, const char *tenant,
         !valid_identifier(rec->memory_key)) return 0;
     if (strcmp(rec->tenant, tenant) != 0 || strcmp(rec->subject, subject) != 0 ||
         strcmp(rec->category, category) != 0) return 0;
-    if (!has_nonspace(rec->content) || !valid(rec->content, 8192)) return 0;
-    if (!has_nonspace(rec->source_ref) || !valid(rec->source_ref, 1024)) return 0;
+    if (!has_visible_text(rec->content) || !valid(rec->content, 8192)) return 0;
+    if (!has_visible_text(rec->source_ref) || !valid(rec->source_ref, 1024)) return 0;
     if (strcmp(rec->status, "NOT VERIFIED") != 0) return 0;
     if (rec->version != 1) return 0; /* native baseline has no revision history */
     if (!valid_timestamp(rec->created_at) || !valid_timestamp(rec->updated_at)) return 0;
@@ -642,6 +659,7 @@ static int load_import_file(const char *file, const char *tenant, const char *su
     ImportRecord *records;
     ImportRecord **sorted;
     size_t count = 0, capacity = IMPORT_MAX_RECORDS;
+    long total = 0;
     int line_no = 0;
     stream = fopen(file, "rb");
     if (!stream) { fputs("Cannot open import file\n", stderr); return 1; }
@@ -659,7 +677,11 @@ static int load_import_file(const char *file, const char *tenant, const char *su
         for (;;) {
             c = fgetc(stream);
             if (c == EOF) { eof = 1; break; }
-            if (c == '\n') break;
+            if (++total > IMPORT_MAX_INPUT) {
+                fputs("Import rejected: exceeds 16 MiB\n", stderr);
+                free(records); free(line); fclose(stream); return 2;
+            }
+            if (c == '\n' && n < IMPORT_MAX_LINE) break;
             if (c == 0) {
                 fputs("Import rejected: NUL byte in input\n", stderr);
                 free(records); free(line); fclose(stream); return 2;

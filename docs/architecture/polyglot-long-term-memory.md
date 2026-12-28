@@ -15,6 +15,20 @@
 
 The stable cross-language interchange format is `glorifier-memory-v1.schema.json`. The shared contract fixture file is `glorifier-memory-v1-fixtures.json`. TypeScript, Python and the opt-in Rust reader enforce a canonical UTC timestamp representation, strict record fields, bounded UTF-8 values, safe identifiers, four memory categories, explicit provenance, and `NOT VERIFIED` evidence status. The JSON schema describes structure but cannot independently enforce UTF-8 byte size, provenance authenticity, or authorization.
 
+`glorifier-memory-v1-wire-fixtures.json` holds the raw-line rules that a parsed
+fixture cannot show. All four readers give the same verdict on the same bytes:
+
+- Text must stay non-blank after both Python's `str.strip()` and JavaScript's
+  `String.trim()`; the two differ on U+001C to U+001F, U+0085 and U+FEFF.
+- A repeated field is refused, however its name is escaped. In TypeScript, read
+  files with `parsePortableMemoryJsonl` (`src/lib/memory/portable-memory-line.ts`):
+  after `JSON.parse` alone the repeated field is already gone.
+- A line is at most 16 KiB including its line feed, and an empty line holds only
+  spaces, tabs or a carriage return.
+
+`scripts/memory/test_memory_line_parity.py` builds the C and Rust programs and sends
+identical bytes, including seeded mutations, through all four.
+
 The C/SQLite prototype stores records with its own column format. For a private
 snapshot, an authorized local operator can map **one** native scope to explicit
 tenant and subject identifiers and a category:
@@ -231,7 +245,7 @@ No `DATABASE_URL` means `createOptionalPostgresLongTermMemoryStore()` returns `n
 
 ```sh
 # Native Node.js 24+ TypeScript-transformation test, no package installation needed
-node --experimental-transform-types --test src/lib/memory/long-term-memory.test.ts
+node --experimental-transform-types --test src/lib/memory/*.test.ts
 
 # Stdlib-only Python 3.12 contract parity and JSONL validation tests
 python3 -m unittest discover -s scripts/memory -p 'test_*.py'

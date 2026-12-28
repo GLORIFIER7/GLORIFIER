@@ -42,7 +42,9 @@ into one explicitly mapped native scope:
 ```
 
 All records must match the given scope/tenant/subject/category, be `NOT VERIFIED`
-and have version `1`. The input is limited to 1,000 records and 16 KiB per line.
+and have version `1`. The input is limited to 1,000 records, 16 MiB and 16 KiB per
+line including the line feed. Text that Python or JavaScript would trim to nothing
+is refused, as in the other readers.
 Malformed JSON, duplicate keys, unknown/missing fields, invalid timestamps, bad
 UTF-8, oversize values and context mismatches return exit code 2 before any
 write. An existing identical row (same value, source, timestamps) is skipped;
