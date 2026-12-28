@@ -134,14 +134,14 @@ export function createGithubEvidence({api,resolveManifest}={}){
   return {missionId,base,digest:hash,head,pr,author:BOT,verified:true,reason:'valid',draft:true,ciJobsCreated:true,ciRunId:run.id};
  }
  // New publications and recovered ones need the same pull association and job proof.
- async function requireStartedBuild({pr,base,head,branch,tested}){
+ async function requireStartedBuild({pr,base,head,branch,tested,merged=false}){
   const association=p=>p?.number===pr&&p.base?.sha===base&&p.base.ref==='main'&&p.base.repo?.id===REPOSITORY_ID&&
     p.head?.sha===head&&p.head.ref===branch&&p.head.repo?.id===REPOSITORY_ID;
   const runs=await api(ROOT+'/actions/runs?event=pull_request&branch='+encodeURIComponent(branch)+'&per_page=100');
   if (!runs || !Array.isArray(runs.workflow_runs)) throw denied();
   requireThat(runs.total_count===runs.workflow_runs.length&&runs.total_count<100);
   const candidates=runs.workflow_runs.filter(r=>positive(r?.id)&&positive(r.check_suite_id)&&positive(r.run_attempt)&&
-    r.head_branch===branch&&(r.head_sha===head||(sha(tested)&&r.head_sha===tested))&&r.event==='pull_request'&&
+    r.head_branch===branch&&sha(r.head_sha)&&(r.head_sha===head||r.head_sha===tested||merged)&&r.event==='pull_request'&&
     r.path==='.github/workflows/ci.yml'&&!['startup_failure','cancelled','skipped'].includes(r.conclusion))
     .sort((a,b)=>b.id-a.id);
   let run;
@@ -153,6 +153,13 @@ export function createGithubEvidence({api,resolveManifest}={}){
    if(!Array.isArray(declared)||!Array.isArray(suite.pull_requests))continue;
    if((declared.length&&!declared.some(association))||(suite.pull_requests.length&&!suite.pull_requests.some(association)))continue;
    if(!declared.some(association)&&!suite.pull_requests.some(association))continue;
+   // After a merge, GitHub replaces the PR's test-merge SHA with its actual merge
+   // SHA. Resolve the historical CI revision only after checking its PR association.
+   if(merged&&candidate.head_sha!==head){
+    const synthetic=await api(ROOT+'/commits/'+candidate.head_sha);
+    if(synthetic?.sha!==candidate.head_sha||synthetic.parents?.length!==2||
+       synthetic.parents[0]?.sha!==base||synthetic.parents[1]?.sha!==head)continue;
+   }
    run=candidate;
    break;
   }
@@ -255,19 +262,19 @@ export function createGithubEvidence({api,resolveManifest}={}){
   }
   // Refusal is terminal even if CI never ran. It grants no publication or merge credit.
   const closed=pull.state==='closed'&&!pull.merged;
-  const run=closed?null:await requireStartedBuild({pr:number,base:pull.base.sha,head:pull.head.sha,branch,tested});
+  const run=closed?null:await requireStartedBuild({pr:number,base:pull.base.sha,head:pull.head.sha,branch,tested,merged:pull.merged});
   const finalPull=await api(ROOT+'/pulls/'+number);
   requireThat(finalPull?.number===number&&finalPull.head?.sha===pull.head.sha&&finalPull.head.ref===branch&&
     finalPull.head.repo?.id===REPOSITORY_ID&&finalPull.base?.sha===pull.base.sha&&finalPull.base.ref==='main'&&finalPull.base.repo?.id===REPOSITORY_ID&&
     finalPull.user?.login===BOT&&finalPull.user.id===BOT_ID&&finalPull.state===pull.state&&finalPull.draft===pull.draft&&
     finalPull.merged===pull.merged&&finalPull.merged_at===pull.merged_at);
   if(closed)return {status:'CLOSED_UNMERGED',pr:number,head,signatureVerified:true};
-  requireThat(run.head_sha===pull.head.sha||(finalPull.state==='open'&&finalPull.merge_commit_sha===tested));
   const verified={pr:number,head,signatureVerified:true,ciJobsCreated:true};
   if(pull.merged){
    requireThat(finalPull.merge_commit_sha===pull.merge_commit_sha);
    return {...verified,status:'MERGE_OBSERVED',mergeSha:pull.merge_commit_sha,mergedAt:pull.merged_at};
   }
+  requireThat(run.head_sha===pull.head.sha||(finalPull.state==='open'&&finalPull.merge_commit_sha===tested));
   return {...verified,status:pull.draft?'DRAFT':'REVIEW_READY'};
  }
  // A signed descendant proves merge ancestry, but its tree also needs to
@@ -307,11 +314,19 @@ export function createGithubEvidence({api,resolveManifest}={}){
   const branch='digital-me/repair-'+digest(base+missionId+hash);
   const match=p=>p?.number===pr&&p.user?.login===BOT&&p.user.id===BOT_ID&&p.base?.ref==='main'&&sha(p.base.sha)&&p.base.repo?.id===REPOSITORY_ID&&sha(p.head?.sha)&&p.head.ref===branch&&p.head.repo?.id===REPOSITORY_ID;
   const pull=await api(ROOT+'/pulls/'+pr);requireThat(match(pull));
+  // Refusal is tied to the App's PR, even when main moved after publication.
+  // Recheck closure before ending the mission. Only a merge needs ancestry proof.
+  if(pull.merged===false&&pull.state==='closed'){
+   const closed=await api(ROOT+'/pulls/'+pr);
+   requireThat(pull.merged_at==null&&match(closed)&&closed.state==='closed'&&closed.merged===false&&
+     closed.merged_at==null&&closed.head.sha===pull.head.sha&&closed.base.sha===pull.base.sha);
+   return {status:'CLOSED_UNMERGED'};
+  }
   // Reviews, checks and the merged tree belong to the head that was actually merged.
   const mergedHead=pull.head.sha,updated=mergedHead!==head;
   requireThat(updated||pull.base.sha===base);
   if(updated)await followBranchUpdates(mergedHead,head);
-  if(pull.merged!==true){requireThat(pull.merged===false&&['open','closed'].includes(pull.state));return {status:pull.state==='open'?'PENDING':'CLOSED_UNMERGED'};}
+  if(pull.merged!==true){requireThat(pull.merged===false&&pull.state==='open');return {status:'PENDING'};}
   const mergeSha=pull.merge_commit_sha,mergedAt=pull.merged_at,stamp=Date.parse(mergedAt);
   requireThat(pull.state==='closed'&&pull.draft===false&&sha(mergeSha)&&mergeSha!==base&&mergeSha!==head&&mergeSha!==mergedHead&&Number.isFinite(stamp));
   // Exact protected history only; amended changes are not certified. The merge itself must
