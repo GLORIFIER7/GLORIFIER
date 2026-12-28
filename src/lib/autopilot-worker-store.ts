@@ -21,6 +21,7 @@ export type WorkerAutopilotPgClient = {
     rowCount?: number | null;
   }>;
   end(): Promise<void>;
+  on?(event: 'error', listener: (error: Error) => void): unknown;
 };
 
 export type WorkerAutopilotPgClientFactory = (
@@ -116,6 +117,9 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
   ): Promise<T> {
     const connectionString = this.binding.connectionString.trim();
     const client = this.factory(connectionString, CLIENT_OPTIONS);
+    // A connection lost from the outside also rejects the running query, which the caller sees.
+    // Without a listener the same loss would end the process.
+    client.on?.('error', () => undefined);
     let connected = false;
     let transactionStarted = false;
     try {
