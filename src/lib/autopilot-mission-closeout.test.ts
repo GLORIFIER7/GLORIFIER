@@ -351,6 +351,19 @@ test('a hand-written event cannot take the place of a receipt', () => {
   assert.equal(isReservedReceiptReference('order:1'), false);
 });
 
+test('an identity that looks like a credential is still recognized as the requester', async () => {
+  const store = new MemoryStore();
+  const requester = ['ghp', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('_');
+  const mission = await createAutopilotMission(store, { requester, idempotencyKey: 'odd-uid', objective: 'Check.', now: T0 });
+  const { mission: closed } = await cancelAutopilotMission(store, {
+    missionId: mission.id, actorId: requester, reason: `Pasted ${requester} by mistake.`, now: T1,
+  });
+  assert.equal(closed.closeout?.closedBy, requester);
+  assert.doesNotMatch(closed.closeout?.cancellation?.reason ?? '', /ghp_/, 'free text is still redacted');
+  const { reportSha256 } = await getAutopilotMissionReport(store, mission.id, new MemoryLedger());
+  await assert.rejects(reviewAutopilotMission(store, { missionId: mission.id, reviewer: requester, decision: 'accepted', reportSha256 }), /did not ask for/);
+});
+
 test('start-up writes the receipts that a crash left out, once, and leaves older history alone', async () => {
   const store = new MemoryStore();
   const ledger = new MemoryLedger();

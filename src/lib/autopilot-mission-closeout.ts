@@ -63,11 +63,16 @@ export const provenanceReceiptLedger: AutopilotReceiptLedger = {
     (await appendProvenanceEventOnce('evidence', actorId, payload, receiptRef(missionId))).event,
 };
 
-function text(value: unknown, field: string, maximum: number): string {
+/** Identities and ids are compared later, so they are kept exactly as they are. */
+function identifier(value: unknown, field: string, maximum: number): string {
   if (typeof value !== 'string' || !value.trim()) throw new AutopilotMissionValidationError(`${field} must be a non-empty string.`);
   if (value.trim().length > maximum) throw new AutopilotMissionValidationError(`${field} must not exceed ${maximum} characters.`);
-  return redactCredentials(value.trim());
+  return value.trim();
 }
+
+/** Free text that people write may hold a pasted credential. */
+const text = (value: unknown, field: string, maximum: number): string =>
+  redactCredentials(identifier(value, field, maximum));
 
 export const isTerminalAutopilotMission = (mission: Pick<AutopilotMission, 'status'>): boolean =>
   TERMINAL_STATUSES.has(mission.status);
@@ -111,8 +116,8 @@ export async function cancelAutopilotMission(
   store: AutopilotMissionStore,
   input: { missionId: string; actorId: string; reason: string; now?: string },
 ): Promise<{ mission: AutopilotMission; changed: boolean; settled: boolean }> {
-  const missionId = text(input.missionId, 'mission id', 256);
-  const actorId = text(input.actorId, 'actor', 256);
+  const missionId = identifier(input.missionId, 'mission id', 256);
+  const actorId = identifier(input.actorId, 'actor', 256);
   const reason = text(input.reason, 'reason', 1_000);
   const now = input.now ?? new Date().toISOString();
   const { mission, changed } = await updateMission(store, missionId, now, current => {
@@ -161,15 +166,15 @@ export async function reconcileAutopilotMission(
   store: AutopilotMissionStore,
   input: { missionId: string; actorId: string; decisions: AutopilotReconciliationDecision[]; now?: string },
 ): Promise<{ mission: AutopilotMission }> {
-  const missionId = text(input.missionId, 'mission id', 256);
-  const actorId = text(input.actorId, 'actor', 256);
+  const missionId = identifier(input.missionId, 'mission id', 256);
+  const actorId = identifier(input.actorId, 'actor', 256);
   const now = input.now ?? new Date().toISOString();
   if (!Array.isArray(input.decisions) || input.decisions.length < 1 || input.decisions.length > 100) {
     throw new AutopilotMissionValidationError('decisions must list every step that needs reconciliation.');
   }
   const decisions = new Map<string, AutopilotMissionReconciliation>();
   for (const decision of input.decisions) {
-    const stepId = text(decision?.stepId, 'stepId', 128);
+    const stepId = identifier(decision?.stepId, 'stepId', 128);
     if (decision.outcome !== 'effect-confirmed' && decision.outcome !== 'effect-absent') {
       throw new AutopilotMissionValidationError('outcome must be effect-confirmed or effect-absent.');
     }
@@ -363,7 +368,7 @@ export async function getAutopilotMissionReport(
   missionId: string,
   receipts: AutopilotReceiptLedger = provenanceReceiptLedger,
 ) {
-  const mission = await store.get(text(missionId, 'mission id', 256));
+  const mission = await store.get(identifier(missionId, 'mission id', 256));
   if (!mission) throw new AutopilotMissionNotFoundError();
   return buildAutopilotMissionReport(mission, await receipts.find(mission.id));
 }
@@ -428,8 +433,8 @@ export async function reviewAutopilotMission(
   store: AutopilotMissionStore,
   input: { missionId: string; reviewer: string; decision: 'accepted' | 'rejected'; reportSha256: string; note?: string; now?: string },
 ): Promise<{ mission: AutopilotMission; review: AutopilotMissionReview; changed: boolean }> {
-  const missionId = text(input.missionId, 'mission id', 256);
-  const reviewer = text(input.reviewer, 'reviewer', 256);
+  const missionId = identifier(input.missionId, 'mission id', 256);
+  const reviewer = identifier(input.reviewer, 'reviewer', 256);
   if (input.decision !== 'accepted' && input.decision !== 'rejected') {
     throw new AutopilotMissionValidationError('decision must be accepted or rejected.');
   }

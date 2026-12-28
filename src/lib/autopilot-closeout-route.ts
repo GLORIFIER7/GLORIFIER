@@ -39,8 +39,10 @@ export function registerAutopilotCloseoutRoutes(app: Application, options: Autop
   ) => async (req: Request, res: Response) => {
     const store = options.getStore();
     if (!store) return res.status(503).json({ ok: false, error: 'Durable Autopilot mission persistence is unavailable' });
+    const actorId = actorOf(req);
+    if (req.method !== 'GET' && !actorId) return res.status(401).json({ ok: false, error: 'Authenticated owner identity is required' });
     try {
-      return res.json({ ok: true, ...await action(store, req, actorOf(req)) });
+      return res.json({ ok: true, ...await action(store, req, actorId) });
     } catch (error) {
       if (error instanceof AutopilotMissionNotFoundError) return res.status(404).json({ ok: false, error: error.message });
       if (error instanceof AutopilotMissionValidationError) return res.status(400).json({ ok: false, error: error.message });
