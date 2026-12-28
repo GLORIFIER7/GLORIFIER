@@ -537,6 +537,11 @@ export default function App() {
     if (!validTabs.has(activeTab)) setActiveTab('overview');
   }, [activeTab]);
 
+  // A screen keeps what it read, such as registered connections or AI answers. So each account gets a fresh
+  // one: nothing stays behind after a sign-out, and a sign-in reads what a visitor could not. The overview
+  // shows only public checks.
+  const screenKey = activeTab === 'overview' ? activeTab : `${activeTab}:${currentUser?.uid ?? 'signed-out'}`;
+
   const evidenceNotice = (
     <aside aria-label="Evidence and sample-data notice" className="mx-auto my-3 w-[calc(100%-2rem)] max-w-7xl rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm leading-relaxed text-amber-100">
       <strong>Evidence notice:</strong> This site includes live read-only checks, designs, local configuration,
@@ -568,7 +573,7 @@ export default function App() {
 
       {/* Main View Container */}
       <main ref={mainContent} tabIndex={-1} className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        <ModuleErrorBoundary key={activeTab}>
+        <ModuleErrorBoundary key={screenKey}>
         <Suspense fallback={<div role="status" className="rounded-xl border border-slate-800 bg-slate-900 p-6 text-sm text-slate-300">Loading module… live service status has not been checked by this loading state.</div>}>
         {activeTab === 'overview' && (
           <OverviewTab
@@ -603,7 +608,7 @@ export default function App() {
             onToggleAutoHeal={(enabled) => setSentinelState(s => ({ ...s, autoHealEnabled: enabled }))}
           />
         )}
-        {activeTab === 'connections' && <><ConnectionAuthorizationDashboard /><LinuxHostControl key={currentUser?.uid ?? 'signed-out'} /></>}
+        {activeTab === 'connections' && <><ConnectionAuthorizationDashboard /><LinuxHostControl /></>}
         {activeTab === 'mobile' && <MobileDeviceControl />}
         {activeTab === 'scientists' && <AiScientistFleetConsole />}
         {activeTab === 'agent_miner' && <AgentMinerDashboard />}

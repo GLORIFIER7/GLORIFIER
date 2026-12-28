@@ -116,7 +116,7 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
                   </span>
                 </div>
                 <p className="text-xs sm:text-sm text-slate-400">
-                  Every account across the internet is unified for biometric authentication, multi-sig approval gatekeeping, and differential privacy data monetization.
+                  A list of the accounts you add, with your preferences for each. This list approves nothing and sells no data.
                 </p>
               </div>
             </div>
@@ -141,6 +141,7 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
             </div>
 
             <button
+              type="button"
               onClick={onAuthenticateAll}
               className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-indigo-500 hover:bg-indigo-400 text-white shadow-md shadow-indigo-500/20 transition-all"
             >
@@ -234,7 +235,7 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
                       <span>{acc.dataItemsGoverned.toLocaleString()} items</span>
                       <span>•</span>
                       <span className={acc.privacyShieldActive ? 'text-emerald-400 font-semibold' : 'text-slate-500'}>
-                        {acc.privacyShieldActive ? 'ε-Shielded' : 'Unshielded'}
+                        {acc.privacyShieldActive ? 'Shield preference on' : 'Shield preference off'}
                       </span>
                       <span>•</span>
                       <span>Weight: {'★'.repeat(acc.approvalWeight)}</span>
@@ -286,7 +287,7 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
                   <span className="text-slate-200">{selectedAccount.status} ({selectedAccount.apiHealth})</span>
                 </div>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">Last Cryptographic Sync:</span>
+                  <span className="text-slate-400">Last reported sync:</span>
                   <span className="text-slate-200">{selectedAccount.lastSync}</span>
                 </div>
 
@@ -299,10 +300,13 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
                 
                 <div className="flex items-center justify-between p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs">
                   <div className="space-y-0.5">
-                    <div className="text-white font-medium">Differential Privacy Shield (ε-Noise)</div>
-                    <div className="text-[11px] text-slate-400">Laplacian perturbation eliminates re-identification</div>
+                    <div className="text-white font-medium">Privacy shield preference</div>
+                    <div className="text-[11px] text-slate-400">Saved with the account. This screen adds no noise to any data.</div>
                   </div>
                   <button
+                    type="button"
+                    aria-label="Privacy shield preference"
+                    aria-pressed={selectedAccount.privacyShieldActive}
                     onClick={() => handleTogglePrivacyShield(selectedAccount)}
                     className={`px-3 py-1 rounded text-xs font-bold transition-colors ${
                       selectedAccount.privacyShieldActive
@@ -310,16 +314,19 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
                         : 'bg-slate-800 text-slate-400 border border-slate-700'
                     }`}
                   >
-                    {selectedAccount.privacyShieldActive ? 'SHIELDED' : 'EXPOSED'}
+                    {selectedAccount.privacyShieldActive ? 'Preference on' : 'Preference off'}
                   </button>
                 </div>
 
                 <div className="flex items-center justify-between p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs">
                   <div className="space-y-0.5">
-                    <div className="text-white font-medium">Continuous Telemetry Sync</div>
-                    <div className="text-[11px] text-slate-400">Auto-index records for AI pre-training licensing</div>
+                    <div className="text-white font-medium">Sync preference</div>
+                    <div className="text-[11px] text-slate-400">Saved with the account. It starts no sync and licenses nothing.</div>
                   </div>
                   <button
+                    type="button"
+                    aria-label="Sync preference"
+                    aria-pressed={selectedAccount.autoSyncEnabled}
                     onClick={() => handleToggleAutoSync(selectedAccount)}
                     className={`px-3 py-1 rounded text-xs font-bold transition-colors ${
                       selectedAccount.autoSyncEnabled
@@ -327,7 +334,7 @@ export const InternetAccountsFederation: React.FC<InternetAccountsFederationProp
                         : 'bg-slate-800 text-slate-400 border border-slate-700'
                     }`}
                   >
-                    {selectedAccount.autoSyncEnabled ? 'ACTIVE' : 'PAUSED'}
+                    {selectedAccount.autoSyncEnabled ? 'Preference on' : 'Preference off'}
                   </button>
                 </div>
               </div>

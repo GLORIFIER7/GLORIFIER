@@ -107,7 +107,7 @@ function discoveryFixture(t: TestContext) {
   const fixture = Object.assign(database, {
     developerWork: [] as Issue[],
     bounties: [] as Issue[],
-    huggingFaceModels: [] as { id: string }[],
+    huggingFaceModels: [] as { id: string | number }[],
     githubQueries: [] as string[],
     letTimePass: () => { database.exec("UPDATE glorifier_discovery_findings SET updated_at=datetime('now', '-1 hour')"); },
     opportunities: () => database.rows('SELECT title, scientist_id, metadata, evidence_refs FROM monetization_opportunities ORDER BY rowid'),
@@ -212,6 +212,17 @@ test('an opportunity that cites a whole source does not keep its interrupted fin
   const closed = await run24x7OpportunityDiscoveryCycle('fixture');
   assert.deepEqual(fixture.statuses(), ['observed', 'observed-noncommercial'], 'only the cited finding is left to reconcile');
   assert.deepEqual(closed.errors, [`huggingface-models: interrupted finding requires reconciliation: ${first.id}`]);
+});
+
+test('a Hugging Face item is recorded under its own name, not under its place in the list', async (t) => {
+  const fixture = discoveryFixture(t);
+  fixture.huggingFaceModels = [{ id: 'example/first' }, { id: 'example/second' }, { id: 7 }];
+  await run24x7OpportunityDiscoveryCycle('fixture');
+  // The next answer holds the same models in another order, and nothing is recorded twice.
+  fixture.huggingFaceModels = [{ id: 'example/second' }, { id: 'example/first' }];
+  assert.deepEqual((await run24x7OpportunityDiscoveryCycle('fixture')).errors, []);
+  assert.deepEqual(fixture.rows('SELECT title FROM glorifier_discovery_findings ORDER BY rowid').map((row) => row.title),
+    ['example/first', 'example/second', 'Hugging Face Models opportunity signal 3']);
 });
 
 test('three failures in a row end a source for this cycle, and a success in between starts the count again', async (t) => {

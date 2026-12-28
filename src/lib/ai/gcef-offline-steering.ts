@@ -112,6 +112,10 @@ export function createOfflineSteering(
   if (typeof viewId !== 'string' || !viewIdentifier.test(viewId)) {
     throw new Error('Invalid offline view id');
   }
+  // The gate would refuse every proposal of such a session, so refuse the session instead.
+  if ([principal, sessionId, missionId].some((id) => typeof id !== 'string' || !callIdentifier.test(id))) {
+    throw new Error('Invalid offline session binding');
+  }
   const targetPrefix = 'gcef:offline:' + viewId + ':r';
   const controller = new AbortController();
   const stop = () => controller.abort();

@@ -455,7 +455,8 @@ Treat every response as AI-generated analysis or draft text, not evidence that a
               type="submit"
               disabled={isLoading || !inputQuery.trim()}
               id="ai-broker-send-btn"
-              className="p-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 transition-colors"
+              aria-label="Send question"
+              className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 transition-colors"
             >
               <Send className="w-4 h-4" />
             </button>

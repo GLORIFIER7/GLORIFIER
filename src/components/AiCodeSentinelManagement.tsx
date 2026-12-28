@@ -314,6 +314,7 @@ export const AiCodeSentinelManagement: React.FC<AiCodeSentinelManagementProps> =
             {/* Filters */}
             <div className="flex items-center gap-2 text-xs">
               <select
+                aria-label="Filter by severity"
                 value={filterSeverity}
                 onChange={(e) => setFilterSeverity(e.target.value)}
                 className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-slate-300 text-xs focus:outline-none focus:border-emerald-500"
@@ -326,6 +327,7 @@ export const AiCodeSentinelManagement: React.FC<AiCodeSentinelManagementProps> =
               </select>
 
               <select
+                aria-label="Filter by status"
                 value={filterStatus}
                 onChange={(e) => setFilterStatus(e.target.value)}
                 className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-slate-300 text-xs focus:outline-none focus:border-emerald-500"
