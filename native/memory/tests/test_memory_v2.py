@@ -184,8 +184,10 @@ class MemoryV2Tests(unittest.TestCase):
         mine, theirs = record('mine'), record('theirs', tenant='someone-else')
         self.counts(self.load([mine]))
         path = self.folder / 'waiting.jsonl'
-        for changed in (v2.dump_bundle([theirs]), b'', v2.dump_bundle([record('added'), record('later', recordId='mem_' + 'e' * 32)])):
-            path.write_bytes(v2.dump_bundle([record('added')]))
+        initial = record('added', content='first')
+        for changed in (v2.dump_bundle([theirs]), b'', v2.dump_bundle([initial, record('later', recordId='mem_' + 'e' * 32)]),
+                        v2.dump_bundle([{**initial, 'content': 'other'}])):  # same scope, count and byte length
+            path.write_bytes(v2.dump_bundle([initial]))
             with closing(sqlite3.connect(self.db, isolation_level=None)) as blocker:
                 blocker.execute('BEGIN IMMEDIATE')
                 waiting = subprocess.Popen([str(EXE), str(self.db), 'import-v2', *SCOPE, str(path)],
