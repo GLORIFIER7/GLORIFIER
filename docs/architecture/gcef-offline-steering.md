@@ -57,3 +57,31 @@ A separate public architecture review pinned [Valen-Team/open-skydive](https://g
 GLORIFIER implements a narrower original **preview-only** application adapter: `rehearseOfflineSteering` accepts one to eight exact closed-catalog commands and returns only fixed capability labels, risk, requirement for a fresh observation, and required GEAS/human approval markers. Unsupported, sparse or malformed plans are refused as a whole without returning arbitrary input. It uses the same fixed action catalog and risk function as the existing actual gate, so the preview cannot independently lower risk. It has no view, worker, call ID, grant, quota, logging or receipt dependency. Preview is not a runnable plan, permission, outcome, or queue; a later operation must receive its own current grant and observation and pass existing stop, replay and quota gates. TypeScript is retained for this application-orchestration adapter; the existing Rust-core policy continues to govern new execution, containment and perception infrastructure. No upstream code or package was imported.
 
 Next core work should validate private app/window identity before any capture, invalidate frames after a policy or focus change, suppress unknown/excluded application observations before OCR and model egress, and keep screen deltas advisory rather than authoritative. Real app/desktop adapters, local speech models, accessibility APIs, cross-platform isolation, visual annotations and independent dual-model checks need separate hardware, dependency, permission and acceptance reviews. No microphone, screen recording, Electron installer, model download, external bridge, Turbo mode or live control is enabled by this patch.
+
+
+### Linux perception boundary: source identity comes before pixels
+
+The first supported target remains a document created inside the app-owned offline
+view. The Python adapter now retains the exact page object created by ActiveView,
+checks that binding before admission and after local verification, and closes the
+original page on cleanup. A replacement object cannot acquire authority merely
+by displaying equivalent content. If identity changes after admission, refuse the
+result as unconfirmed and reconcile rather than retry. These object checks are
+adapter-level safeguards within a trusted process, not an OS-level identity,
+focus or sandbox proof.
+
+The [XDG ScreenCast interface](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html#start)
+identifies selected streams; neither its optional metadata nor the window source
+type authenticates the application that owns the pixels. Version 6 provides a
+non-recycled PipeWire serial for stream targeting, which does not establish app
+ownership. A generic third-party capture source therefore remains unsupported
+until a verified backend provides trusted app/window provenance. The
+[Session interface](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Session.html)
+can notify closure; a trusted capture host must independently invalidate pending
+frames and observations on closure, focus changes, policy changes or lease
+expiry. A later Rust-native capture boundary must reject missing or mismatched
+identity, recycled node identifiers and obsolete stream/session/policy
+generations before OCR, model or receipt forwarding. The offline steering path
+still returns only fixed postcondition labels, never pixels or OCR text, and
+does not enable capture of third-party windows, live desktop use or microphone
+access.
