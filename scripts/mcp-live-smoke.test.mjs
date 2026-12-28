@@ -355,3 +355,41 @@ test('staging smoke-only mode does not prepare or execute the official suites', 
   assert.match(steps.get('Run modern stateless read-only smoke (2026-07-28)'), /if: \$\{\{ always\(\) && steps\.validate_target\.outcome == 'success' \}\}/);
   assert.match(steps.get('Upload conformance evidence'), /inputs\.diagnostic_smoke_only && 'mcp-diagnostic-smoke' \|\| 'mcp-conformance'/);
 });
+
+test('remote-controlled smoke failures never echo arbitrary diagnostic text', async () => {
+  const marker = 'example-private-value';
+  const rpc = (id, fields) => new Response(JSON.stringify({ jsonrpc: '2.0', id, ...fields }), {
+    headers: { 'content-type': 'application/json' },
+  });
+  const discovery = {
+    resultType: 'complete',
+    supportedVersions: ['2026-07-28'],
+    capabilities: { tools: {} },
+    _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo },
+  };
+  const scenarios = [
+    ['numeric RPC code', async () => rpc(1, { error: { code: -32601, message: marker } }),
+      'MCP server/discover returned JSON-RPC error -32601.'],
+    ['malformed code', async () => rpc(1, { error: { code: marker, message: marker } }),
+      'MCP server/discover returned JSON-RPC error.'],
+    ['nonstandard numeric code', async () => rpc(1, { error: { code: 123456789, message: marker } }),
+      'MCP server/discover returned JSON-RPC error.'],
+    ['transport', async () => { throw new Error(marker); },
+      'MCP server/discover request failed.'],
+    ['content type', async () => new Response('{}', { headers: { 'content-type': marker } }),
+      'MCP server/discover returned unsupported content type: unexpected.'],
+    ['unexpected catalog', async (_url, init) => {
+      const { method, id } = JSON.parse(init.body);
+      return rpc(id, { result: method === 'server/discover' ? discovery : { ...discovery, tools: [{ name: marker }] } });
+    }, 'MCP tools/list did not return the expected fixed read-only tool set and order.'],
+    ['SSE read', async () => new Response(new ReadableStream({ start(controller) { controller.error(new Error(marker)); } }),
+      { headers: { 'content-type': 'text/event-stream' } }),
+      'MCP server/discover SSE response could not be read.'],
+    ['malformed error with result', async () => rpc(1, { result: discovery, error: null }),
+      'MCP server/discover returned JSON-RPC error.'],
+  ];
+  for (const [name, fetchImpl, expected] of scenarios) {
+    await assert.rejects(runMcpLiveSmoke({ targetUrl, allowedHosts: 'glorifier.pages.dev', fetchImpl }),
+      error => error.message === expected && !error.message.includes(marker), name);
+  }
+});
