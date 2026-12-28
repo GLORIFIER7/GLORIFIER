@@ -511,6 +511,64 @@ test('every schema setup survives concurrent first use and never waits on a tabl
   } finally { await writer.end(); }
 });
 
+test('asset seeds commit atomically across fresh processes and refuse a conflicting canonical identity', { timeout: 45_000 }, async t => {
+  const database = 'glorifier_asset_seed_test_' + randomUUID().replace(/-/g, '');
+  const url = new URL(process.env.AGENT_STATE_TEST_DATABASE_URL!);
+  url.username ||= (await adminPool!.query('SELECT current_user AS name')).rows[0].name;
+  url.pathname = '/' + database;
+  await adminPool!.query(`CREATE DATABASE ${database}`);
+  const db = new Pool({ connectionString: url.toString() });
+  const children: ReturnType<typeof spawn>[] = [];
+  t.after(async () => {
+    for (const child of children) if (child.exitCode === null) child.kill('SIGKILL');
+    await db.end();
+    await adminPool!.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+  });
+  const program = `
+    import { initializeConnectionRegistry } from './src/lib/connection-registry.ts';
+    import { initializeAssetRegistry } from './src/lib/asset-registry.ts';
+    import { getPostgresPool } from './src/lib/db/postgres.ts';
+    let result;
+    try {
+      await initializeConnectionRegistry();
+      await initializeAssetRegistry();
+      result = 'ok';
+    } catch (error) {
+      result = error?.code ?? 'unknown';
+    } finally {
+      await getPostgresPool().end();
+    }
+    process.send(result, () => process.disconnect());
+  `;
+  const initialize = async () => {
+    const child = spawn(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', program], {
+      env: { PATH: process.env.PATH, NODE_ENV: 'test', DATABASE_URL: url.toString() },
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    });
+    children.push(child);
+    const stopped = once(child, 'exit', { signal: AbortSignal.timeout(15_000) });
+    const [result] = await once(child, 'message', { signal: AbortSignal.timeout(15_000) });
+    const [exit] = await stopped;
+    assert.equal(exit, 0);
+    return result;
+  };
+
+  assert.deepEqual(await Promise.all([initialize(), initialize()]), ['ok', 'ok']);
+  assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM canonical_asset_registry')).rows[0].count, 3);
+  assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM canonical_asset_deployments')).rows[0].count, 5);
+
+  // Deliberately inject a contradiction into the disposable database. A restart
+  // must refuse the conflicting identity, not suppress the unique-key error, and
+  // roll back preceding GLR seed updates. No production data is used.
+  await db.query("UPDATE canonical_asset_deployments SET deployment_id='fixture-conflicting-id' WHERE deployment_id='glorifier-erc1155-ethereum-mainnet'");
+  await db.query("UPDATE canonical_asset_registry SET canonical_metadata=JSONB_BUILD_OBJECT('fixture', true) WHERE asset_id='glr'");
+  assert.equal(await initialize(), '23505');
+  const metadata = await db.query("SELECT canonical_metadata FROM canonical_asset_registry WHERE asset_id='glr'");
+  assert.deepEqual(metadata.rows[0].canonical_metadata, { fixture: true });
+  const identity = await db.query("SELECT deployment_id FROM canonical_asset_deployments WHERE asset_id='glorifier-erc1155'");
+  assert.deepEqual(identity.rows, [{ deployment_id: 'fixture-conflicting-id' }]);
+});
+
 test('the setup timeout covers waiting for another process to release the advisory lock', async () => {
   const { applySchema } = await import('./db/schema-setup.ts');
   // Bound even a broken implementation, with a different error (57014) if lock_timeout was ineffective.
