@@ -986,7 +986,10 @@
         "jsonrpc_reference_scenarios": {
           "outcome": "NOT_APPLICABLE",
           "included_in": "skipped",
-          "by_requirement": { "DM-ART-001": 4, "DM-MSG-001": 1 }
+          "by_requirement": {
+            "DM-ART-001": 4,
+            "DM-MSG-001": 1
+          }
         }
       },
       "runtime": "Cloudflare staging v13 / ce5b7317-83a9-4ffb-bce4-dcbe1c04c436",
@@ -1191,9 +1194,22 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "No verified currently eligible exact-head mission or independent lifecycle proof",
-      "next_executable_action": "Check existing GEAS grant/lease and original independent review records for bounded harmless work.",
-      "scope": "evidence readback"
+      "remaining_blocker": "No verified eligible unapplied recipe, fresh exact-main grant or independent unattended lifecycle evidence.",
+      "next_executable_action": "Reconcile actual outstanding recipes and exact grants; require verified zero-cost capacity and separate protected approvals before one naturally discovered harmless mission.",
+      "scope": "evidence readback",
+      "later_observation": {
+        "observation_time_utc": "2026-12-28T06:01:37Z",
+        "origin": "AUTOMATIC_PUSH_WORKFLOW_READBACK",
+        "observation": "The exact-main push-triggered scheduler completed its routine tick but had no eligible missions. Applied recipes and idle results are not autonomous task execution.",
+        "commit_sha": "37c32306a89772e72552334c2d96a81fcf9d37cc",
+        "evidence": [
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234005871/job/161528293832"
+        ],
+        "tests": {
+          "eligible_missions": 0,
+          "fully_verified": false
+        }
+      }
     },
     {
       "id": "native-digital-me-repair",
@@ -1221,9 +1237,26 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "The independent reviewer has not accepted or rejected the receipt since the digest was recomputed. Unattended activation stays gated by the owner.",
-      "next_executable_action": "Give the reviewer the recomputed digest for an accept or reject of this one receipt. No new grant or run.",
-      "scope": "one owner-authorized mission; not unattended lifecycle verification"
+      "remaining_blocker": "The independent reviewer has not accepted or rejected the recomputed manual receipt; no fresh eligible authorized mission or verified zero-cost live execution scope.",
+      "next_executable_action": "Await the independent response to the existing receipt request. Do not duplicate the request or rerun the manual mission. Separately identify a genuine outstanding recipe and independently granted fresh exact-main mission after verified zero-cost capacity.",
+      "scope": "one owner-authorized mission; not unattended lifecycle verification",
+      "later_observation": {
+        "observation_time_utc": "2026-12-28T06:01:37Z",
+        "origin": "AUTOMATIC_PUSH_WORKFLOW_READBACK",
+        "observation": "Receipt decision requested once on 2026-12-28. The exact-main push-triggered routine scheduler at 05:46:21Z reported all three recipes already applied, NO_REPAIR_REQUIRED, zero eligible missions, authorization false and IDLE; fullyVerified=false. Four publication jobs skipped. This does not establish unattended execution or a new receipt.",
+        "commit_sha": "37c32306a89772e72552334c2d96a81fcf9d37cc",
+        "evidence": [
+          "https://github.com/GLORIFIER7/GLORIFIER/issues/1034#issuecomment-8135042881",
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234005871/job/161528293832"
+        ],
+        "tests": {
+          "eligible_missions": 0,
+          "execution_authorized": false,
+          "publication_authorized": false,
+          "fully_verified": false,
+          "publication_jobs_skipped": 4
+        }
+      }
     },
     {
       "id": "kubernetes-gpu",
@@ -1358,7 +1391,20 @@
       },
       "remaining_blocker": null,
       "next_executable_action": "Preserve the existing controlled gate; obtain running release provenance before release-wide claims.",
-      "scope": "evidence readback"
+      "scope": "evidence readback",
+      "later_observation": {
+        "observation_time_utc": "2026-12-28T05:49:53Z",
+        "origin": "PRODUCTION_WORKFLOW",
+        "observation": "Natural exact-main workflow ran the dedicated-account production Playwright suite: three passed in 37.1 seconds, no skips. This is observed production frontend behavior, not proof of the running Worker source revision.",
+        "commit_sha": "37c32306a89772e72552334c2d96a81fcf9d37cc",
+        "evidence": [
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234429992/job/161529390920"
+        ],
+        "tests": {
+          "passed": 3,
+          "skipped": 0
+        }
+      }
     },
     {
       "id": "firebase-authentication",
@@ -1380,7 +1426,21 @@
       },
       "remaining_blocker": null,
       "next_executable_action": "Do not rerun stale HTTP 400 failures as if current; keep dedicated test-account controls.",
-      "scope": "evidence readback"
+      "scope": "evidence readback",
+      "later_observation": {
+        "observation_time_utc": "2026-12-28T05:49:53Z",
+        "origin": "PRODUCTION_WORKFLOW",
+        "observation": "The same production suite exercised authenticated session, app-state read, database connectivity, reload persistence and anonymous/sign-out boundaries. Scope remains the three existing Playwright tests.",
+        "commit_sha": "37c32306a89772e72552334c2d96a81fcf9d37cc",
+        "evidence": [
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234429992/job/161529390920",
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234376809/job/161529219182"
+        ],
+        "tests": {
+          "passed": 3,
+          "skipped": 0
+        }
+      }
     },
     {
       "id": "cross-cloud-identity",
@@ -1436,7 +1496,23 @@
       },
       "remaining_blocker": "No independently verified eligible recovery on the current release.",
       "next_executable_action": "Keep recovery fail-closed; monitor naturally occurring eligible evidence without forcing production runs.",
-      "scope": "evidence readback"
+      "scope": "evidence readback",
+      "later_observation": {
+        "observation_time_utc": "2026-12-28T06:01:37Z",
+        "origin": "EXACT_MAIN_CI",
+        "observation": "Public exact-main workflow readback: 18 successful workflows, one recovery evidence observer skipped. GCEF offline validation ran 71 tests. The actual governed scheduler was IDLE, so independent eligible operational recovery is not established.",
+        "commit_sha": "37c32306a89772e72552334c2d96a81fcf9d37cc",
+        "evidence": [
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234005956/job/161528052287",
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234005871/job/161528293832",
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234376797"
+        ],
+        "tests": {
+          "successful_workflows": 18,
+          "skipped_recovery_observer": 1,
+          "gcef_offline_tests_passed": 71
+        }
+      }
     },
     {
       "id": "deployment-parity",
@@ -1459,9 +1535,19 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "No owner approval to deploy current main to the production Worker, and no Cloudflare capacity readback for it.",
-      "next_executable_action": "With the owner's yes, dispatch the production Worker deploy for one exact main commit after a free-capacity readback, and keep c75e7b6f as the rollback.",
-      "scope": "evidence readback"
+      "remaining_blocker": "Fresh Cloudflare deployed-source and capacity readback unavailable; no approved exact-release production deployment. Railway metadata is not functional API evidence.",
+      "next_executable_action": "Recover read-only Cloudflare management access and verify exact served artifact, cost headroom and approved rollback; obtain separate Founder authorization before any deployment or protected dispatch.",
+      "scope": "evidence readback",
+      "later_observation": {
+        "observation_time_utc": "2026-12-28T06:01:37Z",
+        "origin": "MIXED_MANAGEMENT_AND_WORKFLOW_READBACK",
+        "observation": "Railway management reported the backend and permanent orchestrator deployments successful on the exact inspected main. The earlier recorded production Worker source afb4244 remained 199 commits behind this main in the Git comparison; this is not a fresh Worker deployment observation. The current production smoke passed frontend/Worker health and unauthenticated app-state refusal, but did not establish exact served Worker revision, backend-dependent route readiness or Neural egress. Cloudflare management readback was unavailable.",
+        "commit_sha": "37c32306a89772e72552334c2d96a81fcf9d37cc",
+        "evidence": [
+          "https://github.com/GLORIFIER7/GLORIFIER/commit/37c32306a89772e72552334c2d96a81fcf9d37cc",
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234376809/job/161529219182"
+        ]
+      }
     },
     {
       "id": "linux-host-and-neural",
@@ -1485,9 +1571,21 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "The owner has not enrolled a host, and Neural egress is disabled.",
-      "next_executable_action": "After the owner screen is merged (#1586), the owner enrolls one throwaway Linux shell, runs the three checks and revokes it. Neural egress stays a separate owner decision.",
-      "scope": "evidence readback"
+      "remaining_blocker": "No authorized isolated backend with real PostgreSQL and owner authentication; no real host enrollment or live sandbox evidence. Neural egress remains disabled.",
+      "next_executable_action": "Prepare disposable Linux and isolated non-production HTTPS/PostgreSQL target with verified zero-cost capacity. Await separate Founder authorization before any enrollment, execution or deployment. Keep Neural separate.",
+      "scope": "evidence readback",
+      "later_observation": {
+        "observation_time_utc": "2026-12-28T06:01:37Z",
+        "origin": "ISOLATED_CI_AND_READINESS_READBACK",
+        "observation": "Linux owner control UI #1586 and isolated PostgreSQL diagnostic receipt tests #1592 are merged; the actual Linux persistence test step succeeded on 2026-12-27 (workflow source shown here). #1592 merged at 23f079006f750d32bc7266e61ef70bb31d18679e. It uses a stubbed transport and controlled time, not real HTTPS owner enrollment or elapsed lease expiry. No external host acceptance has been demonstrated. Production is not an approved isolated backend. Neural egress remains a separate disabled-by-policy gate.",
+        "commit_sha": "36585019e1f0c3b23f2271c85b72d691802690c1",
+        "evidence": [
+          "https://github.com/GLORIFIER7/GLORIFIER/pull/1586",
+          "https://github.com/GLORIFIER7/GLORIFIER/pull/1592",
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52155040448/job/161274651821",
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52232916673/job/161524614176"
+        ]
+      }
     },
     {
       "id": "chain-and-organization-identity",
@@ -1537,7 +1635,21 @@
       },
       "remaining_blocker": "No complete exact-head multi-vendor finding inventory",
       "next_executable_action": "Use the existing findings collector and reconcile current SonarCloud, DeepSource, Qodo, Dependabot and Red Hat records by exact head.",
-      "scope": "evidence readback"
+      "scope": "evidence readback",
+      "later_observation": {
+        "observation_time_utc": "2026-12-28T05:50:48Z",
+        "origin": "EXACT_MAIN_CI",
+        "observation": "CodeQL inventory reports zero open CodeQL alerts for this checked repository and scope; this does not prove the absence of vulnerabilities. GEAS and npm Security workflows succeeded. Cross-vendor finding inventory remains incomplete.",
+        "commit_sha": "37c32306a89772e72552334c2d96a81fcf9d37cc",
+        "evidence": [
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234624851/job/161530017172",
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234005760",
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52234005788"
+        ],
+        "tests": {
+          "open_codeql_alerts_reported": 0
+        }
+      }
     }
   ]
 }
