@@ -84,6 +84,7 @@ class PublicMemoryExportTests(unittest.TestCase):
         self.refused([shown, hidden], [good, approve(hidden, "hidden")], "not classified as public")
         self.refused([shown], [good, approve(shown, revisionSha256="0" * 64, public_id="other")], "no current record")
         self.refused([shown], [good, good], "share a publicId")
+        self.refused([shown], [good, approve(shown, "second-name")], "same revision")
         self.refused([shown], [], "1 to 1000")
         self.refused([shown], [{**good, "note": "extra"}], "approval 1 is invalid")
         self.refused([shown], [good], "ValueError", tenant="someone-else")
@@ -100,6 +101,17 @@ class PublicMemoryExportTests(unittest.TestCase):
         }.items():
             with self.subTest(reason=reason):
                 item = public(**changes)
+                self.refused([item], [approve(item)], reason)
+
+    def test_published_source_paths_are_checked_like_public_text(self):
+        base = public()["sourceRef"].rsplit("/", 1)[0]
+        for path, reason in (("../main/README.md", "not a pinned public file"),
+                             ("docs/./file.md", "not a pinned public file"),
+                             ("docs//file.md", "not a pinned public file"),
+                             (f"docs/{SUBJECT}.md", "repeats a private identifier"),
+                             ("docs/ghp_" + "a" * 36 + ".md", "possible credential")):
+            with self.subTest(path=path):
+                item = public(sourceRef=f"{base}/{path}")
                 self.refused([item], [approve(item)], reason)
 
     def test_text_stays_inert_data(self):

@@ -29,7 +29,7 @@ APPROVAL_FIELDS = {"publicId", "title", "revisionSha256", "license", "attributio
 MAX_APPROVALS = 1_000
 MAX_APPROVAL_BYTES = 1024 * 1024
 # A public claim must point at bytes anyone can fetch and that cannot change later.
-SOURCE = re.compile(r"https://github\.com/GLORIFIER7/GLORIFIER/blob/([0-9a-f]{40})/[A-Za-z0-9_./-]+\Z")
+SOURCE = re.compile(r"https://github\.com/GLORIFIER7/GLORIFIER/blob/([0-9a-f]{40})/([A-Za-z0-9_./-]+)\Z")
 PUBLIC_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 # A net for obvious slips in text a reviewer already read, not a privacy guarantee.
 PERSONAL = (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]"), re.compile(r"(?<![\w.])\+?\d[\d ()-]{8,}\d(?![\w.])"))
@@ -40,7 +40,8 @@ class ExportRefused(ValueError):
 
 
 def read_approvals(path: Path) -> list[dict[str, Any]]:
-    data = path.read_bytes()
+    with path.open("rb") as stream:
+        data = stream.read(MAX_APPROVAL_BYTES + 1)
     if len(data) > MAX_APPROVAL_BYTES:
         raise ExportRefused("approval file is too large")
     value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
@@ -56,6 +57,8 @@ def read_approvals(path: Path) -> list[dict[str, Any]]:
             raise ExportRefused(f"approval {number} is invalid")
     if len({item["publicId"] for item in approvals}) != len(approvals):
         raise ExportRefused("two approvals share a publicId")
+    if len({item["revisionSha256"] for item in approvals}) != len(approvals):
+        raise ExportRefused("two approvals name the same revision")
     return approvals
 
 
@@ -72,7 +75,8 @@ def select(records: list[dict[str, Any]], approvals: list[dict[str, Any]], now: 
         if record["expiresAt"] is not None and record["expiresAt"] <= now:
             raise ExportRefused(f"{name}: the record has expired")
         source = SOURCE.fullmatch(record["sourceRef"])
-        if source is None or record["sourceRevision"] != source[1] or record["sourceSha256"] is None:
+        if (source is None or any(part in ("", ".", "..") for part in source[2].split("/"))
+                or record["sourceRevision"] != source[1] or record["sourceSha256"] is None):
             raise ExportRefused(f"{name}: the source is not a pinned public file with its digest")
         entry = {
             "id": name, "title": item["title"], "category": record["category"], "text": record["content"],
@@ -82,6 +86,8 @@ def select(records: list[dict[str, Any]], approvals: list[dict[str, Any]], now: 
             "verificationStatus": record["status"],
         }
         shown = "\n".join(value for field, value in entry.items() if field not in ("textSha256", "sourceSha256", "sourceUrl", "recordedAt"))
+        # The path is authored text. The fixed repository prefix and commit are not.
+        shown += "\n" + source[2]
         if any(pattern.search(shown) for pattern in (*SECRETS, *PERSONAL)):
             raise ExportRefused(f"{name}: possible credential, address or phone number")
         for private in (record["tenantId"], record["subjectId"], record["memoryKey"], record["recordId"]):
