@@ -382,7 +382,10 @@ export async function revokeLinuxHostAgent(runtimeId: string, actor: string): Pr
       [runtimeId],
     );
     if (!updated.rows[0]) {
+      // Once no-op cleanup starts, never retry it if the acknowledgment is lost.
+      discard = true;
       await client.query('ROLLBACK');
+      discard = false;
       return false;
     }
     await client.query(
@@ -402,7 +405,9 @@ export async function revokeLinuxHostAgent(runtimeId: string, actor: string): Pr
     return true;
   } catch (error) {
     // Keep the original failure and never reuse a client whose rollback failed.
-    try { await client.query('ROLLBACK'); } catch { discard = true; }
+    if (!discard) {
+      try { await client.query('ROLLBACK'); } catch { discard = true; }
+    }
     throw error;
   } finally {
     client.release(discard);

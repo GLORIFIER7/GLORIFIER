@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
-import { enrollLinuxHostAgent } from './linux-host-agent';
+import { enrollLinuxHostAgent, revokeLinuxHostAgent } from './linux-host-agent';
 import {
   LINUX_HOST_AGENT_ACTIONS,
   canonicalizeLinuxHostAgentJson,
@@ -177,5 +177,46 @@ test('Linux enrollment retains the original transaction failure and discards a c
   assert.equal(calls.at(-1), 'ROLLBACK');
   assert.deepEqual(released, [false, true]);
   assert.equal(calls.filter(sql => sql.includes('INSERT INTO linux_agent_credentials')).length, 1, 'never replay the enrollment');
+  assert.ok(!calls.includes('COMMIT'));
+});
+
+
+test('no-op Linux revocation releases on confirmed rollback and discards after one uncertain rollback', async t => {
+  const oldUrl = process.env.DATABASE_URL;
+  const oldEnv = process.env.NODE_ENV;
+  process.env.DATABASE_URL = 'postgresql://fixture@127.0.0.1:1/fixture';
+  process.env.NODE_ENV = 'test';
+  t.after(() => {
+    if (oldUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = oldUrl;
+    if (oldEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = oldEnv;
+  });
+  t.mock.method(Pool.prototype, 'query', async () => ({ rows: [] }));
+  const rollbackFailure = new Error('fixture no-op rollback acknowledgment lost');
+  const released: boolean[] = [];
+  let calls: string[] = [];
+  let loseFirstRollback = false;
+  t.mock.method(Pool.prototype, 'connect', async () => ({
+    async query(sql: string) {
+      calls.push(sql);
+      if (sql === 'ROLLBACK' && loseFirstRollback) {
+        loseFirstRollback = false;
+        throw rollbackFailure;
+      }
+      return { rows: [] };
+    },
+    release(discard?: boolean) { released.push(Boolean(discard)); },
+  }));
+  const revoke = () => revokeLinuxHostAgent('linux-123e4567-e89b-42d3-a456-426614174000', 'fixture-owner');
+  assert.equal(await revoke(), false);
+  assert.equal(calls.filter(sql => sql === 'ROLLBACK').length, 1);
+  assert.deepEqual(released, [false]);
+  calls = [];
+  loseFirstRollback = true;
+  await assert.rejects(revoke(), error => error === rollbackFailure);
+  assert.equal(calls.filter(sql => sql === 'ROLLBACK').length, 1, 'never retry an ambiguous cleanup');
+  assert.deepEqual(released, [false, true]);
+  assert.equal(calls.filter(sql => sql.includes('UPDATE linux_runtime_registry')).length, 1);
   assert.ok(!calls.includes('COMMIT'));
 });
