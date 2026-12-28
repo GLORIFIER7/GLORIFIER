@@ -130,10 +130,17 @@ export class PostgresMemoryHistoryStore {
   }
 
   private async duplicateOf(query: MemoryQuery, record: MemoryRecordV2): Promise<MemoryRecordV2 | null> {
-    const { rows } = await query(`SELECT memory_key AS "memoryKey" FROM glorifier_memory_heads
-      WHERE ${scopeFilter} AND dedup_sha256 = $3 AND memory_key <> $4`,
-    [record.tenantId, record.subjectId, dedupSha256(record), record.memoryKey]);
-    return rows[0] ? this.current(query, record, String(rows[0].memoryKey)) : null;
+    // Imports preserve repeated statements. If their indexed copy moved or was erased,
+    // compare the current revision of unindexed copies in the same scope as well.
+    const { rows } = await query(`SELECT revision.line FROM glorifier_memory_heads head
+      JOIN glorifier_memory_revisions revision USING (tenant_id, subject_id, memory_key, version)
+      WHERE ${scopeFilter} AND memory_key <> $4
+        AND (head.dedup_sha256 = $3 OR (head.dedup_sha256 IS NULL AND head.content = $5
+          AND revision.line::jsonb ->> 'category' = $6 AND revision.line::jsonb ->> 'sourceRef' = $7))
+      ORDER BY head.dedup_sha256 IS NULL, memory_key LIMIT 1`,
+    [record.tenantId, record.subjectId, dedupSha256(record), record.memoryKey,
+      record.content, record.category, record.sourceRef]);
+    return parseRow(rows[0]);
   }
 
   private appendRevision(query: MemoryQuery, record: MemoryRecordV2) {
@@ -146,18 +153,21 @@ export class PostgresMemoryHistoryStore {
   async create(draft: MemoryDraft): Promise<MemoryWrite> {
     const record = this.draftRecord(draft, null);
     return this.transaction(async query => {
-      const inserted = await query(`INSERT INTO glorifier_memory_heads (tenant_id, subject_id, memory_key, version,
-          revision_sha256, record_id, dedup_sha256, updated_at, expires_at, content)
-        VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING RETURNING version`,
-      [record.tenantId, record.subjectId, record.memoryKey, memoryRevisionSha256(record), record.recordId,
-        dedupSha256(record), record.updatedAt, record.expiresAt, record.content]);
-      if (inserted.rows.length === 1) {
-        await this.appendRevision(query, record);
-        return { outcome: 'stored', record };
+      const other = await this.duplicateOf(query, record);
+      if (!other) {
+        const inserted = await query(`INSERT INTO glorifier_memory_heads (tenant_id, subject_id, memory_key, version,
+            revision_sha256, record_id, dedup_sha256, updated_at, expires_at, content)
+          VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING RETURNING version`,
+        [record.tenantId, record.subjectId, record.memoryKey, memoryRevisionSha256(record), record.recordId,
+          dedupSha256(record), record.updatedAt, record.expiresAt, record.content]);
+        if (inserted.rows.length === 1) {
+          await this.appendRevision(query, record);
+          return { outcome: 'stored', record };
+        }
       }
       const held = await this.current(query, record, record.memoryKey);
       if (held) return { outcome: held.version === 1 && sameStatement(held, record) ? 'unchanged' : 'conflict', record: held };
-      return { outcome: 'duplicate', record: await this.duplicateOf(query, record) };
+      return { outcome: 'duplicate', record: other ?? await this.duplicateOf(query, record) };
     });
   }
 
@@ -267,7 +277,7 @@ export class PostgresMemoryHistoryStore {
    * bundle continues after nextAfterKey; a key's history is never split.
    */
   async exportBundle(scope: MemoryScope, afterKey = ''): Promise<{ bundle: Buffer; sha256: string; nextAfterKey: string | null }> {
-    const { rows, complete } = await this.transaction(async query => {
+    const { rows, deferredKey } = await this.transaction(async query => {
       await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
       const collected: Array<Record<string, unknown>> = [];
       let bytes = 0;
@@ -278,21 +288,22 @@ export class PostgresMemoryHistoryStore {
         [scope.tenantId, scope.subjectId, ...position]);
         for (const row of page.rows) {
           bytes += Buffer.byteLength(String(row.line)) + 1;
-          if (collected.length === maxBundleLines || bytes > maxBundleBytes) return { rows: collected, complete: false };
+          if (collected.length === maxBundleLines || bytes > maxBundleBytes) {
+            return { rows: collected, deferredKey: String(row.memoryKey) };
+          }
           collected.push(row);
         }
         const last = page.rows.at(-1);
-        if (!last || page.rows.length < exportPage) return { rows: collected, complete: true };
+        if (!last || page.rows.length < exportPage) return { rows: collected, deferredKey: null };
         position = [String(last.memoryKey), Number(last.version)];
       }
     });
-    const cut = complete ? undefined : rows.at(-1)?.memoryKey;
-    // The last key may go on past the budget, so leave it for the next bundle.
-    const kept = cut === undefined ? rows : rows.filter(row => row.memoryKey !== cut);
-    if (rows.length > 0 && kept.length === 0) throw new Error('one memory record is larger than a bundle');
+    // Only the first excluded key can have an incomplete history in this bundle.
+    const kept = deferredKey === null ? rows : rows.filter(row => row.memoryKey !== deferredKey);
+    if (deferredKey !== null && kept.length === 0) throw new Error('one memory record is larger than a bundle');
     const bundle = Buffer.from(kept.map(row => `${String(row.line)}\n`).join(''));
     parseMemoryBundle(bundle, scope.tenantId, scope.subjectId);
-    return { bundle, sha256: sha256(bundle), nextAfterKey: complete ? null : String(kept.at(-1)!.memoryKey) };
+    return { bundle, sha256: sha256(bundle), nextAfterKey: deferredKey === null ? null : String(kept.at(-1)!.memoryKey) };
   }
 
   private async plan(query: MemoryQuery, scope: MemoryScope, bundle: Uint8Array) {

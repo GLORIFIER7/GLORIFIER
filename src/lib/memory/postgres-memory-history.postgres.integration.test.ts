@@ -182,6 +182,29 @@ test('backup and restore give the same bytes, and an import applies only the pla
   assert.deepEqual(await everything(), contents);
 });
 
+for (const operation of ['erase', 'revise']) {
+  test(`an imported duplicate is still found after ${operation} of its indexed copy`, async () => {
+    const first = await stored(draft('first'));
+    const copy = { ...first, memoryKey: 'imported', recordId: `mem_${'1'.repeat(32)}` };
+    const bundle = formatMemoryBundle([first, copy]);
+    await store.applyImport(mine, bundle, (await store.planImport(mine, bundle)).planSha256);
+    if (operation === 'erase') assert.equal(await store.erase(mine, first.memoryKey, digest(first)), true);
+    else assert.equal((await store.revise({ ...first, content: 'changed' }, digest(first))).outcome, 'stored');
+
+    const other = await stored(draft('other'));
+    const duplicate = { outcome: 'duplicate', record: copy };
+    assert.deepEqual(await store.create(draft('new', { content: first.content })), duplicate);
+    assert.deepEqual(await store.revise({ ...other, content: first.content }, digest(other)), duplicate);
+    assert.equal(await store.get(mine, 'new'), null);
+    assert.deepEqual(await store.get(mine, 'other'), other);
+    await stored(draft('new-source', { content: first.content, sourceRef: 'elsewhere' }));
+    await stored(draft('new-category', { content: first.content, category: 'decision' }));
+    await stored(draft('other-tenant', { ...theirs, content: first.content }));
+    assert.equal(await store.erase(mine, copy.memoryKey, digest(copy)), true);
+    assert.equal((await store.create(draft('new', { content: first.content }))).outcome, 'stored');
+  });
+}
+
 test('an import that forks, reuses a record ID or lost a race changes nothing', async () => {
   const first = await stored(draft('note'));
   const ours = (await store.revise(draft('note', { content: 'ours' }), digest(first))).record!;
@@ -250,6 +273,7 @@ test('a scope larger than one bundle is split between records and restores compl
     await store.applyImport(mine, part, (await store.planImport(mine, part)).planSha256);
   }
   const one = await store.exportBundle(mine);
+  assert.equal(one.nextAfterKey, 'k09999', 'the next key starts after the line budget so the previous key is complete');
   const two = await store.exportBundle(mine, one.nextAfterKey!);
   assert.equal(two.nextAfterKey, null);
   assert.deepEqual(Buffer.concat([one.bundle, two.bundle]), Buffer.concat([make(0, 9_000), make(9_000, 3_000)]));
