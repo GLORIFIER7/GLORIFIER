@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export interface GeminiInteractionRecord {
   id: string;
@@ -17,7 +18,7 @@ let initialized = false;
 
 export async function initializeGeminiInteractionStore() {
   if (initialized) return;
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS gemini_interactions (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export type BountyStage =
   | 'DISCOVERED' | 'FUNDING_UNVERIFIED' | 'FUNDING_VERIFIED'
@@ -8,7 +9,7 @@ export type BountyStage =
   | 'REJECTED' | 'EXPIRED';
 
 export async function initializeGithubBountyPipeline() {
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS github_bounty_opportunities (
       id TEXT PRIMARY KEY,
       source_url TEXT NOT NULL UNIQUE,

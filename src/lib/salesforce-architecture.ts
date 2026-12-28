@@ -1,4 +1,5 @@
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export const GLORIFIER_SALESFORCE_ARCHITECTURE_VERSION='GSF-1.0';
 
@@ -51,7 +52,7 @@ export const GLORIFIER_SALESFORCE_REFINED_ARCHITECTURE={
 } as const;
 
 export async function initializeSalesforceArchitecture(){
-  await getPostgresPool().query(`CREATE TABLE IF NOT EXISTS glorifier_salesforce_architecture_patterns(
+  await applySchema(getPostgresPool(), `CREATE TABLE IF NOT EXISTS glorifier_salesforce_architecture_patterns(
     id TEXT PRIMARY KEY, pattern_key TEXT NOT NULL, layer TEXT NOT NULL, description TEXT NOT NULL,
     source_ref TEXT NOT NULL, evidence_status TEXT NOT NULL DEFAULT 'evidence-backed',
     metadata JSONB NOT NULL DEFAULT '{}', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());

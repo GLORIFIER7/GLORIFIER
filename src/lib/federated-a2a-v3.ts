@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { routeAgentCapability } from './agent-runtime';
 
 export const FEDERATED_A2A_V3_VERSION = 'G-A2A-TASK-3.0';
@@ -149,7 +150,7 @@ async function transitionFederatedA2ATask(
   return task;
 }
 export async function initializeFederatedA2AV3(){
-  await getPostgresPool().query(`CREATE TABLE IF NOT EXISTS ${TASKS}(
+  await applySchema(getPostgresPool(), `CREATE TABLE IF NOT EXISTS ${TASKS}(
     id TEXT PRIMARY KEY, requester_agent_id TEXT NOT NULL, target_agent_id TEXT, capability TEXT NOT NULL, objective TEXT NOT NULL,
     input JSONB, state TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3,
     parent_task_id TEXT, evidence_refs JSONB NOT NULL DEFAULT '[]'::jsonb, audit_refs JSONB NOT NULL DEFAULT '[]'::jsonb,

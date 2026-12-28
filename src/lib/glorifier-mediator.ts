@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { listConnections } from './connection-registry';
 
 export const GLORIFIER_MEDIATOR_VERSION = 'G-MEDIATOR-1.0';
@@ -80,7 +81,7 @@ export function getGlorifierMediatorPolicy() {
 
 export async function initializeGlorifierMediator() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS glorifier_mediator_nodes (
       id TEXT PRIMARY KEY,
       node_type TEXT NOT NULL,

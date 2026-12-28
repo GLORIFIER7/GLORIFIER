@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { createMemoizedAsyncInitializer } from '../connection-approval';
 import { getPostgresPool } from '../db/postgres';
+import { applySchema } from '../db/schema-setup';
 import { ACCOUNTED_LEDGER_ENTRY, DEBIT_MINOR, LEDGER_FEES_MINOR, UNKNOWN_PAID_FEES_MINOR } from './ledger-fees';
 
 export type RevenueEvent = {
@@ -21,7 +22,7 @@ export type RevenueEvent = {
 // Never backfill ownership from customer_reference. Run DDL once per process,
 // retrying on failure, so balance reads do not continually take schema locks.
 export const initializeRevenueLedger = createMemoizedAsyncInitializer(async () => {
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS revenue_ledger (
       id BIGSERIAL PRIMARY KEY,
       event_id TEXT NOT NULL UNIQUE,

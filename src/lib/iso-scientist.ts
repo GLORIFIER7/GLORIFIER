@@ -1,4 +1,5 @@
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { newId } from './new-id';
 import { describeServedModel, servedModelEvidence } from './ai/completion';
 import { aiOrchestrator } from './ai/orchestrator';
@@ -31,7 +32,7 @@ let initialized = false;
 
 export async function initializeIsoScientistRegistry() {
   if (initialized) return;
-  await query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS glorifier_iso_scientist_runs (
       id TEXT PRIMARY KEY,
       standard TEXT NOT NULL,
@@ -49,7 +50,7 @@ export async function initializeIsoScientistRegistry() {
       metadata JSONB NOT NULL DEFAULT '{}'::jsonb
     )
   `);
-  await query(`CREATE INDEX IF NOT EXISTS idx_glorifier_iso_scientist_runs_created ON glorifier_iso_scientist_runs(created_at DESC)`);
+  await applySchema(getPostgresPool(), `CREATE INDEX IF NOT EXISTS idx_glorifier_iso_scientist_runs_created ON glorifier_iso_scientist_runs(created_at DESC)`);
   initialized = true;
 }
 

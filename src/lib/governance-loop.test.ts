@@ -90,7 +90,7 @@ test('Windsor observations count as evidence only when a platform returned data'
       if (schemaAttempts === 1) throw new Error('fixture initialization failed');
       tables.add(created);
     }
-    if (sql.startsWith('CREATE INDEX')) createdIndexes++;
+    if (sql.includes('CREATE INDEX')) createdIndexes++;
     const target = /INSERT INTO (\w+)/.exec(sql)?.[1];
     if (target && !tables.has(target)) throw new Error(`relation "${target}" does not exist`);
     return { rows: [], rowCount: 0 };

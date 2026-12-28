@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { applySchema } from './db/schema-setup';
 import { getPostgresPool } from './db/postgres';
 import { decideConnectionApprovalAtomically, persistConnectionApprovalAtomically, createMemoizedAsyncInitializer, type ConnectionApprovalDecision } from './connection-approval';
 
@@ -24,7 +25,7 @@ export interface ConnectionRecord {
 
 const initializeConnectionRegistryOnce = createMemoizedAsyncInitializer(async () => {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS connection_registry (
       id TEXT PRIMARY KEY,
       provider TEXT NOT NULL,

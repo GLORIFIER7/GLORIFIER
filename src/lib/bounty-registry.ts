@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export type BountyProgramType = 'bug-bounty' | 'vulnerability-disclosure' | 'research-grant' | 'security-challenge';
 export type BountyProgramStatus = 'discovered' | 'verified' | 'authorized' | 'paused' | 'closed';
@@ -73,7 +74,7 @@ const seedPrograms: Omit<BountyProgramRecord, 'id'>[] = [
 
 export async function initializeBountyRegistry() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS bounty_program_registry (
       id TEXT PRIMARY KEY,
       platform TEXT NOT NULL,

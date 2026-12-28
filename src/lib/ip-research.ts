@@ -1,4 +1,5 @@
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { newId } from './new-id';
 import { describeServedModel, servedModelEvidence } from './ai/completion';
 import { aiOrchestrator } from './ai/orchestrator';
@@ -36,7 +37,7 @@ let initialized = false;
 
 export async function initializeIpResearchRegistry() {
   if (initialized) return;
-  await query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS glorifier_ip_research_runs (
       id TEXT PRIMARY KEY,
       invention_id TEXT NOT NULL,
@@ -56,7 +57,7 @@ export async function initializeIpResearchRegistry() {
       metadata JSONB NOT NULL DEFAULT '{}'::jsonb
     )
   `);
-  await query(`CREATE INDEX IF NOT EXISTS idx_glorifier_ip_research_invention ON glorifier_ip_research_runs(invention_id, created_at DESC)`);
+  await applySchema(getPostgresPool(), `CREATE INDEX IF NOT EXISTS idx_glorifier_ip_research_invention ON glorifier_ip_research_runs(invention_id, created_at DESC)`);
   initialized = true;
 }
 

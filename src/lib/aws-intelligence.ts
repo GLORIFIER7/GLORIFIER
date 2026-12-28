@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { registerConnection } from './connection-registry';
 
 export const GLORIFIER_AWS_INTELLIGENCE_VERSION = 'GAWS-1.0';
@@ -13,7 +14,7 @@ export type AwsResourceClass = 'account'|'organization'|'compute'|'container'|'s
 
 export async function initializeAwsIntelligence() {
   const db=getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS glorifier_aws_accounts (
       id TEXT PRIMARY KEY, account_ref TEXT NOT NULL UNIQUE, name TEXT, region TEXT,
       status TEXT NOT NULL DEFAULT 'discovered', evidence_status TEXT NOT NULL DEFAULT 'not_verified',

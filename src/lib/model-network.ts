@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { toUpsertBatches } from './db/upsert-batches';
 import { getGlobalProviderDiscoverySnapshot } from './ai/provider-discovery';
 
@@ -21,7 +22,7 @@ export interface ModelNetworkNode {
 const TABLE = 'glorifier_model_network_nodes';
 
 export async function initializeModelNetwork() {
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS ${TABLE} (
       id TEXT PRIMARY KEY,
       provider_id TEXT NOT NULL,

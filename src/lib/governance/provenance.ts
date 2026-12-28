@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from '../db/postgres';
+import { applySchema } from '../db/schema-setup';
 
 export type ProvenanceEventType =
   | 'observation'
@@ -64,7 +65,7 @@ export function isProvenanceEventIntact(event: ProvenanceEvent): boolean {
 }
 
 async function ensureTable() {
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS glorifier_provenance_events (
       sequence BIGSERIAL PRIMARY KEY,
       id TEXT NOT NULL UNIQUE,

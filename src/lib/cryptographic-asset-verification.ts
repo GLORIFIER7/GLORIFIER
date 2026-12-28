@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { recordAssetEvidence } from './asset-registry';
 
 export const GLORIFIER_CRYPTO_ASSET_VERIFICATION_VERSION = 'GCAV-1.0';
@@ -41,7 +42,7 @@ function proofMessage(challenge: { id: string; nonce: string; assetAccountId: st
 }
 
 export async function initializeCryptographicAssetVerification() {
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS asset_crypto_challenges (
       id TEXT PRIMARY KEY,
       nonce TEXT NOT NULL UNIQUE,

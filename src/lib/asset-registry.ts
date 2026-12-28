@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { createMemoizedAsyncInitializer } from './connection-approval';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export type AssetClass = 'crypto' | 'fiat' | 'gaming' | 'stock' | 'bond' | 'etf' | 'other';
 
@@ -31,7 +32,7 @@ export interface AssetAccountRecord {
  */
 export const initializeAssetRegistry = createMemoizedAsyncInitializer(async () => {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS asset_account_registry (
       id TEXT PRIMARY KEY,
       provider TEXT NOT NULL,

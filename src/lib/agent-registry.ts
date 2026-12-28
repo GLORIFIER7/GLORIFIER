@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { listConnections, registerConnection, recordConnectionEvent } from './connection-registry';
 
 export type AgentProtocol = 'GLORIFIER-A2A-v1' | 'MCP' | 'A2A' | 'HTTP';
@@ -78,7 +79,7 @@ export function mapConnectionStatusToAgentStatus(status?: string | null): AgentS
       return 'discovered';
   }
 }
-async function ensureAgentTable() { await getPostgresPool().query(`CREATE TABLE IF NOT EXISTS ${AGENT_TABLE} (id TEXT PRIMARY KEY, name TEXT NOT NULL, provider TEXT NOT NULL, role TEXT NOT NULL, protocol TEXT NOT NULL, capabilities JSONB NOT NULL DEFAULT '[]'::jsonb, endpoint TEXT NOT NULL, auth_type TEXT NOT NULL, risk TEXT NOT NULL, scopes JSONB NOT NULL DEFAULT '[]'::jsonb, requires_human_approval BOOLEAN NOT NULL, metadata JSONB NOT NULL DEFAULT '{}'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`); }
+async function ensureAgentTable() { await applySchema(getPostgresPool(), `CREATE TABLE IF NOT EXISTS ${AGENT_TABLE} (id TEXT PRIMARY KEY, name TEXT NOT NULL, provider TEXT NOT NULL, role TEXT NOT NULL, protocol TEXT NOT NULL, capabilities JSONB NOT NULL DEFAULT '[]'::jsonb, endpoint TEXT NOT NULL, auth_type TEXT NOT NULL, risk TEXT NOT NULL, scopes JSONB NOT NULL DEFAULT '[]'::jsonb, requires_human_approval BOOLEAN NOT NULL, metadata JSONB NOT NULL DEFAULT '{}'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`); }
 
 export async function initializeAgentRegistry() {
   await ensureAgentTable();

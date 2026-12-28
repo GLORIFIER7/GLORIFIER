@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { getGlobalProviderDiscoverySnapshot } from './ai/provider-discovery';
 import { listRegisteredAgents } from './agent-registry';
 import { canonicalInternetNodes, getLatestGlobalSyncManifest } from './global-sync';
@@ -38,7 +39,7 @@ const TABLE = 'glorifier_world_graph_observations';
 
 export async function initializeInternetDiscoveryFabric() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS ${TABLE} (
       id TEXT PRIMARY KEY,
       subject_id TEXT NOT NULL,

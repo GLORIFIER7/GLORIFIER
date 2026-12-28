@@ -1,6 +1,7 @@
 import { stripTrailingZeros } from './linear-string.js';
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export const GLR_ECONOMIC_LAYER_VERSION = 'GLR-EAL-1.1';
 
@@ -120,7 +121,7 @@ export function glrEconomicPolicy() {
 
 export async function initializeGLREconomicLayer() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS glorifier_glr_payment_intents (
       id TEXT PRIMARY KEY,
       payer_agent_id TEXT NOT NULL,

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { governRevenueAction } from './revenue-control-plane';
 
 export const GLORIFIER_MONETIZATION_SPRINT_VERSION = 'GMS-1.1';
@@ -93,7 +94,7 @@ export const MONETIZATION_SCIENTISTS: MonetizationScientist[] = [
 export async function initializeMonetizationSprint() {
   // This table is shared with the legacy Monetization Engine. Never recreate it
   // with a different schema: migrate additive sprint fields in place instead.
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS monetization_opportunities (
       id TEXT PRIMARY KEY,
       source TEXT NOT NULL DEFAULT '7-day-monetization-sprint',

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getPostgresPool } from './postgres';
+import { applySchema } from './schema-setup';
 import { createMemoizedAsyncInitializer } from '../connection-approval';
 import { initializeRevenueLedger } from '../revenue/engine';
 import { ACCOUNTED_LEDGER_ENTRY, DEBIT_MINOR, LEDGER_FEES_MINOR, UNKNOWN_PAID_FEES_MINOR } from '../revenue/ledger-fees';
@@ -18,7 +19,7 @@ export type AppState = {
 
 export const initializeAppState = createMemoizedAsyncInitializer(async () => {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS app_policies (
       user_reference TEXT PRIMARY KEY,
       policy JSONB NOT NULL,

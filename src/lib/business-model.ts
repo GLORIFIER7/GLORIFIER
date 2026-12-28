@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export { GLORIFIER_BUSINESS_MODEL_VERSION, GLORIFIER_BUSINESS_MODEL_ARCHITECTURE, pricingPlans, getBusinessModel } from './business-model-contract';
 
@@ -8,7 +9,7 @@ export type EconomicTruthLabel = 'NOT VERIFIED'|'EVIDENCE-BACKED'|'VERIFIED';
 
 export async function initializeBusinessModel() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS glorifier_work_units (
       id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT NOT NULL, units NUMERIC NOT NULL,
       status TEXT NOT NULL DEFAULT 'completed', provider TEXT, model TEXT, task_ref TEXT,

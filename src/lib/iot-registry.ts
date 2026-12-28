@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export type IoTDeviceStatus = 'discovered' | 'provisioned' | 'online' | 'offline' | 'degraded' | 'disabled';
 export type IoTAlertSeverity = 'info' | 'warning' | 'critical';
 
 export async function initializeIotRegistry() {
   const db=getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS iot_devices (
       id TEXT PRIMARY KEY, device_key TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
       device_type TEXT NOT NULL DEFAULT 'generic', status TEXT NOT NULL DEFAULT 'discovered',
