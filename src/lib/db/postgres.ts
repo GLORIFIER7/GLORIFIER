@@ -14,19 +14,38 @@ const loadDatabaseCa = (path: string): string => {
 
 let pool: Pool | null = null;
 
-const getDatabaseUrl = (): string => {
+const getDatabaseConnection = (): { connectionString: string; sslnegotiation?: 'postgres' | 'direct' } => {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not configured');
-  // pg-connection-string v3 warns that legacy sslmode values change semantics.
-  // The application supplies the TLS policy explicitly via the Pool `ssl` option,
-  // so remove sslmode from the connection string to avoid conflicting settings.
+
+  // pg parses connectionString after the explicit Pool options. TLS URI
+  // parameters can therefore replace the central SSL object, not just augment it.
+  let parsed: URL;
   try {
-    const parsed = new URL(url);
-    parsed.searchParams.delete('sslmode');
-    return parsed.toString();
+    parsed = new URL(url);
   } catch {
-    return url.replace(/([?&])sslmode=[^&]*&?/i, '$1').replace(/[?&]$/, '');
+    throw new Error('DATABASE_URL must be a valid PostgreSQL URL');
   }
+  // Certificate paths must come from explicitly governed configuration, not
+  // the connection URL (pg would otherwise read the named files).
+  for (const name of ['sslcert', 'sslkey', 'sslrootcert']) {
+    if (parsed.searchParams.has(name)) {
+      throw new Error('DATABASE_URL TLS certificate options are not supported; use DATABASE_SSL_CA for the trusted CA bundle');
+    }
+  }
+  const negotiation = parsed.searchParams.get('sslnegotiation');
+  if (negotiation !== null && negotiation !== 'postgres' && negotiation !== 'direct') {
+    throw new Error('DATABASE_URL TLS negotiation mode is invalid');
+  }
+  if (parsed.searchParams.getAll('sslnegotiation').length > 1) {
+    throw new Error('DATABASE_URL TLS negotiation mode must not be repeated');
+  }
+  // Direct PostgreSQL negotiation can be retained as a separate Pool option;
+  // leaving it in the URL makes pg set ssl=true and discard the custom CA.
+  for (const name of ['ssl', 'sslmode', 'uselibpqcompat', 'sslnegotiation']) {
+    parsed.searchParams.delete(name);
+  }
+  return { connectionString: parsed.toString(), ...(negotiation ? { sslnegotiation: negotiation } : {}) };
 };
 
 const getDatabaseSslMode = (): 'disabled' | 'required' | 'invalid' => {
@@ -47,7 +66,7 @@ const getDatabaseSsl = () => {
   if (mode === 'invalid') {
     throw new Error('DATABASE_SSL=disable is not permitted in production');
   }
-  if (mode === 'disabled') return undefined;
+  if (mode === 'disabled') return false;
 
   // Production TLS must validate the server certificate to prevent MITM attacks.
   // DATABASE_SSL_CA may point to a trusted CA bundle for private database certificates.
@@ -58,7 +77,7 @@ const getDatabaseSsl = () => {
 };
 
 const createPostgresPool = (): Pool => new Pool({
-  connectionString: getDatabaseUrl(),
+  ...getDatabaseConnection(),
   max: Number(process.env.DB_POOL_MAX || 5),
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 10000,
