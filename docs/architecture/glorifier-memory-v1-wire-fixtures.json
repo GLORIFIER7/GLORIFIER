@@ -1,0 +1,345 @@
+{
+  "version": 1,
+  "description": "Raw JSON Lines cases for glorifier-memory-v1. Every reader (C, TypeScript, Python, Rust) must give the same verdict for the same bytes. A blankText entry alone is refused in content and sourceRef; followed by a letter it is accepted unchanged. A visibleText entry alone is accepted.",
+  "scope": {
+    "tenantId": "glorifier",
+    "subjectId": "agent-1",
+    "category": "fact"
+  },
+  "maxLineBytes": 16384,
+  "template": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}",
+  "blankText": [
+    "\t",
+    "\n",
+    "\u000b",
+    "\f",
+    "\r",
+    "\u001c",
+    "\u001d",
+    "\u001e",
+    "\u001f",
+    " ",
+    "\u0085",
+    "\u00a0",
+    "\u1680",
+    "\u2000",
+    "\u2001",
+    "\u2002",
+    "\u2003",
+    "\u2004",
+    "\u2005",
+    "\u2006",
+    "\u2007",
+    "\u2008",
+    "\u2009",
+    "\u200a",
+    "\u2028",
+    "\u2029",
+    "\u202f",
+    "\u205f",
+    "\u3000",
+    "\ufeff",
+    "\ufeff\ufeff",
+    "\u0085\u001c",
+    "\u2003\u00a0 \t"
+  ],
+  "visibleText": [
+    "\ufeff\u0085",
+    "\u200b",
+    "\u180e",
+    "\u2060",
+    "\u007f"
+  ],
+  "lines": [
+    {
+      "name": "compact record",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "JSON whitespace around tokens",
+      "valid": true,
+      "line": " \t{ \"tenantId\" :\t\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"} \r"
+    },
+    {
+      "name": "integer written as 1.0",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1.0,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "integer written as 1e0",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1e0,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "integer written as 10e-1",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":10e-1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "integer written as 1. and 80 zeros",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1.00000000000000000000000000000000000000000000000000000000000000000000000000000000,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version 01",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":01,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version +1",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":+1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version 1.",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1.,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version 1e",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1e,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version 0",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":0,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version -1",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":-1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version 1.5",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1.5,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version 1e400",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1e400,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version NaN",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":NaN,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version Infinity",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":Infinity,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version true",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":true,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version \"1\"",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":\"1\",\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "version null",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":null,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "escaped field name used once",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memory\\u004bey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "repeated field",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\",\"memoryKey\":\"wire.example\"}"
+    },
+    {
+      "name": "repeated field spelled with an escape",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\",\"memory\\u004bey\":\"wire.example\"}"
+    },
+    {
+      "name": "repeated field whose first value is an object",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":{\"a\":1},\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "unknown field",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\",\"executeAction\":\"yes\"}"
+    },
+    {
+      "name": "missing field",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "array in field order",
+      "valid": false,
+      "line": "[\"glorifier\",\"agent-1\",\"wire.example\",\"fact\",\"Shared text\",\"docs/SECURITY.md\",\"NOT VERIFIED\",1,\"2026-11-23T10:00:00.000Z\",\"2026-11-23T10:00:00.000Z\"]"
+    },
+    {
+      "name": "trailing comma",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\",}"
+    },
+    {
+      "name": "two records on one line",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "text after the record",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"} x"
+    },
+    {
+      "name": "byte order mark before the record",
+      "valid": false,
+      "line": "\ufeff{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "byte order mark after the record",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}\ufeff"
+    },
+    {
+      "name": "vertical tab before the record",
+      "valid": false,
+      "line": "\u000b{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "vertical tab after the record",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}\u000b"
+    },
+    {
+      "name": "form feed before the record",
+      "valid": false,
+      "line": "\f{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "form feed after the record",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}\f"
+    },
+    {
+      "name": "no-break space before the record",
+      "valid": false,
+      "line": "\u00a0{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "no-break space after the record",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}\u00a0"
+    },
+    {
+      "name": "next line before the record",
+      "valid": false,
+      "line": "\u0085{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "next line after the record",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"Shared text\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}\u0085"
+    },
+    {
+      "name": "only a vertical tab on the line",
+      "valid": false,
+      "line": "\u000b"
+    },
+    {
+      "name": "content with surrogate pair",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"\\ud83d\\ude00\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with lone high surrogate",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"\\ud800\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with lone low surrogate",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"\\udc00\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with reversed surrogates",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"\\udc00\\ud800\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with escaped NUL",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"a\\u0000b\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with escaped control character with text",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"\\u0001x\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with escaped solidus",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"\\/\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with replacement character",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"\\ufffd\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with noncharacter U+FFFF",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"\\uffff\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with unknown escape",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"\\x41\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with short unicode escape",
+      "valid": false,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"\\u00e\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with colon and brace inside text",
+      "valid": true,
+      "line": "{\"tenantId\":\"glorifier\",\"subjectId\":\"agent-1\",\"memoryKey\":\"wire.example\",\"category\":\"fact\",\"content\":\"a:b,{\\\"c\\\":1}\",\"sourceRef\":\"docs/SECURITY.md\",\"status\":\"NOT VERIFIED\",\"version\":1,\"createdAt\":\"2026-11-23T10:00:00.000Z\",\"updatedAt\":\"2026-11-23T10:00:00.000Z\"}"
+    },
+    {
+      "name": "content with invalid UTF-8 byte",
+      "valid": false,
+      "hex": "7b2274656e616e744964223a22676c6f726966696572222c227375626a6563744964223a226167656e742d31222c226d656d6f72794b6579223a22776972652e6578616d706c65222c2263617465676f7279223a2266616374222c22636f6e74656e74223a2278ff222c22736f75726365526566223a22646f63732f53454355524954592e6d64222c22737461747573223a224e4f54205645524946494544222c2276657273696f6e223a312c22637265617465644174223a22323032362d31312d32335431303a30303a30302e3030305a222c22757064617465644174223a22323032362d31312d32335431303a30303a30302e3030305a227d"
+    },
+    {
+      "name": "content with overlong UTF-8",
+      "valid": false,
+      "hex": "7b2274656e616e744964223a22676c6f726966696572222c227375626a6563744964223a226167656e742d31222c226d656d6f72794b6579223a22776972652e6578616d706c65222c2263617465676f7279223a2266616374222c22636f6e74656e74223a2278c080222c22736f75726365526566223a22646f63732f53454355524954592e6d64222c22737461747573223a224e4f54205645524946494544222c2276657273696f6e223a312c22637265617465644174223a22323032362d31312d32335431303a30303a30302e3030305a222c22757064617465644174223a22323032362d31312d32335431303a30303a30302e3030305a227d"
+    },
+    {
+      "name": "content with UTF-8 encoded surrogate",
+      "valid": false,
+      "hex": "7b2274656e616e744964223a22676c6f726966696572222c227375626a6563744964223a226167656e742d31222c226d656d6f72794b6579223a22776972652e6578616d706c65222c2263617465676f7279223a2266616374222c22636f6e74656e74223a2278eda080222c22736f75726365526566223a22646f63732f53454355524954592e6d64222c22737461747573223a224e4f54205645524946494544222c2276657273696f6e223a312c22637265617465644174223a22323032362d31312d32335431303a30303a30302e3030305a222c22757064617465644174223a22323032362d31312d32335431303a30303a30302e3030305a227d"
+    },
+    {
+      "name": "content with UTF-8 above U+10FFFF",
+      "valid": false,
+      "hex": "7b2274656e616e744964223a22676c6f726966696572222c227375626a6563744964223a226167656e742d31222c226d656d6f72794b6579223a22776972652e6578616d706c65222c2263617465676f7279223a2266616374222c22636f6e74656e74223a2278f4908080222c22736f75726365526566223a22646f63732f53454355524954592e6d64222c22737461747573223a224e4f54205645524946494544222c2276657273696f6e223a312c22637265617465644174223a22323032362d31312d32335431303a30303a30302e3030305a222c22757064617465644174223a22323032362d31312d32335431303a30303a30302e3030305a227d"
+    },
+    {
+      "name": "content with raw control character",
+      "valid": false,
+      "hex": "7b2274656e616e744964223a22676c6f726966696572222c227375626a6563744964223a226167656e742d31222c226d656d6f72794b6579223a22776972652e6578616d706c65222c2263617465676f7279223a2266616374222c22636f6e74656e74223a227801222c22736f75726365526566223a22646f63732f53454355524954592e6d64222c22737461747573223a224e4f54205645524946494544222c2276657273696f6e223a312c22637265617465644174223a22323032362d31312d32335431303a30303a30302e3030305a222c22757064617465644174223a22323032362d31312d32335431303a30303a30302e3030305a227d"
+    },
+    {
+      "name": "content with raw tab",
+      "valid": false,
+      "hex": "7b2274656e616e744964223a22676c6f726966696572222c227375626a6563744964223a226167656e742d31222c226d656d6f72794b6579223a22776972652e6578616d706c65222c2263617465676f7279223a2266616374222c22636f6e74656e74223a227809222c22736f75726365526566223a22646f63732f53454355524954592e6d64222c22737461747573223a224e4f54205645524946494544222c2276657273696f6e223a312c22637265617465644174223a22323032362d31312d32335431303a30303a30302e3030305a222c22757064617465644174223a22323032362d31312d32335431303a30303a30302e3030305a227d"
+    }
+  ]
+}

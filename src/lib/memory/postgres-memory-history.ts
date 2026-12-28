@@ -1,0 +1,427 @@
+import { randomUUID } from 'node:crypto';
+import type { MemoryCategory, MemoryQuery } from './long-term-memory.ts';
+import {
+  canonicalMemoryLine, checkMemoryRecordV2, followsRevision, maxBundleBytes, maxBundleLines,
+  memoryRevisionSha256, memoryV2Format, parseMemoryBundle, parseMemoryLineV2, sha256,
+  type MemoryClassification, type MemoryRecordV2,
+} from './memory-record-v2.ts';
+
+/**
+ * Append-only memory v2 history in PostgreSQL. One table keeps every canonical
+ * line, the other points at the newest revision of each key. Not authorization:
+ * the caller must derive tenantId and subjectId from an authenticated identity.
+ * Anyone holding the database credential can read both tables.
+ */
+export type MemoryTransaction = <T>(work: (query: MemoryQuery) => Promise<T>) => Promise<T>;
+
+export interface MemoryScope { tenantId: string; subjectId: string }
+
+export interface MemoryDraft extends MemoryScope {
+  memoryKey: string;
+  category: MemoryCategory;
+  content: string;
+  sourceRef: string;
+  classification: MemoryClassification;
+  sourceRevision?: string | null;
+  sourceSha256?: string | null;
+  expiresAt?: string | null;
+}
+
+/** `record` is what is stored now under the key, or under the other key for a duplicate. */
+export interface MemoryWrite {
+  outcome: 'stored' | 'unchanged' | 'duplicate' | 'conflict';
+  record: MemoryRecordV2 | null;
+}
+
+export interface MemorySearchPage { records: MemoryRecordV2[]; scanned: number; cursor: string | null }
+
+export interface MemoryImportPlan extends MemoryScope {
+  bundleSha256: string;
+  add: Array<{ memoryKey: string; fromVersion: number; toVersion: number }>;
+  unchangedRevisions: number;
+  conflicts: Array<{ memoryKey: string; version: number; reason: string }>;
+  /** Names exactly this change to exactly this stored state. Approve this, then apply it. */
+  planSha256: string;
+}
+
+const searchCandidates = 500;
+const exportPage = 1_000;
+const scopeFilter = 'tenant_id = $1 AND subject_id = $2';
+const cursorSeparator = ' ';
+
+export const memoryHistorySchema = [
+  `CREATE TABLE IF NOT EXISTS glorifier_memory_revisions (
+    tenant_id TEXT COLLATE "C" NOT NULL,
+    subject_id TEXT COLLATE "C" NOT NULL,
+    memory_key TEXT COLLATE "C" NOT NULL,
+    version BIGINT NOT NULL CHECK (version > 0),
+    revision_sha256 TEXT NOT NULL,
+    line TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, subject_id, memory_key, version)
+  )`,
+  // dedup_sha256 is null for a duplicate that an imported history already contained.
+  `CREATE TABLE IF NOT EXISTS glorifier_memory_heads (
+    tenant_id TEXT COLLATE "C" NOT NULL,
+    subject_id TEXT COLLATE "C" NOT NULL,
+    memory_key TEXT COLLATE "C" NOT NULL,
+    version BIGINT NOT NULL,
+    revision_sha256 TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    dedup_sha256 TEXT,
+    updated_at TEXT COLLATE "C" NOT NULL,
+    expires_at TEXT COLLATE "C",
+    content TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, subject_id, memory_key),
+    UNIQUE (tenant_id, subject_id, record_id),
+    UNIQUE (tenant_id, subject_id, dedup_sha256)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_glorifier_memory_heads_recency
+    ON glorifier_memory_heads (tenant_id, subject_id, updated_at DESC, memory_key)`,
+];
+
+const dedupSha256 = (record: MemoryRecordV2): string =>
+  sha256(JSON.stringify([record.category, record.content, record.sourceRef]));
+const parseRow = (row: Record<string, unknown> | undefined): MemoryRecordV2 | null =>
+  row ? parseMemoryLineV2(Buffer.from(String(row.line))) : null;
+const isUniqueViolation = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === '23505';
+const sameStatement = (left: MemoryRecordV2, right: MemoryRecordV2): boolean =>
+  (['category', 'content', 'sourceRef', 'classification', 'sourceRevision', 'sourceSha256', 'expiresAt'] as const)
+    .every(field => left[field] === right[field]);
+
+export class PostgresMemoryHistoryStore {
+  constructor(
+    private readonly transaction: MemoryTransaction,
+    private readonly clock: () => Date = () => new Date(),
+  ) {}
+
+  /** Run once in a controlled migration, never on a request. */
+  async initialize(): Promise<void> {
+    await this.transaction(async query => {
+      // CREATE TABLE IF NOT EXISTS alone fails when two processes start on an empty database.
+      await query("SELECT pg_advisory_xact_lock(hashtextextended('glorifier_memory_schema', 1468))");
+      for (const statement of memoryHistorySchema) await query(statement);
+    });
+  }
+
+  private draftRecord(draft: MemoryDraft, previous: MemoryRecordV2 | null): MemoryRecordV2 {
+    const now = this.clock().toISOString();
+    return checkMemoryRecordV2({
+      tenantId: draft.tenantId, subjectId: draft.subjectId, memoryKey: draft.memoryKey, category: draft.category,
+      content: draft.content, sourceRef: draft.sourceRef, status: 'NOT VERIFIED', format: memoryV2Format,
+      classification: draft.classification, sourceRevision: draft.sourceRevision ?? null,
+      sourceSha256: draft.sourceSha256 ?? null, expiresAt: draft.expiresAt ?? null,
+      recordId: previous?.recordId ?? `mem_${randomUUID().replaceAll('-', '')}`,
+      version: (previous?.version ?? 0) + 1,
+      supersedesSha256: previous && memoryRevisionSha256(previous),
+      createdAt: previous?.createdAt ?? now,
+      // A clock that moved back must not make a newer revision look older.
+      updatedAt: previous && previous.updatedAt > now ? previous.updatedAt : now,
+    });
+  }
+
+  private async current(query: MemoryQuery, scope: MemoryScope, memoryKey: string, lock = false): Promise<MemoryRecordV2 | null> {
+    const head = await query(`SELECT version FROM glorifier_memory_heads
+      WHERE ${scopeFilter} AND memory_key = $3${lock ? ' FOR UPDATE' : ''}`, [scope.tenantId, scope.subjectId, memoryKey]);
+    if (!head.rows[0]) return null;
+    const row = await query(`SELECT line FROM glorifier_memory_revisions
+      WHERE ${scopeFilter} AND memory_key = $3 AND version = $4`,
+    [scope.tenantId, scope.subjectId, memoryKey, head.rows[0].version]);
+    return parseRow(row.rows[0]);
+  }
+
+  private async duplicateOf(query: MemoryQuery, record: MemoryRecordV2): Promise<MemoryRecordV2 | null> {
+    // Imports preserve repeated statements. If their indexed copy moved or was erased,
+    // compare the current revision of unindexed copies in the same scope as well.
+    const { rows } = await query(`SELECT revision.line FROM glorifier_memory_heads head
+      JOIN glorifier_memory_revisions revision USING (tenant_id, subject_id, memory_key, version)
+      WHERE ${scopeFilter} AND memory_key <> $4
+        AND (head.dedup_sha256 = $3 OR (head.dedup_sha256 IS NULL AND head.content = $5
+          AND revision.line::jsonb ->> 'category' = $6 AND revision.line::jsonb ->> 'sourceRef' = $7))
+      ORDER BY head.dedup_sha256 IS NULL, memory_key LIMIT 1`,
+    [record.tenantId, record.subjectId, dedupSha256(record), record.memoryKey,
+      record.content, record.category, record.sourceRef]);
+    return parseRow(rows[0]);
+  }
+
+  private appendRevision(query: MemoryQuery, record: MemoryRecordV2) {
+    return query(`INSERT INTO glorifier_memory_revisions
+      (tenant_id, subject_id, memory_key, version, revision_sha256, line) VALUES ($1, $2, $3, $4, $5, $6)`,
+    [record.tenantId, record.subjectId, record.memoryKey, record.version, memoryRevisionSha256(record), canonicalMemoryLine(record)]);
+  }
+
+  /** Create only. An existing key or the same statement under another key is never overwritten. */
+  async create(draft: MemoryDraft): Promise<MemoryWrite> {
+    const record = this.draftRecord(draft, null);
+    return this.transaction(async query => {
+      const other = await this.duplicateOf(query, record);
+      if (!other) {
+        const inserted = await query(`INSERT INTO glorifier_memory_heads (tenant_id, subject_id, memory_key, version,
+            revision_sha256, record_id, dedup_sha256, updated_at, expires_at, content)
+          VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING RETURNING version`,
+        [record.tenantId, record.subjectId, record.memoryKey, memoryRevisionSha256(record), record.recordId,
+          dedupSha256(record), record.updatedAt, record.expiresAt, record.content]);
+        if (inserted.rows.length === 1) {
+          await this.appendRevision(query, record);
+          return { outcome: 'stored', record };
+        }
+      }
+      const held = await this.current(query, record, record.memoryKey);
+      if (held) return { outcome: held.version === 1 && sameStatement(held, record) ? 'unchanged' : 'conflict', record: held };
+      return { outcome: 'duplicate', record: other ?? await this.duplicateOf(query, record) };
+    });
+  }
+
+  /** Append the next revision if expectedSha256 is still the newest. Safe to repeat after a lost reply. */
+  async revise(draft: MemoryDraft, expectedSha256: string): Promise<MemoryWrite> {
+    let next: MemoryRecordV2 | null = null;
+    try {
+      return await this.transaction(async query => {
+        const held = await this.current(query, draft, draft.memoryKey, true);
+        if (!held) return { outcome: 'conflict', record: null };
+        next = this.draftRecord(draft, held);
+        const isCurrent = memoryRevisionSha256(held) === expectedSha256;
+        if (sameStatement(held, next) && (isCurrent || held.supersedesSha256 === expectedSha256)) {
+          return { outcome: 'unchanged', record: held };
+        }
+        if (!isCurrent) return { outcome: 'conflict', record: held };
+        const other = await this.duplicateOf(query, next);
+        if (other) return { outcome: 'duplicate', record: other };
+        await query(`UPDATE glorifier_memory_heads SET version = $4, revision_sha256 = $5, dedup_sha256 = $6,
+            updated_at = $7, expires_at = $8, content = $9 WHERE ${scopeFilter} AND memory_key = $3`,
+        [next.tenantId, next.subjectId, next.memoryKey, next.version, memoryRevisionSha256(next), dedupSha256(next),
+          next.updatedAt, next.expiresAt, next.content]);
+        await this.appendRevision(query, next);
+        return { outcome: 'stored', record: next };
+      });
+    } catch (error) {
+      // Another writer stored the same statement between the check and the update.
+      if (!isUniqueViolation(error) || !next) throw error;
+      const lost = next;
+      const other = await this.transaction(query => this.duplicateOf(query, lost));
+      if (!other) throw error;
+      return { outcome: 'duplicate', record: other };
+    }
+  }
+
+  /** Bring an earlier revision back as a new one. History is kept, not rewound. */
+  async revert(scope: MemoryScope, memoryKey: string, toVersion: number, expectedSha256: string): Promise<MemoryWrite> {
+    const [earlier] = await this.history(scope, memoryKey, 1, toVersion + 1);
+    if (earlier?.version !== toVersion) return { outcome: 'conflict', record: await this.get(scope, memoryKey) };
+    return this.revise(earlier, expectedSha256);
+  }
+
+  get(scope: MemoryScope, memoryKey: string): Promise<MemoryRecordV2 | null> {
+    return this.transaction(query => this.current(query, scope, memoryKey));
+  }
+
+  /** Newest first, at most 100 per call. */
+  async history(scope: MemoryScope, memoryKey: string, limit = 25, beforeVersion = Number.MAX_SAFE_INTEGER): Promise<MemoryRecordV2[]> {
+    const { rows } = await this.transaction(query => query(`SELECT line FROM glorifier_memory_revisions
+      WHERE ${scopeFilter} AND memory_key = $3 AND version < $4 ORDER BY version DESC LIMIT $5`,
+    [scope.tenantId, scope.subjectId, memoryKey, beforeVersion, Math.max(1, Math.min(100, Math.trunc(limit)))]));
+    return rows.map(row => parseRow(row)!);
+  }
+
+  /**
+   * Literal, case-insensitive search of current, unexpired records, newest first.
+   * One call looks at no more than 500 records. Pass the cursor back to go on, so
+   * a complete search is possible and every step of it is bounded.
+   */
+  async search(scope: MemoryScope, text: string, limit = 25, cursor: string | null = null): Promise<MemorySearchPage> {
+    if (!text.trim() || Buffer.byteLength(text) > 256 || text.includes('\0')) throw new Error('invalid memory query');
+    const bounded = Math.max(1, Math.min(100, Math.trunc(limit)));
+    const [updatedAt = '~', memoryKey = ''] = cursor?.split(cursorSeparator) ?? [];
+    return this.transaction(async query => {
+      // Mixed sort directions, so the position is spelled out instead of a row comparison.
+      const window = `SELECT memory_key, version, updated_at, expires_at, content,
+          row_number() OVER (ORDER BY updated_at DESC, memory_key) AS place
+        FROM glorifier_memory_heads WHERE ${scopeFilter}
+          AND (updated_at < $3 OR (updated_at = $3 AND memory_key > $4))
+        ORDER BY updated_at DESC, memory_key LIMIT ${searchCandidates}`;
+      const { rows } = await query(`WITH candidates AS MATERIALIZED (${window}),
+          matched AS (SELECT * FROM candidates WHERE (expires_at IS NULL OR expires_at > $6)
+            AND (position(lower($5) in lower(content)) > 0 OR position(lower($5) in lower(memory_key)) > 0)
+            ORDER BY place LIMIT $7),
+          stop AS (SELECT CASE WHEN (SELECT count(*) FROM matched) = $7 THEN (SELECT max(place) FROM matched)
+            ELSE (SELECT count(*) FROM candidates) END AS place)
+        SELECT revision.line, candidate.place::int AS place, candidate.updated_at AS "updatedAt", candidate.memory_key AS "memoryKey",
+          matched.place IS NOT NULL AS matches
+        FROM stop JOIN candidates candidate ON candidate.place <= stop.place
+          LEFT JOIN matched ON matched.place = candidate.place
+          LEFT JOIN glorifier_memory_revisions revision ON matched.place IS NOT NULL AND revision.tenant_id = $1
+            AND revision.subject_id = $2 AND revision.memory_key = matched.memory_key AND revision.version = matched.version
+        WHERE matched.place IS NOT NULL OR candidate.place = stop.place ORDER BY candidate.place`,
+      [scope.tenantId, scope.subjectId, updatedAt, memoryKey, text, this.clock().toISOString(), bounded]);
+      const records = rows.filter(row => row.matches).map(row => parseRow(row)!);
+      const last = rows.at(-1);
+      const scanned = last ? Number(last.place) : 0;
+      const more = records.length === bounded || scanned === searchCandidates;
+      return { records, scanned, cursor: last && more ? `${last.updatedAt}${cursorSeparator}${last.memoryKey}` : null };
+    });
+  }
+
+  /** Remove a record and all its revisions. Backups, bundles and replicas keep their copies. */
+  async erase(scope: MemoryScope, memoryKey: string, expectedSha256: string): Promise<boolean> {
+    return this.transaction(async query => {
+      const values = [scope.tenantId, scope.subjectId, memoryKey];
+      const erased = await query(`DELETE FROM glorifier_memory_heads WHERE ${scopeFilter} AND memory_key = $3
+        AND revision_sha256 = $4 RETURNING version`, [...values, expectedSha256]);
+      if (erased.rows.length === 0) return false;
+      await query(`DELETE FROM glorifier_memory_revisions WHERE ${scopeFilter} AND memory_key = $3`, values);
+      return true;
+    });
+  }
+
+  /**
+   * One consistent, fully checked bundle of a scope. A scope too large for one
+   * bundle continues after nextAfterKey; a key's history is never split.
+   */
+  async exportBundle(scope: MemoryScope, afterKey = ''): Promise<{ bundle: Buffer; sha256: string; nextAfterKey: string | null }> {
+    const { rows, deferredKey } = await this.transaction(async query => {
+      await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+      const collected: Array<Record<string, unknown>> = [];
+      let bytes = 0;
+      let position: [string, number] = [afterKey, Number.MAX_SAFE_INTEGER];
+      for (;;) {
+        const page = await query(`SELECT memory_key AS "memoryKey", version, revision_sha256 AS "revisionSha256", line FROM glorifier_memory_revisions
+          WHERE ${scopeFilter} AND (memory_key, version) > ($3, $4) ORDER BY memory_key, version LIMIT ${exportPage}`,
+        [scope.tenantId, scope.subjectId, ...position]);
+        for (const row of page.rows) {
+          bytes += Buffer.byteLength(String(row.line)) + 1;
+          if (collected.length === maxBundleLines || bytes > maxBundleBytes) {
+            return { rows: collected, deferredKey: String(row.memoryKey) };
+          }
+          collected.push(row);
+        }
+        const last = page.rows.at(-1);
+        if (!last || page.rows.length < exportPage) return { rows: collected, deferredKey: null };
+        position = [String(last.memoryKey), Number(last.version)];
+      }
+    });
+    // Only the first excluded key can have an incomplete history in this bundle.
+    const kept = deferredKey === null ? rows : rows.filter(row => row.memoryKey !== deferredKey);
+    if (deferredKey !== null && kept.length === 0) throw new Error('one memory record is larger than a bundle');
+    const bundle = Buffer.from(kept.map(row => `${String(row.line)}\n`).join(''));
+    const records = parseMemoryBundle(bundle, scope.tenantId, scope.subjectId);
+    // Canonical syntax and a valid chain alone cannot detect a changed first or
+    // terminal line. Bind exported bytes to their stored revision identity and digest.
+    if (records.length !== kept.length) throw new Error('stored memory revision integrity check failed');
+    for (const [index, record] of records.entries()) {
+      const row = kept[index];
+      if (record.memoryKey !== row.memoryKey || String(record.version) !== String(row.version) ||
+          memoryRevisionSha256(record) !== row.revisionSha256) {
+        throw new Error('stored memory revision integrity check failed');
+      }
+    }
+    return { bundle, sha256: sha256(bundle), nextAfterKey: deferredKey === null ? null : String(kept.at(-1)!.memoryKey) };
+  }
+
+  private async plan(query: MemoryQuery, scope: MemoryScope, bundle: Uint8Array, lockHeads = false) {
+    const records = parseMemoryBundle(bundle, scope.tenantId, scope.subjectId);
+    const owner = [scope.tenantId, scope.subjectId];
+    const keys = [...new Set(records.map(record => record.memoryKey))];
+    // During apply, lock in key order through the upsert so an erase cannot turn
+    // an append into an insert without its earlier revisions. Preview stays read-only.
+    const heads = await query(`SELECT head.memory_key AS "memoryKey", head.revision_sha256 AS "revisionSha256",
+        head.record_id AS "recordId", revision.line FROM glorifier_memory_heads head
+      JOIN glorifier_memory_revisions revision ON revision.tenant_id = head.tenant_id AND revision.subject_id = head.subject_id
+        AND revision.memory_key = head.memory_key AND revision.version = head.version
+      WHERE head.tenant_id = $1 AND head.subject_id = $2 AND (head.memory_key = ANY($3) OR head.record_id = ANY($4))
+      ORDER BY head.memory_key${lockHeads ? ' FOR UPDATE OF head' : ''}`, [...owner, keys, [...new Set(records.map(record => record.recordId))]]);
+    const stored = await query(`SELECT memory_key AS "memoryKey", version, revision_sha256 AS "revisionSha256"
+      FROM glorifier_memory_revisions JOIN unnest($3::text[], $4::bigint[]) AS wanted(memory_key, version) USING (memory_key, version)
+      WHERE ${scopeFilter}`, [...owner, records.map(record => record.memoryKey), records.map(record => record.version)]);
+    const revisions = new Map(stored.rows.map(row => [`${String(row.memoryKey)} ${String(row.version)}`, String(row.revisionSha256)]));
+    const newest = new Map(heads.rows.map(row => [String(row.memoryKey), parseRow(row)!]));
+    const idOwner = new Map(heads.rows.map(row => [String(row.recordId), String(row.memoryKey)]));
+    const conflicts: MemoryImportPlan['conflicts'] = [];
+    const additions: MemoryRecordV2[] = [];
+    const blocked = new Set<string>();
+    let unchangedRevisions = 0;
+    for (const record of records) {
+      const storedSha256 = revisions.get(`${record.memoryKey} ${record.version}`);
+      if (storedSha256 === memoryRevisionSha256(record)) {
+        unchangedRevisions += 1;
+        continue;
+      }
+      if (blocked.has(record.memoryKey)) continue;
+      const head = newest.get(record.memoryKey);
+      let reason: string | null = null;
+      if (storedSha256 !== undefined) reason = 'a stored revision is different';
+      else if ((idOwner.get(record.recordId) ?? record.memoryKey) !== record.memoryKey) reason = 'the recordId belongs to another key';
+      else if (!head && record.supersedesSha256 !== null) reason = 'the named predecessor is missing';
+      else if (head && !followsRevision(head, record)) reason = 'it does not follow the stored newest revision';
+      if (reason) {
+        blocked.add(record.memoryKey);
+        conflicts.push({ memoryKey: record.memoryKey, version: record.version, reason });
+      } else {
+        // The bundle is already in order, so only the first added revision needs the stored one.
+        newest.set(record.memoryKey, record);
+        additions.push(record);
+      }
+    }
+    const add: MemoryImportPlan['add'] = [];
+    for (const { memoryKey, version } of additions) {
+      const last = add.at(-1);
+      if (last?.memoryKey === memoryKey) last.toVersion = version;
+      else add.push({ memoryKey, fromVersion: version, toVersion: version });
+    }
+    const change = { tenantId: scope.tenantId, subjectId: scope.subjectId, bundleSha256: sha256(bundle), add,
+      unchangedRevisions, conflicts };
+    const state = heads.rows.map(row => [row.memoryKey, row.revisionSha256]);
+    const before = new Map(heads.rows.map(row => [String(row.memoryKey), String(row.revisionSha256)]));
+    return { plan: { ...change, planSha256: sha256(JSON.stringify([change, state])) }, additions, before };
+  }
+
+  /** What an import would do. Reads only. */
+  async planImport(scope: MemoryScope, bundle: Uint8Array): Promise<MemoryImportPlan> {
+    return this.transaction(async query => (await this.plan(query, scope, bundle)).plan);
+  }
+
+  /** Apply exactly the reviewed plan, or nothing if the bundle or the stored records changed since. */
+  async applyImport(scope: MemoryScope, bundle: Uint8Array, reviewedPlanSha256: string): Promise<MemoryImportPlan> {
+    return this.transaction(async query => {
+      await query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1468))', [JSON.stringify([scope.tenantId, scope.subjectId])]);
+      const { plan, additions, before } = await this.plan(query, scope, bundle, true);
+      if (plan.planSha256 !== reviewedPlanSha256) throw new Error('memory import refused: the reviewed plan no longer matches');
+      if (plan.conflicts.length > 0) throw new Error(`memory import refused: ${plan.conflicts.length} conflict(s)`);
+      const owner = [scope.tenantId, scope.subjectId];
+      const heads = [...new Map(additions.map(record => [record.memoryKey, record])).values()];
+      const digests = heads.map(dedupSha256);
+      const taken = await query(`SELECT dedup_sha256 AS digest FROM glorifier_memory_heads
+        WHERE ${scopeFilter} AND dedup_sha256 = ANY($3) AND memory_key <> ALL($4)`, [...owner, digests, heads.map(record => record.memoryKey)]);
+      const used = new Set(taken.rows.map(row => String(row.digest)));
+      const unique = digests.map(digest => {
+        if (used.has(digest)) return null;
+        used.add(digest);
+        return digest;
+      });
+      const inserted = await query(`INSERT INTO glorifier_memory_revisions
+          (tenant_id, subject_id, memory_key, version, revision_sha256, line)
+        SELECT $1, $2, * FROM unnest($3::text[], $4::bigint[], $5::text[], $6::text[]) RETURNING 1`,
+      [...owner, additions.map(record => record.memoryKey), additions.map(record => record.version),
+        additions.map(memoryRevisionSha256), additions.map(canonicalMemoryLine)]);
+      // Free the old digests first, so records that swap statements do not collide halfway.
+      await query(`UPDATE glorifier_memory_heads SET dedup_sha256 = NULL WHERE ${scopeFilter} AND memory_key = ANY($3)`,
+        [...owner, heads.map(record => record.memoryKey)]);
+      const pointed = await query(`INSERT INTO glorifier_memory_heads AS head (tenant_id, subject_id, memory_key, version,
+          revision_sha256, record_id, dedup_sha256, updated_at, expires_at, content)
+        SELECT $1, $2, memory_key, version, sha, record_id, digest, updated_at, expires_at, content
+        FROM unnest($3::text[], $4::bigint[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[])
+          AS new(memory_key, version, sha, record_id, digest, updated_at, expires_at, content, before)
+        ON CONFLICT (tenant_id, subject_id, memory_key) DO UPDATE SET version = excluded.version,
+          revision_sha256 = excluded.revision_sha256, dedup_sha256 = excluded.dedup_sha256, updated_at = excluded.updated_at,
+          expires_at = excluded.expires_at, content = excluded.content
+        WHERE head.revision_sha256 = (SELECT previous FROM unnest($3::text[], $11::text[]) AS old(key, previous)
+          WHERE old.key = head.memory_key)
+        RETURNING 1`,
+      [...owner, heads.map(record => record.memoryKey), heads.map(record => record.version), heads.map(memoryRevisionSha256),
+        heads.map(record => record.recordId), unique, heads.map(record => record.updatedAt), heads.map(record => record.expiresAt),
+        heads.map(record => record.content), heads.map(record => before.get(record.memoryKey) ?? null)]);
+      if (inserted.rows.length !== additions.length || pointed.rows.length !== heads.length) {
+        throw new Error('memory import refused: a record changed during the import');
+      }
+      return plan;
+    });
+  }
+}
