@@ -11,17 +11,20 @@ This tool does not upload, commit or publish. Publishing is the owner's decision
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from typing import Any
 
 from memory_contract import IDENTIFIER, TIMESTAMP, _unique_object
-from memory_record_v2 import read_bundle, revision_sha256
+from memory_record_v2 import MAX_BUNDLE_BYTES, read_bundle, revision_sha256
 from shared_memory_sync import SECRETS
 
 APPROVAL_FORMAT = "glorifier-public-memory-approval-v1"
@@ -39,6 +42,47 @@ class ExportRefused(ValueError):
     """Names the approval, never the private text."""
 
 
+def valid_timestamp(value: str) -> bool:
+    if not TIMESTAMP.fullmatch(value):
+        return False
+    try:
+        parsed = dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError:
+        return False
+    return parsed.isoformat(timespec="milliseconds") + "Z" == value
+
+
+def verify_source(commit: str, path: str, expected: str) -> None:
+    """Check the repository containing this script, never a caller-selected working tree."""
+    root = Path(__file__).resolve().parents[2]
+    git = shutil.which("git", path=os.defpath)
+    failure = "source verification failed"
+    if not git or not (root / ".git").exists():
+        raise ExportRefused(failure)
+
+    def read(*args: str) -> bytes:
+        # No inherited repository overrides, replacement objects, filters or network fetches.
+        env = {"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+        try:
+            return subprocess.run([git, "--no-replace-objects", "--literal-pathspecs", "-c", "protocol.allow=never",
+                                   *args], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, check=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ExportRefused(failure) from exc
+
+    if read("cat-file", "-t", commit) != b"commit\n":
+        raise ExportRefused(failure)
+    read("merge-base", "--is-ancestor", commit, "HEAD")
+    entry = read("ls-tree", "-l", "-z", "--full-tree", commit, "--", path)
+    match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40}) +([0-9]+)\t([^\0]+)\0", entry)
+    if not match or match[3] != path.encode() or int(match[2]) > MAX_BUNDLE_BYTES:
+        raise ExportRefused(failure)
+    data = read("cat-file", "blob", match[1].decode("ascii"))
+    if len(data) != int(match[2]) or hashlib.sha256(data).hexdigest() != expected:
+        raise ExportRefused(failure)
+
+
 def read_approvals(path: Path) -> list[dict[str, Any]]:
     with path.open("rb") as stream:
         data = stream.read(MAX_APPROVAL_BYTES + 1)
@@ -53,7 +97,7 @@ def read_approvals(path: Path) -> list[dict[str, Any]]:
     for number, item in enumerate(approvals, 1):
         if (not isinstance(item, dict) or set(item) != APPROVAL_FIELDS
                 or any(not isinstance(text, str) or not text.strip() or len(text) > 300 or "\n" in text for text in item.values())
-                or len(item["publicId"]) > 100 or not PUBLIC_ID.fullmatch(item["publicId"]) or not TIMESTAMP.fullmatch(item["approvedAt"])):
+                or len(item["publicId"]) > 100 or not PUBLIC_ID.fullmatch(item["publicId"]) or not valid_timestamp(item["approvedAt"])):
             raise ExportRefused(f"approval {number} is invalid")
     if len({item["publicId"] for item in approvals}) != len(approvals):
         raise ExportRefused("two approvals share a publicId")
@@ -63,6 +107,8 @@ def read_approvals(path: Path) -> list[dict[str, Any]]:
 
 
 def select(records: list[dict[str, Any]], approvals: list[dict[str, Any]], now: str) -> list[dict[str, Any]]:
+    if not valid_timestamp(now):
+        raise ExportRefused("invalid arguments")
     current = {record["memoryKey"]: record for record in records}  # a bundle is in version order
     by_digest = {revision_sha256(record): record for record in current.values()}
     entries = []
@@ -91,8 +137,9 @@ def select(records: list[dict[str, Any]], approvals: list[dict[str, Any]], now: 
         if any(pattern.search(shown) for pattern in (*SECRETS, *PERSONAL)):
             raise ExportRefused(f"{name}: possible credential, address or phone number")
         for private in (record["tenantId"], record["subjectId"], record["memoryKey"], record["recordId"]):
-            if re.search(rf"(?<![A-Za-z0-9]){re.escape(private)}(?![A-Za-z0-9])", shown):
-                raise ExportRefused(f"{name}: the public text repeats a private identifier")
+            if private in shown:
+                raise ExportRefused("the public text repeats a private identifier")
+        verify_source(source[1], source[2], record["sourceSha256"])
         entries.append(entry)
     return sorted(entries, key=lambda entry: entry["id"])
 
@@ -151,7 +198,7 @@ def main() -> int:
     parser.add_argument("--now", required=True, help="current UTC time, like 2026-12-28T00:00:00.000Z")
     args = parser.parse_args()
     try:
-        if not TIMESTAMP.fullmatch(args.now) or not IDENTIFIER.fullmatch(args.tenant):
+        if not IDENTIFIER.fullmatch(args.tenant) or not IDENTIFIER.fullmatch(args.subject):
             raise ExportRefused("invalid arguments")
         with args.bundle.open("rb") as stream:
             records = list(read_bundle(stream, args.tenant, args.subject))
