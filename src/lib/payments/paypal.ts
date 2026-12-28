@@ -103,7 +103,10 @@ export async function capturePayPalOrder(orderId: string) {
   }
   // The buyer may already have paid in an earlier attempt whose result was never saved here.
   // PayPal refuses a second capture, and the order itself still shows the first one.
-  const failure = await response.json().catch(() => null) as { details?: Array<{ issue?: string }> } | null;
+  // Headers can arrive before a timeout. An unreadable body may hide ORDER_ALREADY_CAPTURED.
+  const failure = await response.json().catch(() => {
+    throw new Error(`PayPal capture response incomplete: HTTP ${response.status}; outcome requires reconciliation`);
+  }) as { details?: Array<{ issue?: string }> } | null;
   const alreadyCaptured = Array.isArray(failure?.details)
     && failure.details.some((detail) => detail?.issue === 'ORDER_ALREADY_CAPTURED');
   if (!alreadyCaptured) throw new PaymentRefusedError(`PayPal capture failed: ${response.status}`);
