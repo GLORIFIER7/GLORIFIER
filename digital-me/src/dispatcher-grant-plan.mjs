@@ -72,8 +72,10 @@ export async function planDispatcherGrant({base, recipeInventory, eligibleMissio
   if (!Array.isArray(recipeInventory) || recipeInventory.length !== reviewedDispatcherRecipeIds.length ||
       !reviewedDispatcherRecipeIds.every(recipeId => recipeInventory.filter(row => row?.recipeId === recipeId && inventoryStates.has(row.state)).length === 1)) return report('RECIPE_INVENTORY_UNCERTAIN');
   const ownersOnly = recipeInventory.filter(row => !isCodexOnlyRecipe(row.recipeId));
-  if (ownersOnly.some(row => !states.has(row.state))) return report('RECIPE_INVENTORY_UNCERTAIN');
   const needed = ownersOnly.filter(row => row.state === 'repair-required');
+  // A recipe whose file later moved on is retired, not broken: it can no longer be claimed.
+  // It must not hide another repair that is ready, but alone it never proves "nothing to do".
+  if (ownersOnly.some(row => !states.has(row.state) && !(needed.length && row.state === 'unrecognized-source'))) return report('RECIPE_INVENTORY_UNCERTAIN');
   if (needed.length > 1) return report('RECIPE_SELECTION_REQUIRED');
   if (!needed.length && typeof readAgentBlocked !== 'function') return report('NO_REPAIR_REQUIRED');
   if (needed.length) {

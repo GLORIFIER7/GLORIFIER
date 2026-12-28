@@ -1,5 +1,6 @@
 import type { ComputeSnapshot, ComputeTask, ComputeTaskResult } from './types';
 import { listComputeResources } from './registry';
+import { ollamaServerUrl } from '../ai/ollama-endpoint';
 
 const counters = { completed: 0, failed: 0 };
 let activeTasks = 0;
@@ -63,9 +64,9 @@ async function runRemote(resource: ReturnType<typeof listComputeResources>[numbe
 async function runOllama(resource: ReturnType<typeof listComputeResources>[number], task: ComputeTask): Promise<ComputeTaskResult> {
   const started = Date.now();
   const model = task.preferredModel || resource.models[0];
-  if (!model) throw new Error('OLLAMA_MODELS must contain at least one model for self-hosted inference.');
+  if (!model) throw new Error('OLLAMA_MODELS or OLLAMA_MODEL must name at least one model for self-hosted inference.');
 
-  const baseUrl = resource.endpoint!.replace(/\/$/, '');
+  const baseUrl = ollamaServerUrl(resource.endpoint!);
   const token = process.env.OLLAMA_AUTH_TOKEN?.trim();
   const response = await fetchWithTimeout(`${baseUrl}/api/generate`, {
     method: 'POST',

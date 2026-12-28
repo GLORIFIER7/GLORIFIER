@@ -10,6 +10,11 @@ from memory_contract import parse_memory_record, validate_jsonl
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "docs/architecture/glorifier-memory-v1-fixtures.json"
+WIRE = json.loads((ROOT / "docs/architecture/glorifier-memory-v1-wire-fixtures.json").read_text(encoding="utf-8"))
+
+
+def wire_bytes(entry):
+    return bytes.fromhex(entry["hex"]) if "hex" in entry else entry["line"].encode("utf-8")
 
 
 class MemoryContractTests(unittest.TestCase):
@@ -21,6 +26,30 @@ class MemoryContractTests(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         parse_memory_record(entry["record"])
+
+    def test_shared_raw_lines_get_the_same_verdict_as_the_other_languages(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "one.jsonl"
+            for entry in WIRE["lines"]:
+                with self.subTest(name=entry["name"]):
+                    path.write_bytes(wire_bytes(entry) + b"\n")
+                    if entry["valid"]:
+                        self.assertEqual(validate_jsonl(path), 1)
+                    else:
+                        with self.assertRaises(ValueError):
+                            validate_jsonl(path)
+
+    def test_text_any_reader_would_trim_to_nothing_is_refused(self):
+        record = json.loads(WIRE["template"])
+        for field in ("content", "sourceRef"):
+            for blank in WIRE["blankText"]:
+                with self.subTest(field=field, blank=ascii(blank)):
+                    with self.assertRaises(ValueError):
+                        parse_memory_record({**record, field: blank})
+                    kept = {**record, field: f"{blank}x{blank}"}
+                    self.assertEqual(parse_memory_record(kept), kept)
+            for visible in WIRE["visibleText"]:
+                self.assertEqual(parse_memory_record({**record, field: visible})[field], visible)
 
     def test_rejects_multibyte_overflow(self):
         record = json.loads(FIXTURES.read_text(encoding="utf-8"))["cases"][0]["record"]

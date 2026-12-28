@@ -47,6 +47,16 @@ test('receipt keeps only allow-listed, format-checked fields and lists what was 
   assert.equal(buildReceipt(row()).receiptSha256,receiptSha256,'stable hash');
 });
 
+test('a recovered mission shows how it was recovered and which updated head was merged',()=>{
+  const r=row(),[candidate,draft,merged]=r.dispatcher.provenance;
+  const settled={...common,phase:'retryable',outcome:'PUBLICATION_COMMIT_ONLY',publication:'PUBLICATION_COMMIT_ONLY',recovered:true,at:'2026-12-14T09:21:00.000Z',workerId:'github-run-1'};
+  delete candidate.candidateVerification.log;delete merged.error;delete r.dispatcher.note;
+  r.dispatcher.provenance=[candidate,settled,{...draft,recovered:true},{...merged,mergedHead:base}];
+  const {provenance}=buildReceipt(r).receipt.dispatcher;
+  assert.deepEqual([provenance[1].publication,provenance[1].recovered,provenance[2].recovered,provenance[3].mergedHead],['PUBLICATION_COMMIT_ONLY',true,true,base]);
+  assert.deepEqual(buildReceipt(r).receipt.omitted,['evidenceRefs[2]']);
+});
+
 test('unrecognized field names are counted without copying confidential names or values into the receipt',()=>{
   const r=row();
   const hiddenValues=['fixture-dispatcher-value-one','fixture-dispatcher-value-two','fixture-event-value','fixture-check-value'];

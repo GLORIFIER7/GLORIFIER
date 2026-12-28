@@ -62,5 +62,5 @@ test('the scheduler does not verify or finalize a Codex row itself',async()=>{
   const result=await reconcileMergedMissions({...deps(),rows:[structuredClone(row)],workerId:'github-run-1',
     store:{get:async()=>structuredClone(row),save:async()=>assert.fail('write')},
     readMerge:async()=>assert.fail('verify'),verifyRuntime:async()=>assert.fail('runtime')});
-  assert.deepEqual(result,{reconciled:0,pending:1,rejected:0});
+  assert.deepEqual(result,{reconciled:0,pending:1,rejected:0,closed:0});
 });

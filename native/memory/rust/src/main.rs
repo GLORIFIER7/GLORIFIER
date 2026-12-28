@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
-use glorifier_memory::validate_scoped_count;
+use glorifier_memory::{v2::ScopedHistory, validate_scoped_count};
 use std::env;
 use std::fs::File;
 use std::io::BufReader;
 use std::process::ExitCode;
 
 fn run() -> Result<(), String> {
-    let mut args = env::args_os().skip(1);
+    let mut args = env::args_os().skip(1).peekable();
+    let version_2 = args.next_if(|flag| flag == "--v2").is_some();
     let path = args.next().ok_or_else(usage)?;
     let tenant = args
         .next()
@@ -36,6 +37,16 @@ fn run() -> Result<(), String> {
     {
         return Err("input must be a regular file".to_owned());
     }
+    if version_2 {
+        let history = ScopedHistory::from_reader(BufReader::new(file), &tenant, &subject)
+            .map_err(|err| err.to_string())?;
+        println!(
+            "VALIDATED {} revisions of {} scoped memory records (no import performed, digests not checked)",
+            history.revisions(),
+            history.len()
+        );
+        return Ok(());
+    }
     let count = validate_scoped_count(BufReader::new(file), &tenant, &subject)
         .map_err(|err| err.to_string())?;
     // No content, keys, paths, identifiers or source claims in stdout.
@@ -47,7 +58,8 @@ fn run() -> Result<(), String> {
 }
 
 fn usage() -> String {
-    "Usage: glorifier-memory-reader <records.jsonl> <expected-tenant> <expected-subject>".to_owned()
+    "Usage: glorifier-memory-reader [--v2] <records.jsonl> <expected-tenant> <expected-subject>"
+        .to_owned()
 }
 
 fn main() -> ExitCode {

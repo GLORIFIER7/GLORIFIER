@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { applySchema } from './db/schema-setup';
 import { getPostgresPool } from './db/postgres';
-import { persistConnectionApprovalAtomically, createMemoizedAsyncInitializer } from './connection-approval';
+import { decideConnectionApprovalAtomically, persistConnectionApprovalAtomically, createMemoizedAsyncInitializer, type ConnectionApprovalDecision } from './connection-approval';
 
 export type ConnectionAuthType = 'oauth2' | 'oidc' | 'api_key' | 'service_account' | 'webhook' | 'public';
 export type ConnectionStatus = 'discovered' | 'pending_authorization' | 'authorized' | 'degraded' | 'revoked' | 'expired' | 'disabled';
@@ -217,6 +217,68 @@ export async function requestConnectionApproval(
       relatedTaskId,
     },
   );
+}
+
+export interface ConnectionApproval {
+  id: string;
+  connectionId: string;
+  connectionName: string | null;
+  requestedBy: string;
+  action: string;
+  scope: string[];
+  status: 'pending' | ConnectionApprovalDecision;
+  relatedTaskId: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+}
+
+const mapApproval = (row: Record<string, any>): ConnectionApproval => ({
+  id: row.id,
+  connectionId: row.connection_id,
+  connectionName: row.display_name ?? null,
+  requestedBy: row.requested_by,
+  action: row.action,
+  scope: Array.isArray(row.scope) ? row.scope.map(String) : [],
+  status: row.status,
+  relatedTaskId: row.related_task_id ?? null,
+  decidedBy: row.decided_by ?? null,
+  decidedAt: row.decided_at ? new Date(row.decided_at).toISOString() : null,
+  createdAt: new Date(row.created_at).toISOString(),
+});
+
+export async function listPendingConnectionApprovals(limit = 100): Promise<ConnectionApproval[]> {
+  await initializeConnectionRegistry();
+  const result = await getPostgresPool().query(
+    `SELECT approval.*, connection.display_name
+     FROM connection_approvals AS approval
+     LEFT JOIN connection_registry AS connection ON connection.id = approval.connection_id
+     WHERE approval.status = 'pending' ORDER BY approval.created_at ASC LIMIT $1`,
+    [Math.max(1, Math.min(200, limit))],
+  );
+  return result.rows.map(mapApproval);
+}
+
+export async function getConnectionApproval(id: string): Promise<ConnectionApproval | null> {
+  await initializeConnectionRegistry();
+  const result = await getPostgresPool().query('SELECT * FROM connection_approvals WHERE id=$1', [id]);
+  return result.rows[0] ? mapApproval(result.rows[0]) : null;
+}
+
+/** Null means that someone else decided first. */
+export async function decideConnectionApproval(
+  approvalId: string,
+  decision: ConnectionApprovalDecision,
+  decidedBy: string,
+  resume = false,
+): Promise<ConnectionApproval | null> {
+  await initializeConnectionRegistry();
+  const db = getPostgresPool();
+  const row = await decideConnectionApprovalAtomically(
+    (sql, values) => db.query(sql, values as any[]),
+    { approvalId, eventId: `ce-${crypto.randomUUID()}`, decision, decidedBy, resume },
+  );
+  return row ? mapApproval(row) : null;
 }
 
 export async function verifyConnection(id: string, actor = 'connection-manager') {

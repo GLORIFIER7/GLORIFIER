@@ -106,6 +106,38 @@ test('Autopilot mission intake derives requester identity from verified access a
   assert.equal(fixture.missions.length, 1);
 });
 
+test('a replayed key returns the same mission, and a key reused for other work is refused', async () => {
+  const fixture = createDependencies();
+  let sequence = 0;
+  const dependencies = { ...fixture.dependencies, createId: () => `mission-test-${sequence += 1}` };
+  const submit = async (objective: string) => {
+    const response = await handleAutopilotWorkerRequest(
+      new Request('https://glorifier.pages.dev/api/autopilot/missions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'request-001' },
+        body: JSON.stringify({ objective }),
+      }),
+      '/api/autopilot/missions', env as never, dependencies as never,
+    );
+    return { status: response!.status, body: await response!.json() as Record<string, any> };
+  };
+  const first = await submit('Inspect release drift.');
+  assert.equal(first.status, 201);
+  assert.equal(first.body.duplicate, false);
+  assert.equal(first.body.mission.admission.actorType, 'human');
+  assert.equal(first.body.mission.admission.executionAuthorized, false);
+  const replay = await submit('Inspect release drift.');
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.duplicate, true);
+  assert.equal(replay.body.mission.id, 'mission-test-1');
+  const conflict = await submit('Inspect the invoices.');
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.code, 'IDEMPOTENCY_KEY_REUSED');
+  assert.equal(conflict.body.missionId, 'mission-test-1');
+  assert.equal(conflict.body.mission, undefined);
+  assert.equal(fixture.missions.length, 1);
+});
+
 test('Autopilot mission listing returns the authorized mission set and a successful response contract', async () => {
   const fixture = createDependencies();
   fixture.missions.push(
@@ -330,4 +362,21 @@ test('Autopilot mission intake returns a sanitized 503 when durable storage fail
   assert.equal(body.code, 'AUTOPILOT_MISSION_STORE_UNAVAILABLE');
   assert.equal(body.error, 'The Cloudflare Autopilot mission store could not be reached.');
   assert.doesNotMatch(JSON.stringify(body), /sensitive database permission|credential details/i);
+});
+
+test('mission close-out requires an owner and a configured backend proxy', async () => {
+  const fixture = createDependencies();
+  const service = { source: 'internal-service', requester: 'glorifier-internal-service', allowAll: false };
+  for (const access of [fixture.access, service]) {
+    for (const proxyReady of [undefined, false, true]) {
+      const path = '/api/autopilot/missions';
+      const response = await handleAutopilotWorkerRequest(
+        new Request('https://glorifier.pages.dev' + path), path, env,
+        { ...fixture.dependencies, authorize: async () => access } as never, proxyReady,
+      );
+      assert.equal(response?.status, 200);
+      const body = await response!.json() as { control: { closeoutAvailable: boolean } };
+      assert.equal(body.control.closeoutAvailable, access.source === 'owner' && proxyReady === true);
+    }
+  }
 });

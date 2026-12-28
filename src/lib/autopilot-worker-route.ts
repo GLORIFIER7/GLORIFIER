@@ -11,6 +11,11 @@ import {
   type WorkerAutopilotMissionAccess,
 } from './autopilot-worker-store';
 import type { AutopilotMission, AutopilotMissionStore } from './autopilot-mission-control';
+import {
+  missionRequestOutcome,
+  AutopilotMissionIdempotencyConflictError,
+  evaluateAutopilotMissionAdmission,
+} from './autopilot-admission';
 
 export type AutopilotWorkerRouteEnvironment = WorkerAuthEnvironment & {
   APP_STATE_HYPERDRIVE?: WorkerNeonBinding;
@@ -148,9 +153,10 @@ function isJsonContentType(value: string): boolean {
     (mediaType.startsWith('application/') && mediaType.endsWith('+json'));
 }
 
-function buildWorkerControl() {
+function buildWorkerControl(closeoutAvailable: boolean) {
   return {
     mode: 'cloudflare-hyperdrive',
+    closeoutAvailable,
     available: true,
     durable: true,
     missionQueue: true,
@@ -240,6 +246,7 @@ function buildMission(
   idempotencyKey: string,
   now: string,
   id: string,
+  actorType: 'human' | 'system',
 ): AutopilotMission {
   const objective = typeof body.objective === 'string' ? body.objective.trim() : '';
   if (!objective || objective.length > MAX_OBJECTIVE_LENGTH) {
@@ -265,6 +272,11 @@ function buildMission(
     objective,
     status: 'queued',
     verificationState: 'not-started',
+    admission: evaluateAutopilotMissionAdmission({
+      actorType,
+      admittedBy: requester,
+      evaluatedAt: createdAt.toISOString(),
+    }),
     version: 1,
     steps: [],
     evidenceRefs: [],
@@ -301,6 +313,7 @@ export async function handleAutopilotWorkerRequest(
   pathname: string,
   environment: AutopilotWorkerRouteEnvironment,
   dependencies: AutopilotWorkerRouteDependencies = defaultDependencies,
+  closeoutProxyReady = false,
 ): Promise<Response | null> {
   if (!isAutopilotPath(pathname)) return null;
   if (pathname === STATUS_PATH && request.method !== 'GET') {
@@ -332,6 +345,8 @@ export async function handleAutopilotWorkerRequest(
     }, 401, AUTH_HEADERS);
   }
 
+  // This describes the route only. The backend must still authorize each close-out action.
+  const closeoutAvailable = ownerAccess && closeoutProxyReady === true;
   const binding = environment.APP_STATE_HYPERDRIVE;
   if (!binding?.connectionString?.trim()) {
     return jsonResponse({
@@ -355,7 +370,7 @@ export async function handleAutopilotWorkerRequest(
       ok: true,
       product: 'GLORIFIER Autopilot',
       purpose: 'Durable, governed mission intake on Cloudflare Workers.',
-      control: buildWorkerControl(),
+      control: buildWorkerControl(closeoutAvailable),
       orchestration: buildWorkerOrchestration(environment),
     });
   }
@@ -393,6 +408,7 @@ export async function handleAutopilotWorkerRequest(
         idempotencyValue.trim(),
         dependencies.now(),
         dependencies.createId(),
+        access.source === 'owner' ? 'human' : 'system',
       );
     } catch (error) {
       return jsonResponse({
@@ -403,9 +419,20 @@ export async function handleAutopilotWorkerRequest(
     }
 
     try {
-      const created = await store.create(mission);
-      return jsonResponse({ ok: true, accepted: true, executionStarted: false, mission: created }, 201);
+      const stored = await store.create(mission);
+      const created = missionRequestOutcome(stored, mission) === 'created';
+      return jsonResponse({
+        ok: true, accepted: true, duplicate: !created, executionStarted: false, mission: stored,
+      }, created ? 201 : 200);
     } catch (error) {
+      if (error instanceof AutopilotMissionIdempotencyConflictError) {
+        return jsonResponse({
+          ok: false,
+          code: 'IDEMPOTENCY_KEY_REUSED',
+          error: error.message,
+          missionId: error.existing.id,
+        }, 409);
+      }
       return unavailableStoreResponse(error);
     }
   }
@@ -413,7 +440,7 @@ export async function handleAutopilotWorkerRequest(
   if (pathname === MISSIONS_PATH) {
     try {
       const missions = await store.list(access.requester.trim(), 50, access.allowAll === true);
-      return jsonResponse({ ok: true, missions, control: buildWorkerControl() });
+      return jsonResponse({ ok: true, missions, control: buildWorkerControl(closeoutAvailable) });
     } catch (error) {
       return unavailableStoreResponse(error);
     }

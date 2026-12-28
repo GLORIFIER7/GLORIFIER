@@ -25,6 +25,7 @@ import {createDispatcherAuthorization} from '../../src/lib/governance/digital-me
 import pg from 'pg';
 import {dispatcherFailureReason} from './dispatcher-failure-reason.mjs';
 import {invalidateStaleMissions,createAncestry} from './dispatcher-stale-invalidation.mjs';
+import {recoverInterruptedMissions,runApprovedInterruptionRecovery} from './dispatcher-interruption-recovery.mjs';
 
 const repo='GLORIFIER7/GLORIFIER',owner='github:32674233',role='digital_me_dispatcher_login',host='ep-wild-tree-b5yekavc.c-7.us-east-2.aws.neon.tech';
 const root=fileURLToPath(new URL('../../',import.meta.url));
@@ -77,6 +78,20 @@ async function main(env){
   const ledger=new WorkerAutopilotMissionStore({connectionString:db},{requester:owner,allowAll:false},factory);
   await ledger.initializeDispatcher();
   const getAuthorization=createDispatcherAuthorization({query:read});
+  // Settle missions whose run was cut off, before looking for work: a mission that may be
+  // tried again is then found by this same tick. Codex missions stay with their own fence.
+  // Failure here is reported, never fatal to the tick; expired leases are still quarantined below.
+  const interrupted=await runApprovedInterruptionRecovery({sourceSha:base,approvedSourceSha:env.DIGITAL_ME_INTERRUPTION_RECOVERY_APPROVED_SOURCE_SHA},async()=>{
+    const recoveryStart=Date.now();
+    return read(`SELECT payload FROM public.glorifier_autopilot_missions
+    WHERE requester=$1 AND id ~ '^mission-coding-[a-f0-9]{64}$'
+      AND payload->>'title'='GitHub fix #471' AND NOT (payload->'dispatcher' ? 'codexScope')
+      AND ((status='reconciliation-required' AND payload->'dispatcher'->>'phase' IN ('preparing','publishing','quarantined'))
+        OR (status='executing' AND lease_expires_at <= $2::timestamptz AND payload->'dispatcher'->>'phase' IN ('preparing','publishing'))
+        OR (status='blocked' AND payload->'dispatcher'->>'phase'='retryable' AND payload->'dispatcher'->>'attempts'='2'))
+    ORDER BY updated_at,id LIMIT 100`,[owner,new Date(recoveryStart).toISOString()]).then(({rows})=>recoverInterruptedMissions({rows:rows.map(r=>r.payload),
+    store:ledger,now:recoveryStart,workerId,readInterruptedPublication:evidence.readInterruptedPublication})).catch(()=>({status:'INTERRUPTION_RECOVERY_INCOMPLETE'}));
+  });
   // Owner missions pinned to a superseded main can never run. Invalidate them with a
   // receipt (never rebinding a mission or grant to another commit) so the Founder
   // re-admits at current main. Failure here is reported, never fatal to the tick.
@@ -113,7 +128,7 @@ async function main(env){
       AND payload->>'title'='GitHub fix #471'
       AND NOT (payload->'dispatcher' ? 'codexScope')
       AND lease_owner IS NULL AND lease_expires_at IS NULL
-      AND payload->'dispatcher'->>'phase'='awaiting-review'
+      AND (payload->'dispatcher'->>'phase'='awaiting-review' OR payload->'dispatcher'->>'phase'='awaiting-merge-proof')
       AND (payload->'dispatcher'->>'recipeId') = ANY($2::text[])
     ORDER BY created_at,id LIMIT 101`,[owner,reviewedDispatcherRecipeIds]);
   requireThat(awaiting.length<=100);
@@ -164,7 +179,7 @@ async function main(env){
     verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api),
     readBlocked:()=>blockedForReview(false),readAgentBlocked:()=>blockedForReview(true)});
   if(env.GITHUB_OUTPUT)appendFileSync(env.GITHUB_OUTPUT,publicationOutput({mode,eligibleMissions:eligible.length}));
-  console.log(JSON.stringify({sourceSha:base,mode,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation,staleMissions}));
+  console.log(JSON.stringify({sourceSha:base,mode,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation,staleMissions,interrupted}));
   if(result.outcome?.failed!==false)process.exitCode=1;
 }
 try{await main(process.env);}catch(error){console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false,...dispatcherFailureReason(error)}));process.exitCode=1;}
