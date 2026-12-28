@@ -429,3 +429,27 @@ test('MCP staging evidence keeps the failed frozen suite separate from the passi
   assert.match(checkpoint, /13 scenarios \(12 failing\).*not scored/);
   assert.match(checkpoint, /do not subtract/i);
 });
+
+test('December 28 operational readbacks preserve the unattended and live acceptance gates', async () => {
+  const ledger = JSON.parse(await readFile(verificationLedger, 'utf8'));
+  const row = (id) => ledger.capabilities.find(item => item.id === id);
+  const native = row('native-digital-me-repair');
+  assert.equal(native.status, 'PARTIALLY VERIFIED');
+  assert.deepEqual(native.later_observation.tests, {
+    eligible_missions: 0, execution_authorized: false, publication_authorized: false,
+    fully_verified: false, publication_jobs_skipped: 4,
+  });
+  assert.ok(native.later_observation.evidence.some(ref => ref.endsWith('issuecomment-8135042881')));
+  assert.match(native.next_executable_action, /Do not duplicate the request/);
+  assert.equal(row('general-purpose-autonomous-execution').status, 'BLOCKED');
+  assert.equal(row('deployment-parity').status, 'BLOCKED');
+  assert.match(row('deployment-parity').later_observation.observation, /not a fresh Worker deployment observation/);
+  assert.equal(row('linux-host-and-neural').status, 'BLOCKED');
+  assert.match(row('linux-host-and-neural').later_observation.observation, /not real HTTPS owner enrollment/);
+  assert.equal(row('ci-cd-and-recovery').later_observation.tests.skipped_recovery_observer, 1);
+  assert.equal(row('ci-cd-and-recovery').status, 'PARTIALLY VERIFIED');
+  assert.deepEqual(row('automated-frontend-e2e').later_observation.tests, { passed: 3, skipped: 0 });
+  assert.equal(row('external-quality-synchronization').status, 'PARTIALLY VERIFIED');
+  assert.equal(row('mcp-2026-07-28').status, 'FAILED');
+  assert.equal(row('a2a-1.0').status, 'FAILED');
+});
