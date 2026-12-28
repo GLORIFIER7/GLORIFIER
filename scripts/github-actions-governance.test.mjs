@@ -304,17 +304,19 @@ test('an expected refusal of the Devnet identity check stays out of the CI log, 
   }
 });
 
-test('one native SDK run needs two Macs, and a failing probe on the shared one does not stop the others', async () => {
+test('one native SDK run needs one Mac, and a failing test on it does not stop the others', async () => {
   const workflow = await read('../.github/workflows/polyglot-sdk.yml');
-  assert.equal(workflow.match(/^[^#\n]*(?:runs-on: |os: \[.*)macos-\d+/gm).length, 2);
-  const shared = sliceBetweenMarkers(workflow, '\n  macos-platform-smoke:\n', '\n  python-platform-smoke:\n');
+  assert.equal(workflow.match(/^[^#\n]*(?:runs-on: |os: \[.*)macos-\d+/gm).length, 1);
+  const shared = sliceBetweenMarkers(workflow, '\n  swift:\n', '\n  dart:\n');
   const probes = [
     'cargo test --manifest-path sdk/rust/Cargo.toml --all-targets', 'python -m unittest -v test_glorifier_neural_client.py',
     'python -m unittest -v test_interoperability_fixtures.py', 'go test -count=1 ./...', 'go vet ./...', 'npm --prefix sdk/javascript test',
   ];
-  const steps = shared.split('\n      - ').filter((step) => probes.some((probe) => step.includes(`run: ${probe}`)));
-  assert.equal(steps.length, probes.length);
-  for (const step of steps) assert.match(step, /\n        if: \$\{\{ !cancelled\(\) \}\}\n/);
+  const [, checkout, swift, ...rest] = shared.split('\n      - ');
+  assert.match(checkout, /^uses: actions\/checkout@/);
+  assert.match(swift, /run: swift test --package-path sdk\/swift$/);
+  for (const probe of probes) assert.equal(rest.filter((step) => step.includes(`run: ${probe}`)).length, 1, probe);
+  for (const step of rest) assert.match(step, /^ {8}if: \$\{\{ !cancelled\(\) \}\}$/m);
 });
 
 test('the brand scan runs on time only when the owner switched it on, and always when started by hand', async () => {
