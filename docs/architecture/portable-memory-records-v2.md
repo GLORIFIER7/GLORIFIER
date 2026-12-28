@@ -101,9 +101,18 @@ A record gets in only if all of this holds, otherwise the run writes nothing at 
 - its classification is `public`, it is the newest revision, and it has not expired;
 - a reviewer listed the digest of exactly this revision with a public name, title,
   license and attribution, so an edit needs a new approval;
-- its source is a file in this repository at a fixed commit, with that file's digest;
+- its source URL names a regular file in this repository at a fixed commit, and
+  the SHA-256 digest matches the exact bytes of the Git blob at that path;
 - the text holds nothing that looks like a credential, an e-mail address or a phone
-  number, and does not repeat its tenant, subject, key or record ID.
+  number, and contains no exact tenant, subject, key or record ID, even inside a word.
+
+Run the exporter from a trusted checkout with Git installed. It reads local
+objects only. The source commit must be reachable from HEAD, and the source
+file must fit within 64 MiB. A missing commit in a shallow checkout, a symlink
+or a digest mismatch stops the export. Local verification establishes what the
+checkout contains. It cannot establish whether a source is publicly available
+on GitHub or whether its claims are true. Use a current UTC time for `--now`.
+The exporter checks calendar validity and relies on the caller for clock accuracy.
 
 ```sh
 python3 scripts/memory/public_memory_export.py bundle.jsonl approvals.json ../candidate \

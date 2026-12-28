@@ -249,9 +249,12 @@ No `DATABASE_URL` means `createOptionalPostgresLongTermMemoryStore()` returns `n
 
 ```sh
 # Native Node.js 24+ TypeScript-transformation test, no package installation needed
-node --experimental-transform-types --test src/lib/memory/*.test.ts
+node --experimental-transform-types --test \
+  src/lib/memory/long-term-memory.test.ts \
+  src/lib/memory/portable-memory-line.test.ts \
+  src/lib/memory/memory-record-v2.test.ts
 
-# Stdlib-only Python 3.12 contract parity and JSONL validation tests
+# Python 3.12 contract tests use Git for the public catalog fixture
 python3 -m unittest discover -s scripts/memory -p 'test_*.py'
 
 # A JSONL file of exported v1 records may be validated offline (no import)
