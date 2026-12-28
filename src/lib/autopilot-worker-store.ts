@@ -21,6 +21,7 @@ export type WorkerAutopilotPgClient = {
     rowCount?: number | null;
   }>;
   end(): Promise<void>;
+  on?(event: 'error', listener: (error: Error) => void): unknown;
 };
 
 export type WorkerAutopilotPgClientFactory = (
@@ -116,6 +117,9 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
   ): Promise<T> {
     const connectionString = this.binding.connectionString.trim();
     const client = this.factory(connectionString, CLIENT_OPTIONS);
+    // A connection lost from the outside also rejects the running query, which the caller sees.
+    // Without a listener the same loss would end the process.
+    client.on?.('error', () => undefined);
     let connected = false;
     let transactionStarted = false;
     try {
@@ -211,6 +215,8 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
 
   // A prior row is readback only, never a new reservation. The outcome is
   // returned only after the existing transaction commits successfully.
+  // A coding mission's id comes from its idempotency key, so a simultaneous duplicate can meet
+  // the primary key first: the insert yields to either index, and the readback decides.
   async createWithOutcome(
     mission: AutopilotMission,
   ): Promise<{ outcome: 'inserted' | 'existing'; mission: AutopilotMission }> {
@@ -226,7 +232,7 @@ export class WorkerAutopilotMissionStore implements AutopilotMissionStore {
           (id, requester, idempotency_key, status, version, payload, next_run_at,
            lease_owner, lease_expires_at, created_at, updated_at)
          VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::timestamptz,$8,$9::timestamptz,$10::timestamptz,$11::timestamptz)
-         ON CONFLICT (requester, idempotency_key) DO NOTHING
+         ON CONFLICT DO NOTHING
          RETURNING payload`,
         [
           mission.id, mission.requester, mission.idempotencyKey, mission.status, mission.version,

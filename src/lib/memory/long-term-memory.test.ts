@@ -159,3 +159,38 @@ test('offline knowledge candidate matches the existing scoped create-only memory
   assert.equal(await store.create(scoped), null);
   assert.match(calls.find(call => call.sql.includes('INSERT INTO'))!.sql, /ON CONFLICT .* DO NOTHING/);
 });
+
+test('memory rejects lossy UTF-16 before portable validation and persistence', async () => {
+  const { parsePortableMemoryRecord } = await import('./long-term-memory.ts');
+  const { store, calls } = fixture();
+  const record = { ...good, status: 'NOT VERIFIED', version: 1,
+    createdAt: '2026-11-23T10:00:00.000Z', updatedAt: '2026-11-23T10:00:00.000Z' };
+  for (const field of ['content', 'sourceRef'] as const) {
+    for (const invalid of ['\ud800', 'x\udc00y', '\udc00\ud800']) {
+      assert.throws(() => parsePortableMemoryRecord({ ...record, [field]: invalid }), /well-formed Unicode/);
+      await assert.rejects(() => store.create({ ...good, [field]: invalid }), /well-formed Unicode/);
+      await assert.rejects(() => store.replace({ ...good, [field]: invalid }, 1), /well-formed Unicode/);
+    }
+    for (const valid of ['\ud83d\ude00', '\ufffd', 'x\ud83d\ude00y']) {
+      assert.equal(parsePortableMemoryRecord({ ...record, [field]: valid })[field], valid);
+    }
+  }
+  for (const field of ['tenantId', 'subjectId', 'memoryKey'] as const) {
+    const invalid = 'x\ud800';
+    assert.throws(() => parsePortableMemoryRecord({ ...record, [field]: invalid }), /invalid/);
+    await assert.rejects(() => store.create({ ...good, [field]: invalid }), /invalid/);
+    await assert.rejects(() => store.replace({ ...good, [field]: invalid }, 1), /invalid/);
+  }
+  assert.equal(calls.length, 0, 'rejected text and identifiers must not reach persistence');
+});
+
+test('reports malformed Unicode before UTF-8 size errors at each text limit', async () => {
+  const { store, calls } = fixture();
+  for (const [field, limit] of [['content', 8192], ['sourceRef', 1024]] as const) {
+    const prefix = 'x'.repeat(limit - 1);
+    await assert.rejects(() => store.create({ ...good, [field]: prefix + '\ud800' }), /well-formed Unicode/);
+    await assert.rejects(() => store.create({ ...good, [field]: prefix + '\ufffd' }), /size limit/);
+  }
+  await assert.rejects(() => store.search(good.tenantId, good.subjectId, 'x'.repeat(255) + '\udc00'), /well-formed Unicode/);
+  assert.equal(calls.length, 0);
+});

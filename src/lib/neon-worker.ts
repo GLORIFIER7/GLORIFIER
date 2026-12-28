@@ -27,6 +27,7 @@ export type NeonPgClient = {
   connect(): Promise<unknown>;
   query(sql: string): Promise<NeonPgQueryResult>;
   end(): Promise<void>;
+  on?(event: 'error', listener: (error: Error) => void): unknown;
 };
 
 export type NeonPgClientOptions = {
@@ -230,5 +231,7 @@ export const readNeonOperationalCounts = (
   }
 
   const client = clientFactory(connectionString, NEON_PG_CLIENT_OPTIONS);
+  // The running query rejects as well; without a listener a lost connection would end the process.
+  client.on?.('error', () => undefined);
   return executeNeonCountQuery(client);
 };

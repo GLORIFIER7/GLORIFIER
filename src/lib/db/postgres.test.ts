@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-type ClosablePool = { end: () => Promise<void> };
+type ClosablePool = EventEmitter & { end: () => Promise<void> };
 
 const restoreDatabaseUrl = (value: string | undefined): void => {
   if (value === undefined) delete process.env.DATABASE_URL;
@@ -61,7 +62,7 @@ test('optional PostgreSQL access preserves memory-only mode without DATABASE_URL
   }
 });
 
-test('optional PostgreSQL access reuses the shared pool when DATABASE_URL is configured', async () => {
+test('optional PostgreSQL access reuses the shared pool when DATABASE_URL is configured', async t => {
   const originalEnvironment = {
     databaseUrl: process.env.DATABASE_URL,
     databaseSsl: process.env.DATABASE_SSL,
@@ -83,6 +84,19 @@ test('optional PostgreSQL access reuses the shared pool when DATABASE_URL is con
       sharedPool,
       'optional database consumers must reuse the shared PostgreSQL pool and its centralized TLS policy',
     );
+
+    const pool = sharedPool;
+    await t.test('connection losses log only bounded diagnostic codes', t => {
+      const warnings = t.mock.method(console, 'warn', () => {});
+      const client = new EventEmitter();
+      pool.emit('connect', client);
+      for (const code of ['57P01', 'ECONNRESET', 'private detail', undefined]) {
+        client.emit('error', Object.assign(new Error('private detail'), { code }));
+      }
+      pool.emit('error', new Error('private detail'), client);
+      assert.deepEqual(warnings.mock.calls.map(call => call.arguments),
+        ['57P01', 'ECONNRESET', 'unknown', 'unknown'].map(code => ['[PostgreSQL] connection lost:', code]));
+    });
   } finally {
     await closePools(optionalPool, sharedPool);
     restoreDatabaseUrl(originalEnvironment.databaseUrl);
