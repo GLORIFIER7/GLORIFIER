@@ -212,6 +212,26 @@ test('recovers stale running tasks without replaying them or interrupting fresh 
   );
 });
 
+test('a task interrupted shortly before a restart is failed once its grace period ends, without another restart', async () => {
+  const { getAgentTask, initializeAgentRuntimePersistence, recoverInterruptedAgentTasks } = await import('./agent-runtime.ts');
+  const interruptedAt = new Date(Date.now() - 5 * 60_000).toISOString();
+  const interrupted = { id: 'task-interrupted-' + randomUUID(), status: 'running', createdAt: interruptedAt, updatedAt: interruptedAt };
+  const live = { ...interrupted, id: 'task-live-' + randomUUID() };
+  await store.save('task', interrupted);
+  await store.save('task', live);
+  assert.equal(await initializeAgentRuntimePersistence(store), true);
+  assert.equal((await getAgentTask(interrupted.id))?.status, 'running', 'the restart itself is inside the grace period');
+
+  // The rest of the grace period passes; only the task whose process is alive has a heartbeat.
+  await pool!.query("UPDATE glorifier_agent_state SET updated_at = updated_at - INTERVAL '26 minutes' WHERE id = ANY($1)", [[interrupted.id, live.id]]);
+  assert.equal(await store.heartbeatRunningTask(live.id), true);
+  assert.equal(await recoverInterruptedAgentTasks(), 1);
+  const recovered = await getAgentTask(interrupted.id);
+  assert.equal(recovered?.status, 'failed');
+  assert.match(recovered?.error || '', /automatic replay is disabled/);
+  assert.equal((await getAgentTask(live.id))?.status, 'running');
+});
+
 // CI runs only the database test files its workflow names, so these cases share this one.
 // They use the application's own pool, pointed at an empty schema: a new installation.
 test('features work on a database where nothing has been used yet', async t => {
