@@ -557,7 +557,10 @@ export const planStandingGeminiMission = async (mission: StandingGeminiMission):
     status: 'ready',
     run: () => withProviderRegistryTrace(request, async () => {
       const state = createProviderExecutionState();
-      const problem = standingGeminiProblem() ?? await slotProblem();
+      // A durable quota reservation can await PostgreSQL while the owner
+      // withdraws confirmation, changes the key or reaches its expiry.
+      // Recheck immediately before dispatch and never refund the counted slot.
+      const problem = standingGeminiProblem() ?? await slotProblem() ?? standingGeminiProblem();
       if (problem) state.errors.push(`gemini: ${problem}`);
       const response = problem ? undefined : await dispatchOnce(getProvider('gemini'), STANDING_GEMINI_MODEL, request, state);
       return buildExecutionResult(response || state.incomplete ? 'gemini' : 'provider-registry-exhausted', response, state);

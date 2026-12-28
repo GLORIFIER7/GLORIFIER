@@ -182,7 +182,8 @@ async function exchangeCode(code: string, redirectUri: string) {
       client_id: required('ALPACA_OAUTH_CLIENT_ID'),
       client_secret: required('ALPACA_OAUTH_CLIENT_SECRET'),
       redirect_uri: redirectUri
-    })
+    }),
+    signal: AbortSignal.timeout(15_000)
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error('Alpaca OAuth token exchange failed: HTTP ' + response.status);
@@ -192,7 +193,7 @@ async function exchangeCode(code: string, redirectUri: string) {
 async function alpacaGet(token: string, env: BrokerEnv, path: string, query?: Record<string, string>) {
   const url = new URL((env === 'paper' ? ALPACA_PAPER_API_BASE : ALPACA_API_BASE) + path);
   for (const [key, value] of Object.entries(query || {})) url.searchParams.set(key, value);
-  const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' } });
+  const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error('Alpaca read request failed: HTTP ' + response.status);
   return body;
