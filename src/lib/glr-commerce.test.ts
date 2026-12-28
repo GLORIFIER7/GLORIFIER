@@ -3,19 +3,20 @@ import { EventEmitter } from 'node:events';
 import { initializeAgentRuntimePersistence } from './agent-runtime';
 import { servedModelEvidence } from './ai/completion';
 import { aiOrchestrator } from './ai/orchestrator';
+import { getAlpacaStockQuote } from './asset-provider-adapters';
 import { readWorkerAppState } from './app-state-worker';
 import { getAutonomousGrowthStatus, runAutonomousGrowthCycle } from './autonomous-growth';
 import { getWorkUnitSummary, initializeBusinessModel } from './business-model';
 import { listClaimableAssets, recordClaimableEvidence, registerClaimableAsset } from './claimable-assets';
 import { buildGLRAIServiceQuote, divideDecimal } from './glr-commerce';
 import { readAppState } from './db/app-state';
-import { initializeGithubBountyPipeline, recordVerifiedBountyPayout } from './github-bounty-pipeline';
+import { discoverGithubBounties, initializeGithubBountyPipeline, recordVerifiedBountyPayout } from './github-bounty-pipeline';
 import { getPostgresPool } from './db/postgres';
 import { postgresFixture } from './db/postgres.fixture';
 import { createCommercialInvoice, listEconomicOperatingSnapshot, recordPaymentEvidence } from './economic-operating-system';
 import { createMarketplaceTransaction, recordMarketplacePaymentEvidence, registerMarketplaceParty } from './marketplace-transactions';
 import { createMonetizationOpportunity, getMonetizationSprintSnapshot, listMonetizationSprintOpportunities } from './monetization-sprint';
-import { PaymentRefusedError } from './payments/paypal';
+import { PaymentRefusedError, createPayPalOrder, isPayPalMessage } from './payments/paypal';
 import { refusal } from './refusal';
 import { createPayoutRequest, getAvailablePayoutBalance, initializePayoutRegistry, reservePayout } from './payouts';
 import { buildRevenueControlPlaneSnapshot, listRevenueGovernanceEvents } from './revenue-control-plane';
@@ -25,6 +26,7 @@ import { GUMROAD_BALANCE, getFundingStatus, importGumroadSales } from './revenue
 import { captureCheckout, createCheckout, getSubscription, initializeMonetizationTables, recordPayPalReversal } from './revenue/monetization';
 import { calculateGlorifierValuation } from './valuation-engine';
 import { recordVerifiedOutcome, verifyOutcome } from './verified-outcomes';
+import { getWindsorSocialData } from './windsor-social-gateway';
 import test, { type TestContext } from 'node:test';
 
 const now = new Date('2026-10-13T07:00:00.000Z');
@@ -470,6 +472,71 @@ test('PayPal capture 429 and 5xx leave checkout pending and require reconciliati
     assert.equal(paypal.requestIds.length, previous + 1, 'one capture request per entry');
     assert.deepEqual(database.saved, { status:'pending', credits:0, ledger:[] });
   }
+});
+
+test('a timeout reading a PayPal error body is not proof the buyer was refused', async (t) => {
+  const { database } = checkoutFixture(t);
+  const answering = globalThis.fetch;
+  let captures = 0;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    if (!new URL(String(input)).pathname.endsWith('/capture')) return answering(input, init);
+    captures += 1;
+    // An interrupted 422 could have been ORDER_ALREADY_CAPTURED. No receipt was read.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.error(new DOMException('body timed out', 'TimeoutError')); },
+    });
+    return new Response(body, { status: 422 });
+  });
+  await assert.rejects(captureCheckout(CUSTOMER, ORDER), error => error instanceof Error &&
+    !(error instanceof PaymentRefusedError) && /outcome requires reconciliation/.test(error.message));
+  assert.equal(captures, 1);
+  assert.deepEqual(database.saved, { status: 'pending', credits: 0, ledger: [] });
+});
+
+/** Every request whose path starts with `silent.from` stays unanswered; its own time limit is all that ends it. */
+function silentProviders(t: TestContext) {
+  const answering = globalThis.fetch;
+  const silent = { from: '/', limits: [] as number[] };
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (limit: number) => { silent.limits.push(limit); return timeout(5); });
+  t.mock.method(globalThis, 'fetch', (input: string | URL | Request, init?: RequestInit) => {
+    if (!new URL(String(input)).pathname.startsWith(silent.from)) return answering(input, init);
+    if (!init?.signal) return Promise.reject(new Error('no time limit: ' + input));
+    return new Promise<Response>((_, reject) => { init.signal!.addEventListener('abort', () => reject(init.signal!.reason)); });
+  });
+  const waiting = setInterval(() => undefined, 1_000); // the timer of a time limit does not keep the process alive
+  t.after(() => {
+    clearInterval(waiting);
+    assert.ok(silent.limits.length && silent.limits.every(limit => limit > 0 && limit <= 30_000), String(silent.limits));
+  });
+  return silent;
+}
+const gaveUp = { name: 'TimeoutError' };
+
+test('a silent PayPal is given up on, and the checkout stays payable', async (t) => {
+  const { database } = checkoutFixture(t, { PAYPAL_WEBHOOK_ID: 'fixture-webhook' });
+  const silent = silentProviders(t);
+  await assert.rejects(captureCheckout(CUSTOMER, ORDER), gaveUp, 'sign-in');
+  silent.from = '/v2/checkout/orders';
+  await assert.rejects(captureCheckout(CUSTOMER, ORDER), gaveUp, 'capture');
+  await assert.rejects(createPayPalOrder('9.99'), gaveUp, 'order');
+  silent.from = '/v1/notifications';
+  await assert.rejects(isPayPalMessage({
+    'paypal-auth-algo': 'SHA256withRSA', 'paypal-cert-url': 'https://api.paypal.com/v1/notifications/certs/fixture',
+    'paypal-transmission-id': 'fixture', 'paypal-transmission-time': '2026-12-25T00:00:00Z', 'paypal-transmission-sig': 'fixture',
+  }, '{}'), gaveUp, 'webhook');
+  assert.deepEqual(database.saved, { status: 'pending', credits: 0, ledger: [] });
+  assert.equal((await captureCheckout(CUSTOMER, ORDER)).active, true, 'the same checkout completes once PayPal answers');
+  assert.deepEqual(database.saved, paidPlan);
+});
+
+test('silent data providers are given up on', async (t) => {
+  useEnvironment(t, { ALPACA_API_KEY: 'fixture', ALPACA_API_SECRET: 'fixture', WINDSOR_API_KEY: 'fixture' });
+  postgresFixture(t);
+  silentProviders(t);
+  await assert.rejects(getAlpacaStockQuote('GLR'), gaveUp);
+  await assert.rejects(discoverGithubBounties(), gaveUp);
+  await assert.rejects(getWindsorSocialData('linkedin', ['date']), gaveUp);
 });
 
 test('a PayPal sandbox payment activates the plan but is never revenue', async (t) => {

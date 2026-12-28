@@ -54,7 +54,8 @@ async function alpacaGet<T>(path: string): Promise<T> {
       'APCA-API-KEY-ID': key,
       'APCA-API-SECRET-KEY': secret,
       Accept: 'application/json'
-    }
+    },
+    signal: AbortSignal.timeout(15_000)
   });
   const body = await response.text();
   if (!response.ok) {

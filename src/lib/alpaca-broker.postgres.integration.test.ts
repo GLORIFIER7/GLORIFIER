@@ -46,8 +46,9 @@ test('real PostgreSQL fences duplicate OAuth callbacks and revocation during exc
   let tokenCalls = 0;
   const hosts: string[] = [];
   const accountRef = 'fixture-account-' + randomUUID();
-  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const request = new URL(input);
+    assert.ok(init?.signal, 'a silent broker is given up on');
     hosts.push(request.hostname);
     if (request.pathname === '/oauth/token') {
       assert.equal(request.hostname, 'api.alpaca.markets');
