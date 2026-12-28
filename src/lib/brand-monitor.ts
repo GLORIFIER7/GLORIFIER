@@ -52,6 +52,15 @@ export async function initializeBrandMonitorTables() {
       VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
       [term.id, term.term, term.termType, term.status, JSON.stringify(term.jurisdictions), JSON.stringify(term.ownershipEvidence), term.notes]);
   }
+  // A concurrent insert can conflict on either unique index. Check the resulting
+  // IDs in a fresh snapshot so a different term cannot silently claim a default ID.
+  const ids = DEFAULT_BRAND_TERMS.map(term => term.id);
+  const { rows } = await db.query<{ id: string; term: string }>(
+    `SELECT id, term FROM brand_terms WHERE id IN (${ids.map((_, i) => '$' + (i + 1)).join(',')})`, ids);
+  const stored = new Map(rows.map(row => [row.id, row.term]));
+  if (DEFAULT_BRAND_TERMS.some(({ id, term }) => stored.has(id) && stored.get(id) !== term)) {
+    throw new Error('Default brand term ID conflict');
+  }
 }
 
 export async function listBrandTerms(): Promise<BrandTerm[]> {

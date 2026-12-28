@@ -56,6 +56,18 @@ async function counts(url: string) {
     (SELECT count(*)::int FROM brand_alerts a JOIN brand_observations o ON o.id=a.observation_id WHERE o.source_url=$1) AS alerts`, [url]);
   return r.rows[0];
 }
+test('brand setup refuses a default ID already bound to a different term', async () => {
+  const db = getPostgresPool();
+  await db.query("UPDATE brand_terms SET term='Unexpected' WHERE id='glorifier'");
+  try {
+    await assert.rejects(initializeBrandMonitorTables(), /Default brand term ID conflict/);
+    assert.equal((await db.query("SELECT term FROM brand_terms WHERE id='glorifier'")).rows[0].term, 'Unexpected');
+  } finally {
+    await db.query("UPDATE brand_terms SET term='GLORIFIER' WHERE id='glorifier'");
+  }
+  await initializeBrandMonitorTables();
+});
+
 test('concurrent duplicate finding commits exactly one observation and one alert', async () => {
   const input=fixture();
   const results=await Promise.all(Array.from({length:8}, () => recordBrandObservation(input)));

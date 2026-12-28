@@ -444,8 +444,27 @@ test('every schema setup survives concurrent first use and never waits on a tabl
   } finally { await writer.end(); }
 });
 
-test('a schema setup that failed runs again, and one that succeeded does not', async t => {
+test('the setup timeout covers waiting for another process to release the advisory lock', async () => {
   const { applySchema } = await import('./db/schema-setup.ts');
+  // Bound even a broken implementation, with a different error (57014) if lock_timeout was ineffective.
+  const contender = new Pool({
+    connectionString: process.env.AGENT_STATE_TEST_DATABASE_URL,
+    options: '-c search_path=' + schemaName,
+    statement_timeout: 12_000,
+  });
+  const holder = await pool!.connect();
+  try {
+    await holder.query('BEGIN');
+    await holder.query("SELECT pg_advisory_xact_lock(hashtext('glorifier_schema_setup')::bigint)");
+    await assert.rejects(applySchema(contender, 'SELECT 1;'), { code: '55P03' });
+  } finally {
+    holder.release(true);
+    await contender.end();
+  }
+});
+
+test('a schema setup that failed runs again, and one that succeeded does not', async t => {
+  const { applySchema, forgetAppliedSchema } = await import('./db/schema-setup.ts');
   const statements = 'CREATE TABLE IF NOT EXISTS setup_probe (id INT); CREATE INDEX IF NOT EXISTS setup_probe_idx ON setup_probe(id);';
   await pool!.query('CREATE TABLE setup_probe (id INT)');
   const writer = await pool!.connect();
@@ -455,7 +474,12 @@ test('a schema setup that failed runs again, and one that succeeded does not', a
   await assert.rejects(applySchema(pool!, statements), { code: '55P03' }, 'a busy table fails the setup instead of holding up every later write');
   await writer.query('COMMIT');
   await Promise.all([applySchema(pool!, statements), applySchema(pool!, statements)]);
+  const indexExists = async () => (await pool!.query("SELECT to_regclass('setup_probe_idx') IS NOT NULL AS present")).rows[0].present;
+  assert.equal(await indexExists(), true, 'retry created the previously blocked index');
   await pool!.query('DROP TABLE setup_probe');
   await applySchema(pool!, statements);
-  assert.equal((await pool!.query("SELECT to_regclass('setup_probe') AS name")).rows[0].name, null);
+  assert.equal((await pool!.query("SELECT to_regclass('setup_probe') AS name")).rows[0].name, null, 'cached setup leaves the table absent');
+  forgetAppliedSchema(pool!);
+  await applySchema(pool!, statements);
+  assert.equal(await indexExists(), true, 'explicit invalidation reruns the schema');
 });
