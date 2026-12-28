@@ -39,6 +39,7 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
       'async function standingGeminiRun(',
       'async function runModelExecution(',
       'async function runIntelligenceModel(',
+      'async function runAgentTask(',
       'async function handlePatentAttorneyScientistRequest(',
       'async function handleComplianceScientistRequest(',
     ].map((start) => section(start, '\n}\n')),
