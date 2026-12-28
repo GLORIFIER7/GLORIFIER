@@ -8,6 +8,7 @@ import {lstatSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 const MAX_PATCH=65_536,MAX_FILES=6;
+const compareNames=(left,right)=>left===right?0:left<right?-1:1;
 const GIT=process.platform==='win32'?'C:\\Program Files\\Git\\cmd\\git.exe':'/usr/bin/git';
 const gitEnv={GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null'};
 const git=(cwd,args,input)=>execFileSync(GIT,args,{cwd,env:gitEnv,timeout:10_000,...(input?{input}:{})});
@@ -112,7 +113,8 @@ export function createPatchRecipe(definition,patch){
     assertProofInputs(cwd,sourceSha);
     return recipePaths.map(path=>readCommitted(cwd,sourceSha,path));
   }
-  // The child gets no credential, and the event loop stays free for lease work.
+  // Resolve imports from the committed checkout via the absolute Node executable.
+  // Do not inherit credentials, HOME, NODE_PATH or NODE_OPTIONS from the scheduler.
   const runTests=(cwd,paths)=>new Promise((resolve,reject)=>execFile(process.execPath,['--test','--test-reporter=tap',...paths],
     {cwd,env:{CI:'true'},encoding:'utf8',timeout:90_000,maxBuffer:4*1024*1024},(error,stdout)=>{
       if(error&&(error.killed||error.signal||typeof error.code!=='number'))return reject(Error('REPAIR_TEST_PROCESS_FAILED'));
@@ -131,8 +133,8 @@ export function createPatchRecipe(definition,patch){
       apply(true);
       const red=await runTests(cwd,[test]);
       assertProofInputs(cwd,sourceSha);
-      const failed=[...red.stdout.matchAll(/^not ok \d+ - (.*)$/gm)].map(match=>match[1]).sort();
-      if(red.status!==1||JSON.stringify(failed)!==JSON.stringify([...regressions].sort()))throw Error('EXPECTED_REGRESSION_NOT_REPRODUCED');
+      const failed=[...red.stdout.matchAll(/^not ok \d+ - (.*)$/gm)].map(match=>match[1]).sort(compareNames);
+      if(red.status!==1||JSON.stringify(failed)!==JSON.stringify([...regressions].sort(compareNames)))throw Error('EXPECTED_REGRESSION_NOT_REPRODUCED');
       apply(false);
       const green=await runTests(cwd,focused);
       assertProofInputs(cwd,sourceSha);

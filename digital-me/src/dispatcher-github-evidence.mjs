@@ -128,13 +128,20 @@ export function createGithubEvidence({api,resolveManifest}={}){
   const tested=pull.merge_commit_sha;
   const merge=await api(ROOT+'/commits/'+tested);
   requireThat(merge?.sha===tested&&merge.parents?.length===2&&merge.parents[0]?.sha===base&&merge.parents[1]?.sha===head);
+  const run=await requireStartedBuild({pr,base,head,branch,tested});
+  const finalPull=await api(ROOT+'/pulls/'+pr);
+  requireThat(match(finalPull)&&finalPull.user.id===BOT_ID&&finalPull.merge_commit_sha===tested&&(await readMain()).sha===base);
+  return {missionId,base,digest:hash,head,pr,author:BOT,verified:true,reason:'valid',draft:true,ciJobsCreated:true,ciRunId:run.id};
+ }
+ // New publications and recovered ones need the same pull association and job proof.
+ async function requireStartedBuild({pr,base,head,branch,tested}){
   const association=p=>p?.number===pr&&p.base?.sha===base&&p.base.ref==='main'&&p.base.repo?.id===REPOSITORY_ID&&
     p.head?.sha===head&&p.head.ref===branch&&p.head.repo?.id===REPOSITORY_ID;
   const runs=await api(ROOT+'/actions/runs?event=pull_request&branch='+encodeURIComponent(branch)+'&per_page=100');
   if (!runs || !Array.isArray(runs.workflow_runs)) throw denied();
   requireThat(runs.total_count===runs.workflow_runs.length&&runs.total_count<100);
   const candidates=runs.workflow_runs.filter(r=>positive(r?.id)&&positive(r.check_suite_id)&&positive(r.run_attempt)&&
-    r.head_branch===branch&&(r.head_sha===head||r.head_sha===tested)&&r.event==='pull_request'&&
+    r.head_branch===branch&&(r.head_sha===head||(sha(tested)&&r.head_sha===tested))&&r.event==='pull_request'&&
     r.path==='.github/workflows/ci.yml'&&!['startup_failure','cancelled','skipped'].includes(r.conclusion))
     .sort((a,b)=>b.id-a.id);
   let run;
@@ -156,9 +163,7 @@ export function createGithubEvidence({api,resolveManifest}={}){
   requireThat(jobs.jobs.filter(job=>job?.name==='build'&&positive(job.id)&&job.run_id===run.id&&
     job.run_attempt===run.run_attempt&&job.head_sha===run.head_sha&&
     ['in_progress','completed'].includes(job.status)&&!['skipped','cancelled','startup_failure'].includes(job.conclusion)).length===1);
-  const finalPull=await api(ROOT+'/pulls/'+pr);
-  requireThat(match(finalPull)&&finalPull.user.id===BOT_ID&&finalPull.merge_commit_sha===tested&&(await readMain()).sha===base);
-  return {missionId,base,digest:hash,head,pr,author:BOT,verified:true,reason:'valid',draft:true,ciJobsCreated:true,ciRunId:run.id};
+  return run;
  }
  // The files a mission may publish, re-derived from the reviewed recipe and its exact base.
  async function expectedFiles({recipeId,base,hash}){
@@ -236,16 +241,20 @@ export function createGithubEvidence({api,resolveManifest}={}){
   const head=own[0].sha;
   await readAppCommit(head,base,expected);
   await followBranchUpdates(pull.head.sha,head);
-  const runs=await api(ROOT+'/actions/runs?event=pull_request&branch='+encodeURIComponent(branch)+'&per_page=100');
-  requireThat(Array.isArray(runs?.workflow_runs)&&runs.total_count===runs.workflow_runs.length&&runs.total_count<100);
-  let started=false;
-  for(const run of runs.workflow_runs){
-   if(!positive(run?.id)||!positive(run.check_suite_id)||run.head_branch!==branch||run.event!=='pull_request'||
-      run.path!=='.github/workflows/ci.yml'||['startup_failure','cancelled','skipped'].includes(run.conclusion))continue;
-   const suite=await api(ROOT+'/check-suites/'+run.check_suite_id);
-   if(suite?.id===run.check_suite_id&&suite.app?.id===15368&&suite.head_branch===branch&&suite.head_sha===run.head_sha){started=true;break;}
+  // A branch name can be reused. The build must belong to this PR's current revision,
+  // including after an update from main. The receipt still names the App's own commit.
+  requireThat(sha(pull.base.sha));
+  let tested;
+  if(pull.state==='open'&&sha(pull.merge_commit_sha)){
+   const merge=await api(ROOT+'/commits/'+pull.merge_commit_sha);
+   if(merge?.sha===pull.merge_commit_sha&&merge.parents?.length===2&&
+      merge.parents[0]?.sha===pull.base.sha&&merge.parents[1]?.sha===pull.head.sha)tested=merge.sha;
   }
-  requireThat(started);
+  const run=await requireStartedBuild({pr:number,base:pull.base.sha,head:pull.head.sha,branch,tested});
+  const finalPull=await api(ROOT+'/pulls/'+number);
+  requireThat(finalPull?.number===number&&finalPull.head?.sha===pull.head.sha&&finalPull.head.ref===branch&&
+    finalPull.head.repo?.id===REPOSITORY_ID&&finalPull.base?.sha===pull.base.sha&&finalPull.base.ref==='main'&&finalPull.base.repo?.id===REPOSITORY_ID&&
+    (run.head_sha===pull.head.sha||(finalPull.state==='open'&&finalPull.merge_commit_sha===tested)));
   return {status:'DRAFT',pr:number,head,signatureVerified:true,ciJobsCreated:true};
  }
  // A signed descendant proves merge ancestry, but its tree also needs to
