@@ -19,21 +19,33 @@ def render_interactive(document):
 class ActiveView:
     """Caller must use browser_view.configure_context and a supervised deadline."""
     def __init__(self,context,document):
-        self.page=context.new_page(); self.actions=0; self.closed=False
-        try: self.page.set_content(render_interactive(document),wait_until='domcontentloaded',timeout=5000)
+        self.page=context.new_page(); self._owned_page=self.page; self.actions=0; self.closed=False
+        try: self._owned_page.set_content(render_interactive(document),wait_until='domcontentloaded',timeout=5000)
         except BaseException:
-            self.page.close(); raise
+            self._owned_page.close(); raise
     def __enter__(self): return self
-    def __exit__(self,*_): self.closed=True; self.page.close()
+    def __exit__(self,*_): self.closed=True; self._owned_page.close()
+    def owns_page(self, page):
+        # An app-owned object identity, not a title or generic stream identifier.
+        return self.page is self._owned_page and page is self._owned_page
     def run(self,step):
-        if self.closed or self.actions>=8: raise InteractionDenied('SESSION_DENIED')
+        page=self._owned_page
+        if self.closed or self.actions>=8 or not self.owns_page(page): raise InteractionDenied('SESSION_DENIED')
         self.actions+=1; action=validate_interaction(step)['action']
-        if action=='fill': self.page.locator('#gcef-note').fill(step['value'],timeout=5000); return None
-        if action=='read-note': return self.page.locator('#gcef-note').input_value(timeout=5000)
+        if action=='fill': page.locator('#gcef-note').fill(step['value'],timeout=5000); return None
+        if action=='read-note':
+            note=page.locator('#gcef-note').input_value(timeout=5000)
+            # Discard in-flight note text on the same terms as an image.
+            if self.closed or not self.owns_page(page): raise InteractionDenied('SESSION_DENIED')
+            return note
         if action=='scroll':
-            self.page.evaluate('window.scrollTo(0, 0)' if step['direction']=='top' else 'window.scrollTo(0, document.scrollingElement.scrollHeight)')
+            page.evaluate('window.scrollTo(0, 0)' if step['direction']=='top' else 'window.scrollTo(0, document.scrollingElement.scrollHeight)')
             return None
         # Full-page screenshot bounds are relative to the viewport. Reset
         # document scroll using a fixed internal expression, never caller code.
-        self.page.evaluate('window.scrollTo(0, 0)')
-        return capture_view(self.page)
+        page.evaluate('window.scrollTo(0, 0)')
+        if self.closed or not self.owns_page(page): raise InteractionDenied('SESSION_DENIED')
+        png = capture_view(page)
+        # Discard an in-flight image when the owned view is invalidated.
+        if self.closed or not self.owns_page(page): raise InteractionDenied('SESSION_DENIED')
+        return png

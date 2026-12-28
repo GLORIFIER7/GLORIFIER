@@ -43,6 +43,61 @@ class SteeringTests(unittest.TestCase):
             self.adapter.apply(0, TOP)
         self.page.evaluate.assert_not_called()
 
+    def test_replaced_page_with_same_document_is_not_the_bound_view(self):
+        replacement = MagicMock()
+        self.view.page = replacement
+        with self.assertRaisesRegex(InteractionDenied, '^VIEW_UNAVAILABLE$'):
+            self.adapter.apply(0, TOP)
+        self.page.evaluate.assert_not_called()
+        replacement.evaluate.assert_not_called()
+        replacement.locator.assert_not_called()
+        self.assertEqual(self.view.actions, 0)
+
+    def test_unknown_page_is_refused_at_binding(self):
+        with ActiveView(MagicMock(), {'title': 'Demo', 'text': 'Evidence'}) as view:
+            view.page = MagicMock()
+            with self.assertRaisesRegex(InteractionDenied, '^NEW_VIEW_REQUIRED$'):
+                SteeredView(view)
+            view.page.evaluate.assert_not_called()
+
+    def test_page_replacement_during_preflight_refuses_dispatch(self):
+        replacement = MagicMock()
+        def replace_page(_):
+            self.view.page = replacement
+            return True
+        self.page.evaluate.side_effect = replace_page
+        with self.assertRaisesRegex(InteractionDenied, '^VIEW_UNAVAILABLE$'):
+            self.adapter.apply(0, MARK)
+        self.page.locator.assert_not_called()
+        replacement.locator.assert_not_called()
+        self.assertEqual(self.view.actions, 0)
+
+    def test_page_replacement_during_action_requires_reconciliation(self):
+        replacement = MagicMock()
+        def replace_page(_):
+            self.view.page = replacement
+        self.page.evaluate.side_effect = replace_page
+        replacement.evaluate.return_value = True
+        with self.assertRaisesRegex(InteractionDenied, '^UNCONFIRMED$'):
+            self.adapter.apply(0, TOP)
+        replacement.evaluate.assert_not_called()
+        self.assertEqual(self.view.actions, 1)
+        with self.assertRaisesRegex(InteractionDenied, '^VIEW_UNAVAILABLE$'):
+            self.adapter.apply(1, TOP)
+
+    def test_invalidation_during_final_observation_refuses_result(self):
+        def invalidate(_):
+            self.adapter.stop()
+            return True
+        def evaluate(expression):
+            if expression == 'window.scrollY === 0':
+                return invalidate(expression)
+            return None
+        self.page.evaluate.side_effect = evaluate
+        with self.assertRaisesRegex(InteractionDenied, '^UNCONFIRMED$'):
+            self.adapter.apply(0, TOP)
+        self.assertEqual(self.view.actions, 1)
+
     def test_refuse_overwrite(self):
         self.page.evaluate.return_value = False
         with self.assertRaises(InteractionDenied):
@@ -124,6 +179,23 @@ class SteeringTests(unittest.TestCase):
             self.adapter.apply(0, BOTTOM)
         self.assertEqual(str(refused.exception), 'UNCONFIRMED')
         self.assertEqual(self.view.actions, 1)
+
+    def test_interrupt_or_exit_passes_through_and_ends_the_binding(self):
+        # Once while the note is checked, once while the finished mark is verified.
+        for interrupt in (KeyboardInterrupt, SystemExit):
+            for before, ran in [([], 0), ([True], 1)]:
+                with self.subTest(interrupt=interrupt.__name__, ran=ran):
+                    with ActiveView(MagicMock(), {'title': 'Demo', 'text': 'Evidence'}) as view:
+                        adapter = SteeredView(view)
+                        view.page.evaluate.side_effect = [*before, interrupt()]
+                        with self.assertRaises(interrupt):
+                            adapter.apply(0, MARK)
+                        self.assertEqual(view.actions, ran)
+                        view.page.evaluate.side_effect = None
+                        view.page.evaluate.return_value = True
+                        with self.assertRaisesRegex(InteractionDenied, '^VIEW_UNAVAILABLE$'):
+                            adapter.apply(ran, TOP)
+                        self.assertEqual(view.actions, ran)
 
     def test_eighth_action_is_the_last(self):
         self.page.evaluate.return_value = True

@@ -20,10 +20,13 @@ class SteeredView:
         # A view has a single lifetime binding, even when its first adapter stopped
         # without dispatch. The weak reference avoids keeping closed pages alive.
         with _BIND_LOCK:
-            if view.closed or view.actions != 0 or view in _BOUND_VIEWS:
+            page = view.page
+            if (view.closed or view.actions != 0 or view in _BOUND_VIEWS
+                    or not view.owns_page(page)):
                 raise InteractionDenied('NEW_VIEW_REQUIRED')
             _BOUND_VIEWS.add(view)
         self._view = view
+        self._page = page
         self._stopped = Event()
         self._busy = Lock()
         self._admission = Lock()
@@ -35,6 +38,7 @@ class SteeredView:
 
     def _check(self, expected):
         if (self._stopped.is_set() or self._view.closed or type(expected) is not int
+                or not self._view.owns_page(self._page)
                 or self._view.actions != expected or not 0 <= expected <= 8):
             raise InteractionDenied('VIEW_UNAVAILABLE')
 
@@ -58,7 +62,7 @@ class SteeredView:
                           'document.scrollingElement.scrollHeight - 1')
                 observed = 'bottom'
             elif step == {'action': 'fill', 'value': 'Needs review'}:
-                if self._view.page.evaluate("document.getElementById('gcef-note').value === ''") is not True:
+                if self._page.evaluate("document.getElementById('gcef-note').value === ''") is not True:
                     raise InteractionDenied('NOTE_NOT_EMPTY')
                 action = {'action': 'fill', 'value': 'Needs review'}
                 verify = "document.getElementById('gcef-note').value === 'Needs review'"
@@ -75,7 +79,7 @@ class SteeredView:
             admitted = True
             self._view.run(action)
             self._check(revision + 1)
-            if self._view.page.evaluate(verify) is not True:
+            if self._page.evaluate(verify) is not True:
                 raise InteractionDenied('UNCONFIRMED')
             self._check(revision + 1)
             return {'revision': revision + 1, 'observed': observed}
@@ -90,5 +94,10 @@ class SteeredView:
             else:
                 reason = 'STEERING_REFUSED'
             raise InteractionDenied(reason) from None
+        except BaseException:
+            # An interrupt or exit can also leave an unknown effect. End the
+            # binding, then let it through: it is not a refusal to report.
+            self.stop()
+            raise
         finally:
             self._busy.release()
