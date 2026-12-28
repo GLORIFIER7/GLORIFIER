@@ -20,7 +20,12 @@ const assert = (condition, message) => {
 };
 
 async function readSseEnvelope(response, expectedId, method) {
-  const raw = await response.text();
+  let raw;
+  try {
+    raw = await response.text();
+  } catch {
+    throw new Error(`MCP ${method} SSE response could not be read.`);
+  }
   let matchingEnvelope;
 
   for (const event of raw.split(/\r?\n\r?\n/)) {
@@ -79,8 +84,8 @@ async function postRpc({ endpoint, method, id, params = {}, fetchImpl }) {
       redirect: 'manual',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-  } catch (error) {
-    throw new Error(`MCP ${method} request failed: ${error instanceof Error ? error.message : String(error)}`);
+  } catch {
+    throw new Error(`MCP ${method} request failed.`);
   }
 
   assert(response.status === 200, `MCP ${method} returned HTTP ${response.status}; expected HTTP 200.`);
@@ -95,12 +100,17 @@ async function postRpc({ endpoint, method, id, params = {}, fetchImpl }) {
   } else if (contentType === 'text/event-stream') {
     envelope = await readSseEnvelope(response, id, method);
   } else {
-    throw new Error(`MCP ${method} returned unsupported content type: ${contentType || 'missing'}.`);
+    throw new Error(`MCP ${method} returned unsupported content type: ${contentType ? 'unexpected' : 'missing'}.`);
   }
   assert(envelope?.jsonrpc === '2.0', `MCP ${method} response is not a JSON-RPC 2.0 envelope.`);
   assert(envelope.id === id, `MCP ${method} response ID does not match the request.`);
-  if (envelope.error) {
-    throw new Error(`MCP ${method} returned JSON-RPC error ${envelope.error.code}: ${envelope.error.message}`);
+  if (Object.hasOwn(envelope, 'error')) {
+    // Report only standard JSON-RPC error codes or the reserved server-error range.
+    // Do not echo upstream messages or arbitrary application-defined values.
+    const code = envelope.error?.code;
+    const knownCode = [-32700, -32600, -32601, -32602, -32603].includes(code)
+      || (Number.isInteger(code) && code >= -32099 && code <= -32000);
+    throw new Error(`MCP ${method} returned JSON-RPC error${knownCode ? ` ${code}` : ''}.`);
   }
   assert(envelope.result && typeof envelope.result === 'object', `MCP ${method} response is missing a result object.`);
   assert(envelope.result.resultType === 'complete', `MCP ${method} did not return resultType=complete.`);
@@ -119,7 +129,7 @@ function validateTools(result) {
   assert(Array.isArray(result.tools), 'MCP tools/list did not return a tools array.');
   const names = result.tools.map((tool) => tool?.name);
   assert(JSON.stringify(names) === JSON.stringify(EXPECTED_TOOLS),
-    `MCP tools/list did not return the expected fixed read-only tool set and order: ${JSON.stringify(names)}.`);
+    'MCP tools/list did not return the expected fixed read-only tool set and order.');
 
   for (const tool of result.tools) {
     assert(typeof tool.description === 'string' && tool.description.trim().length > 0,
