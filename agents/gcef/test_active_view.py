@@ -103,3 +103,21 @@ class ActiveTests(unittest.TestCase):
                             view.run({'action':'screenshot'})
                         capture_view.assert_called_once_with(original)
                     replacement.screenshot.assert_not_called()
+
+    def test_inflight_note_is_discarded_on_close_or_identity_change(self):
+        from active_view import ActiveView
+        from unittest.mock import MagicMock
+        for invalidation in ('close', 'replace'):
+            with self.subTest(invalidation=invalidation):
+                with ActiveView(MagicMock(),{'title':'Fixture','text':'Evidence'}) as view:
+                    replacement=MagicMock()
+                    def read(timeout):
+                        if invalidation == 'close':
+                            view.closed=True
+                        else:
+                            view.page=replacement
+                        return 'synthetic note'
+                    view.page.locator.return_value.input_value.side_effect=read
+                    with self.assertRaisesRegex(InteractionDenied,'SESSION_DENIED'):
+                        view.run({'action':'read-note'})
+                    replacement.locator.assert_not_called()

@@ -33,7 +33,11 @@ class ActiveView:
         if self.closed or self.actions>=8 or not self.owns_page(page): raise InteractionDenied('SESSION_DENIED')
         self.actions+=1; action=validate_interaction(step)['action']
         if action=='fill': page.locator('#gcef-note').fill(step['value'],timeout=5000); return None
-        if action=='read-note': return page.locator('#gcef-note').input_value(timeout=5000)
+        if action=='read-note':
+            note=page.locator('#gcef-note').input_value(timeout=5000)
+            # Discard in-flight note text on the same terms as an image.
+            if self.closed or not self.owns_page(page): raise InteractionDenied('SESSION_DENIED')
+            return note
         if action=='scroll':
             page.evaluate('window.scrollTo(0, 0)' if step['direction']=='top' else 'window.scrollTo(0, document.scrollingElement.scrollHeight)')
             return None

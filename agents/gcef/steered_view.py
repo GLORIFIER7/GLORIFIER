@@ -94,5 +94,10 @@ class SteeredView:
             else:
                 reason = 'STEERING_REFUSED'
             raise InteractionDenied(reason) from None
+        except BaseException:
+            # An interrupt or exit can also leave an unknown effect. End the
+            # binding, then let it through: it is not a refusal to report.
+            self.stop()
+            raise
         finally:
             self._busy.release()

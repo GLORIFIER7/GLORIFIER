@@ -180,6 +180,23 @@ class SteeringTests(unittest.TestCase):
         self.assertEqual(str(refused.exception), 'UNCONFIRMED')
         self.assertEqual(self.view.actions, 1)
 
+    def test_interrupt_or_exit_passes_through_and_ends_the_binding(self):
+        # Once while the note is checked, once while the finished mark is verified.
+        for interrupt in (KeyboardInterrupt, SystemExit):
+            for before, ran in [([], 0), ([True], 1)]:
+                with self.subTest(interrupt=interrupt.__name__, ran=ran):
+                    with ActiveView(MagicMock(), {'title': 'Demo', 'text': 'Evidence'}) as view:
+                        adapter = SteeredView(view)
+                        view.page.evaluate.side_effect = [*before, interrupt()]
+                        with self.assertRaises(interrupt):
+                            adapter.apply(0, MARK)
+                        self.assertEqual(view.actions, ran)
+                        view.page.evaluate.side_effect = None
+                        view.page.evaluate.return_value = True
+                        with self.assertRaisesRegex(InteractionDenied, '^VIEW_UNAVAILABLE$'):
+                            adapter.apply(ran, TOP)
+                        self.assertEqual(view.actions, ran)
+
     def test_eighth_action_is_the_last(self):
         self.page.evaluate.return_value = True
         for i in range(8):
