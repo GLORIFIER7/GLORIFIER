@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { DatabaseSync } from 'node:sqlite';
 import { decideConnectionApprovalAtomically, persistConnectionApprovalAtomically, createMemoizedAsyncInitializer } from './connection-approval.ts';
 import { test } from 'node:test';
 
@@ -80,4 +81,29 @@ test('a decision and its audit event are one statement, and a decided request ma
   assert.match(calls[0].sql, /INSERT\s+INTO\s+connection_events/i);
   assert.deepEqual(calls[0].values, ['approval-1', 'approved', 'owner-1', 'event-1', false]);
   assert.equal(await decideConnectionApprovalAtomically(async () => ({ rows: [] }), input), null);
+});
+
+test('retry can finish an interrupted rejection without rewriting the decision or its audit', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE connection_approvals (id TEXT PRIMARY KEY, status TEXT, decided_by TEXT, action TEXT, related_task_id TEXT);
+    INSERT INTO connection_approvals VALUES ('approval-1','rejected','owner-1','agent-task','task-1')`);
+  // The decision was committed, but the task update failed. The PostgreSQL write
+  // returns no row on retry. Exercise the actual follow-up read against this snapshot.
+  const query = async (sql: string, values: unknown[] = []) => {
+    if (sql.startsWith('WITH decided')) return { rows: [] };
+    assert.match(sql, /^SELECT /);
+    return { rows: db.prepare(sql).all({ $1: String(values[0]), $2: String(values[1]) }) };
+  };
+  const input = { approvalId: 'approval-1', eventId: 'event-2', decision: 'rejected' as const, decidedBy: 'owner-1', resume: true };
+  const retry = await decideConnectionApprovalAtomically(query, input);
+  assert.equal(retry?.related_task_id, 'task-1');
+  assert.equal(retry?.status, 'rejected');
+  for (const change of [{ resume: false }, { decidedBy: 'owner-2' }, { approvalId: 'other' }, { decision: 'approved' as const }]) {
+    assert.equal(await decideConnectionApprovalAtomically(query, { ...input, ...change }), null);
+  }
+  db.exec("UPDATE connection_approvals SET status='approved'");
+  assert.equal(await decideConnectionApprovalAtomically(query, input), null);
+  db.exec("UPDATE connection_approvals SET status='rejected', related_task_id=NULL");
+  assert.equal(await decideConnectionApprovalAtomically(query, input), null);
 });

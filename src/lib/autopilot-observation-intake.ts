@@ -46,7 +46,6 @@ const ALLOWED_SOURCES = new Set<AutopilotObservationSource>([
 ]);
 const REQUESTER = 'glorifier-system-observation';
 const CLOSED_STATUSES = new Set(['completed', 'failed', 'cancelled']);
-const MAX_RECURRENCES = 100;
 
 function requiredText(value: unknown, field: string, maxLength: number): string {
   if (typeof value !== 'string' || !value.trim()) throw new Error(`${field} must be a non-empty string.`);
@@ -77,14 +76,31 @@ export async function createAutopilotObservationMission(
   const refs = evidenceRefs.map((ref, index) => redactCredentials(requiredText(ref, `evidenceRefs[${index}]`, 2_048)));
   const digest = createHash('sha256').update(`${input.source}\n${sourceEventId}`).digest('hex');
   const baseKey = `observation:${input.source}:${digest}`;
-  const find = async (key: string) => store.findByIdempotencyKey
-    ? store.findByIdempotencyKey(REQUESTER, key)
-    : (await store.list(REQUESTER, 100, false)).find(mission => mission.idempotencyKey === key) ?? null;
+  const find = async (key: string) => {
+    if (store.findByIdempotencyKey) return store.findByIdempotencyKey(REQUESTER, key);
+    const page = await store.list(REQUESTER, 100, false);
+    const found = page.find(mission => mission.idempotencyKey === key);
+    if (!found && input.recurring && page.length === 100) {
+      throw new Error('Recurring observations need exact key lookup when the mission list is full.');
+    }
+    return found ?? null;
+  };
   let idempotencyKey = baseKey;
   let existing = await find(idempotencyKey);
-  for (let round = 2; input.recurring && existing && CLOSED_STATUSES.has(existing.status) && round <= MAX_RECURRENCES; round += 1) {
-    idempotencyKey = `${baseKey}:${round}`;
-    existing = await find(idempotencyKey);
+  if (input.recurring && existing && CLOSED_STATUSES.has(existing.status)) {
+    // Rounds are consecutive. Double until a gap, then bisect to find the open or next unused key.
+    let closed = 1;
+    let missing = Infinity;
+    while (missing - closed > 1) {
+      const round = missing === Infinity ? closed * 2 : closed + Math.floor((missing - closed) / 2);
+      if (!Number.isSafeInteger(round)) throw new Error('Observation recurrence number exceeds the safe integer limit.');
+      const candidate = await find(`${baseKey}:${round}`);
+      if (!candidate) missing = round;
+      else if (CLOSED_STATUSES.has(candidate.status)) closed = round;
+      else return { accepted: true, duplicate: true, executionStarted: false, mission: candidate };
+    }
+    idempotencyKey = `${baseKey}:${missing}`;
+    existing = null;
   }
   const title = `[${input.severity.toUpperCase()}] ${input.source}: ${summary}`.slice(0, 160);
   const objective = [

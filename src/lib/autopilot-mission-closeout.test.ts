@@ -329,6 +329,11 @@ test('a verified mission is complete end to end only with its receipt and a revi
   await assert.rejects(reviewAutopilotMission(store, { ...review, reviewer: REVIEWER, reportSha256: 'c'.repeat(64) }), /different report/);
   assert.equal((await reviewAutopilotMission(store, { ...review, reviewer: REVIEWER })).changed, true);
   assert.equal((await reviewAutopilotMission(store, { ...review, reviewer: REVIEWER })).changed, false);
+  const replay = await reviewAutopilotMission(store, { ...review, reviewer: REVIEWER.toUpperCase() });
+  assert.equal(replay.changed, false);
+  assert.equal(replay.review.reviewer, REVIEWER);
+  await assert.rejects(reviewAutopilotMission(store, { ...review, reviewer: REVIEWER.toUpperCase(), decision: 'rejected' }), /already decided/);
+  assert.equal((await store.get(done.id))?.reviews?.length, 1);
   await assert.rejects(reviewAutopilotMission(store, { ...review, reviewer: REVIEWER, decision: 'rejected' }), /already decided/);
 
   const after = await getAutopilotMissionReport(store, done.id, ledger);
@@ -391,6 +396,28 @@ test('a failure that repeats joins its open mission, and opens a new one only af
   assert.notEqual(third.mission.id, first.mission.id);
   assert.equal((await report(T2)).mission.id, third.mission.id);
   assert.equal(store.records.size, 2);
+});
+
+test('recurring daemon observations advance past 100 closed missions and reuse the open one', async () => {
+  const store = new MemoryStore();
+  const report = (observedAt: string) => createAutopilotObservationMission(store, {
+    source: 'daemon-component', sourceEventId: 'model-network:digest', severity: 'medium',
+    summary: 'Repeated failure', observedAt, recurring: true,
+  });
+  const { mission } = await report(T0);
+  for (let round = 1; round <= 100; ++round) {
+    const id = round === 1 ? mission.id : 'closed-' + round;
+    const idempotencyKey = round === 1 ? mission.idempotencyKey : mission.idempotencyKey + ':' + round;
+    store.records.set(id, { ...mission, id, idempotencyKey, status: 'completed' });
+  }
+  const next = await report(T1);
+  assert.equal(next.duplicate, false);
+  assert.equal(next.mission.status, 'queued');
+  assert.equal(next.mission.idempotencyKey, mission.idempotencyKey + ':101');
+  const repeat = await report(T2);
+  assert.equal(repeat.duplicate, true);
+  assert.equal(repeat.mission.id, next.mission.id);
+  assert.equal(store.records.size, 101);
 });
 
 test('the routes keep reads and decisions apart and answer with the report', async t => {

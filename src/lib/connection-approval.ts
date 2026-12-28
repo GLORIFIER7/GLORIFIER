@@ -67,8 +67,8 @@ export type ConnectionApprovalDecision = 'approved' | 'rejected';
 
 /**
  * Record the owner's decision and its audit event in one PostgreSQL statement. Only one caller can
- * win: a decided request matches no row. The one exception is `resume`, for a task that was approved
- * but never started because the process stopped in between; it can be claimed again after a minute.
+ * win. For a task still waiting after an interruption, `resume` can reclaim an approval after a
+ * minute or read back the same owner's rejection without creating another audit event.
  */
 export async function decideConnectionApprovalAtomically(
   query: ConnectionApprovalQuery,
@@ -93,7 +93,18 @@ export async function decideConnectionApprovalAtomically(
      SELECT decided.* FROM decided INNER JOIN inserted_event ON TRUE`,
     [input.approvalId, input.decision, input.decidedBy, input.eventId, input.resume === true],
   );
-  return result.rows[0] ?? null;
+  if (result.rows[0]) return result.rows[0];
+  if (input.resume !== true || input.decision !== 'rejected') return null;
+
+  // The decision may have committed just before the waiting task update failed.
+  // Return the original rejection so the route can finish that update without dispatching.
+  const prior = await query(
+    `SELECT * FROM connection_approvals
+     WHERE id = $1 AND decided_by = $2 AND status = 'rejected'
+       AND action = 'agent-task' AND related_task_id IS NOT NULL`,
+    [input.approvalId, input.decidedBy],
+  );
+  return prior.rows[0] ?? null;
 }
 
 /** Cache successful schema initialization and allow a failed attempt to retry. */

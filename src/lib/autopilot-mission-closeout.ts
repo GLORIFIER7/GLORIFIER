@@ -435,6 +435,7 @@ export async function reviewAutopilotMission(
 ): Promise<{ mission: AutopilotMission; review: AutopilotMissionReview; changed: boolean }> {
   const missionId = identifier(input.missionId, 'mission id', 256);
   const reviewer = identifier(input.reviewer, 'reviewer', 256);
+  const reviewerKey = reviewer.toLowerCase();
   if (input.decision !== 'accepted' && input.decision !== 'rejected') {
     throw new AutopilotMissionValidationError('decision must be accepted or rejected.');
   }
@@ -453,14 +454,14 @@ export async function reviewAutopilotMission(
     if (!isTerminalAutopilotMission(current)) {
       throw new AutopilotMissionStateError('Only a closed mission can be reviewed.');
     }
-    if (involvedIdentities(current).has(reviewer.toLowerCase())) {
+    if (involvedIdentities(current).has(reviewerKey)) {
       throw new AutopilotMissionStateError('A review must come from someone who did not ask for, run, approve or close the mission.');
     }
     if (getAutopilotMissionRecordDigest(current) !== review.reportSha256) {
       throw new AutopilotMissionStateError('The review names a different report. Read the current report and review that one.');
     }
     const reviews = current.reviews ?? [];
-    const previous = reviews.find(entry => entry.reviewer === reviewer && entry.reportSha256 === review.reportSha256);
+    const previous = reviews.find(entry => entry.reviewer.trim().toLowerCase() === reviewerKey && entry.reportSha256 === review.reportSha256);
     if (previous) {
       if (previous.decision !== review.decision) {
         throw new AutopilotMissionStateError('This reviewer already decided on this report.');
