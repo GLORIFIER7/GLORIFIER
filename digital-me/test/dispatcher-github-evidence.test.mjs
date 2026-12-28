@@ -152,7 +152,7 @@ function mergeFixture(){
  const f=fixture(), main='e'.repeat(40), tree='f'.repeat(40), mergedAt='2026-11-28T16:14:01Z',reviewAt='2026-11-28T16:13:47Z',branch='digital-me/repair-'+hash(base+id+mergeDigest);
  const s=f.state;s.main.sha=main;
  const pr={number:9,state:'closed',merged:true,draft:false,merged_at:mergedAt,merged_by:{login:'GLORIFIER7',id:32674233},user:{login:bot,id:359913464},merge_commit_sha:merge,base:{ref:'main',sha:base,repo:{id:1377237797}},head:{ref:branch,sha:head,repo:{id:1377237797}}};
- const commit={...s.commit,files:structuredClone(mergeFiles),commit:{...s.commit.commit,tree:{sha:tree}}};
+ const commit={...s.commit,files:structuredClone(mergeFiles),commit:{...s.commit.commit,tree:{sha:tree},committer:{date:'2026-11-28T16:13:40Z'},verification:{...s.commit.commit.verification,verified_at:'2026-11-28T16:13:41Z'}}};
  const merged={sha:merge,parents:[{sha:base}],files:structuredClone(mergeFiles),commit:{tree:{sha:tree},verification:{verified:true,reason:'valid'}}};
  const reviews=[{id:1,state:'APPROVED',user:{login:'GLORIFIER7',id:32674233},commit_id:head,submitted_at:reviewAt}];
  const checks={total_count:6,check_runs:s.rules.rules[4].parameters.required_status_checks.map((c,i)=>({id:i+1,name:c.context,app:{id:15368},head_sha:head,status:'completed',conclusion:'success',completed_at:reviewAt}))};
@@ -173,7 +173,7 @@ function mergeFixture(){
  return {state,read:()=>createGithubEvidence({api,resolveManifest:async()=>{throw Error('no publication');}}).readMergedReceipt({missionId:id,base,head,pr:9,digest:mergeDigest,sourceSha:main})};
 }
 test('historical signed squash merge matches the exact recipe, independent review, trusted checks and main ancestry',async()=>{const f=mergeFixture();const r=await f.read();assert.equal(r.status,'MERGED');assert.equal(r.mergeSha,merge);assert.equal(r.checkIds.length,6);assert.equal(r.protectedSourceVerified,true);});
-test('unmerged or incomplete proof does not certify a merge',async()=>{const f=mergeFixture();f.state.pr.merged=false;assert.equal((await f.read()).status,'CLOSED_UNMERGED');for(const alter of [s=>s.commit.author.id=7,s=>s.merged.commit.verification.verified=false,s=>s.merged.commit.tree.sha=base,s=>s.merged.files.pop(),s=>s.reviews[0].commit_id=base,s=>s.reviews.push({...s.reviews[0],id:2,state:'DISMISSED'}),s=>s.checks.check_runs[0].app.id=7,s=>s.checks.check_runs[0].completed_at='2026-11-29T00:00:00Z',s=>s.compare.behind_by=1]){const x=mergeFixture();alter(x.state);await assert.rejects(x.read);}});
+test('unmerged or incomplete proof does not certify a merge',async()=>{const f=mergeFixture();f.state.pr.merged=false;f.state.pr.merged_at=null;assert.equal((await f.read()).status,'CLOSED_UNMERGED');for(const alter of [s=>s.commit.author.id=7,s=>s.merged.commit.verification.verified=false,s=>s.merged.commit.tree.sha=base,s=>s.merged.files.pop(),s=>s.reviews[0].commit_id=base,s=>s.reviews.push({...s.reviews[0],id:2,state:'DISMISSED'}),s=>s.checks.check_runs[0].app.id=7,s=>s.checks.check_runs[0].completed_at='2026-11-29T00:00:00Z',s=>s.compare.behind_by=1]){const x=mergeFixture();alter(x.state);await assert.rejects(x.read);}});
 
 test('a later revert, unexpectedly replaced file or truncated tree blocks current-source verification',async()=>{
  for(const alter of [
@@ -227,4 +227,17 @@ test('a mission-specific Founder grant publishes the scheduler recipe through th
  const f=setup();f.state.manifest.changes=[files[1],files[0]];
  await assert.rejects(f.e.readPublication({...founder,digest:hash(JSON.stringify([files[1],files[0]]))},{pr:9,head}));
  assert.equal(f.calls.includes(root+'/commits/'+head),false);
+});
+
+test('merge receipt refuses review and CI evidence predating the verified final head',async()=>{
+ for(const alter of [
+  s=>s.reviews[0].submitted_at='2026-11-28T16:13:40Z',
+  s=>s.checks.check_runs[0].completed_at='2026-11-28T16:13:40Z',
+  s=>s.commit.commit.committer.date='2026-11-28T16:13:48Z',
+  s=>delete s.commit.commit.verification.verified_at,
+  s=>delete s.commit.commit.committer,
+  s=>s.reviews[0].submitted_at='2026-11-28T16:13:41Z',
+ ]){
+  const f=mergeFixture();alter(f.state);await assert.rejects(f.read,{message:'DISPATCHER_GITHUB_EVIDENCE_DENIED'});
+ }
 });

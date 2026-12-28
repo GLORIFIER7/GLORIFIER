@@ -2,7 +2,7 @@
 
 ## Historical record: first owner-lane mission (completed 2026-12-14)
 
-This is a historical first-mission record, not a standing procedure, an activation or a release approval. Keep the $0 limit, independent review, and production holds. The [December 12 runbook revision](https://github.com/GLORIFIER7/GLORIFIER/blob/c4257907866cffa37d206594ba98be2739589b54/docs/operations/DIGITAL-ME-FIRST-MISSION-RUNBOOK.md) is historical.
+This is a historical first-mission record, not a standing procedure, an activation or a release approval. Keep the $0 limit, independent review, and production holds. For how missions run and recover now, see [DIGITAL-ME-UNATTENDED-OPERATION.md](DIGITAL-ME-UNATTENDED-OPERATION.md). The [December 12 runbook revision](https://github.com/GLORIFIER7/GLORIFIER/blob/c4257907866cffa37d206594ba98be2739589b54/docs/operations/DIGITAL-ME-FIRST-MISSION-RUNBOOK.md) is historical.
 
 Outcome:
 

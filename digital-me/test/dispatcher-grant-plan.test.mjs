@@ -6,7 +6,7 @@ import { reviewedDispatcherRecipeIds } from '../src/dispatcher-recipe-catalog.mj
 const base = 'a'.repeat(40), repo = 'GLORIFIER7/GLORIFIER', owner = 'github:32674233';
 const recipeId = 'dispatcher-receipt-limit';
 const agentRecipe = 'scheduler-evidence-exact-name';
-const inventory = reviewedDispatcherRecipeIds.map(id=>({recipeId:id,state:id==='admission-sqlstate-classification'?'already-applied':'repair-required'}));
+const inventory = reviewedDispatcherRecipeIds.map(id=>({recipeId:id,state:id===recipeId||id===agentRecipe?'repair-required':'already-applied'}));
 const row = (commentId=123, sourceSnapshotSha=base) => {
   const key = `github:${repo}:comment:${commentId}`;
   return {id:'mission-coding-'+createHash('sha256').update(key).digest('hex'), requester:owner, title:'GitHub fix #471', status:'blocked',version:1,steps:[],idempotencyKey:key,objective:JSON.stringify({schemaVersion:1,repository:repo,intent:'fix',executionAuthorized:false,target:{kind:'issue',number:471,headSha:null},commentId,sourceSnapshotSha})};
@@ -23,6 +23,16 @@ test('unknown source, unreviewed recipes, incomplete inventory and ambiguous rep
     assert.equal((await planDispatcherGrant(fixture({recipeInventory,readBlocked}))).status,'RECIPE_INVENTORY_UNCERTAIN');
   }
   assert.equal((await planDispatcherGrant(fixture({recipeInventory:inventory.map(r=>({...r,state:'repair-required'})),readBlocked}))).status,'RECIPE_SELECTION_REQUIRED');
+});
+test('a retired recipe does not hide a repair that is ready, and alone it proves nothing',async()=>{
+  const retired=inventory.map(r=>r.recipeId==='admission-sqlstate-classification'?{...r,state:'unrecognized-source'}:r);
+  assert.equal((await planDispatcherGrant(fixture({recipeInventory:retired}))).recipeId,recipeId);
+  const readBlocked=async()=>{throw Error('unexpected ledger read');};
+  for(const state of ['unavailable','unrecognized-source']){
+    const recipeInventory=inventory.map(r=>({...r,state:r.recipeId==='admission-sqlstate-classification'?state:'already-applied'}));
+    assert.equal((await planDispatcherGrant(fixture({recipeInventory,readBlocked}))).status,'RECIPE_INVENTORY_UNCERTAIN');
+  }
+  assert.equal((await planDispatcherGrant(fixture({recipeInventory:retired.map(r=>r.state==='unrecognized-source'?{...r,state:'unavailable'}:r),readBlocked}))).status,'RECIPE_INVENTORY_UNCERTAIN');
 });
 test('request is tied to one current source mission and one reviewed recipe, not execution or publication authority',async()=>{
   const valid=row(125);const r=await planDispatcherGrant(fixture({readBlocked:async()=>[row(124,'b'.repeat(40)),valid,row(126)]}));

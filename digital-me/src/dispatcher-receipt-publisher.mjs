@@ -42,31 +42,49 @@ export function createReceiptPublisher({api,assertFence}={}){
       const manifest=deriveRepair(source);
       requireThat(manifest.digest===expected&&JSON.stringify(manifest.changes)===JSON.stringify(candidate.changes));
       const branch='digital-me/repair-'+digest(base+missionId+expected),ref='refs/heads/'+branch;
-      const history=await api(root+'/pulls?state=all&head='+encodeURIComponent('GLORIFIER7:'+branch)+'&per_page=1');
-      requireThat(Array.isArray(history)&&history.length===0);
-      const refs=await api(root+'/git/matching-refs/heads/'+branch);
-      requireThat(Array.isArray(refs)&&!refs.some(value=>value.ref===ref));
       const guard=async()=>requireThat(await assertFence(fence)===true);
-      await guard();
-      const created=await api(root+'/git/refs','POST',{ref,sha:base});
-      requireThat(created?.ref===ref&&created.object?.sha===base);
-      await guard();
-      const response=await api('/graphql','POST',{query:'mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}',variables:{input:{branch:{repositoryNameWithOwner:repo,branchName:branch},expectedHeadOid:base,message:{headline:title},fileChanges:{additions:manifest.changes.map(({path,contents})=>({path,contents}))}}}});
-      const head=response?.data?.createCommitOnBranch?.commit?.oid;
-      requireThat(sha(head)&&head!==base&&!response.errors?.length);
-      const commit=await api(root+'/commits/'+head);
-      requireThat(commit?.sha===head&&commit.commit?.verification?.verified===true&&commit.commit.verification.reason==='valid'&&
-        commit.author?.login===bot&&commit.parents?.length===1&&commit.parents[0].sha===base&&commit.files?.length===manifest.changes.length&&
-        manifest.changes.every(file=>commit.files.some(change=>change.filename===file.path&&change.status==='modified'&&change.sha===file.after)));
-      for(const file of manifest.changes){
-        const observed=bytes(await api(root+'/contents/'+file.path+'?ref='+head),file.path,file.after);
-        requireThat(observed.equals(Buffer.from(file.contents,'base64')));
-      }
-      await guard();
-      const pr=await api(root+'/pulls','POST',{title,head:branch,base:'main',draft:true,body:`Mission: ${missionId}\nBase: ${base}\nCandidate digest: ${expected}\nIndependent review and protected CI required. No automatic merge. #471 remains open.`});
-      const valid=p=>Number.isSafeInteger(p?.number)&&p.number>0&&p.state==='open'&&p.draft===true&&p.user?.login===bot&&
+      const valid=(p,head)=>Number.isSafeInteger(p?.number)&&p.number>0&&p.state==='open'&&p.draft===true&&p.user?.login===bot&&
         p.base?.ref==='main'&&p.base?.sha===base&&p.base?.repo?.full_name===repo&&p.head?.ref===branch&&p.head?.sha===head&&p.head?.repo?.full_name===repo;
-      requireThat(valid(pr)&&valid(await api(root+'/pulls/'+pr.number)));
+      const verifyCommit=async head=>{
+        requireThat(sha(head)&&head!==base);
+        const commit=await api(root+'/commits/'+head);
+        requireThat(commit?.sha===head&&commit.commit?.verification?.verified===true&&commit.commit.verification.reason==='valid'&&
+          commit.author?.login===bot&&commit.parents?.length===1&&commit.parents[0].sha===base&&commit.files?.length===manifest.changes.length&&
+          manifest.changes.every(file=>commit.files.some(change=>change.filename===file.path&&change.status==='modified'&&change.sha===file.after)));
+        for(const file of manifest.changes){
+          const observed=bytes(await api(root+'/contents/'+file.path+'?ref='+head),file.path,file.after);
+          requireThat(observed.equals(Buffer.from(file.contents,'base64')));
+        }
+      };
+      // An earlier attempt of this same mission may have been cut off after some of its writes.
+      // Continue from what GitHub holds, and never send a write whose effect is already there.
+      // A state that is not exactly this mission's own work stops the publication.
+      const history=await api(root+'/pulls?state=all&head='+encodeURIComponent('GLORIFIER7:'+branch)+'&per_page=2');
+      const refs=await api(root+'/git/matching-refs/heads/'+branch);
+      requireThat(Array.isArray(history)&&history.length<=1&&Array.isArray(refs));
+      const existing=refs.filter(value=>value?.ref===ref);
+      requireThat(existing.length<=1&&(existing.length===1||history.length===0));
+      let head=existing[0]?.object?.sha;
+      if(existing.length===0){
+        await guard();
+        const created=await api(root+'/git/refs','POST',{ref,sha:base});
+        requireThat(created?.ref===ref&&created.object?.sha===base);
+        head=base;
+      }
+      if(head===base){
+        requireThat(history.length===0);
+        await guard();
+        const response=await api('/graphql','POST',{query:'mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}',variables:{input:{branch:{repositoryNameWithOwner:repo,branchName:branch},expectedHeadOid:base,message:{headline:title},fileChanges:{additions:manifest.changes.map(({path,contents})=>({path,contents}))}}}});
+        head=response?.data?.createCommitOnBranch?.commit?.oid;
+        requireThat(!response.errors?.length);
+      }
+      await verifyCommit(head);
+      let pr=history[0];
+      if(!pr){
+        await guard();
+        pr=await api(root+'/pulls','POST',{title,head:branch,base:'main',draft:true,body:`Mission: ${missionId}\nBase: ${base}\nCandidate digest: ${expected}\nIndependent review and protected CI required. No automatic merge. #471 remains open.`});
+      }
+      requireThat(valid(pr,head)&&valid(await api(root+'/pulls/'+pr.number),head));
       return {pr:pr.number,head};
     }catch{throw Error('SIGNED_RECEIPT_PUBLICATION_DENIED');}
   };

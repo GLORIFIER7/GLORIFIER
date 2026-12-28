@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { recipeId } from '../src/coding-repair-recipe.mjs';
 import { prepareDispatcherCandidate, verifyDispatcherCandidate, verifyReconciledRuntime, getDispatcherRepairRecipe, inspectDispatcherRecipes } from '../src/dispatcher-repair-recipes.mjs';
-import {reviewedDispatcherRecipeIds} from '../src/dispatcher-recipe-catalog.mjs';
+import {reviewedDispatcherRecipeIds,reviewedRepairs} from '../src/dispatcher-recipe-catalog.mjs';
 
 const checkout = fileURLToPath(new URL('../../', import.meta.url));
 const base = '0'.repeat(40);
@@ -24,7 +24,9 @@ test('claimed test proof cannot authorize a candidate without an independently c
 });
 
 test('catalog resolves only reviewed recipe implementations and cannot be modified by callers',()=>{
-  assert.equal(reviewedDispatcherRecipeIds.length,3);
+  assert.deepEqual(reviewedDispatcherRecipeIds,['admission-sqlstate-classification','dispatcher-receipt-limit',
+    'scheduler-evidence-exact-name',...reviewedRepairs.map(repair=>repair.recipeId)]);
+  assert.equal(new Set(reviewedDispatcherRecipeIds).size,reviewedDispatcherRecipeIds.length);
   for(const id of reviewedDispatcherRecipeIds){const recipe=getDispatcherRepairRecipe(id);assert.equal(recipe.recipeId,id);assert.ok(Object.isFrozen(recipe));assert.ok(recipe.recipePaths.length>0);assert.equal(typeof recipe.deriveRepair,'function');}
   assert.equal(getDispatcherRepairRecipe('unreviewed'),null);
   assert.throws(()=>reviewedDispatcherRecipeIds.push('unreviewed'),TypeError);
