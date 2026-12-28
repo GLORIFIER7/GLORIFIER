@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { Pool } from 'pg';
+import { enrollLinuxHostAgent } from './linux-host-agent';
 import {
   LINUX_HOST_AGENT_ACTIONS,
   canonicalizeLinuxHostAgentJson,
@@ -136,4 +138,44 @@ test('Linux host-agent task results enforce bounded structured output', () => {
     status: 'succeeded',
     result: { payload: 'x'.repeat(16_385) },
   }));
+});
+
+
+test('Linux enrollment retains the original transaction failure and discards a client when rollback fails', async t => {
+  const oldUrl = process.env.DATABASE_URL;
+  const oldEnv = process.env.NODE_ENV;
+  process.env.DATABASE_URL = 'postgresql://fixture@127.0.0.1:1/fixture';
+  process.env.NODE_ENV = 'test';
+  t.after(() => {
+    if (oldUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = oldUrl;
+    if (oldEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = oldEnv;
+  });
+  t.mock.method(Pool.prototype, 'query', async () => ({ rows: [] }));
+  const original = new Error('fixture enrollment write failed');
+  const lostRollback = new Error('fixture rollback failed');
+  const released: boolean[] = [];
+  let rollbackFails = false;
+  let calls: string[] = [];
+  t.mock.method(Pool.prototype, 'connect', async () => ({
+    async query(sql: string) {
+      calls.push(sql);
+      if (sql.includes('INSERT INTO linux_agent_credentials')) throw original;
+      if (sql === 'ROLLBACK' && rollbackFails) throw lostRollback;
+      return { rows: [] };
+    },
+    release(discard?: boolean) { released.push(Boolean(discard)); },
+  }));
+  const enroll = () => enrollLinuxHostAgent({ displayName: 'offline fixture', architecture: 'x86_64' }, 'fixture-owner');
+  await assert.rejects(enroll(), error => error === original);
+  assert.equal(calls.at(-1), 'ROLLBACK');
+  assert.deepEqual(released, [false]);
+  rollbackFails = true;
+  calls = [];
+  await assert.rejects(enroll(), error => error === original);
+  assert.equal(calls.at(-1), 'ROLLBACK');
+  assert.deepEqual(released, [false, true]);
+  assert.equal(calls.filter(sql => sql.includes('INSERT INTO linux_agent_credentials')).length, 1, 'never replay the enrollment');
+  assert.ok(!calls.includes('COMMIT'));
 });

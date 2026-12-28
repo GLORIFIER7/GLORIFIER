@@ -78,6 +78,7 @@ export async function enrollLinuxHostAgent(input: unknown, actor: string): Promi
   const tokenHash = createHash('sha256').update(token, 'utf8').digest('hex');
   const allowedActions = ['host.info', 'memory.info', 'disk.info'];
   const client = await db.connect();
+  let discard = false;
   try {
     await client.query('BEGIN');
     await client.query(
@@ -104,10 +105,11 @@ export async function enrollLinuxHostAgent(input: unknown, actor: string): Promi
     );
     await client.query('COMMIT');
   } catch (error) {
-    await client.query('ROLLBACK');
+    // Keep the original failure and never reuse a client whose rollback failed.
+    try { await client.query('ROLLBACK'); } catch { discard = true; }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
   return { runtimeId, token, allowedActions };
 }
@@ -142,6 +144,7 @@ export async function recordLinuxHostAgentHeartbeat(runtimeId: string, input: un
   const heartbeat = normalizeLinuxHostHeartbeat(input);
   await initializeLinuxHostAgentTables();
   const client = await getPostgresPool().connect();
+  let discard = false;
   const metadata = {
     agentVersion: heartbeat.agentVersion,
     hostname: heartbeat.hostname,
@@ -178,10 +181,11 @@ export async function recordLinuxHostAgentHeartbeat(runtimeId: string, input: un
     await client.query('COMMIT');
     return { ok: true, status: 'online', lastVerifiedAt: new Date(updated.rows[0].last_verified_at).toISOString() };
   } catch (error) {
-    await client.query('ROLLBACK');
+    // Keep the original failure and never reuse a client whose rollback failed.
+    try { await client.query('ROLLBACK'); } catch { discard = true; }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
@@ -191,6 +195,7 @@ export async function createLinuxHostAgentTask(runtimeId: string, action: unknow
   await initializeLinuxHostAgentTables();
   const db = getPostgresPool();
   const client = await db.connect();
+  let discard = false;
   const taskId = 'linux-task-' + randomUUID();
   try {
     await client.query('BEGIN');
@@ -224,10 +229,11 @@ export async function createLinuxHostAgentTask(runtimeId: string, action: unknow
     await client.query('COMMIT');
     return { taskId, action, status: 'approved' };
   } catch (error) {
-    await client.query('ROLLBACK');
+    // Keep the original failure and never reuse a client whose rollback failed.
+    try { await client.query('ROLLBACK'); } catch { discard = true; }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
@@ -241,6 +247,7 @@ export async function claimLinuxHostAgentTask(runtimeId: string): Promise<null |
   if (!isSafeLinuxHostRuntimeId(runtimeId)) throw new Error('Invalid Linux runtime identifier');
   await initializeLinuxHostAgentTables();
   const client = await getPostgresPool().connect();
+  let discard = false;
   try {
     await client.query('BEGIN');
     const locked = await client.query(
@@ -301,10 +308,11 @@ export async function claimLinuxHostAgentTask(runtimeId: string): Promise<null |
       leaseToken,
     };
   } catch (error) {
-    await client.query('ROLLBACK');
+    // Keep the original failure and never reuse a client whose rollback failed.
+    try { await client.query('ROLLBACK'); } catch { discard = true; }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
@@ -318,6 +326,7 @@ export async function completeLinuxHostAgentTask(runtimeId: string, taskId: stri
   const encodedResult = canonicalizeLinuxHostAgentJson(result.result || {});
   const resultHash = createHash('sha256').update(encodedResult, 'utf8').digest('hex');
   const client = await getPostgresPool().connect();
+  let discard = false;
   try {
     await client.query('BEGIN');
     const runtimeLock = await client.query(
@@ -351,10 +360,11 @@ export async function completeLinuxHostAgentTask(runtimeId: string, taskId: stri
     await client.query('COMMIT');
     return { taskId, status: result.status };
   } catch (error) {
-    await client.query('ROLLBACK');
+    // Keep the original failure and never reuse a client whose rollback failed.
+    try { await client.query('ROLLBACK'); } catch { discard = true; }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
@@ -363,6 +373,7 @@ export async function revokeLinuxHostAgent(runtimeId: string, actor: string): Pr
   await initializeLinuxHostAgentTables();
   const db = getPostgresPool();
   const client = await db.connect();
+  let discard = false;
   try {
     await client.query('BEGIN');
     const updated = await client.query(
@@ -390,10 +401,11 @@ export async function revokeLinuxHostAgent(runtimeId: string, actor: string): Pr
     await client.query('COMMIT');
     return true;
   } catch (error) {
-    await client.query('ROLLBACK');
+    // Keep the original failure and never reuse a client whose rollback failed.
+    try { await client.query('ROLLBACK'); } catch { discard = true; }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
