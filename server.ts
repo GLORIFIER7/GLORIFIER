@@ -32,7 +32,7 @@ import {
   runBusinessIntelligenceHealthCheck,
 } from './src/lib/business-intelligence-scientist';
 import { buildGeasBusinessIntelligenceAdvisory, summarizeSearchSourceEvidence } from './src/lib/business-intelligence-pipeline';
-import { agentManifest, agentTaskInferencePatch, createAgentTask, getAgentTask, listAgentCards, listAgentTasks, updateAgentTask, requireAgentTaskUpdate, initializeAgentRuntimePersistence, getAgentRuntimePersistenceStatus, withAgentTaskHeartbeat, getAgentTaskRecoveryObservation, canAccessAgentTask, resolveAgentTaskRequester, type AgentTask } from './src/lib/agent-runtime';
+import { agentManifest, agentTaskInferencePatch, claimApprovedAgentTask, createAgentTask, getAgentTask, listAgentCards, listAgentTasks, updateAgentTask, requireAgentTaskUpdate, initializeAgentRuntimePersistence, getAgentRuntimePersistenceStatus, withAgentTaskHeartbeat, getAgentTaskRecoveryObservation, canAccessAgentTask, resolveAgentTaskRequester, type AgentTask } from './src/lib/agent-runtime';
 import { getAutopilotOrchestrationStatus } from './src/lib/autopilot-orchestrator';
 import { initializeAutopilotMissionControl, getAutopilotMissionControlStatus, getAutopilotMissionStore, admitAutopilotMission, listAutopilotMissions, getAutopilotMission, AutopilotMissionValidationError } from './src/lib/autopilot-mission-control';
 import { AutopilotMissionAdmissionDeniedError, AutopilotMissionIdempotencyConflictError } from './src/lib/autopilot-admission';
@@ -71,7 +71,7 @@ import { initializeVerifiedOutcomes, recordVerifiedOutcome } from './src/lib/ver
 import { PaymentRefusedError } from './src/lib/payments/paypal';
 import { initializeMonetizationTables, createCheckout, captureCheckout, getSubscription, recordPayPalReversal } from './src/lib/revenue/monetization';
 import { validateSpecialistCouncilInput } from './src/lib/ai/specialist-council';
-import { aiRequestsLeft, reserveAiRequest } from './src/lib/revenue/ai-credits';
+import { aiRequestsLeft, reserveAiRequest, reserveCustomerAiRequest } from './src/lib/revenue/ai-credits';
 import { getFundingStatus } from './src/lib/revenue/gumroad';
 import { getAutonomousGrowthStatus } from './src/lib/autonomous-growth';
 import { initializePayoutRegistry, createPayoutRequest, getAvailablePayoutBalance, listPayoutRequests } from './src/lib/payouts';
@@ -596,8 +596,7 @@ app.get('/api/connections/approvals', requireOwner, async (_req: Request, res: R
   catch (error) { return unexpectedError(res, 503, 'Approval requests unavailable', error); }
 });
 
-// The owner's decision on one approval request. Approving a waiting agent task also runs that task,
-// once, on the owner's word like any other owner dispatch; approving anything else only records it.
+// An owner can approve a task, but the quota belongs to the original submitter.
 app.post('/api/connections/approvals/:approvalId/decision', requireOwner, async (req: Request, res: Response) => {
   const decision = req.body?.decision;
   if (decision !== 'approved' && decision !== 'rejected') return apiError(res, 400, 'decision must be approved or rejected');
@@ -609,7 +608,14 @@ app.post('/api/connections/approvals/:approvalId/decision', requireOwner, async 
     const task = approval.relatedTaskId ? await getAgentTask(approval.relatedTaskId) : null;
     const taskWaits = task?.status === 'awaiting-approval';
     if (decision === 'approved' && approval.relatedTaskId) {
-      if (!taskWaits) return apiError(res, 409, 'The task of this request is no longer waiting for approval');
+      if (!task || !taskWaits) return apiError(res, 409, 'The task of this request is no longer waiting for approval');
+      const quota = task.approvalQuota;
+      if (approval.action !== 'agent-task' || task.id !== approval.relatedTaskId || !task.approvalRequired ||
+          task.connectionId !== approval.connectionId || task.requester !== approval.requestedBy ||
+          !(quota?.kind === 'owner' || quota?.kind === 'internal' ||
+            (quota?.kind === 'customer' && typeof quota.uid === 'string' && quota.uid.trim() && quota.uid === task.requester))) {
+        return apiError(res, 409, 'The original task and quota identity could not be verified. Reject and resubmit the task.');
+      }
       const connection = await getConnection(approval.connectionId);
       if (connection?.status !== 'authorized') return apiError(res, 409, 'Connection is not authorized');
     }
@@ -3175,15 +3181,30 @@ async function runAgentTask(
 ) {
   const { requester, capability, objective, input } = task;
   try {
-    await requireAgentTaskUpdate(task.id, { status: 'running' });
+    if (task.approvalRequired) {
+      if (!task.approvalQuota || !await claimApprovedAgentTask(task)) {
+        return apiError(res, 409, 'The approved task changed or was already claimed.');
+      }
+    } else {
+      await requireAgentTaskUpdate(task.id, { status: 'running' });
+    }
   } catch (error) {
     console.error('[AgentTask] Could not persist running state before inference:', error);
     return res.status(503).json({
       ok: false,
       taskId: task.id,
-      status: 'queued',
+      status: task.status,
       error: 'Task was created but could not be marked running durably; inference was not started.',
     });
+  }
+
+  // Only the winner of the durable claim may consume quota. A refusal is terminal.
+  if (task.approvalRequired && task.approvalQuota?.kind === 'customer') {
+    const reservation = await reserveCustomerAiRequest(task.approvalQuota.uid);
+    if (reservation.ok === false) {
+      const failed = await requireAgentTaskUpdate(task.id, { status: 'failed', error: reservation.error });
+      return res.status(reservation.status).json({ ok: false, task: failed, executionStarted: false, error: reservation.error });
+    }
   }
 
   const prompt = [
@@ -3349,7 +3370,10 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
   if (approvalRequired) {
     let approvalId: string;
     try {
-      task = await requireAgentTaskUpdate(task.id, { status: 'awaiting-approval' });
+      // Never use submitted labels, input or the future approver to infer an exemption.
+      const approvalQuota: AgentTask['approvalQuota'] = internalServiceRequest ? { kind: 'internal' }
+        : isOwner(auth) ? { kind: 'owner' } : { kind: 'customer', uid: auth?.uid ?? '' };
+      task = await requireAgentTaskUpdate(task.id, { status: 'awaiting-approval', approvalQuota });
       const approval = await requestConnectionApproval(String(connectionId), requester, 'agent-task', [capability], task.id);
       approvalId = String(approval.id);
     } catch (error) {
