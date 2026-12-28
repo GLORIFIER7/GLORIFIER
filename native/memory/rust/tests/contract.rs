@@ -8,6 +8,9 @@ use std::io::{self, BufReader, Cursor, Read};
 const FIXTURES: &[u8] =
     include_bytes!("../../../../docs/architecture/glorifier-memory-v1-fixtures.json");
 
+const WIRE: &[u8] =
+    include_bytes!("../../../../docs/architecture/glorifier-memory-v1-wire-fixtures.json");
+
 fn record(key: &str) -> Value {
     json!({
         "tenantId": "glorifier",
@@ -66,6 +69,54 @@ fn shared_fixture_parity() {
             normalized["version"] = json!(record.version());
             assert_eq!(serde_json::to_value(record).unwrap(), normalized);
         }
+    }
+}
+
+fn hex(value: &str) -> Vec<u8> {
+    let digits = value.as_bytes();
+    assert!(digits.len().is_multiple_of(2));
+    digits
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn shared_raw_lines_get_the_same_verdict_as_the_other_languages() {
+    let wire: Value = serde_json::from_slice(WIRE).unwrap();
+    for case in wire["lines"].as_array().unwrap() {
+        let mut bytes = match case["hex"].as_str() {
+            Some(encoded) => hex(encoded),
+            None => case["line"].as_str().unwrap().as_bytes().to_vec(),
+        };
+        bytes.push(b'\n');
+        let loaded = load(&bytes).map(|index| index.len());
+        assert_eq!(loaded == Ok(1), case["valid"], "{}", case["name"]);
+    }
+}
+
+#[test]
+fn text_any_reader_would_trim_to_nothing_is_refused() {
+    let wire: Value = serde_json::from_slice(WIRE).unwrap();
+    let mut value: Value = serde_json::from_str(wire["template"].as_str().unwrap()).unwrap();
+    for field in ["content", "sourceRef"] {
+        let original = value[field].clone();
+        for blank in wire["blankText"].as_array().unwrap() {
+            value[field] = blank.clone();
+            assert_eq!(parse(&value).err(), Some(MemoryError::InvalidField(field)));
+            let blank = blank.as_str().unwrap();
+            value[field] = json!(format!("{blank}x{blank}"));
+            assert_eq!(
+                serde_json::to_value(parse(&value).unwrap()).unwrap(),
+                value,
+                "{field} {blank:?}"
+            );
+        }
+        for visible in wire["visibleText"].as_array().unwrap() {
+            value[field] = visible.clone();
+            assert!(parse(&value).is_ok(), "{field} {visible:?}");
+        }
+        value[field] = original;
     }
 }
 

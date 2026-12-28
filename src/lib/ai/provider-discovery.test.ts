@@ -4,6 +4,8 @@ import { Pool } from 'pg';
 import { discoverGlobalProviders, getGlobalProviderDiscoveryPolicy, getGlobalProviderDiscoverySnapshot, captureProviderInferenceVerification } from './provider-discovery.ts';
 import { executeThroughProviderRegistry } from './registry.ts';
 import { getAIFactoryOperationsSnapshot } from '../ai-factory-operations.ts';
+// Registers the Ollama address tests with this file's existing CI script.
+import './ollama-endpoint.test.ts';
 
 const environmentKeys = [
   'QWEN_API_KEY', 'QWEN_BASE_URL', 'META_API_KEY', 'META_BASE_URL', 'META_AUTHORIZED',

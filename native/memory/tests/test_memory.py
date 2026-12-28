@@ -139,6 +139,7 @@ class MemoryTests(unittest.TestCase):
 
     EXPORTER = Path(__file__).resolve().parents[3] / 'scripts/memory/export_native_memory.py'
     FIXTURES = Path(__file__).resolve().parents[3] / 'docs/architecture/glorifier-memory-v1-fixtures.json'
+    WIRE = Path(__file__).resolve().parents[3] / 'docs/architecture/glorifier-memory-v1-wire-fixtures.json'
 
     def export_scope(self, db, scope='archive', tenant='test', subject='archive', category='fact'):
         return subprocess.check_output([
@@ -316,6 +317,43 @@ class MemoryTests(unittest.TestCase):
                 else:
                     self.assertEqual(2, result.returncode, entry['name'])
                 self.assertFalse(target.exists())
+
+    def wire_verdict(self, raw, name='wire.jsonl'):
+        result = self.import_records(raw=raw, db=self.db.with_name('wire.sqlite'), scope='wire',
+                                     tenant='glorifier', subject='agent-1', name=name,
+                                     dry_run=True, check=False)
+        self.assertIn(result.returncode, (0, 2), result.stderr)
+        return result.returncode == 0
+
+    def test_shared_raw_lines_get_the_same_verdict_as_the_other_languages(self):
+        for entry in json.loads(self.WIRE.read_text(encoding='utf-8'))['lines']:
+            raw = bytes.fromhex(entry['hex']) if 'hex' in entry else entry['line'].encode('utf-8')
+            with self.subTest(name=entry['name']):
+                self.assertEqual(entry['valid'], self.wire_verdict(raw + b'\n'))
+
+    def test_import_refuses_text_any_reader_would_trim_to_nothing(self):
+        wire = json.loads(self.WIRE.read_text(encoding='utf-8'))
+        record = json.loads(wire['template'])
+        cases = [(blank, False) for blank in wire['blankText']]
+        cases += [(blank + 'x' + blank, True) for blank in wire['blankText']]
+        cases += [(visible, True) for visible in wire['visibleText']]
+        for field in ('content', 'sourceRef'):
+            for text, valid in cases:
+                for escaped in (True, False):
+                    with self.subTest(field=field, text=ascii(text), escaped=escaped):
+                        raw = json.dumps({**record, field: text}, ensure_ascii=escaped).encode('utf-8')
+                        self.assertEqual(valid, self.wire_verdict(raw))
+
+    def test_import_line_limit_counts_the_line_feed(self):
+        record = json.dumps(self.base_record(tenantId='glorifier', subjectId='agent-1')).encode()
+        padded = record.ljust(16384)
+        self.assertTrue(self.wire_verdict(padded))
+        self.assertTrue(self.wire_verdict(padded[:-1] + b'\n'))
+        self.assertFalse(self.wire_verdict(padded + b'\n'))
+
+    def test_import_total_input_is_bounded(self):
+        self.assertTrue(self.wire_verdict(b'\n' * (16 * 1024 * 1024)))
+        self.assertFalse(self.wire_verdict(b'\n' * (16 * 1024 * 1024 + 1)))
 
 
 if __name__ == '__main__':

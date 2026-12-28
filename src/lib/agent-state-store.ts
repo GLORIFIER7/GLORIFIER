@@ -133,6 +133,25 @@ export class PostgresAgentStateStore {
     return (typeof payload === 'string' ? JSON.parse(payload) : payload) as T;
   }
 
+  /** Compare the full reviewed payload under the row lock before starting work. */
+  async claimApprovedAgentTask(task: AgentStateRecord): Promise<boolean> {
+    if (task.status !== 'awaiting-approval') return false;
+    const result = await this.query(
+      `UPDATE glorifier_agent_state
+       SET status = 'running',
+           payload = payload || jsonb_build_object(
+             'status', 'running',
+             'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+           ),
+           updated_at = NOW()
+       WHERE kind = 'task' AND id = $1 AND status = 'awaiting-approval'
+         AND payload = $2::jsonb
+       RETURNING id`,
+      [task.id, JSON.stringify(task)],
+    );
+    return result.rows.length === 1;
+  }
+
   /**
    * Refreshes the lease timestamp only while the task is still running.
    * The status predicate prevents a late heartbeat from reverting completion.

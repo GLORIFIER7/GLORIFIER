@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
-import { persistConnectionApprovalAtomically, createMemoizedAsyncInitializer } from './connection-approval.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { decideConnectionApprovalAtomically, persistConnectionApprovalAtomically, createMemoizedAsyncInitializer } from './connection-approval.ts';
 import { test } from 'node:test';
 
 test('persists connection approvals atomically and memoizes initialization safely', async () => {
@@ -67,4 +68,42 @@ test('persists connection approvals atomically and memoizes initialization safel
   assert.equal(retryCalls, 2, 'a failed initialization must clear the cached promise so later calls can retry');
   
   console.log('atomic connection approval persistence tests: PASS');
+});
+
+test('a decision and its audit event are one statement, and a decided request matches nothing', async () => {
+  const calls: Array<{ sql: string; values?: unknown[] }> = [];
+  const input = { approvalId: 'approval-1', eventId: 'event-1', decision: 'approved' as const, decidedBy: 'owner-1' };
+  const row = { id: 'approval-1', status: 'approved' };
+  assert.deepEqual(await decideConnectionApprovalAtomically(async (sql, values) => { calls.push({ sql, values }); return { rows: [row] }; }, input), row);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].sql, /UPDATE\s+connection_approvals/i);
+  assert.match(calls[0].sql, /status = 'pending'/i);
+  assert.match(calls[0].sql, /INSERT\s+INTO\s+connection_events/i);
+  assert.deepEqual(calls[0].values, ['approval-1', 'approved', 'owner-1', 'event-1', false]);
+  assert.equal(await decideConnectionApprovalAtomically(async () => ({ rows: [] }), input), null);
+});
+
+test('retry can finish an interrupted rejection without rewriting the decision or its audit', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE connection_approvals (id TEXT PRIMARY KEY, status TEXT, decided_by TEXT, action TEXT, related_task_id TEXT);
+    INSERT INTO connection_approvals VALUES ('approval-1','rejected','owner-1','agent-task','task-1')`);
+  // The decision was committed, but the task update failed. The PostgreSQL write
+  // returns no row on retry. Exercise the actual follow-up read against this snapshot.
+  const query = async (sql: string, values: unknown[] = []) => {
+    if (sql.startsWith('WITH decided')) return { rows: [] };
+    assert.match(sql, /^SELECT /);
+    return { rows: db.prepare(sql).all({ $1: String(values[0]), $2: String(values[1]) }) };
+  };
+  const input = { approvalId: 'approval-1', eventId: 'event-2', decision: 'rejected' as const, decidedBy: 'owner-1', resume: true };
+  const retry = await decideConnectionApprovalAtomically(query, input);
+  assert.equal(retry?.related_task_id, 'task-1');
+  assert.equal(retry?.status, 'rejected');
+  for (const change of [{ resume: false }, { decidedBy: 'owner-2' }, { approvalId: 'other' }, { decision: 'approved' as const }]) {
+    assert.equal(await decideConnectionApprovalAtomically(query, { ...input, ...change }), null);
+  }
+  db.exec("UPDATE connection_approvals SET status='approved'");
+  assert.equal(await decideConnectionApprovalAtomically(query, input), null);
+  db.exec("UPDATE connection_approvals SET status='rejected', related_task_id=NULL");
+  assert.equal(await decideConnectionApprovalAtomically(query, input), null);
 });

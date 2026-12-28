@@ -42,7 +42,9 @@ into one explicitly mapped native scope:
 ```
 
 All records must match the given scope/tenant/subject/category, be `NOT VERIFIED`
-and have version `1`. The input is limited to 1,000 records and 16 KiB per line.
+and have version `1`. The input is limited to 1,000 records, 16 MiB and 16 KiB per
+line including the line feed. Text that Python or JavaScript would trim to nothing
+is refused, as in the other readers.
 Malformed JSON, duplicate keys, unknown/missing fields, invalid timestamps, bad
 UTF-8, oversize values and context mismatches return exit code 2 before any
 write. An existing identical row (same value, source, timestamps) is skipped;
@@ -50,6 +52,21 @@ any difference is a conflict that rolls back the whole batch. Import never
 overwrites or synchronizes. `--dry-run` validates read-only and creates no
 database file. Success prints a JSON count summary. This is not authentication
 and does not promote evidence status.
+
+## Records with history (memory v2)
+
+```sh
+./glorifier-memory DB import-v2 TENANT SUBJECT BUNDLE --dry-run
+./glorifier-memory DB import-v2 TENANT SUBJECT BUNDLE
+./glorifier-memory DB export-v2 TENANT SUBJECT > bundle.jsonl
+./glorifier-memory DB erase-v2 TENANT SUBJECT KEY
+```
+
+These keep every revision of one owner's records in a separate `memory_v2` table and
+give the same bytes back. An import is all or nothing: it adds new records and next
+revisions, skips identical ones, and refuses a fork. This program does not compute
+SHA-256, so check a bundle with `scripts/memory/memory_record_v2.py verify` first. See
+[Portable memory records v2](../../docs/architecture/portable-memory-records-v2.md).
 
 Data is persisted in SQLite, using prepared statements, atomic updates, write-ahead logging, and `synchronous=FULL`. It survives process restarts as long as **the database file and WAL are on stable retained storage**. It does not provide infinite retention, replication, automatic cloud sync, encryption, semantic search, hallucination prevention, or cross-provider shared memory. Test restoration of backups and use independent encrypted off-device backups for disaster recovery.
 
