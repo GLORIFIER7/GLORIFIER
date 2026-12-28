@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import {
+  claimApprovedAgentTask,
   createAgentTask,
   getAgentTask,
   getAgentRuntimePersistenceStatus,
@@ -203,6 +204,17 @@ try {
   );
   assert.equal((await listAgentTasks(10, 'bob-uid')).length, 10);
 
+  const waiting = await requireAgentTaskUpdate(aliceOlderTask.id, {
+    status: 'awaiting-approval',
+    approvalQuota: { kind: 'customer', uid: 'alice-uid' },
+  });
+  assert.equal(await claimApprovedAgentTask({ ...waiting, approvalQuota: { kind: 'owner' } }), false);
+  assert.deepEqual(await Promise.all([
+    claimApprovedAgentTask(waiting),
+    claimApprovedAgentTask(waiting),
+  ]), [true, false], 'only one approval may proceed to quota reservation');
+  assert.equal((await getAgentTask(waiting.id))?.status, 'running');
+
   await assert.rejects(
     () => requireAgentTaskUpdate('missing-task', { status: 'running' }),
     /Agent task missing-task no longer exists/,
@@ -248,6 +260,7 @@ try {
   process.env.DATABASE_URL = 'postgresql://unit-test.invalid/glorifier';
   assert.equal(await initializeAgentRuntimePersistence(durableStore), true);
   assert.equal(getAgentRuntimePersistenceStatus().cachedTasks, 0);
+  assert.equal(await claimApprovedAgentTask(waiting), false, 'a store without atomic claims must fail closed');
   const durableTask = await createAgentTask({
     capability: 'research',
     objective: 'Verify durable task state remains database-backed.',

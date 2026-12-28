@@ -25,6 +25,7 @@ export type AgentTask = {
   requester: string;
   connectionId?: string;
   approvalRequired?: boolean;
+  approvalQuota?: { kind: 'customer'; uid: string } | { kind: 'owner' | 'internal' };
   createdAt: string;
   updatedAt: string;
   status: 'queued' | 'awaiting-approval' | 'running' | 'completed' | 'failed';
@@ -98,7 +99,8 @@ const agents: AgentCard[] = [
   { id: 'finance-scientist', name: 'GLORIFIER Finance Scientist', role: 'institutional-finance-intelligence', capabilities: ['portfolio-intelligence', 'multi-asset-risk', 'scenario-analysis', 'stress-testing', 'capital-allocation', 'valuation', 'financial-forensics', 'liquidity-analysis'], endpoint: '/api/agents/finance-scientist', protocol: 'GLORIFIER-A2A-v1', status: 'registered' }
 ];
 
-type AgentRuntimePersistence = Pick<PostgresAgentStateStore, 'initialize' | 'get' | 'list' | 'save' | 'recoverInterruptedTasks' | 'heartbeatRunningTask'>;
+type AgentRuntimePersistence = Pick<PostgresAgentStateStore, 'initialize' | 'get' | 'list' | 'save' | 'recoverInterruptedTasks' | 'heartbeatRunningTask'>
+  & Partial<Pick<PostgresAgentStateStore, 'claimApprovedAgentTask'>>;
 
 const TASK_HEARTBEAT_INTERVAL_MS = 60_000;
 const TASK_STALE_AFTER_MS = 30 * 60_000;
@@ -318,6 +320,18 @@ export function getAgentTaskRecoveryObservation(
       ? 'heartbeat-overdue'
       : 'startup-recovery-eligible';
   return { state, lastUpdatedAt: task.updatedAt, ageMs };
+}
+
+/** Only the winner may reserve quota and dispatch the reviewed task. */
+export async function claimApprovedAgentTask(task: AgentTask): Promise<boolean> {
+  assertAgentRuntimeReady();
+  if (task.status !== 'awaiting-approval') return false;
+  if (persistence) return persistence.claimApprovedAgentTask?.(task) ?? false;
+  // No await between comparing the snapshot and replacing the in-memory record.
+  const current = tasks.get(task.id);
+  if (current?.status !== 'awaiting-approval' || JSON.stringify(current) !== JSON.stringify(task)) return false;
+  tasks.set(task.id, { ...current, status: 'running', updatedAt: new Date().toISOString() });
+  return true;
 }
 
 export async function heartbeatAgentTask(id: string): Promise<boolean> {
