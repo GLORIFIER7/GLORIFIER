@@ -140,6 +140,25 @@ test('refreshes running-task leases and refuses late heartbeats after completion
   assert.equal(await store.heartbeatRunningTask(recentTask.id), false, 'late heartbeat must not revive a completed task');
 });
 
+test('only one worker can start the unchanged approved task', async () => {
+  const task = {
+    id: 'task-approval-' + randomUUID(),
+    status: 'awaiting-approval',
+    approvalQuota: { kind: 'customer', uid: 'alice' },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  await store.save('task', task);
+  const altered = { ...task, approvalQuota: { kind: 'owner' } };
+  assert.equal(await store.claimApprovedAgentTask(altered), false);
+  const claims = await Promise.all([store.claimApprovedAgentTask(task), peerStore.claimApprovedAgentTask(task)]);
+  assert.equal(claims.filter(Boolean).length, 1);
+  const running = await store.get<typeof task>('task', task.id);
+  assert.equal(running?.status, 'running');
+  assert.deepEqual(running?.approvalQuota, task.approvalQuota);
+  assert.equal(await store.claimApprovedAgentTask(task), false);
+});
+
 test('isolates task queries by requester before applying the limit', async () => {
   const baseTask = {
     id: 'task-requester-' + randomUUID(),

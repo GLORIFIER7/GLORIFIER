@@ -2,6 +2,7 @@ import { stripTrailingSlashes } from '../linear-string.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { recordConnectionEvent, registerConnection, registerConnectionWithEventAtomically, withdrawConnectionAuthorizationOutsideGeneration } from '../connection-registry.ts';
 import { redactUrlCredentials } from '../credential-redaction.ts';
+import { ollamaModelNames, ollamaServerUrl } from './ollama-endpoint.ts';
 
 export type ProviderAvailability = 'available' | 'unconfigured' | 'quota_exhausted' | 'rate_limited' | 'auth_failure' | 'capability_mismatch' | 'unreachable' | 'error';
 export interface DiscoveredProvider { id:string; name:string; kind:'native'|'openai-compatible'|'router'|'self-hosted'; endpoint:string; configured:boolean; authenticated:boolean; availability:ProviderAvailability; capabilities:string[]; models:string[]; latencyMs:number|null; lastCheckedAt:string|null; cooldownUntil:string|null; reason:string|null; authorization:'configured'|'pending'|'not-configured'; inferenceVerifiedAt?:string|null; }
@@ -232,7 +233,7 @@ async function probe(d:ProviderDefinition):Promise<DiscoveredProvider> {
   let result:{response:Response;text:string;body:any};
   if(d.id==='gemini') result=await fetchJson(providerRequestUrl(requestEndpoint, '/models'),{accept:'application/json','x-goog-api-key':env(d.keyEnv)});
   else if(d.id==='anthropic') result=await fetchJson(providerRequestUrl(requestEndpoint, '/models'),{accept:'application/json','x-api-key':env(d.keyEnv),'anthropic-version':'2023-06-01',...(env(d.workspaceIdEnv)?{'anthropic-workspace-id':env(d.workspaceIdEnv)}:{})});
-  else if(d.id==='ollama') result=await fetchJson(providerRequestUrl(requestEndpoint, '/api/tags'),{accept:'application/json',...(env(d.keyEnv)?{authorization:'Bearer '+env(d.keyEnv)}:{})});
+  else if(d.id==='ollama') result=await fetchJson(providerRequestUrl(ollamaServerUrl(requestEndpoint), '/api/tags'),{accept:'application/json',...(env(d.keyEnv)?{authorization:'Bearer '+env(d.keyEnv)}:{})});
   else result=await fetchJson(modelListUrl(requestEndpoint),{accept:'application/json',authorization:'Bearer '+env(d.keyEnv)});
   let availability=classify(result.response.status,result.text);
   const hasSupportedModelList = Array.isArray(result.body?.data) || Array.isArray(result.body?.models);
@@ -242,7 +243,7 @@ async function probe(d:ProviderDefinition):Promise<DiscoveredProvider> {
   const rawModels=Array.isArray(result.body?.data)?result.body.data.map((m:any)=>String(m.id||m.name||'')).filter(Boolean):Array.isArray(result.body?.models)?result.body.models.map((m:any)=>String(m.name||m.model||'')).filter(Boolean):[];
   const models=d.id==='gemini'
     ? rawModels.map((model:string)=>model.replace(/^models\//,''))
-    : rawModels;
+    : d.id==='ollama' ? ollamaModelNames(rawModels) : rawModels;
 
   // NVIDIA model-list access only proves endpoint reachability, not credential validity
   // for inference. The explicit authorization flag remains separate; the first actual

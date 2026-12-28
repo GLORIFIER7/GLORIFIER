@@ -76,20 +76,24 @@ export async function reserveAiRequest(req: AuthenticatedRequest, res: Response)
     res.status(401).json({ ok: false, error: 'Authentication required' });
     return false;
   }
-  let reserved: boolean;
-  try {
-    reserved = await takeAiRequest(customer);
-  } catch {
-    reportFailure();
-    res.status(503).json({ ok: false, error: 'AI quota reservation unavailable' });
-    return false;
-  }
-  if (!reserved) {
-    res.status(402).json({
-      ok: false,
-      error: `No AI requests left. ${FREE_AI_REQUESTS} per 30 days are free.`,
-    });
+  const result = await reserveCustomerAiRequest(customer);
+  if (result.ok === false) {
+    res.status(result.status).json({ ok: false, error: result.error });
     return false;
   }
   return true;
+}
+
+/** The authenticated submitter may differ from the owner approving a queued task. */
+export async function reserveCustomerAiRequest(customer: string): Promise<
+  { ok: true } | { ok: false; status: 401 | 402 | 503; error: string }
+> {
+  if (!customer?.trim()) return { ok: false, status: 401, error: 'Authentication required' };
+  try {
+    if (await takeAiRequest(customer)) return { ok: true };
+    return { ok: false, status: 402, error: `No AI requests left. ${FREE_AI_REQUESTS} per 30 days are free.` };
+  } catch {
+    reportFailure();
+    return { ok: false, status: 503, error: 'AI quota reservation unavailable' };
+  }
 }

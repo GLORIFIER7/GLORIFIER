@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { Pool } from 'pg';
-import { listProvenanceEvents, verifyProvenanceChain } from './provenance';
+import { appendProvenanceEvent, appendProvenanceEventOnce, findProvenanceEvent, isProvenanceEventIntact, listProvenanceEvents, verifyProvenanceChain } from './provenance';
 
 const timestamp = '2026-01-01T00:00:00.000Z';
 
@@ -151,4 +151,54 @@ test('bounded verification reports its actual window, not an independent attesta
     assert.equal(result.ok, false);
     assert.deepEqual(result.failures.map(failure => failure.reason), ['previous_hash_mismatch', 'event_hash_mismatch']);
   });
+});
+
+test('an appended event reads back intact, and a once-only event is recorded once', async t => {
+  const oldUrl = process.env.DATABASE_URL;
+  const oldEnv = process.env.NODE_ENV;
+  process.env.DATABASE_URL = 'postgresql://fixture@127.0.0.1:1/fixture';
+  process.env.NODE_ENV = 'test';
+  t.after(() => {
+    if (oldUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = oldUrl;
+    if (oldEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = oldEnv;
+  });
+
+  // Keeps rows the way PostgreSQL does: the payload as JSON and an empty reference as NULL.
+  const rows: Array<Record<string, any>> = [];
+  const query = async (sql: string, args: any[] = []) => {
+    if (sql.includes('INSERT INTO')) {
+      const [id, sequence, event_type, actor_id, payload, source_ref, external_ref, previous_hash, event_hash, created_at] = args;
+      rows.push({ id, sequence, event_type, actor_id, payload: JSON.parse(payload), source_ref, external_ref, previous_hash, event_hash, created_at });
+      return { rows: [] };
+    }
+    if (sql.includes('external_ref = $2')) return { rows: rows.filter(row => row.event_type === args[0] && row.external_ref === args[1]).slice(0, 1) };
+    if (sql.includes('ORDER BY sequence DESC LIMIT 1')) return { rows: rows.slice(-1) };
+    if (sql.includes('ORDER BY sequence DESC LIMIT $1')) return { rows: [...rows].reverse().slice(0, args[0]) };
+    return { rows: [] };
+  };
+  t.mock.method(Pool.prototype, 'query', query);
+  t.mock.method(Pool.prototype, 'connect', async () => ({ query, release() {} }));
+
+  // An evidence node without a payload, a date and an empty reference are all stored differently
+  // from how they were passed in. None of that is tampering.
+  await appendProvenanceEvent('observation', 'fixture', { evidenceNodeId: 'n1', payload: undefined, seenAt: new Date(timestamp) }, { sourceRef: '' });
+  await appendProvenanceEvent('evidence', 'fixture', { nested: { gone: undefined, kept: null } });
+  const chain = await verifyProvenanceChain();
+  assert.deepEqual(chain.failures, []);
+  assert.equal(chain.checked, 2);
+
+  const first = await appendProvenanceEventOnce('evidence', 'fixture', { total: 1 }, 'mission:1:receipt');
+  const again = await appendProvenanceEventOnce('evidence', 'fixture', { total: 2 }, 'mission:1:receipt');
+  assert.equal(first.created, true);
+  assert.equal(again.created, false);
+  assert.equal(again.event.id, first.event.id);
+  assert.equal(rows.length, 3);
+  const found = await findProvenanceEvent('evidence', 'mission:1:receipt');
+  assert.deepEqual(found?.payload, { total: 1 });
+  assert.equal(isProvenanceEventIntact(found!), true);
+  assert.equal(isProvenanceEventIntact({ ...found!, payload: { total: 2 } }), false);
+  assert.equal(await findProvenanceEvent('evidence', 'mission:2:receipt'), null);
+  await assert.rejects(appendProvenanceEventOnce('evidence', 'fixture', {}, ' '), /external reference/);
 });
