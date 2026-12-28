@@ -72,9 +72,27 @@ export const MissionReportView: React.FC<ReportProps> = ({ report, busy, onCance
   );
 };
 
+type ReportButtonProps = {
+  available: boolean;
+  selected: boolean;
+  busy: boolean;
+  title: string;
+  onRead: () => void;
+};
+
+export const MissionReportButton: React.FC<ReportButtonProps> = ({ available, selected, busy, title, onRead }) => {
+  if (!available) return null;
+  const label = selected ? 'Refresh report' : 'Open report';
+  return (
+    <button type="button" className={`${button} mt-3`} disabled={busy} onClick={onRead}
+      aria-label={`${label} for ${title}`}>{label}</button>
+  );
+};
+
 /** Ask for a mission, follow it, stop it and read its report. The server allows this for the owner only. */
 export const MissionControl: React.FC = () => {
   const [missions, setMissions] = useState<MissionSummary[]>([]);
+  const [closeoutAvailable, setCloseoutAvailable] = useState(false);
   const [report, setReport] = useState<MissionReport | null>(null);
   const [objective, setObjective] = useState('');
   // Kept until the server accepts the request, so sending it again cannot create a second mission.
@@ -87,9 +105,15 @@ export const MissionControl: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setMissions((await request('')).missions || []);
+      const answer = await request('');
+      const available = answer.control?.closeoutAvailable === true;
+      setMissions(answer.missions || []);
+      setCloseoutAvailable(available);
+      if (!available) setReport(null);
       setProblem('');
     } catch (error) {
+      setCloseoutAvailable(false);
+      setReport(null);
       setProblem(error instanceof Error ? error.message : 'The missions could not be read.');
     } finally {
       setLoading(false);
@@ -135,6 +159,9 @@ export const MissionControl: React.FC = () => {
           <button type="button" className={`${button} mt-2`} disabled={busy || !objective.trim()} onClick={() => void create()}>Ask for this mission</button>
         </div>
       )}
+      {!loading && !problem && !closeoutAvailable && (
+        <p className="text-sm text-slate-400">Mission reports and close-out actions are unavailable on this server.</p>
+      )}
       {isKnownEmpty({ loading, problem, count: missions.length })
         ? <p className="text-sm text-slate-400">No missions yet.</p>
         : missions.map(mission => (
@@ -142,12 +169,14 @@ export const MissionControl: React.FC = () => {
             <div className="font-semibold">{mission.title}</div>
             <p className="mt-1 text-xs text-slate-400">{missionStatus(mission.status)} · {new Date(mission.updatedAt).toLocaleString()} · <span className="break-all">{mission.id}</span></p>
             {isOpenMission(mission.status) && mission.lastError && <p className="mt-1 text-xs text-amber-200">{mission.lastError}</p>}
-            {report?.missionId === mission.id
-              ? <MissionReportView key={report.reportSha256} report={report} busy={busy}
+            <MissionReportButton available={closeoutAvailable} selected={report?.missionId === mission.id}
+              busy={busy} title={mission.title} onRead={() => void read(mission.id)} />
+            {closeoutAvailable && report?.missionId === mission.id && (
+              <MissionReportView key={report.reportSha256} report={report} busy={busy}
                   onCancel={reason => void decide('cancel', { reason })}
                   onReconcile={decisions => void decide('reconcile', { decisions })}
                   onReview={decision => void decide('review', { decision, reportSha256: report.reportSha256 })} />
-              : <button type="button" className={`${button} mt-3`} disabled={busy} onClick={() => void read(mission.id)} aria-label={`Open report for ${mission.title}`}>Open report</button>}
+            )}
           </article>
         ))}
     </section>

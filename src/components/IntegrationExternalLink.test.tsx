@@ -20,7 +20,7 @@ import { AgentNetworkDashboard } from './AgentNetworkDashboard';
 import { ConnectionAuthorizationDashboard } from './ConnectionAuthorizationDashboard';
 import { IntegrationExternalLink } from './IntegrationExternalLink';
 import { LinuxHostControl } from './LinuxHostControl';
-import { MissionControl, MissionReportView } from './MissionControl';
+import { MissionControl, MissionReportButton, MissionReportView } from './MissionControl';
 import { PendingApprovalList } from './PendingConnectionApprovals';
 import { SocialSignInButton } from './SocialSignInButton';
 
@@ -270,6 +270,18 @@ test('an approval request says what a tap does, and its outcome is never better 
   assert.match(approvalOutcome('approved', false, { task: { status: 'failed', error: 'no provider' } }), /failed: no provider/);
   assert.match(approvalOutcome('approved', true, { executionStarted: false }), /Nothing was run/);
   assert.equal(approvalOutcome('approved', false, { error: 'Already decided' }), 'Already decided');
+});
+
+test('reports are gated by server capability and can be refreshed while selected', () => {
+  const render = (available: boolean, selected: boolean, busy = false) =>
+    renderToStaticMarkup(createElement(MissionReportButton, {
+      available, selected, busy, title: 'Verify receipt', onRead: () => {},
+    }));
+  assert.equal(render(false, false), '');
+  assert.equal(render(false, true), '');
+  assert.match(render(true, false), /aria-label="Open report for Verify receipt"/);
+  assert.match(render(true, true), /aria-label="Refresh report for Verify receipt"/);
+  assert.match(render(true, true, true), /disabled/);
 });
 
 test('a mission report offers only the decisions its state allows, and is never called finished too early', () => {
