@@ -38,6 +38,7 @@ async function takeAiRequest(customer: string): Promise<boolean> {
 
   const id = `gwu-${crypto.randomUUID()}`;
   const client = await pool.connect();
+  let discard = false;
   try {
     await client.query('BEGIN');
     // One request of a customer at a time, or requests sent together would pass the limit together.
@@ -50,10 +51,11 @@ async function takeAiRequest(customer: string): Promise<boolean> {
     await client.query('COMMIT');
     return free.rowCount === 1;
   } catch (error) {
-    try { await client.query('ROLLBACK'); } catch {}
+    // A failed rollback leaves this session unfit for another reservation.
+    try { await client.query('ROLLBACK'); } catch { discard = true; }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
