@@ -59,6 +59,7 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
       "app.post('/api/ai/collaborate'",
       "app.post('/api/compute/task'",
       "app.post('/api/agents/tasks'",
+      "app.post('/api/connections/approvals/:approvalId/decision'",
     ].map((start) => section(start, '\n});\n')),
   ].join('\n');
   const routes = new Map();
@@ -76,19 +77,21 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
     requestsAiProbe: () => true,
     requireAuthenticationForAiProbe: null,
     reserveAiRequest,
+    requireOwner: null,
     gpt247State: { enabled: false, cyclesCompleted: 0 },
     randomUUID,
     aiOrchestrator: { collaborate: async (_messages, ids) => ids.map((id) => answers[id]).filter(Boolean) },
     isInternalServiceRequest: (req) => req.internal === true,
     isStandingGeminiRequest: (mission, body) => mission === standing.mission && isDeepStrictEqual(body, standing.body),
     planStandingGeminiMission: async (mission) => standing.plan(mission),
-    isOwner: () => false,
-    resolveAgentTaskRequester: (_uid, requester) => requester,
+    isOwner: (auth) => auth?.owner === true,
+    resolveAgentTaskRequester: (uid, requester, mayOverride) => mayOverride ? requester : uid || null,
     createAgentTask: standing.createAgentTask ?? (async (task) => ({ id: 'task', ...task })),
     requireAgentTaskUpdate: async (_id, patch) => patch,
     updateAgentTask: async (_id, patch) => patch,
     withAgentTaskHeartbeat: (_id, run) => run(),
     agentTaskInferencePatch: ({ text }) => ({ status: 'completed', result: { artifact: text } }),
+    ...standing.approvals,
     executeComputeTask: async () => answers.compute ?? { status: 'failed', error: 'no compute resource' },
     executeThroughProviderRegistry: async ({ requiredProvider = 'openai' }) => {
       onDispatch(requiredProvider);
@@ -106,13 +109,13 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
     },
   }, { contextCodeGeneration: { strings: false, wasm: false } });
 
-  return async (path, body = {}, internal = false) => {
+  return async (path, body = {}, internal = false, auth = { uid: 'customer' }) => {
     const result = { status: 200, body: undefined };
     const response = {
       status(code) { result.status = code; return response; },
       json(data) { result.body = JSON.parse(JSON.stringify(data)); return response; },
     };
-    await routes.get(path)({ body, internal, query: {} }, response);
+    await routes.get(path)({ body, internal, auth, params: { approvalId: 'approval' }, query: {} }, response);
     assert.deepEqual(errors, [], path);
     return result;
   };
@@ -238,6 +241,70 @@ test('quota is reserved once per dispatch, after validation, and a refusal stops
   await ready('/api/ai/work-together-gpt');
   assert.equal(attempts - before, 1);
   assert.deepEqual(dispatched.sort(), ['gemini', 'openai']);
+});
+
+test('only a claimed approval can use the original customer quota, never the approver’s', async () => {
+  const owner = { uid: 'approver', owner: true };
+  const path = '/api/connections/approvals/:approvalId/decision';
+  const body = {
+    capability: 'synthesis', objective: 'fixture', connectionId: 'high',
+    requester: 'human-owner', approvalQuota: { kind: 'owner' }, input: { approvalQuota: { kind: 'owner' } },
+  };
+  for (const scenario of ['exhausted', 'unavailable', 'accepted', 'rejected', 'legacy', 'mismatch', 'stale', 'owner', 'internal']) {
+    const events = [];
+    let task, approval;
+    const patch = async (_id, changes) => (task = { ...task, ...changes });
+    const call = aiRoutes({ openai: { text: 'ok', model: 'fixture' } }, async () => {
+      throw new Error('must not reserve against the approver or at intake');
+    }, () => events.push('dispatch'), { approvals: {
+      getConnection: async () => ({ status: 'authorized', risk: 'high' }),
+      createAgentTask: async input => (task = { id: 'task', status: 'queued', ...input }),
+      getAgentTask: async () => task,
+      requireAgentTaskUpdate: patch,
+      updateAgentTask: patch,
+      requestConnectionApproval: async (connectionId, requestedBy, action, scope, relatedTaskId) =>
+        (approval = { id: 'approval', connectionId, requestedBy, action, scope, relatedTaskId }),
+      getConnectionApproval: async () => approval,
+      decideConnectionApproval: async () => approval,
+      claimApprovedAgentTask: async expected => {
+        if (scenario === 'stale' || expected !== task || task.status !== 'awaiting-approval') return false;
+        task = { ...task, status: 'running' };
+        return true;
+      },
+      reserveCustomerAiRequest: async uid => {
+        assert.equal(task.status, 'running');
+        events.push('reserve:' + uid);
+        if (scenario === 'exhausted' || scenario === 'unavailable') {
+          return { ok: false, status: scenario === 'exhausted' ? 402 : 503, error: scenario };
+        }
+        return { ok: true };
+      },
+    } });
+    const submitter = scenario === 'owner' ? owner : scenario === 'internal' ? null : { uid: 'customer' };
+    assert.equal((await call('/api/agents/tasks', body, scenario === 'internal', submitter)).status, 202);
+    assert.deepEqual(events, []);
+    if (scenario === 'legacy') delete task.approvalQuota;
+    if (scenario === 'mismatch') task.approvalQuota = { kind: 'customer', uid: 'other' };
+    const decide = () => call(path, { decision: scenario === 'rejected' ? 'rejected' : 'approved' }, false, owner);
+    if (scenario === 'accepted') {
+      const both = await Promise.all([decide(), decide()]);
+      assert.deepEqual(both.map(x => x.status).sort(), [200, 409]);
+      assert.deepEqual(events, ['reserve:customer', 'dispatch']);
+    } else {
+      const result = await decide();
+      if (scenario === 'unavailable' || scenario === 'exhausted') {
+        assert.equal(result.status, scenario === 'exhausted' ? 402 : 503);
+        assert.equal(task.status, 'failed');
+        assert.deepEqual(events, ['reserve:customer']);
+      } else if (scenario === 'owner' || scenario === 'internal') {
+        assert.equal(result.status, 200);
+        assert.deepEqual(events, ['dispatch']);
+      } else {
+        assert.equal(result.status, scenario === 'rejected' ? 200 : 409);
+        assert.deepEqual(events, []);
+      }
+    }
+  }
 });
 
 test('a standing job set to free Gemini never reaches another provider', async () => {
