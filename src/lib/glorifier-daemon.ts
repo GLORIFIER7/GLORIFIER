@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { runGlobalVerificationFabricNow } from './global-verification-fabric';
 import { runAgentMinerCycle } from './agent-miner';
+import { recoverInterruptedAgentTasks } from './agent-runtime';
 import { runInternetDiscoveryFabricCycle } from './internet-discovery-fabric';
 import { runModelNetworkDiscovery } from './model-network';
 import { synchronizeAIWebNetwork } from './ai-web-network';
@@ -121,6 +122,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
         // Newly scheduled work never reserves a payout or dispatches its AI council.
         return runAutonomousGrowthCycle();
       }],
+      ['agent-task-recovery', () => recoverInterruptedAgentTasks()],
       ['autopilot-mission-recovery', async () => ({
         persistence: getAutopilotMissionControlStatus(),
         recovered: await recoverAutopilotMissionsIfAvailable(),

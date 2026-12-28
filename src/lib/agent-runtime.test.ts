@@ -7,6 +7,7 @@ import {
   getAgentRuntimePersistenceStatus,
   getAgentTaskRecoveryObservation,
   heartbeatAgentTask,
+  recoverInterruptedAgentTasks,
   withAgentTaskHeartbeat,
   initializeAgentRuntimePersistence,
   listAgentTasks,
@@ -110,7 +111,8 @@ try {
     staleAfterMinutes: 30,
     heartbeatIntervalMs: 60_000,
     heartbeatCoverage: ['agent-task-inference', 'governance-cycle'],
-    startupRecoveryOnly: true,
+    startupRecoveryOnly: false,
+    periodicRecovery: 'glorifier-daemon-cycle',
     interruptedWithinGracePeriodMayRemainRunning: true,
     automaticReplay: false,
   });
@@ -230,6 +232,7 @@ try {
   } as unknown as PostgresAgentStateStore;
   await assert.rejects(() => initializeAgentRuntimePersistence(failingStore), /database initialization failed/);
   assert.equal(getAgentRuntimePersistenceStatus().mode, 'uninitialized');
+  assert.equal(await recoverInterruptedAgentTasks(), 0, 'without a task store there is nothing to recover');
   await assert.rejects(
     () => createAgentTask({ capability: 'research', objective: 'must remain fail closed', requester: 'test' }),
     /still initializing/,
@@ -238,9 +241,10 @@ try {
   const durableRecords = new Map<string, unknown>();
   let hangNextHeartbeat = false;
   let releaseHangingHeartbeat: (() => void) | undefined;
+  const recoveryRuns: number[] = [];
   const durableStore = {
     initialize: async () => undefined,
-    recoverInterruptedTasks: async () => 0,
+    recoverInterruptedTasks: async (staleAfterMinutes: number) => recoveryRuns.push(staleAfterMinutes) - 1,
     heartbeatRunningTask: async () => {
       if (!hangNextHeartbeat) return true;
       await new Promise<void>((resolve) => { releaseHangingHeartbeat = resolve; });
@@ -259,6 +263,8 @@ try {
 
   process.env.DATABASE_URL = 'postgresql://unit-test.invalid/glorifier';
   assert.equal(await initializeAgentRuntimePersistence(durableStore), true);
+  assert.equal(await recoverInterruptedAgentTasks(), 1, 'recovery runs again after startup');
+  assert.deepEqual(recoveryRuns, [30, 30], 'every recovery leaves a task the same 30 minutes');
   assert.equal(getAgentRuntimePersistenceStatus().cachedTasks, 0);
   assert.equal(await claimApprovedAgentTask(waiting), false, 'a store without atomic claims must fail closed');
   const durableTask = await createAgentTask({
