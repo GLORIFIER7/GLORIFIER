@@ -1089,11 +1089,12 @@ static int import_v2(const char *database, const char *tenant, const char *subje
     FILE *stream = NULL;
     RecordV2 *records = calloc(2, sizeof *records), *previous = NULL;
     char *line = malloc(IMPORT_MAX_LINE + 1);
+    char **snapshot = calloc(V2_MAX_LINES, sizeof *snapshot);
     long n, bytes = 0;
     long long held = 0;
-    int state, expected, count = 0, added = 0, present = 0, started = 0, rc = 1;
+    int state, expected = 0, count = 0, added = 0, present = 0, started = 0, rc = 1;
     const char *problem = NULL;
-    if (!records || !line) { fputs("Import allocation failed\n", stderr); goto done; }
+    if (!records || !line || !snapshot) { fputs("Import allocation failed\n", stderr); goto done; }
     if (!valid_identifier(tenant) || !valid_identifier(subject)) {
         fputs("Invalid import tenant or subject\n", stderr); rc = 2; goto done;
     }
@@ -1107,14 +1108,17 @@ static int import_v2(const char *database, const char *tenant, const char *subje
             fprintf(stderr, "Import rejected: invalid memory-v2 bundle at line %d\n", count);
             rc = 2; goto done;
         }
+        /* A NUL replaces each mandatory LF, keeping the copy within V2_MAX_BYTES. */
+        snapshot[expected] = strdup(line);
+        if (!snapshot[expected]) { fputs("Import allocation failed\n", stderr); goto done; }
+        ++expected;
     }
     if (count == 0) {
         printf("{\"dry_run\":%s,\"validated\":0,\"added\":0,\"already_present\":0}\n", dry_run ? "true" : "false");
         rc = 0; goto done;
     }
-    rewind(stream);
+    if (fseek(stream, 0, SEEK_SET) != 0) { fputs("Cannot rewind import file\n", stderr); goto done; }
     previous = NULL;
-    expected = count;
     count = 0;
 
     if (dry_run) {
@@ -1138,6 +1142,7 @@ static int import_v2(const char *database, const char *tenant, const char *subje
         const char *key = r->base.memory_key;
         int same_key, step;
         ++count;
+        if (strcmp(snapshot[count - 1], line) != 0) { problem = "the file changed while it was read"; break; }
         same_key = previous && strcmp(previous->base.memory_key, key) == 0;
         if (!same_key) {
             sqlite3_reset(newest); sqlite3_reset(owner); sqlite3_reset(seen);
@@ -1190,6 +1195,8 @@ done:
     if (started) sql(db, "ROLLBACK");
     if (db && sqlite3_close(db) != SQLITE_OK) { fputs("Database close failed\n", stderr); rc = 1; }
     if (stream) fclose(stream);
+    while (expected > 0) free(snapshot[--expected]);
+    free(snapshot);
     free(line); free(records);
     return rc;
 }
