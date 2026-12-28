@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 
+/**
+ * Node waits five minutes for an answer that never comes. A capture that is given up on has an
+ * unknown outcome: its checkout stays pending, and a retry refers to the same PayPal operation.
+ */
+const timeLimit = () => AbortSignal.timeout(30_000);
+
 /** A refusal whose text is written for the customer. The text of any other failure is for the log. */
 export class PaymentRefusedError extends Error {}
 
@@ -32,6 +38,7 @@ export async function getPayPalAccessToken(): Promise<string> {
       'Content-Type': 'application/x-www-form-urlencoded',
     },
     body: 'grant_type=client_credentials',
+    signal: timeLimit(),
   });
   if (!response.ok) throw new Error(`PayPal OAuth failed: ${response.status}`);
   const data = await response.json() as { access_token?: string };
@@ -48,6 +55,7 @@ export async function createPayPalOrder(amount: string, currency = 'USD', refere
   const token = await getPayPalAccessToken();
   const response = await fetch(`${paypalBaseUrl()}/v2/checkout/orders`, {
     method: 'POST',
+    signal: timeLimit(),
     headers: {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
@@ -84,6 +92,7 @@ export async function capturePayPalOrder(orderId: string) {
   const response = await fetch(`${orderUrl}/capture`, {
     method: 'POST',
     headers: { ...headers, Prefer: 'return=representation', 'PayPal-Request-Id': requestId },
+    signal: timeLimit(),
   });
   if (response.ok) return response.json();
 
@@ -98,7 +107,7 @@ export async function capturePayPalOrder(orderId: string) {
   const alreadyCaptured = Array.isArray(failure?.details)
     && failure.details.some((detail) => detail?.issue === 'ORDER_ALREADY_CAPTURED');
   if (!alreadyCaptured) throw new PaymentRefusedError(`PayPal capture failed: ${response.status}`);
-  const order = await fetch(orderUrl, { headers });
+  const order = await fetch(orderUrl, { headers, signal: timeLimit() });
   if (!order.ok) throw new Error(`PayPal order lookup failed: ${order.status}`);
   return order.json();
 }
@@ -147,6 +156,7 @@ export async function isPayPalMessage(headers: IncomingHttpHeaders, message: str
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: `${signature.slice(0, -1)},"webhook_event":${message}}`,
+    signal: timeLimit(),
   });
   if (!response.ok) throw new Error(`PayPal signature check failed: ${response.status}`);
   const result = await response.json() as { verification_status?: string };
