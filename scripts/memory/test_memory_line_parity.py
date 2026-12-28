@@ -187,7 +187,22 @@ class MemoryV2ParityTests(FourLanguages):
         lines = [bytes.fromhex(entry["hex"]) if "hex" in entry else entry["line"].encode("utf-8") for entry in V2["lines"]]
         for entry, verdict in zip(V2["lines"], self.verdicts([line + b"\n" for line in lines]), strict=True):
             with self.subTest(name=entry["name"]):
-                self.assertEqual(set(verdict.values()), {entry["valid"]}, verdict)
+                valid = entry["valid"]
+                # The C command imports into a fresh store, not just parses a line.
+                expected = {reader: valid for reader in verdict}
+                if valid and json.loads(entry["line"])["supersedesSha256"] is not None:
+                    expected["c"] = False
+                self.assertEqual(verdict, expected)
+
+    @staticmethod
+    def missing_predecessor_explains_difference(line, verdict):
+        if verdict != {"python": True, "typescript": True, "rust": True, "c": False}:
+            return False
+        try:
+            record = v2.parse_line(line)
+            return (record["tenantId"], record["subjectId"]) == OWNER and record["supersedesSha256"] is not None
+        except (ValueError, KeyError, RecursionError):
+            return False
 
     def test_seeded_mutations(self):
         source = random.Random(1468)
@@ -195,7 +210,8 @@ class MemoryV2ParityTests(FourLanguages):
                  for _ in range(MUTATIONS)]
         verdicts = self.verdicts(lines)
         for line, verdict in zip(lines, verdicts, strict=True):
-            self.assertEqual(len(set(verdict.values())), 1, (line, verdict))
+            if len(set(verdict.values())) != 1:
+                self.assertTrue(self.missing_predecessor_explains_difference(line, verdict), (line, verdict))
         self.assertTrue(any(all(verdict.values()) for verdict in verdicts), "no mutation stayed valid")
 
     def test_a_version_1_store_moves_through_all_four_languages_and_a_restore(self):

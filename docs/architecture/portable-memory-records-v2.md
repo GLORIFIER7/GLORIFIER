@@ -65,6 +65,8 @@ $memory memory.sqlite backup backup.sqlite
 
 - An import adds new records and next revisions, skips identical ones, and refuses the
   whole file if any stored revision differs. It never merges or overwrites.
+  An initial line that names a predecessor may only extend an existing history;
+  a migrated record with no predecessor digest can still start a later-version history.
 - The C store keeps version 2 in its own table. Older programs still open the database.
 - `erase-v2 TENANT SUBJECT KEY` removes a record with its history from that file only.
   Backups, bundles and copies keep theirs until they are deleted too.
@@ -84,8 +86,15 @@ migration that the owner approves; `initialize()` must not run on every request.
 - **Search** is literal and case-insensitive over current, unexpired records. One call
   looks at 500 records at most and returns a cursor, so a full search is possible in
   bounded steps. It is not semantic search and makes no model call.
-- **Backup** is `exportBundle`, read from one consistent snapshot and checked before it
-  is returned. Restoring it into an empty store gives the same bytes again.
+- **Portable export** is `exportBundle`. Each call reads one consistent snapshot and
+  checks the returned bundle. A cursor starts a new transaction; to claim a complete
+  point-in-time scope export, quiesce writes across the pages or use a separately
+  verified snapshot procedure. A key's history is never split. A history larger than
+  10,000 lines or 64 MiB remains in the database, but cannot be exported as one
+  portable bundle. The exporter returns earlier complete keys if available and
+  refuses the over-budget key on the next call; it does not silently drop revisions.
+  Restoring complete portable bundles into an empty store gives the same bytes again.
+  Database-native backup and recovery are separate acceptance requirements.
 
 The store does not authenticate anyone. The calling service must take tenant and
 subject from an authenticated identity, never from the request body.

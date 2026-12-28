@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import { Pool } from 'pg';
-import { formatMemoryBundle, memoryRevisionSha256, parseMemoryBundle, type MemoryRecordV2 } from './memory-record-v2';
+import { formatMemoryBundle, maxBundleLines, memoryRevisionSha256, parseMemoryBundle, type MemoryRecordV2 } from './memory-record-v2';
 import { createPostgresMemoryTransaction } from './postgres-memory-adapter';
 import { PostgresMemoryHistoryStore, type MemoryDraft, type MemoryTransaction } from './postgres-memory-history';
 
@@ -233,6 +233,26 @@ test('an import that forks, reuses a record ID or lost a race changes nothing', 
   assert.equal((await store.get(mine, 'note'))!.content, 'someone was faster');
 });
 
+test('a linked import cannot start with a missing predecessor, but a migrated anchor can', async () => {
+  const first = await stored(draft('note'));
+  const next = { ...first, content: 'later', version: 2, supersedesSha256: digest(first) };
+  assert.equal(await store.erase(mine, 'note', digest(first)), true);
+  const unrelated = await stored(draft('unrelated'));
+  const before = await everything();
+  const bundle = formatMemoryBundle([next]);
+  const plan = await store.planImport(mine, bundle);
+  assert.deepEqual(plan.add, []);
+  assert.equal(plan.conflicts.length, 1);
+  assert.match(plan.conflicts[0].reason, /predecessor/);
+  await assert.rejects(store.applyImport(mine, bundle, plan.planSha256), /conflict/);
+  assert.deepEqual(await everything(), before);
+  const legacy = { ...next, supersedesSha256: null };
+  const anchor = formatMemoryBundle([legacy]);
+  await store.applyImport(mine, anchor, (await store.planImport(mine, anchor)).planSha256);
+  assert.deepEqual(await store.history(mine, 'note'), [legacy]);
+  assert.deepEqual(await store.get(mine, 'unrelated'), unrelated);
+});
+
 test('an erase cannot remove the reviewed history between planning and appending a revision', async () => {
   const first = await stored(draft('note'));
   const next = { ...first, content: 'later', version: 2, supersedesSha256: digest(first) };
@@ -288,9 +308,26 @@ test('a failure or lost connection halfway through a write leaves no part of it'
 test('a damaged stored line is refused, not exported', async () => {
   await stored(draft('note'));
   await pool.query(`UPDATE glorifier_memory_revisions SET line = replace(line, 'Text of', 'Text off')`);
-  await assert.doesNotReject(store.exportBundle(mine), 'one changed first revision is still a valid line');
+  await assert.rejects(store.exportBundle(mine), /stored memory revision integrity/);
   await pool.query(`UPDATE glorifier_memory_revisions SET line = line || ' '`);
   await assert.rejects(store.exportBundle(mine), /invalid memory line/);
+});
+
+test('export rejects mismatched stored revision keys and versions even with valid line digests', async () => {
+  await stored(draft('note'));
+  await assert.doesNotReject(store.exportBundle(mine));
+  await pool.query("UPDATE glorifier_memory_revisions SET memory_key = 'different'");
+  await assert.rejects(store.exportBundle(mine), /stored memory revision integrity/);
+  await pool.query("UPDATE glorifier_memory_revisions SET memory_key = 'note', version = 2");
+  await assert.rejects(store.exportBundle(mine), /stored memory revision integrity/);
+});
+
+test('export refuses two canonical lines stored in one revision row', async () => {
+  const first = await stored(draft('note'));
+  const extra = { ...first, memoryKey: 'other', recordId: 'mem_' + 'f'.repeat(32) };
+  const lines = formatMemoryBundle([first, extra]).toString('utf8').slice(0, -1);
+  await pool.query('UPDATE glorifier_memory_revisions SET line = $1', [lines]);
+  await assert.rejects(store.exportBundle(mine), /stored memory revision integrity/);
 });
 
 test('a scope larger than one bundle is split between records and restores completely', async () => {
@@ -306,6 +343,37 @@ test('a scope larger than one bundle is split between records and restores compl
   const two = await store.exportBundle(mine, one.nextAfterKey!);
   assert.equal(two.nextAfterKey, null);
   assert.deepEqual(Buffer.concat([one.bundle, two.bundle]), Buffer.concat([make(0, 9_000), make(9_000, 3_000)]));
+});
+
+test('a single key at the line limit remains stored after a revision exceeds the portable limit', async () => {
+  const first = await stored(draft('hot'));
+  const chain = [first];
+  while (chain.length < maxBundleLines) {
+    const previous = chain.at(-1)!;
+    chain.push({ ...previous, version: previous.version + 1, content: `revision ${previous.version + 1}`,
+      supersedesSha256: digest(previous) });
+  }
+  const initial = formatMemoryBundle(chain);
+  const plan = await store.planImport(mine, initial);
+  assert.deepEqual(plan.conflicts, []);
+  await store.applyImport(mine, initial, plan.planSha256);
+  const atLimit = await store.exportBundle(mine);
+  assert.equal(atLimit.nextAfterKey, null);
+  assert.deepEqual(atLimit.bundle, initial);
+  const next = await store.revise(draft('hot', { content: 'boundary append' }), digest(chain.at(-1)!));
+  assert.equal(next.outcome, 'stored');
+  assert.equal(next.record!.version, maxBundleLines + 1);
+  await assert.rejects(store.exportBundle(mine), /one memory record is larger than a bundle/);
+  assert.deepEqual(await store.get(mine, 'hot'), next.record);
+  assert.deepEqual(await store.history(mine, 'hot', 2), [next.record, chain.at(-1)]);
+  const earlier = await stored(draft('aaa'));
+  const before = await store.exportBundle(mine);
+  assert.equal(before.nextAfterKey, 'aaa', 'the hot key must not be silently dropped');
+  assert.deepEqual(parseMemoryBundle(before.bundle, mine.tenantId, mine.subjectId), [earlier]);
+  await assert.rejects(store.exportBundle(mine, before.nextAfterKey!), /one memory record is larger than a bundle/);
+  const { rows } = await pool.query('SELECT COUNT(*)::int AS count FROM glorifier_memory_revisions WHERE tenant_id=$1 AND subject_id=$2 AND memory_key=$3',
+    [mine.tenantId, mine.subjectId, 'hot']);
+  assert.equal(rows[0].count, maxBundleLines + 1);
 });
 
 test('a reviewed bundle keeps an offline C store and PostgreSQL in step, in both directions', async () => {

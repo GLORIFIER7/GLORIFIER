@@ -283,7 +283,7 @@ export class PostgresMemoryHistoryStore {
       let bytes = 0;
       let position: [string, number] = [afterKey, Number.MAX_SAFE_INTEGER];
       for (;;) {
-        const page = await query(`SELECT memory_key AS "memoryKey", version, line FROM glorifier_memory_revisions
+        const page = await query(`SELECT memory_key AS "memoryKey", version, revision_sha256 AS "revisionSha256", line FROM glorifier_memory_revisions
           WHERE ${scopeFilter} AND (memory_key, version) > ($3, $4) ORDER BY memory_key, version LIMIT ${exportPage}`,
         [scope.tenantId, scope.subjectId, ...position]);
         for (const row of page.rows) {
@@ -302,7 +302,17 @@ export class PostgresMemoryHistoryStore {
     const kept = deferredKey === null ? rows : rows.filter(row => row.memoryKey !== deferredKey);
     if (deferredKey !== null && kept.length === 0) throw new Error('one memory record is larger than a bundle');
     const bundle = Buffer.from(kept.map(row => `${String(row.line)}\n`).join(''));
-    parseMemoryBundle(bundle, scope.tenantId, scope.subjectId);
+    const records = parseMemoryBundle(bundle, scope.tenantId, scope.subjectId);
+    // Canonical syntax and a valid chain alone cannot detect a changed first or
+    // terminal line. Bind exported bytes to their stored revision identity and digest.
+    if (records.length !== kept.length) throw new Error('stored memory revision integrity check failed');
+    for (const [index, record] of records.entries()) {
+      const row = kept[index];
+      if (record.memoryKey !== row.memoryKey || String(record.version) !== String(row.version) ||
+          memoryRevisionSha256(record) !== row.revisionSha256) {
+        throw new Error('stored memory revision integrity check failed');
+      }
+    }
     return { bundle, sha256: sha256(bundle), nextAfterKey: deferredKey === null ? null : String(kept.at(-1)!.memoryKey) };
   }
 
@@ -339,6 +349,7 @@ export class PostgresMemoryHistoryStore {
       let reason: string | null = null;
       if (storedSha256 !== undefined) reason = 'a stored revision is different';
       else if ((idOwner.get(record.recordId) ?? record.memoryKey) !== record.memoryKey) reason = 'the recordId belongs to another key';
+      else if (!head && record.supersedesSha256 !== null) reason = 'the named predecessor is missing';
       else if (head && !followsRevision(head, record)) reason = 'it does not follow the stored newest revision';
       if (reason) {
         blocked.add(record.memoryKey);

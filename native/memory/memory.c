@@ -1165,6 +1165,8 @@ static int import_v2(const char *database, const char *tenant, const char *subje
             ++present;
         } else if (step != SQLITE_DONE) {
             fputs("Import lookup failed\n", stderr); goto done;
+        } else if (!held && !same_key && r->supersedes[0]) {
+            problem = "the named predecessor is missing"; break;
         } else if (held && (!same_key || r->base.version != held + 1)) {
             problem = "the stored newest revision is not in this file"; break;
         } else {

@@ -58,6 +58,14 @@ class MemoryV2Tests(unittest.TestCase):
             raw = bytes.fromhex(entry['hex']) if 'hex' in entry else entry['line'].encode('utf-8')
             with self.subTest(name=entry['name']):
                 target = self.folder / 'line.sqlite'
+                # A canonical linked line is valid wire data, but importing it alone
+                # cannot establish its predecessor on a new store.
+                if entry['valid'] and json.loads(raw)['supersedesSha256'] is not None:
+                    result = self.load(raw + b'\n', db=target, dry_run=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(b'predecessor', result.stderr)
+                    self.assertFalse(target.exists())
+                    continue
                 result = self.load(raw + b'\n', db=target)
                 self.assertEqual(result.returncode, 0 if entry['valid'] else 2, result.stderr)
                 if entry['valid']:
@@ -70,6 +78,10 @@ class MemoryV2Tests(unittest.TestCase):
                 result = self.load(data, dry_run=True)
                 # C computes no digest, so it cannot see the one fault that needs it.
                 expected = entry['valid'] or entry.get('needsDigest', False)
+                # A wire-valid suffix cannot be persisted in an empty store.
+                if expected and entry['lines'] and json.loads(entry['lines'][0])['supersedesSha256'] is not None:
+                    expected = False
+                    self.assertIn(b'predecessor', result.stderr)
                 self.assertEqual(result.returncode, 0 if expected else 2, result.stderr)
                 self.assertFalse(self.db.exists())
 
@@ -83,6 +95,21 @@ class MemoryV2Tests(unittest.TestCase):
         self.assertEqual(self.counts(self.load([first, second])), (1, 1))
         self.assertEqual(self.counts(self.load([second, revise(second, content='third')])), (1, 1))
         self.assertEqual(self.dump(), v2.dump_bundle([first, second, revise(second, content='third'), other]))
+
+    def test_linked_suffix_needs_predecessor_unlike_a_migrated_anchor(self):
+        first = record()
+        second = revise(first, content='second')
+        unrelated = record('unrelated')
+        self.counts(self.load([unrelated]))
+        before = self.dump()
+        for dry_run in (True, False):
+            result = self.load([second], dry_run=dry_run)
+            self.assertEqual((result.returncode, result.stdout), (2, b''))
+            self.assertIn(b'predecessor', result.stderr)
+            self.assertEqual(self.dump(), before)
+        migrated = {**second, 'supersedesSha256': None}
+        self.assertEqual(self.counts(self.load([migrated])), (1, 0))
+        self.assertEqual(self.dump(), v2.dump_bundle([migrated, unrelated]))
 
     def test_conflicts_leave_everything_as_it_was(self):
         first, second = record(), revise(record(), content='second')
