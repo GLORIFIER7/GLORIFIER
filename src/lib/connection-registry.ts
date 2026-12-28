@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { getPostgresPool } from './db/postgres';
 import { applySchema } from './db/schema-setup';
+import { getPostgresPool } from './db/postgres';
 import { persistConnectionApprovalAtomically, createMemoizedAsyncInitializer } from './connection-approval';
 
 export type ConnectionAuthType = 'oauth2' | 'oidc' | 'api_key' | 'service_account' | 'webhook' | 'public';
