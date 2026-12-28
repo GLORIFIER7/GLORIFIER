@@ -88,3 +88,9 @@ test('temporary Android release keystore is removed even after a failed build', 
   assert.match(cleanup, /if: always\(\)/);
   assert.match(cleanup, /rm -f android\/app\/glorifier-release\.jks/);
 });
+
+test('the kept Android libraries hold no signing material', () => {
+  const cacheStart = workflow.indexOf('      - name: Restore downloaded Android libraries');
+  assert.ok(cacheStart >= 0 && prepareStart > cacheStart, 'the libraries are restored before the keystore exists');
+  assert.match(workflow.slice(cacheStart, prepareStart), /\n {10}path: ~\/\.gradle\/caches\/modules-2\n/);
+});
