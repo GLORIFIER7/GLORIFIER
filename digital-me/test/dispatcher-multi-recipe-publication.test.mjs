@@ -134,7 +134,11 @@ test('a draft merged after a signed update from main is certified on the head th
 function rememberingGithub({tip=null,pull=null,commits={[head]:commit},lose=null}={}){
  const state={tip,pull,commits,effects:[]};
  const effect=(kind,change)=>{state.effects.push(kind);const value=change();if(lose===kind){lose=null;throw Error('answer lost');}return value;};
- const suite={id:14,app:{id:15368},head_sha:head,head_branch:branch};
+ const association=()=>({number:pr,base:state.pull?.base??draft.base,head:state.pull?.head??draft.head});
+ const run={id:12,check_suite_id:14,run_attempt:1,head_branch:branch,head_sha:association().head.sha,event:'pull_request',
+  path:'.github/workflows/ci.yml',conclusion:null,pull_requests:[association()]};
+ const suite={id:14,app:{id:15368},head_sha:run.head_sha,head_branch:branch,pull_requests:[association()]};
+ const jobs={total_count:1,jobs:[{id:13,name:'build',run_id:12,run_attempt:1,head_sha:run.head_sha,status:'in_progress',conclusion:null}]};
  const api=async(path,method='GET',body)=>{
   if(method==='POST'&&path===root+'/git/refs')return effect('branch',()=>{assert.equal(state.tip,null);state.tip=body.sha;return {ref,object:{sha:body.sha}};});
   if(method==='POST'&&path==='/graphql')return effect('commit',()=>{assert.equal(state.tip,base);state.tip=head;return {data:{createCommitOnBranch:{commit:{oid:head}}}};});
@@ -147,12 +151,16 @@ function rememberingGithub({tip=null,pull=null,commits={[head]:commit},lose=null
   if(path===root+'/pulls/'+pr)return state.pull;
   if(path===root+'/pulls/'+pr+'/commits?per_page=100')return Object.values(state.commits);
   if(path.startsWith(root+'/commits/'))return state.commits[path.split('/').at(-1)];
-  if(path.startsWith(root+'/actions/runs?'))return {total_count:1,workflow_runs:[{id:12,check_suite_id:14,head_branch:branch,head_sha:head,event:'pull_request',path:'.github/workflows/ci.yml',conclusion:null}]};
+  if(path.startsWith(root+'/actions/runs?'))return {total_count:1,workflow_runs:[run]};
   if(path===root+'/check-suites/14')return suite;
+  if(path===root+'/actions/runs/12/attempts/1/jobs?per_page=100'){
+   if(state.afterBuild)state.pull={...state.pull,...state.afterBuild};
+   return jobs;
+  }
   throw Error('unexpected route '+path);
  };
  const evidence=createGithubEvidence({api,resolveManifest:async()=>assert.fail('recovery must not trust a candidate')});
- return {state,suite,publish:createReceiptPublisher({api,assertFence:async()=>true}),look:()=>evidence.readInterruptedPublication({missionId,base,digest,recipeId})};
+ return {state,run,suite,jobs,publish:createReceiptPublisher({api,assertFence:async()=>true}),look:()=>evidence.readInterruptedPublication({missionId,base,digest,recipeId})};
 }
 test('a publication cut off after any of its writes is continued, and no write is sent twice',async()=>{
  for(const [kind,left] of [['branch','BRANCH_ONLY'],['commit','COMMIT_ONLY'],['pull','DRAFT']]){
@@ -190,4 +198,49 @@ test('a draft counts as published only once its CI started, and may carry signed
  assert.deepEqual(await updated().look(),{status:'DRAFT',pr,head,signatureVerified:true,ciJobsCreated:true});
  for(const over of [{parents:[{sha:head}]},{commit:{verification:{verified:false,reason:'unsigned'}}},{parents:[{sha:current},{sha:head}]}])
   await assert.rejects(()=>updated(over).look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+});
+
+test('interrupted publication requires the build for the actual pull and its current head',async()=>{
+ for(const change of [
+  f=>{f.run.pull_requests[0].number=pr+1;},
+  f=>{f.suite.pull_requests[0].head={...draft.head,sha:current};},
+  f=>{f.run.pull_requests=[];f.suite.pull_requests=[];},
+  f=>{f.run.head_sha=current;f.suite.head_sha=current;f.jobs.jobs[0].head_sha=current;},
+  f=>{f.jobs.jobs[0].status='queued';},
+  f=>{f.jobs.jobs[0].run_attempt=2;},
+  f=>{f.jobs.jobs=[];f.jobs.total_count=0;},
+ ]){
+  const f=rememberingGithub({tip:head,pull:draft});
+  change(f);
+  await assert.rejects(()=>f.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+  assert.deepEqual(f.state.effects,[]);
+ }
+ const linked=rememberingGithub({tip:head,pull:draft});
+ linked.run.pull_requests=[];
+ assert.equal((await linked.look()).status,'DRAFT');
+});
+
+test('a recovered build on a synthetic merge needs both exact parents',async()=>{
+ const fixture=parents=>{
+  const f=rememberingGithub({tip:head,pull:{...draft,merge_commit_sha:merge},commits:{[head]:commit,[merge]:{sha:merge,parents}}});
+  f.run.head_sha=merge;
+  f.suite.head_sha=merge;
+  f.jobs.jobs[0].head_sha=merge;
+  return f;
+ };
+ assert.equal((await fixture([{sha:base},{sha:head}]).look()).status,'DRAFT');
+ await assert.rejects(()=>fixture([{sha:base},{sha:current}]).look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+});
+
+test('a synthetic build is refused if its test merge changes while CI is read',async()=>{
+ for(const afterBuild of [{merge_commit_sha:current},{state:'closed'}]){
+  const f=rememberingGithub({tip:head,pull:{...draft,merge_commit_sha:merge},
+    commits:{[head]:commit,[merge]:{sha:merge,parents:[{sha:base},{sha:head}]}}});
+  f.run.head_sha=merge;
+  f.suite.head_sha=merge;
+  f.jobs.jobs[0].head_sha=merge;
+  f.state.afterBuild=afterBuild;
+  await assert.rejects(()=>f.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+  assert.deepEqual(f.state.effects,[]);
+ }
 });

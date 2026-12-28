@@ -98,6 +98,34 @@ test('a repair is proven red then green, and the checkout is put back',()=>inRep
   await assert.rejects(()=>recipe.verifyCandidate(dir,'0'.repeat(40)),/SOURCE_CHANGED/);
 }));
 
+test('recipe proofs load local packages without inheriting scheduler credentials',async()=>{
+  const fixture=before[1].toString()+`
+import local from 'fixture-package';
+test('isolated local imports',()=>{
+  assert.equal(local,42);
+  assert.equal(process.env.CI,'true');
+  assert.equal(process.env.DM_TEST_PARENT_ONLY,undefined);
+});
+`;
+  const prior=process.env.DM_TEST_PARENT_ONLY;
+  process.env.DM_TEST_PARENT_ONLY='parent';
+  try{
+    await inRepository(dir=>{
+      example({proof:fixture})(dir);
+      const pkg=join(dir,'node_modules','fixture-package');
+      mkdirSync(pkg,{recursive:true});
+      writeFileSync(join(pkg,'package.json'),'{"type":"module","exports":"./index.mjs"}');
+      writeFileSync(join(pkg,'index.mjs'),'export default 42;');
+    },async(dir,sha)=>{
+      const result=await createPatchRecipe(definition,patch).verifyCandidate(dir,sha);
+      assert.equal(result.outcome,'candidate-created');
+    });
+  }finally{
+    if(prior===undefined)delete process.env.DM_TEST_PARENT_ONLY;
+    else process.env.DM_TEST_PARENT_ONLY=prior;
+  }
+});
+
 test('a test that does not fail without the repair, or a repair that does not pass it, is refused',async()=>{
   const useless=patch.replace('[2,3,4,5]);','[1,2,3,4,5]);');
   await inRepository(example({patch:useless}),async(dir,sha)=>assert.rejects(()=>createPatchRecipe(definition,useless).verifyCandidate(dir,sha),/EXPECTED_REGRESSION_NOT_REPRODUCED/));
