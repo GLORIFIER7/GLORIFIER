@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 type ClosablePool = { end: () => Promise<void> };
 
@@ -87,4 +89,67 @@ test('optional PostgreSQL access reuses the shared pool when DATABASE_URL is con
     restoreDatabaseSsl(originalEnvironment.databaseSsl);
     restoreNodeEnv(originalEnvironment.nodeEnv);
   }
+});
+
+// Exercise pg's actual effective client configuration without opening a connection.
+// A fresh child per case avoids polluting the shared singleton or process environment.
+function checkEffectiveTls(query: string, expected: 'verified' | 'rejected' | 'disabled', nodeEnv = 'production') {
+  const moduleUrl = new URL('./postgres.ts', import.meta.url).href;
+  const caPath = new URL('./postgres.test.ts', import.meta.url);
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { readFileSync } from 'node:fs';
+    import { Client } from 'pg';
+    const [moduleUrl, expected] = process.argv.slice(1);
+    const { getPostgresPool } = await import(moduleUrl);
+    if (expected === 'rejected') {
+      assert.throws(() => getPostgresPool(), /DATABASE_URL.*TLS/);
+    } else {
+      const pool = getPostgresPool();
+      const client = new Client(pool.options);
+      const ssl = client.connectionParameters.ssl;
+      if (expected === 'disabled') assert.equal(ssl, false);
+      else {
+        assert.equal(ssl.rejectUnauthorized, true);
+        assert.equal(ssl.ca, readFileSync(process.env.DATABASE_SSL_CA, 'utf8'));
+      }
+      assert.equal(client.connectionParameters.application_name, 'tls-fixture');
+      if (process.env.DATABASE_URL.includes('sslnegotiation=direct')) assert.equal(client.connectionParameters.sslnegotiation, 'direct');
+      await pool.end();
+    }
+  `, moduleUrl, expected], {
+    env: {
+      PATH: process.env.PATH,
+      NODE_ENV: nodeEnv,
+      PGSSLMODE: 'no-verify',
+      DATABASE_SSL_CA: fileURLToPath(caPath),
+      DATABASE_URL: 'postgresql://fixture:fixture@127.0.0.1:5432/fixture?application_name=tls-fixture&' + query,
+    },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(child.status, 0, child.stderr || child.error?.message);
+}
+
+test('PostgreSQL URI options cannot replace the central certificate verification policy', () => {
+  for (const query of [
+    'sslmode=require',
+    'ssl=false',
+    'ssl=0',
+    'ssl=no-verify',
+    'ssl=true',
+    'sslmode=no-verify&uselibpqcompat=true',
+    '%73sl=no-verify&ssl=false',
+    'sslnegotiation=direct',
+  ]) checkEffectiveTls(query, 'verified');
+});
+
+test('URI certificate file options are refused before pg reads them', () => {
+  for (const query of ['sslcert=missing', 'sslkey=missing', 'sslrootcert=missing']) {
+    checkEffectiveTls(query, 'rejected');
+  }
+});
+
+test('isolated non-production SSL policy cannot be replaced by the URL or environment', () => {
+  checkEffectiveTls('ssl=no-verify&sslmode=require', 'disabled', 'test');
 });
