@@ -474,6 +474,25 @@ test('PayPal capture 429 and 5xx leave checkout pending and require reconciliati
   }
 });
 
+test('a timeout reading a PayPal error body is not proof the buyer was refused', async (t) => {
+  const { database } = checkoutFixture(t);
+  const answering = globalThis.fetch;
+  let captures = 0;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    if (!new URL(String(input)).pathname.endsWith('/capture')) return answering(input, init);
+    captures += 1;
+    // An interrupted 422 could have been ORDER_ALREADY_CAPTURED. No receipt was read.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.error(new DOMException('body timed out', 'TimeoutError')); },
+    });
+    return new Response(body, { status: 422 });
+  });
+  await assert.rejects(captureCheckout(CUSTOMER, ORDER), error => error instanceof Error &&
+    !(error instanceof PaymentRefusedError) && /outcome requires reconciliation/.test(error.message));
+  assert.equal(captures, 1);
+  assert.deepEqual(database.saved, { status: 'pending', credits: 0, ledger: [] });
+});
+
 /** Every request whose path starts with `silent.from` stays unanswered; its own time limit is all that ends it. */
 function silentProviders(t: TestContext) {
   const answering = globalThis.fetch;
