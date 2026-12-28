@@ -180,6 +180,25 @@ class MemoryV2Tests(unittest.TestCase):
         self.assertEqual(self.counts(self.load(b'')), (0, 0))
         self.assertFalse(self.db.exists())
 
+    def test_a_file_that_changes_while_the_import_waits_is_refused(self):
+        mine, theirs = record('mine'), record('theirs', tenant='someone-else')
+        self.counts(self.load([mine]))
+        path = self.folder / 'waiting.jsonl'
+        for changed in (v2.dump_bundle([theirs]), b'', v2.dump_bundle([record('added'), record('later', recordId='mem_' + 'e' * 32)])):
+            path.write_bytes(v2.dump_bundle([record('added')]))
+            with closing(sqlite3.connect(self.db, isolation_level=None)) as blocker:
+                blocker.execute('BEGIN IMMEDIATE')
+                waiting = subprocess.Popen([str(EXE), str(self.db), 'import-v2', *SCOPE, str(path)],
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                time.sleep(0.5)  # The first read is over and the program waits for the database.
+                self.assertIsNone(waiting.poll())
+                path.write_bytes(changed)
+                blocker.execute('ROLLBACK')
+            output, error = waiting.communicate(timeout=20)
+            self.assertEqual((waiting.returncode, output), (2, b''), error)
+            self.assertIn(b'changed while it was read', error)
+            self.assertEqual(self.dump(), v2.dump_bundle([mine]))
+
 
 if __name__ == '__main__':
     unittest.main()

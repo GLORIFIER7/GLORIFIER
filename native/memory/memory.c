@@ -1059,11 +1059,19 @@ static int open_v2_read_only(const char *path, sqlite3 **db) {
         return 1;
     }
     sqlite3_busy_timeout(*db, 5000);
-    if (dry_run_schema_check(*db, &empty)) return 1;
-    found = table_exists(*db, "memory_v2");
-    if (found < 0) return 1;
-    if (!found) { sqlite3_close(*db); *db = NULL; }
-    return 0;
+    found = dry_run_schema_check(*db, &empty) ? -1 : table_exists(*db, "memory_v2");
+    if (found != 1) { sqlite3_close(*db); *db = NULL; }
+    return found < 0;
+}
+
+/* Read the next bundle line into r: 1 if it is valid here, 0 at the end, -1 if not. */
+static int next_v2(FILE *stream, char *line, const RecordV2 *previous, RecordV2 *r,
+                   const char *tenant, const char *subject, long *length) {
+    *length = read_v2_line(stream, line);
+    if (*length == 0) return 0;
+    memset(r, 0, sizeof *r);
+    return *length > 0 && parse_v2(line, (size_t)*length, r) && strcmp(r->base.tenant, tenant) == 0 &&
+           strcmp(r->base.subject, subject) == 0 && (!previous || follows_in_order(previous, r)) ? 1 : -1;
 }
 
 static const char *v2_schema =
@@ -1083,7 +1091,7 @@ static int import_v2(const char *database, const char *tenant, const char *subje
     char *line = malloc(IMPORT_MAX_LINE + 1);
     long n, bytes = 0;
     long long held = 0;
-    int count = 0, added = 0, present = 0, started = 0, rc = 1;
+    int state, expected, count = 0, added = 0, present = 0, started = 0, rc = 1;
     const char *problem = NULL;
     if (!records || !line) { fputs("Import allocation failed\n", stderr); goto done; }
     if (!valid_identifier(tenant) || !valid_identifier(subject)) {
@@ -1091,18 +1099,14 @@ static int import_v2(const char *database, const char *tenant, const char *subje
     }
     /* Read the whole file once before a missing database can be created. */
     if (!(stream = fopen(file, "rb"))) { fputs("Cannot open import file\n", stderr); goto done; }
-    while ((n = read_v2_line(stream, line)) != 0) {
-        RecordV2 *r = &records[count % 2];
+    while ((state = next_v2(stream, line, previous, &records[count % 2], tenant, subject, &n)) != 0) {
+        previous = &records[count % 2];
         bytes += n + 1;
-        memset(r, 0, sizeof *r);
-        if (++count > V2_MAX_LINES || n < 0 || bytes > V2_MAX_BYTES || !parse_v2(line, (size_t)n, r) ||
-            strcmp(r->base.tenant, tenant) != 0 || strcmp(r->base.subject, subject) != 0 ||
-            (previous && !follows_in_order(previous, r))) {
+        if (++count > V2_MAX_LINES || state < 0 || bytes > V2_MAX_BYTES) {
             if (ferror(stream)) { fputs("Import read failed\n", stderr); goto done; }
             fprintf(stderr, "Import rejected: invalid memory-v2 bundle at line %d\n", count);
             rc = 2; goto done;
         }
-        previous = r;
     }
     if (count == 0) {
         printf("{\"dry_run\":%s,\"validated\":0,\"added\":0,\"already_present\":0}\n", dry_run ? "true" : "false");
@@ -1110,6 +1114,7 @@ static int import_v2(const char *database, const char *tenant, const char *subje
     }
     rewind(stream);
     previous = NULL;
+    expected = count;
     count = 0;
 
     if (dry_run) {
@@ -1127,13 +1132,12 @@ static int import_v2(const char *database, const char *tenant, const char *subje
         prepare(db, &seen, "INSERT INTO temp.file_ids VALUES(?1)") ||
         (!dry_run && prepare(db, &insert, "INSERT INTO main.memory_v2(tenant_id,subject_id,memory_key,version,record_id,line) "
                                           "VALUES(?1,?2,?3,?4,?5,?6)"))) goto done;
-    while (!problem && (n = read_v2_line(stream, line)) > 0) {
+    /* The file can change while this waits for the database, so check every line again. */
+    while ((state = next_v2(stream, line, previous, &records[count % 2], tenant, subject, &n)) > 0 && count < expected) {
         RecordV2 *r = &records[count % 2];
         const char *key = r->base.memory_key;
         int same_key, step;
-        memset(r, 0, sizeof *r);
         ++count;
-        if (!parse_v2(line, (size_t)n, r)) { problem = "the file changed while it was read"; break; }
         same_key = previous && strcmp(previous->base.memory_key, key) == 0;
         if (!same_key) {
             sqlite3_reset(newest); sqlite3_reset(owner); sqlite3_reset(seen);
@@ -1171,8 +1175,9 @@ static int import_v2(const char *database, const char *tenant, const char *subje
         }
         previous = r;
     }
-    if (problem || n < 0) {
-        fprintf(stderr, "Import rejected: conflict at line %d: %s\n", count, problem ? problem : "the file changed while it was read");
+    if (!problem && (state != 0 || count != expected)) problem = "the file changed while it was read";
+    if (problem) {
+        fprintf(stderr, "Import rejected: conflict at line %d: %s\n", count, problem);
         rc = 2; goto done;
     }
     if (started) { if (sql(db, "COMMIT")) goto done; started = 0; }
