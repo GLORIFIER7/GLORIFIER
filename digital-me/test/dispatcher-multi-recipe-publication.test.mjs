@@ -260,3 +260,47 @@ test('only a live draft is called a draft, including at the final read',async()=
   await assert.rejects(()=>f.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
  }
 });
+
+test('the same synthetic build remains evidence after a squash merge only for the exact PR and parents',async()=>{
+ const synthetic='2'.repeat(40);
+ const fixture=()=>{
+  const f=rememberingGithub({tip:head,pull:{...draft,merge_commit_sha:synthetic},
+   commits:{[head]:commit,[synthetic]:{sha:synthetic,parents:[{sha:base},{sha:head}]}}});
+  f.run.head_sha=synthetic;
+  f.suite.head_sha=synthetic;
+  f.jobs.jobs[0].head_sha=synthetic;
+  return f;
+ };
+ const finish=f=>{f.state.pull={...draft,state:'closed',draft:false,merged:true,merge_commit_sha:merge,merged_at:mergedAt};};
+ const valid=fixture();
+ assert.equal((await valid.look()).status,'DRAFT');
+ finish(valid);
+ assert.deepEqual(await valid.look(),{status:'MERGE_OBSERVED',pr,head,signatureVerified:true,ciJobsCreated:true,mergeSha:merge,mergedAt});
+ for(const change of [
+  f=>{f.state.commits[synthetic].parents.reverse();},
+  f=>{f.state.commits[synthetic].parents[0].sha=current;},
+  f=>{f.state.commits[synthetic].parents[1].sha=current;},
+  f=>{f.state.commits[synthetic].parents.push({sha:current});},
+  f=>{f.state.commits[synthetic].sha=current;},
+  f=>{f.run.pull_requests[0].number=pr+1;},
+  f=>{f.suite.pull_requests[0].base={...draft.base,sha:current};},
+  f=>{f.jobs.jobs[0].head_sha=head;},
+  f=>{f.state.afterBuild={merge_commit_sha:current};},
+ ]){
+  const f=fixture();finish(f);change(f);
+  await assert.rejects(()=>f.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ }
+});
+
+test('closing an unchanged draft after main moves needs no merge ancestry',async()=>{
+ const closed={...draft,state:'closed',merged:false,merged_at:null,base:{...draft.base,sha:current}};
+ const read=(first,second=first)=>{
+  let reads=0;
+  return mergeFixture({routes:path=>path===root+'/pulls/'+pr?(reads++===0?first:second):undefined})();
+ };
+ assert.deepEqual(await read(closed),{status:'CLOSED_UNMERGED'});
+ for(const change of [{merged:undefined},{merged_at:mergedAt},{user:{login:'other',id:7}},{head:{...draft.head,ref:'foreign'}}])
+  await assert.rejects(()=>read({...closed,...change}),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ await assert.rejects(()=>read(closed,{...closed,state:'open'}),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ await assert.rejects(()=>read({...closed,merged:true,draft:false,merged_at:mergedAt,merge_commit_sha:merge}),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+});
