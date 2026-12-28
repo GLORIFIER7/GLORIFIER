@@ -2,9 +2,11 @@ import type { Pool } from 'pg';
 
 type SchemaDatabase = Pick<Pool, 'query'>;
 
-/** Precedes the statements in the same implicit transaction. */
-export const SCHEMA_LOCKS = `SELECT pg_advisory_xact_lock(hashtext('glorifier_schema_setup')::bigint);
-SET LOCAL lock_timeout = '5s';
+// Keep this prefix and the DDL in one parameterless simple-query message. PostgreSQL
+// executes them in one implicit transaction on the same connection. Set the timeout
+// first so that it covers both the advisory lock and the subsequent table locks.
+export const SCHEMA_LOCKS = `SET LOCAL lock_timeout = '5s';
+SELECT pg_advisory_xact_lock(hashtext('glorifier_schema_setup')::bigint);
 `;
 
 const applied = new WeakMap<SchemaDatabase, Map<string, Promise<void>>>();
