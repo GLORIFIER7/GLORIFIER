@@ -7,7 +7,7 @@ import {
 } from '../lib/linux-host-control';
 import { defaultPolicy } from '../data/initialData';
 import { createPolicyHolder, policyStore } from '../lib/policy-changes';
-import { filterAgents, isKnownEmpty, listReadProblem, readableAnalysis } from '../lib/screen-results';
+import { approvalOutcome, filterAgents, isKnownEmpty, listReadProblem, readableAnalysis } from '../lib/screen-results';
 import { createSaveQueue } from '../lib/save-queue';
 import { requestSentinelPatch } from '../lib/sentinel-patch-request';
 import type { CodeSentinelError, DataFootprintSource, SentinelBotState } from '../types';
@@ -19,6 +19,7 @@ import { AgentNetworkDashboard } from './AgentNetworkDashboard';
 import { ConnectionAuthorizationDashboard } from './ConnectionAuthorizationDashboard';
 import { IntegrationExternalLink } from './IntegrationExternalLink';
 import { LinuxHostControl } from './LinuxHostControl';
+import { PendingApprovalList } from './PendingConnectionApprovals';
 import { SocialSignInButton } from './SocialSignInButton';
 
 test('omits external integration anchors for rejected URLs', () => {
@@ -252,4 +253,18 @@ test('saves go out one at a time, so an older one cannot land last', async () =>
   await settle();
   assert.deepEqual(sent.slice(5).map(({ state }) => state), [{ grants: ['of the second account'] }]);
   assert.deepEqual(problems.slice(3), [null], 'the first account\'s failure is not shown to the second');
+});
+
+test('an approval request says what a tap does, and its outcome is never better than the task', () => {
+  const approval = { id: 'a1', connectionId: 'c1', connectionName: 'CRM', requestedBy: 'agent-1', action: 'agent-task', scope: ['research'], relatedTaskId: 't1', createdAt: '2026-01-01T00:00:00.000Z' };
+  const markup = (relatedTaskId: string | null) => renderToStaticMarkup(createElement(PendingApprovalList, { approvals: [{ ...approval, relatedTaskId }], busy: null, onDecide: () => {} }));
+  assert.match(markup('t1'), /Approve and run/);
+  assert.match(markup('t1'), /aria-label="Reject the request for CRM"/);
+  assert.match(markup(null), /runs nothing/);
+  assert.doesNotMatch(markup(null), /Approve and run/);
+  assert.equal(approvalOutcome('rejected', true, {}), 'Rejected. Nothing was run.');
+  assert.match(approvalOutcome('approved', true, { task: { status: 'completed' } }), /ran and finished/);
+  assert.match(approvalOutcome('approved', false, { task: { status: 'failed', error: 'no provider' } }), /failed: no provider/);
+  assert.match(approvalOutcome('approved', true, { executionStarted: false }), /Nothing was run/);
+  assert.equal(approvalOutcome('approved', false, { error: 'Already decided' }), 'Already decided');
 });

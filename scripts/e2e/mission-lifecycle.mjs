@@ -250,6 +250,27 @@ async function main() {
     assert.equal(body.report.status, 'cancelled');
     assert.equal(stageState(body.report, 'durable-receipt'), 'complete');
   });
+  await check('policy-evaluation', 'a task on a high-risk connection waits, and the owner decides on it exactly once', async () => {
+    const connection = await call('POST', '/api/connections', { body: { provider: 'fixture', displayName: 'Fixture CRM', status: 'authorized', risk: 'high', scopes: ['research'] } });
+    const request = () => call('POST', '/api/agents/tasks', { body: { capability: 'research', objective: 'Summarize the fixture.', connectionId: connection.body.connection.id } });
+    const taskState = async id => (await call('GET', `/api/agents/tasks/${id}`)).body.task;
+    const decide = (id, decision, as) => call('POST', `/api/connections/approvals/${id}/decision`, { as, body: { decision } });
+
+    const refused = (await request()).body;
+    assert.equal(refused.status, 'awaiting_human_approval');
+    assert.equal((await decide(refused.approvalId, 'approved', 'e2e-stranger')).status, 403);
+    assert.equal((await decide(refused.approvalId, 'rejected')).status, 200);
+    assert.equal((await taskState(refused.task.id)).status, 'failed');
+    assert.equal((await decide(refused.approvalId, 'approved')).status, 409);
+
+    const approved = (await request()).body;
+    const answers = await Promise.all([decide(approved.approvalId, 'approved'), decide(approved.approvalId, 'approved')]);
+    assert.equal(answers.filter(answer => answer.status === 409).length, 1, 'two taps start one run');
+    const settled = await taskState(approved.task.id);
+    assert.ok(['completed', 'failed'].includes(settled.status));
+    assert.deepEqual((await call('GET', '/api/connections/approvals')).body.approvals, []);
+    return { taskAfterApproval: settled.status, reason: settled.error ?? null };
+  });
   await stopServer();
 
   // --- A read-only mission and a change, both to the end ----------------------------------------

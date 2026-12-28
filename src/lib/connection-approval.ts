@@ -63,6 +63,38 @@ export async function persistConnectionApprovalAtomically(
   return result.rows[0];
 }
 
+export type ConnectionApprovalDecision = 'approved' | 'rejected';
+
+/**
+ * Record the owner's decision and its audit event in one PostgreSQL statement. Only one caller can
+ * win: a decided request matches no row. The one exception is `resume`, for a task that was approved
+ * but never started because the process stopped in between; it can be claimed again after a minute.
+ */
+export async function decideConnectionApprovalAtomically(
+  query: ConnectionApprovalQuery,
+  input: { approvalId: string; eventId: string; decision: ConnectionApprovalDecision; decidedBy: string; resume?: boolean },
+): Promise<Record<string, unknown> | null> {
+  const result = await query(
+    `WITH decided AS (
+       UPDATE connection_approvals
+       SET status = $2, decided_by = $3, decided_at = NOW()
+       WHERE id = $1
+         AND (status = 'pending'
+              OR ($5::boolean AND $2 = 'approved' AND status = 'approved'
+                  AND decided_at < NOW() - INTERVAL '1 minute'))
+       RETURNING *
+     ), inserted_event AS (
+       INSERT INTO connection_events(id,connection_id,event_type,actor,details)
+       SELECT $4, decided.connection_id, 'approval_' || $2, $3,
+         jsonb_build_object('approvalId', decided.id, 'action', decided.action, 'taskId', decided.related_task_id)
+       FROM decided
+       RETURNING id
+     )
+     SELECT decided.* FROM decided INNER JOIN inserted_event ON TRUE`,
+    [input.approvalId, input.decision, input.decidedBy, input.eventId, input.resume === true],
+  );
+  return result.rows[0] ?? null;
+}
 
 /** Cache successful schema initialization and allow a failed attempt to retry. */
 export function createMemoizedAsyncInitializer(initializer: () => Promise<unknown>): () => Promise<void> {

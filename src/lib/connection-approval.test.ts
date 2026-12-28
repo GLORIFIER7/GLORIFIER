@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { persistConnectionApprovalAtomically, createMemoizedAsyncInitializer } from './connection-approval.ts';
+import { decideConnectionApprovalAtomically, persistConnectionApprovalAtomically, createMemoizedAsyncInitializer } from './connection-approval.ts';
 import { test } from 'node:test';
 
 test('persists connection approvals atomically and memoizes initialization safely', async () => {
@@ -67,4 +67,17 @@ test('persists connection approvals atomically and memoizes initialization safel
   assert.equal(retryCalls, 2, 'a failed initialization must clear the cached promise so later calls can retry');
   
   console.log('atomic connection approval persistence tests: PASS');
+});
+
+test('a decision and its audit event are one statement, and a decided request matches nothing', async () => {
+  const calls: Array<{ sql: string; values?: unknown[] }> = [];
+  const input = { approvalId: 'approval-1', eventId: 'event-1', decision: 'approved' as const, decidedBy: 'owner-1' };
+  const row = { id: 'approval-1', status: 'approved' };
+  assert.deepEqual(await decideConnectionApprovalAtomically(async (sql, values) => { calls.push({ sql, values }); return { rows: [row] }; }, input), row);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].sql, /UPDATE\s+connection_approvals/i);
+  assert.match(calls[0].sql, /status = 'pending'/i);
+  assert.match(calls[0].sql, /INSERT\s+INTO\s+connection_events/i);
+  assert.deepEqual(calls[0].values, ['approval-1', 'approved', 'owner-1', 'event-1', false]);
+  assert.equal(await decideConnectionApprovalAtomically(async () => ({ rows: [] }), input), null);
 });
