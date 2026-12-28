@@ -577,19 +577,22 @@ test('every screen opens for a signed-in account on a phone, inside the page and
       const found: string[] = [];
       if (main.textContent?.includes('This module is unavailable')) found.push('failed to render');
       const describe = (element: Element) => `<${element.tagName.toLowerCase()} class="${(element.getAttribute('class') ?? '').slice(0, 80)}">`;
+      // The page hides what runs past its right edge, so its own width says nothing. Lists that scroll sideways are fine.
       const viewport = document.documentElement.clientWidth;
-      if (document.documentElement.scrollWidth > viewport + 1) {
-        const clipped = (element: Element) => {
-          for (let up = element.parentElement; up && up !== document.body; up = up.parentElement) {
-            if (getComputedStyle(up).overflowX !== 'visible') return true;
-          }
-          return false;
-        };
-        const wide = [...main.querySelectorAll('*')].filter(element => element.getBoundingClientRect().right > viewport + 1 && !clipped(element));
-        found.push(`is ${document.documentElement.scrollWidth}px wide: ${wide.slice(0, 3).map(describe).join(' ')}`);
-      }
+      const scrollsInside = (element: Element) => {
+        for (let up = element.parentElement; up && up !== main; up = up.parentElement) {
+          if (getComputedStyle(up).overflowX !== 'visible') return true;
+        }
+        return false;
+      };
+      const cutOff = [...main.querySelectorAll('*')].filter(element => {
+        const { width, right } = element.getBoundingClientRect();
+        return width > 0 && right > viewport + 1 && !scrollsInside(element);
+      });
+      if (cutOff.length) found.push(`is cut off at the right edge: ${cutOff.slice(0, 3).map(describe).join(' ')}`);
       for (const control of main.querySelectorAll<HTMLElement>('button, a[href], input:not([type="hidden"]), select, textarea')) {
         if (!control.getClientRects().length) continue;
+        if (control.tagName === 'BUTTON' && control.getBoundingClientRect().height < 44) found.push(`has a button under 44px high: ${describe(control)}`);
         const labels = (control as HTMLInputElement).labels;
         const name = [control.getAttribute('aria-label'), control.getAttribute('aria-labelledby'), control.title,
           control.tagName === 'SELECT' ? null : control.textContent, control.getAttribute('placeholder'), control.querySelector('img')?.alt, ...[...labels ?? []].map(label => label.textContent)];
