@@ -66,3 +66,40 @@ class ActiveTests(unittest.TestCase):
             ActiveView(context,{'title':'x'*257,'text':'Evidence'})
         context.new_page.return_value.close.assert_called_once()
         context.new_page.return_value.set_content.assert_not_called()
+
+    def test_unbound_replacement_cannot_receive_a_local_action(self):
+        from active_view import ActiveView
+        from unittest.mock import MagicMock
+        context=MagicMock()
+        with ActiveView(context,{'title':'Fixture','text':'Evidence'}) as view:
+            original=view.page
+            replacement=MagicMock()
+            view.page=replacement
+            with self.assertRaisesRegex(InteractionDenied,'SESSION_DENIED'):
+                view.run({'action':'screenshot'})
+            original.screenshot.assert_not_called()
+            replacement.screenshot.assert_not_called()
+            self.assertEqual(view.actions,0)
+        original.close.assert_called_once()
+        replacement.close.assert_not_called()
+
+    def test_inflight_image_is_discarded_on_close_or_identity_change(self):
+        from active_view import ActiveView
+        from unittest.mock import MagicMock, patch
+        for invalidation in ('close', 'replace'):
+            with self.subTest(invalidation=invalidation):
+                with ActiveView(MagicMock(),{'title':'Fixture','text':'Evidence'}) as view:
+                    original=view.page
+                    replacement=MagicMock()
+                    def capture(page):
+                        self.assertIs(page, original)
+                        if invalidation == 'close':
+                            view.closed=True
+                        else:
+                            view.page=replacement
+                        return b'synthetic pixels'
+                    with patch('active_view.capture_view', side_effect=capture) as capture_view:
+                        with self.assertRaisesRegex(InteractionDenied,'SESSION_DENIED'):
+                            view.run({'action':'screenshot'})
+                        capture_view.assert_called_once_with(original)
+                    replacement.screenshot.assert_not_called()
