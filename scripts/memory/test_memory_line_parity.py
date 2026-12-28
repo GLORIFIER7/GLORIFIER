@@ -139,8 +139,11 @@ class MemoryLineParityTests(unittest.TestCase):
     @staticmethod
     def other_scope(line):
         """Valid v1, but not the one tenant, subject, category and version C was told to import."""
-        record = json.loads(line)
-        return {**{field: record[field] for field in SCOPE}, "version": record["version"]} != {**SCOPE, "version": 1}
+        try:
+            record = json.loads(line)
+            return {**{field: record[field] for field in SCOPE}, "version": record["version"]} != {**SCOPE, "version": 1}
+        except (ValueError, KeyError, TypeError):
+            return False  # not v1 at all, so an accepting reader is a real disagreement to report
 
 
 if __name__ == "__main__":
