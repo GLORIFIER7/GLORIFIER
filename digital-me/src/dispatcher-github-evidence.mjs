@@ -160,6 +160,94 @@ export function createGithubEvidence({api,resolveManifest}={}){
   requireThat(match(finalPull)&&finalPull.user.id===BOT_ID&&finalPull.merge_commit_sha===tested&&(await readMain()).sha===base);
   return {missionId,base,digest:hash,head,pr,author:BOT,verified:true,reason:'valid',draft:true,ciJobsCreated:true,ciRunId:run.id};
  }
+ // The files a mission may publish, re-derived from the reviewed recipe and its exact base.
+ async function expectedFiles({recipeId,base,hash}){
+  const recipe=getDispatcherRepairRecipe(recipeId);
+  requireThat(recipe);
+  if(recipeId==='dispatcher-receipt-limit'){
+   requireThat(hash==='6063d9806958746c1f97a97575f4423a35ad2265dfb6b74e52e3d202bce7e330');
+   return [['digital-me/src/mission-dispatcher.mjs','95cc9c89bf26641ac278a64dd53e3717268a0175'],['digital-me/test/dispatcher-provenance.test.mjs','17e8f4fcdcbb6ff70e7e7bb4532853ebc83f6adb']];
+  }
+  const source=[];
+  const beforeBlobs=[];
+  for(const path of recipe.recipePaths){
+   requireThat(pathOk(path,recipeId));
+   const f=await api(ROOT+'/contents/'+path+'?ref='+base);
+   if(!f)throw denied();
+   requireThat(f.type==='file'&&f.path===path&&f.encoding==='base64'&&sha(f.sha)&&typeof f.content==='string'&&f.content.length<=700000);
+   const canonical=f.content.replace(/\n/g,''),bytes=Buffer.from(canonical,'base64');
+   requireThat(bytes.length<=500000&&bytes.toString('base64')===canonical&&gitBlobId(bytes)===f.sha);
+   source.push(bytes);beforeBlobs.push(f.sha);
+  }
+  let manifest;
+  try{manifest=recipe.deriveRepair(source);}catch{throw denied();}
+  if(!manifest)throw denied();
+  requireThat(manifest.digest===hash&&Array.isArray(manifest.changes)&&manifest.changes.length===recipe.recipePaths.length&&manifest.changes.every((f,i)=>f.path===recipe.recipePaths[i]&&f.before===beforeBlobs[i]&&sha(f.after)&&f.after!==f.before));
+  return manifest.changes.map(f=>[f.path,f.after]);
+ }
+ const filesMatch=(c,expected)=>Array.isArray(c?.files)&&c.files.length===expected.length&&expected.every(([path,blob])=>c.files.some(f=>f?.filename===path&&f.sha===blob&&f.status==='modified'));
+ // The App's one commit on the mission's branch: signed, on the exact base, exact files.
+ async function readAppCommit(head,base,expected){
+  const commit=await api(ROOT+'/commits/'+head);
+  requireThat(appSigned(commit,head)&&commit.parents?.length===1&&commit.parents[0]?.sha===base&&filesMatch(commit,expected));
+  return commit;
+ }
+ // Main often moves while a draft waits. "Update branch" then adds signed merges of main on
+ // top of the App's commit. Follow first parents only, back to that commit.
+ async function followBranchUpdates(from,head){
+  let cursor=from,updates=0;
+  while(cursor!==head){
+   requireThat(sha(cursor)&&updates++<20);
+   const update=await api(ROOT+'/commits/'+cursor);
+   requireThat(signed(update,cursor)&&update.parents?.length===2);
+   cursor=update.parents[0]?.sha;
+  }
+ }
+ // Read-only look at what an interrupted publication left behind. The branch name is derived
+ // from the mission, its base and its digest, so no other place can hold this mission's work.
+ // Returns only states it verified in full; every other observation throws.
+ async function readInterruptedPublication({missionId,base,digest:hash,recipeId}={}){
+  requireThat(/^mission-coding-[a-f0-9]{64}$/.test(missionId??'')&&sha(base)&&/^[a-f0-9]{64}$/.test(hash??''));
+  const expected=await expectedFiles({recipeId,base,hash});
+  const branch='digital-me/repair-'+digest(base+missionId+hash),ref='refs/heads/'+branch;
+  const pulls=await api(ROOT+'/pulls?state=all&head='+encodeURIComponent('GLORIFIER7:'+branch)+'&per_page=2');
+  const refs=await api(ROOT+'/git/matching-refs/heads/'+branch);
+  requireThat(Array.isArray(pulls)&&pulls.length<=1&&Array.isArray(refs));
+  const found=refs.filter(value=>value?.ref===ref);
+  requireThat(found.length<=1);
+  if(!pulls.length){
+   if(!found.length)return {status:'ABSENT'};
+   const tip=found[0].object?.sha;
+   requireThat(sha(tip)&&found[0].object.type==='commit');
+   if(tip===base)return {status:'BRANCH_ONLY'};
+   await readAppCommit(tip,base,expected);
+   return {status:'COMMIT_ONLY',head:tip};
+  }
+  const number=pulls[0]?.number;
+  requireThat(positive(number));
+  const pull=await api(ROOT+'/pulls/'+number);
+  requireThat(pull?.number===number&&['open','closed'].includes(pull.state)&&pull.user?.login===BOT&&pull.user.id===BOT_ID&&
+    pull.base?.ref==='main'&&pull.base.repo?.id===REPOSITORY_ID&&pull.head?.ref===branch&&pull.head.repo?.id===REPOSITORY_ID&&sha(pull.head.sha));
+  // The App's commit is the first commit of the pull request; anything above it is an update of the branch.
+  const commits=await api(ROOT+'/pulls/'+number+'/commits?per_page=100');
+  requireThat(Array.isArray(commits)&&commits.length>0&&commits.length<100);
+  const own=commits.filter(commit=>commit?.author?.id===BOT_ID);
+  requireThat(own.length===1&&sha(own[0].sha));
+  const head=own[0].sha;
+  await readAppCommit(head,base,expected);
+  await followBranchUpdates(pull.head.sha,head);
+  const runs=await api(ROOT+'/actions/runs?event=pull_request&branch='+encodeURIComponent(branch)+'&per_page=100');
+  requireThat(Array.isArray(runs?.workflow_runs)&&runs.total_count===runs.workflow_runs.length&&runs.total_count<100);
+  let started=false;
+  for(const run of runs.workflow_runs){
+   if(!positive(run?.id)||!positive(run.check_suite_id)||run.head_branch!==branch||run.event!=='pull_request'||
+      run.path!=='.github/workflows/ci.yml'||['startup_failure','cancelled','skipped'].includes(run.conclusion))continue;
+   const suite=await api(ROOT+'/check-suites/'+run.check_suite_id);
+   if(suite?.id===run.check_suite_id&&suite.app?.id===15368&&suite.head_branch===branch&&suite.head_sha===run.head_sha){started=true;break;}
+  }
+  requireThat(started);
+  return {status:'DRAFT',pr:number,head,signatureVerified:true,ciJobsCreated:true};
+ }
  // A signed descendant proves merge ancestry, but its tree also needs to
  // retain the repair. A later deletion, revert, or mode change is evidence drift.
  async function verifyProtectedSource(sourceSha,expected){
@@ -191,54 +279,40 @@ export function createGithubEvidence({api,resolveManifest}={}){
  // Historic receipt-limit proof is retained exactly. Other reviewed recipes
  // independently re-derive the immutable manifest from the original base.
  async function readMergedReceipt({missionId,base,head,pr,digest:hash,sourceSha,recipeId='dispatcher-receipt-limit'}={}){
-  const recipe=getDispatcherRepairRecipe(recipeId);
-  requireThat(recipe&&/^mission-coding-[a-f0-9]{64}$/.test(missionId??'')&&sha(base)&&sha(head)&&base!==head&&sha(sourceSha)&&positive(pr)&&/^[a-f0-9]{64}$/.test(hash??''));
-  let expected;
-  if(recipeId==='dispatcher-receipt-limit'){
-   requireThat(hash==='6063d9806958746c1f97a97575f4423a35ad2265dfb6b74e52e3d202bce7e330');
-   expected=[['digital-me/src/mission-dispatcher.mjs','95cc9c89bf26641ac278a64dd53e3717268a0175'],['digital-me/test/dispatcher-provenance.test.mjs','17e8f4fcdcbb6ff70e7e7bb4532853ebc83f6adb']];
-  }else{
-   const source=[];
-   const beforeBlobs=[];
-   for(const path of recipe.recipePaths){
-    requireThat(pathOk(path,recipeId));
-    const f=await api(ROOT+'/contents/'+path+'?ref='+base);
-    if(!f)throw denied();
-    requireThat(f.type==='file'&&f.path===path&&f.encoding==='base64'&&sha(f.sha)&&typeof f.content==='string'&&f.content.length<=700000);
-    const canonical=f.content.replace(/\n/g,''),bytes=Buffer.from(canonical,'base64');
-    requireThat(bytes.length<=500000&&bytes.toString('base64')===canonical&&gitBlobId(bytes)===f.sha);
-    source.push(bytes);beforeBlobs.push(f.sha);
-   }
-   let manifest;
-   try{manifest=recipe.deriveRepair(source);}catch{throw denied();}
-   if(!manifest)throw denied();
-   requireThat(manifest.digest===hash&&Array.isArray(manifest.changes)&&manifest.changes.length===recipe.recipePaths.length&&manifest.changes.every((f,i)=>f.path===recipe.recipePaths[i]&&f.before===beforeBlobs[i]&&sha(f.after)&&f.after!==f.before));
-   expected=manifest.changes.map(f=>[f.path,f.after]);
-  }
+  requireThat(/^mission-coding-[a-f0-9]{64}$/.test(missionId??'')&&sha(base)&&sha(head)&&base!==head&&sha(sourceSha)&&positive(pr)&&/^[a-f0-9]{64}$/.test(hash??''));
+  const expected=await expectedFiles({recipeId,base,hash});
   requireThat((await readMain()).sha===sourceSha);
   const branch='digital-me/repair-'+digest(base+missionId+hash);
-  const match=p=>p?.number===pr&&p.user?.login===BOT&&p.user.id===BOT_ID&&p.base?.ref==='main'&&p.base.sha===base&&p.base.repo?.id===REPOSITORY_ID&&p.head?.sha===head&&p.head.ref===branch&&p.head.repo?.id===REPOSITORY_ID;
+  const match=p=>p?.number===pr&&p.user?.login===BOT&&p.user.id===BOT_ID&&p.base?.ref==='main'&&sha(p.base.sha)&&p.base.repo?.id===REPOSITORY_ID&&sha(p.head?.sha)&&p.head.ref===branch&&p.head.repo?.id===REPOSITORY_ID;
   const pull=await api(ROOT+'/pulls/'+pr);requireThat(match(pull));
+  // Reviews, checks and the merged tree belong to the head that was actually merged.
+  const mergedHead=pull.head.sha,updated=mergedHead!==head;
+  requireThat(updated||pull.base.sha===base);
+  if(updated)await followBranchUpdates(mergedHead,head);
   if(pull.merged!==true){requireThat(pull.merged===false&&['open','closed'].includes(pull.state));return {status:pull.state==='open'?'PENDING':'CLOSED_UNMERGED'};}
   const mergeSha=pull.merge_commit_sha,mergedAt=pull.merged_at,stamp=Date.parse(mergedAt);
-  requireThat(pull.state==='closed'&&pull.draft===false&&sha(mergeSha)&&mergeSha!==base&&mergeSha!==head&&Number.isFinite(stamp));
-  // Exact protected history only; rebased or amended changes are not certified.
-  const filesMatch=c=>Array.isArray(c?.files)&&c.files.length===expected.length&&expected.every(([path,blob])=>c.files.some(f=>f?.filename===path&&f.sha===blob&&f.status==='modified'));
-  const commit=await api(ROOT+'/commits/'+head),merged=await api(ROOT+'/commits/'+mergeSha);
-  requireThat(appSigned(commit,head)&&commit.parents?.length===1&&commit.parents[0]?.sha===base&&filesMatch(commit));
-  requireThat(signed(merged,mergeSha)&&filesMatch(merged)&&sha(commit.commit?.tree?.sha)&&merged.commit?.tree?.sha===commit.commit.tree.sha&&[1,2].includes(merged.parents?.length)&&merged.parents[0]?.sha===base&&(merged.parents.length===1||merged.parents[1]?.sha===head));
+  requireThat(pull.state==='closed'&&pull.draft===false&&sha(mergeSha)&&mergeSha!==base&&mergeSha!==head&&mergeSha!==mergedHead&&Number.isFinite(stamp));
+  // Exact protected history only; amended changes are not certified. The merge itself must
+  // change nothing but the reviewed files, whatever main gained in the meantime.
+  await readAppCommit(head,base,expected);
+  const final=await api(ROOT+'/commits/'+mergedHead),merged=await api(ROOT+'/commits/'+mergeSha);
+  requireThat(signed(final,mergedHead)&&signed(merged,mergeSha)&&filesMatch(merged,expected)&&sha(final.commit?.tree?.sha)&&merged.commit?.tree?.sha===final.commit.tree.sha&&
+    [1,2].includes(merged.parents?.length)&&(merged.parents.length===1||merged.parents[1]?.sha===mergedHead));
+  const mergedOn=merged.parents[0]?.sha;
+  if(updated){requireThat(sha(mergedOn));const moved=await api(ROOT+'/compare/'+base+'...'+mergedOn+'?per_page=1');requireThat(moved?.status==='ahead'&&moved.behind_by===0&&moved.base_commit?.sha===base&&moved.merge_base_commit?.sha===base);}
+  else requireThat(mergedOn===base);
   if(mergeSha!==sourceSha){const ancestry=await api(ROOT+'/compare/'+mergeSha+'...'+sourceSha+'?per_page=1');requireThat(ancestry?.status==='ahead'&&ancestry.behind_by===0&&ancestry.base_commit?.sha===mergeSha&&ancestry.merge_base_commit?.sha===mergeSha);}
   const reviews=await api(ROOT+'/pulls/'+pr+'/reviews?per_page=100');
   requireThat(Array.isArray(reviews)&&reviews.length<100);
   const ownerReviews=reviews.filter(r=>r?.user?.id===32674233&&r.user.login==='GLORIFIER7'&&['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(r.state)).sort((a,b)=>a.id-b.id);
-  const review=ownerReviews.at(-1);requireThat(review?.state==='APPROVED'&&positive(review.id)&&review.commit_id===head&&Number.isFinite(Date.parse(review.submitted_at))&&Date.parse(review.submitted_at)<=stamp);
-  const checks=await api(ROOT+'/commits/'+head+'/check-runs?per_page=100');
+  const review=ownerReviews.at(-1);requireThat(review?.state==='APPROVED'&&positive(review.id)&&review.commit_id===mergedHead&&Number.isFinite(Date.parse(review.submitted_at))&&Date.parse(review.submitted_at)<=stamp);
+  const checks=await api(ROOT+'/commits/'+mergedHead+'/check-runs?per_page=100');
   requireThat(Array.isArray(checks?.check_runs)&&checks.total_count===checks.check_runs.length&&checks.total_count<100);
-  const checkIds=CHECKS.map(name=>{const matching=checks.check_runs.filter(c=>c?.name===name&&c.app?.id===15368&&c.head_sha===head);requireThat(matching.length===1);const c=matching[0];requireThat(positive(c.id)&&c.status==='completed'&&c.conclusion==='success'&&Number.isFinite(Date.parse(c.completed_at))&&Date.parse(c.completed_at)<=stamp);return c.id;});
+  const checkIds=CHECKS.map(name=>{const matching=checks.check_runs.filter(c=>c?.name===name&&c.app?.id===15368&&c.head_sha===mergedHead);requireThat(matching.length===1);const c=matching[0];requireThat(positive(c.id)&&c.status==='completed'&&c.conclusion==='success'&&Number.isFinite(Date.parse(c.completed_at))&&Date.parse(c.completed_at)<=stamp);return c.id;});
   requireThat(new Set(checkIds).size===CHECKS.length);
   await verifyProtectedSource(sourceSha,expected);
-  const final=await api(ROOT+'/pulls/'+pr);requireThat(match(final)&&final.merged===true&&final.state==='closed'&&final.draft===false&&final.merge_commit_sha===mergeSha&&final.merged_at===mergedAt&&(await readMain()).sha===sourceSha);
-  return {status:'MERGED',recipeId,pr,base,head,mergeSha,mainSha:sourceSha,digest:hash,mergedAt,reviewerId:32674233,checkIds,protectedSourceVerified:true};
+  const after=await api(ROOT+'/pulls/'+pr);requireThat(match(after)&&after.head.sha===mergedHead&&after.merged===true&&after.state==='closed'&&after.draft===false&&after.merge_commit_sha===mergeSha&&after.merged_at===mergedAt&&(await readMain()).sha===sourceSha);
+  return {status:'MERGED',recipeId,pr,base,head,...(updated?{mergedHead}:{}),mergeSha,mainSha:sourceSha,digest:hash,mergedAt,reviewerId:32674233,checkIds,protectedSourceVerified:true};
  }
- return Object.freeze({readMain,readPublication,readMergedReceipt});
+ return Object.freeze({readMain,readPublication,readInterruptedPublication,readMergedReceipt});
 }

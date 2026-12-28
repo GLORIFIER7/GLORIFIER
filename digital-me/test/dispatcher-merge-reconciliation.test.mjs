@@ -8,7 +8,7 @@ const row={id,requester:'github:32674233',title:'GitHub fix #471',status:'blocke
 const proof={status:'MERGED',recipeId:details.recipeId,pr:1129,head,base,mergeSha:merge,mainSha:current,digest,mergedAt:'2026-11-28T16:14:01Z',reviewerId:32674233,protectedSourceVerified:true,checkIds:[1,2,3,4,5,6]};
 function fixture(){let saved=structuredClone(row),writes=0;return {get row(){return saved},get writes(){return writes},deps:{rows:[structuredClone(row)],now,sourceSha:current,workerId:'github-run-2',readMerge:async()=>proof,verifyRuntime:async()=>true,store:{get:async()=>structuredClone(saved),save:async(next,version)=>{if(saved.version!==version)return null;writes++;saved={...next,version:version+1};return saved;}}}};}
 test('a proven historical merge reconciles without grant renewal or another publication',async()=>{const f=fixture();const r=await reconcileMergedMissions(f.deps);assert.equal(r.reconciled,1);assert.equal(f.row.status,'completed');assert.equal(f.row.dispatcher.phase,'merged-reconciled');assert.equal(f.row.verificationState,'pending-external-evidence');assert.equal(f.row.dispatcher.provenance.at(-1).outcome,'PROTECTED_MERGE_RECONCILED');assert.equal(f.row.dispatcher.provenance.at(-1).mergeSha,merge);assert.equal(f.row.dispatcher.provenance.at(-1).protectedSourceVerified,true);assert.equal(f.row.dispatcher.provenance.at(-1).repairRuntimeVerified,true);assert.equal(f.row.version,5);assert.ok(f.row.evidenceRefs.includes('existing'));await reconcileMergedMissions(f.deps);assert.equal(f.writes,1);});
-test('open, closed without merge, unverifiable, or mismatched proof does not mark complete',async()=>{for(const result of [{status:'PENDING'},{status:'CLOSED_UNMERGED'},{...proof,protectedSourceVerified:false},{...proof,head:base},{...proof,mainSha:base},{...proof,digest:'f'.repeat(64)},{...proof,recipeId:'unreviewed'}]){const f=fixture();f.deps.readMerge=async()=>result;await reconcileMergedMissions(f.deps);assert.equal(f.writes,0);assert.equal(f.row.status,'blocked');}});
+test('open, unverifiable, or mismatched proof does not mark complete',async()=>{for(const result of [{status:'PENDING'},{...proof,protectedSourceVerified:false},{...proof,head:base},{...proof,mainSha:base},{...proof,digest:'f'.repeat(64)},{...proof,recipeId:'unreviewed'}]){const f=fixture();f.deps.readMerge=async()=>result;await reconcileMergedMissions(f.deps);assert.equal(f.writes,0);assert.equal(f.row.status,'blocked');}});
 test('invalid durable provenance prevents external reads and writes',async()=>{const f=fixture();f.deps.rows[0].dispatcher.provenance.pop();f.deps.readMerge=async()=>{assert.fail('unexpected read');};assert.equal((await reconcileMergedMissions(f.deps)).rejected,1);assert.equal(f.writes,0);});
 test('CAS failure does not claim completion',async()=>{const f=fixture();f.deps.store.save=async()=>null;assert.equal((await reconcileMergedMissions(f.deps)).pending,1);assert.equal(f.writes,0);});
 
@@ -74,4 +74,29 @@ test('standing grant reconciliation binds the exact approved repair and mission'
     f.deps.readMerge=async()=>{assert.equal(expected,1);return {...proof,recipeId};};
     assert.equal((await reconcileMergedMissions(f.deps)).reconciled,expected);
   }
+});
+
+test('a draft closed without a merge ends the mission once, with a receipt',async()=>{
+  const f=fixture();f.deps.readMerge=async()=>({status:'CLOSED_UNMERGED'});f.deps.verifyRuntime=async()=>assert.fail('nothing was merged');
+  assert.deepEqual(await reconcileMergedMissions(f.deps),{reconciled:0,pending:0,rejected:0,closed:1});
+  assert.equal(f.row.status,'failed');assert.equal(f.row.dispatcher.phase,'closed-unmerged');assert.equal(f.row.lastError,'DRAFT_CLOSED_UNMERGED');
+  assert.equal(f.row.dispatcher.provenance.at(-1).pr,1129);
+  assert.equal((await reconcileMergedMissions(f.deps)).closed,0);assert.equal(f.writes,1);
+  const raced=fixture();raced.deps.readMerge=async()=>({status:'CLOSED_UNMERGED'});raced.deps.store.save=async()=>null;
+  assert.equal((await reconcileMergedMissions(raced.deps)).pending,1);
+});
+test('a recovered publication reconciles; any other receipt between its two proofs does not',async()=>{
+  const quarantine={...details,phase:'quarantined',outcome:'RECONCILIATION_REQUIRED'};
+  for(const [between,expected] of [[[quarantine],1],[[quarantine,quarantine],1],[[{...quarantine,outcome:'PUBLISH_FAILED'}],0],[[{...quarantine,attempt:2}],0]]){
+    const [candidate,draft]=row.dispatcher.provenance,f=fixture();
+    const recovered={...structuredClone(row),dispatcher:{...row.dispatcher,provenance:[candidate,...between,draft]}};
+    f.deps.rows=[recovered];f.deps.store.get=async()=>structuredClone(recovered);
+    assert.equal((await reconcileMergedMissions(f.deps)).reconciled,expected,JSON.stringify(between));
+  }
+});
+test('the merge receipt names the updated branch head that was reviewed and merged',async()=>{
+  const mergedHead='f'.repeat(40),f=fixture();f.deps.readMerge=async()=>({...proof,mergedHead});
+  assert.equal((await reconcileMergedMissions(f.deps)).reconciled,1);
+  assert.equal(f.row.dispatcher.provenance.at(-1).mergedHead,mergedHead);assert.equal(f.row.dispatcher.head,head);
+  for(const bad of [head,'short',null]){const g=fixture();g.deps.readMerge=async()=>({...proof,mergedHead:bad});assert.equal((await reconcileMergedMissions(g.deps)).pending,1);}
 });

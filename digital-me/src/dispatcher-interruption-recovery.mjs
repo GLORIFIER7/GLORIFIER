@@ -1,0 +1,112 @@
+// Settles owner missions that stopped part-way: the runner died, its lease ran out, or
+// GitHub's answer was lost. Before this module `reconciliation-required` was final, so one
+// killed run retired its mission for good, even when nothing had left the ledger yet.
+//
+// The dispatcher records its publication intent in the ledger BEFORE its first outside
+// write. That decides everything here:
+//  - no intent recorded: nothing can have left the ledger, so the mission may be tried again;
+//  - intent recorded: GitHub is read, never written, for the mission's one possible branch.
+//    A verified draft is adopted as it stands. A verified partial result, or none, returns to
+//    the bounded retry, whose publisher continues from what exists. Anything else is unclear
+//    and stays quarantined, unchanged.
+// Every write is a compare-and-set, so a worker that is still alive loses its claim instead
+// of racing. No grant is read or issued, and no attempt is added to the two a mission has.
+import {isReviewedDispatcherRecipe} from './dispatcher-recipe-catalog.mjs';
+
+const repo='GLORIFIER7/GLORIFIER',owner='github:32674233';
+export const MAX_ATTEMPTS=2;
+export const MAX_SETTLEMENTS_PER_TICK=10;
+// The publication lease is five minutes and is not renewed. The rest covers a GitHub request
+// that was already on its way when the worker died.
+export const PUBLICATION_SETTLE_MS=600_000;
+const PARTIAL=Object.freeze({ABSENT:'PUBLICATION_NOT_STARTED',BRANCH_ONLY:'PUBLICATION_BRANCH_ONLY',COMMIT_ONLY:'PUBLICATION_COMMIT_ONLY'});
+const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
+const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const positive=v=>Number.isSafeInteger(v)&&v>0;
+const same=(a,b)=>JSON.stringify(a??null)===JSON.stringify(b??null);
+
+const ownGrant=(grantId,mission)=>typeof grantId==='string'&&(grantId==='digital-me-grant-'+mission||
+  /^digital-me-standing-[a-f0-9]{32}-[a-f0-9]{64}$/.test(grantId)&&grantId.endsWith('-'+mission));
+
+/** What the ledger alone proves about a stopped mission, or null when the row is not one. */
+export function readInterruption(row,now){
+  const d=row?.dispatcher;
+  if(!d||!/^mission-coding-[a-f0-9]{64}$/.test(row.id??'')||row.requester!==owner||row.title!=='GitHub fix #471'||
+     !positive(row.version)||Object.hasOwn(d,'codexScope')||!isReviewedDispatcherRecipe(d.recipeId)||!sha(d.base)||
+     !ownGrant(d.grantId,row.id.slice(15))||
+     !Number.isSafeInteger(d.attempts)||d.attempts<1||d.attempts>MAX_ATTEMPTS||!Array.isArray(d.provenance)||d.provenance.length>5)return null;
+  const spent=d.attempts===MAX_ATTEMPTS;
+  // A last attempt that ended by itself is over. It used to stay "retryable" without a retry left.
+  if(row.status==='blocked')return spent&&d.phase==='retryable'&&!row.leaseOwner?{kind:'exhausted',spent}:null;
+  if(!['preparing','publishing','quarantined'].includes(d.phase))return null;
+  if(row.status==='executing'){
+    if(d.phase==='quarantined'||!row.leaseOwner||!(Date.parse(row.leaseExpiresAt)<=now))return null;
+  }else if(row.status!=='reconciliation-required'||row.leaseOwner||row.leaseExpiresAt)return null;
+  const own=d.provenance.filter(event=>event?.attempt===d.attempts&&event.missionId===row.id&&event.base===d.base&&
+    event.recipeId===d.recipeId&&event.grantId===d.grantId);
+  const intent=own.filter(event=>event.outcome==='CANDIDATE_VERIFIED'&&event.phase==='publishing');
+  // The digest and the intent receipt are saved in one write. One without the other is not ours.
+  if(!Object.hasOwn(d,'digest')&&d.phase!=='publishing'&&!intent.length)
+    return own.some(event=>event.outcome==='CLAIMED')?{kind:'before-publication',spent}:null;
+  const at=Date.parse(intent[0]?.at);
+  if(intent.length!==1||!hash(d.digest)||intent[0].candidateDigest!==d.digest||!Number.isFinite(at)||at>now)return null;
+  return {kind:'publication',spent,settled:now-at>=PUBLICATION_SETTLE_MS};
+}
+
+function settle(row,{now,workerId,phase,status,outcome,extra={},details={}}){
+  const d=row.dispatcher,at=new Date(now).toISOString();
+  const event={schemaVersion:1,missionId:row.id,repository:repo,base:d.base,recipeId:d.recipeId,grantId:d.grantId,workerId,
+    attempt:d.attempts,maximumCostMicrousd:0,phase,outcome,at,recovered:true,...(hash(d.digest)?{candidateDigest:d.digest}:{}),...details};
+  const next={...row,status,updatedAt:at,dispatcher:{...d,phase,...extra,provenance:[...d.provenance.slice(-4),event]}};
+  delete next.leaseOwner;delete next.leaseExpiresAt;delete next.nextRunAt;
+  if(status==='failed')next.lastError=outcome;
+  // The generic lease recovery may have left its own marks on a row it cannot interpret.
+  if(status==='blocked'){delete next.lastError;next.verificationState='not-started';}
+  if(phase==='awaiting-review'){
+    next.verificationState='pending-external-evidence';
+    next.evidenceRefs=[...new Set([...(Array.isArray(row.evidenceRefs)?row.evidenceRefs:[]),
+      `https://github.com/${repo}/pull/${extra.pr}`,`https://github.com/${repo}/commit/${extra.head}`])];
+  }
+  return next;
+}
+
+/** Bounded, one page of rows. `readInterruptedPublication` must only read. */
+export async function recoverInterruptedMissions({rows,store,now,workerId,readInterruptedPublication}){
+  if(!Array.isArray(rows)||rows.length>100||!positive(now)||!/^github-run-\d+$/.test(workerId??'')||
+     typeof store?.get!=='function'||typeof store?.save!=='function'||typeof readInterruptedPublication!=='function')throw Error('INTERRUPTION_RECOVERY_DENIED');
+  const out={retryable:0,adopted:0,exhausted:0,settling:0,unresolved:0,raced:0,deferred:0};
+  let settled=0;
+  // Start somewhere else each time, or ten missions that stay unclear would use up every run.
+  const start=rows.length?Math.floor(now/60_000)%rows.length:0;
+  for(const observed of [...rows.slice(start),...rows.slice(0,start)]){
+    const found=readInterruption(observed,now);
+    if(!found){out.unresolved++;continue;}
+    if(found.kind==='publication'&&!found.settled){out.settling++;continue;}
+    if(settled>=MAX_SETTLEMENTS_PER_TICK){out.deferred++;continue;}
+    settled++;
+    try{
+      const row=await store.get(observed.id);
+      if(!row||row.version!==observed.version||row.status!==observed.status||!same(row.dispatcher,observed.dispatcher)){out.raced++;continue;}
+      const d=row.dispatcher,base={now,workerId};
+      let next,counter;
+      const retry=(outcome,details)=>{
+        counter=found.spent?'exhausted':'retryable';
+        return found.spent?settle(row,{...base,phase:'exhausted',status:'failed',outcome:'RETRY_LIMIT_REACHED',details})
+          :settle(row,{...base,phase:'retryable',status:'blocked',outcome,details});
+      };
+      if(found.kind==='publication'){
+        const seen=await readInterruptedPublication({missionId:row.id,base:d.base,digest:d.digest,recipeId:d.recipeId});
+        if(seen?.status==='DRAFT'&&positive(seen.pr)&&sha(seen.head)&&seen.head!==d.base&&seen.signatureVerified===true&&seen.ciJobsCreated===true){
+          counter='adopted';
+          next=settle(row,{...base,phase:'awaiting-review',status:'blocked',outcome:'SIGNED_DRAFT_VERIFIED',extra:{pr:seen.pr,head:seen.head},
+            details:{pr:seen.pr,head:seen.head,signatureVerified:true,ciJobsCreated:true}});
+        }else if(Object.hasOwn(PARTIAL,seen?.status??''))next=retry(PARTIAL[seen.status],{publication:PARTIAL[seen.status]});
+        else throw Error('INTERRUPTED_PUBLICATION_UNCLEAR');
+      }else next=retry(found.kind==='exhausted'?'RETRY_LIMIT_REACHED':'INTERRUPTED_BEFORE_PUBLICATION');
+      const saved=await store.save(next,row.version);
+      if(!saved||saved.version!==row.version+1||saved.status!==next.status){out.raced++;continue;}
+      out[counter]++;
+    }catch{out.unresolved++;}
+  }
+  return out;
+}

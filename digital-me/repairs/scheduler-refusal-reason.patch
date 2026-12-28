@@ -1,0 +1,77 @@
+diff --git a/digital-me/src/dispatcher-failure-reason.mjs b/digital-me/src/dispatcher-failure-reason.mjs
+index a03e4f1..08621ca 100644
+--- a/digital-me/src/dispatcher-failure-reason.mjs
++++ b/digital-me/src/dispatcher-failure-reason.mjs
+@@ -4,9 +4,21 @@
+ // Only fixed labels and standard error codes are returned, never message text,
+ // because messages can echo connection strings or other secrets.
+ const POLICY = 'DISPATCHER_RUNTIME_DENIED';
++const SOURCE = 'SCHEDULER_SOURCE_DENIED';
++const EVIDENCE = 'DISPATCHER_GITHUB_EVIDENCE_DENIED';
++
++// A signed-main refusal names the check that refused (for example
++// RULE_TYPE_REQUIRED_SIGNATURES when main's ruleset lost that rule). Only the
++// fixed labels set by our own evidence reader are printed.
++function sourceReason(cause) {
++  const check = cause?.message === EVIDENCE && typeof cause.code === 'string' ? cause.code : '';
++  return /^[A-Z]{2,20}(?:_[A-Z]{2,20}){1,5}$/.test(check)
++    ? { reason: 'source_check', check } : { reason: 'source_check' };
++}
+ 
+ export function dispatcherFailureReason(error) {
+   if (error?.message === POLICY) return { reason: 'policy_check' };
++  if (error?.message === SOURCE) return sourceReason(error.cause);
+   const code = typeof error?.code === 'string' ? error.code : '';
+   // Node system errors such as ECONNREFUSED, ETIMEDOUT or EPIPE. Checked first,
+   // because five-letter ones like EPIPE also fit the SQLSTATE shape below, and
+diff --git a/digital-me/src/dispatcher-scheduler-runtime.mjs b/digital-me/src/dispatcher-scheduler-runtime.mjs
+index fa0f6d9..cc7099b 100644
+--- a/digital-me/src/dispatcher-scheduler-runtime.mjs
++++ b/digital-me/src/dispatcher-scheduler-runtime.mjs
+@@ -30,7 +30,7 @@ function tickOutcome(result){
+ export async function checkSchedulerStartup({sourceSha,readMain}){
+   if(!sha(sourceSha)||typeof readMain!=='function')throw Error('SCHEDULER_SOURCE_DENIED');
+   let m;
+-  try{m=await readMain();}catch{throw Error('SCHEDULER_SOURCE_DENIED');}
++  try{m=await readMain();}catch(cause){throw Error('SCHEDULER_SOURCE_DENIED',{cause});}
+   if(!sha(m?.sha)||m.verified!==true||m.reason!=='valid')throw Error('SCHEDULER_SOURCE_DENIED');
+   return m.sha===sourceSha;
+ }
+diff --git a/digital-me/test/dispatcher-failure-reason.test.mjs b/digital-me/test/dispatcher-failure-reason.test.mjs
+index dd5272b..399d055 100644
+--- a/digital-me/test/dispatcher-failure-reason.test.mjs
++++ b/digital-me/test/dispatcher-failure-reason.test.mjs
+@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
+ import { test } from 'node:test';
+ import { readFileSync } from 'node:fs';
+ import { dispatcherFailureReason } from '../src/dispatcher-failure-reason.mjs';
++import { checkSchedulerStartup } from '../src/dispatcher-scheduler-runtime.mjs';
++import { createGithubEvidence } from '../src/dispatcher-github-evidence.mjs';
+ 
+ test('policy refusals keep their own label', () => {
+   assert.deepEqual(dispatcherFailureReason(new Error('DISPATCHER_RUNTIME_DENIED')), { reason: 'policy_check' });
+@@ -49,3 +51,24 @@ test('connection failures keep their own error so the log can tell them from pol
+   assert.deepEqual(dispatcherFailureReason(refused), { reason: 'network', code: 'ECONNREFUSED' });
+   assert.deepEqual(dispatcherFailureReason(Object.assign(new Error('x'), { code: '28P01' })), { reason: 'database', sqlstate: '28P01' });
+ });
++
++test('a ruleset without required signatures is named, and the start stays refused', async () => {
++  const ruleset = {
++    id: 28293483, enforcement: 'active', target: 'branch', bypass_actors: [],
++    conditions: { ref_name: { include: ['refs/heads/main'], exclude: [] } },
++    rules: [{ type: 'deletion' }, { type: 'non_fast_forward' }],
++  };
++  const { readMain } = createGithubEvidence({ api: async () => ruleset, resolveManifest: async () => null });
++  const error = await checkSchedulerStartup({ sourceSha: 'a'.repeat(40), readMain }).then(() => null, (e) => e);
++  assert.equal(error?.message, 'SCHEDULER_SOURCE_DENIED');
++  assert.deepEqual(dispatcherFailureReason(error), { reason: 'source_check', check: 'RULE_TYPE_REQUIRED_SIGNATURES' });
++});
++
++test('a source refusal never prints upstream text or unknown codes', () => {
++  const upstream = 'text that must never reach the public log';
++  const causes = [undefined, new Error(upstream), Object.assign(new Error(upstream), { code: 'RULESET_SCOPE' }),
++    Object.assign(new Error('DISPATCHER_GITHUB_EVIDENCE_DENIED'), { code: upstream })];
++  for (const cause of causes) {
++    assert.deepEqual(dispatcherFailureReason(new Error('SCHEDULER_SOURCE_DENIED', { cause })), { reason: 'source_check' });
++  }
++});

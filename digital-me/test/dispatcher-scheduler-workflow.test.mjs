@@ -144,7 +144,7 @@ test('stale owner missions are invalidated through the scoped ledger, never by r
   assert.doesNotMatch(block,/requireThat|LIMIT 101/);
   const statement=block.slice(0,block.indexOf(';\n')+1);
   assert.match(statement,/\.catch\(\(\)=>\(\{status:'STALE_INVALIDATION_INCOMPLETE'\}\)\);$/);
-  assert.ok(entry.includes('reviewRemediation,staleMissions}'));
+  assert.ok(entry.includes('reviewRemediation,staleMissions,interrupted}'));
 });
 
 test('a push to main also starts a tick, because GitHub drops most cron events here',()=>{

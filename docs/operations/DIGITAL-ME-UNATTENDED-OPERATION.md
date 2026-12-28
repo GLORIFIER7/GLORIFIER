@@ -1,0 +1,62 @@
+# Digital Me: how a mission runs, stops and recovers
+
+This describes the owner lane of the governed mission scheduler (`.github/workflows/digital-me-dispatcher-scheduler.yml`). It activates nothing. Every mission still needs the Founder's admission and grant, the publication approval, an independent review and the protected merge. Spending stays at $0.
+
+## Who does what
+
+| Step | By itself | Needs a person |
+|---|---|---|
+| Admission | Checks the comment, the issue and signed main | Founder comments `/glorifier fix` on #471 |
+| Grant | Reads it and checks mission, main SHA, repair, expiry and revocation | Schema owner runs the grant template in the database |
+| Finding the mission | Every scheduler run, hourly at most and on each push to main | |
+| Proof | Failing test first, then the repair, twice, in clean checkouts without credentials | |
+| Publication | App-signed branch, commit and draft, each behind a fresh grant check | Reviewer clears `digital-me-publication-approval` |
+| Review and merge | | Both reviewers, then the Founder |
+| Receipt | Next scheduler run re-verifies the merge and completes the mission | |
+
+A mission and its grant belong to one main SHA. When main moves first, the mission is retired with a receipt and has to be admitted again.
+
+## When a run is cut off
+
+The dispatcher records its publication intent in the ledger before its first outside write. The next scheduler run settles a stopped mission from that record and from what GitHub shows. It reads GitHub and never repeats a write whose effect is there.
+
+| Where the run stopped | What the next run does | Report counter |
+|---|---|---|
+| Before the intent | Puts the mission back in the queue | `interrupted.retryable` |
+| After the intent, nothing or a part published | Waits 10 minutes from the intent, then queues it; publication continues from the existing branch or commit | `settling`, then `retryable` |
+| After the draft was created and its CI started | Adopts that draft | `adopted` |
+| GitHub is unreachable, or shows anything that is not exactly this mission's work | Leaves the mission quarantined, unchanged | `unresolved` |
+| On the second attempt | Ends the mission as `RETRY_LIMIT_REACHED` | `exhausted` |
+
+At most ten missions are settled per run, starting at a different one each time; the rest are counted as `deferred`. Codex-scoped missions are not touched by this lane.
+
+To cancel a mission, revoke its grant (the statement is at the end of the grant template) or close its draft without merging. A closed draft ends the mission as `DRAFT_CLOSED_UNMERGED`. If main moves while the draft waits, its branch may be updated from main; the receipt then names both the App's commit and the updated head that was reviewed and merged.
+
+## The reviewed repair list
+
+The scheduler can only publish repairs in `digital-me/src/dispatcher-recipe-catalog.mjs`. It went idle on 2026-12-14 because all three were applied. A new repair is now one diff plus one entry:
+
+1. Put a plain unified diff in `digital-me/repairs/<id>.patch`. It may edit existing `digital-me/src` modules and `digital-me/test` files, and must add the tests that fail without it.
+2. Add the entry to `reviewedRepairs` in the catalog, with the names of those tests.
+3. Run `node --test digital-me/test/dispatcher-patch-recipe.test.mjs`. It proves the entry on the current source: the named tests fail, then pass.
+
+The diff applies wherever its exact lines occur once, so unrelated merges do not retire it. A changed, repeated or half-applied place is refused. An entry cannot name a command, a model or a service, so no repair here needs paid inference; a proposal that needs a model has no recipe and is refused.
+
+The scheduler does not find new defects by itself. Something, or someone, has to write the diff and get it reviewed.
+
+## Waiting now: `scheduler-refusal-reason`
+
+- **Why:** when the scheduler stops because main's protection changed, the public log says only `unexpected`. With the repair it names the check, for example `RULE_TYPE_REQUIRED_SIGNATURES`, and never prints upstream text.
+- **Touches:** `digital-me/src/dispatcher-failure-reason.mjs`, `digital-me/src/dispatcher-scheduler-runtime.mjs` and `digital-me/test/dispatcher-failure-reason.test.mjs`, through one branch, one signed commit and one draft pull request. No deployment, secret, migration, spending or merge.
+- **Grant template:** [DIGITAL-ME-REVIEWED-REPAIR-owner-grant.sql](DIGITAL-ME-REVIEWED-REPAIR-owner-grant.sql), one mission, two hours, revocable. Do not run it without the Founder's explicit approval of this mission.
+
+## Evidence
+
+`node --import tsx/esm --test digital-me/acceptance/lifecycle.acceptance.mjs` runs the unmodified scheduler entry in its own process against a private PostgreSQL 16 ledger built from the repository's migrations and grants. It kills the run around every ledger write and every outside write, and also covers a ledger crash, two publishers at once, an unreachable GitHub, a foreign branch, revocation, a moved main and a closed draft. It needs the PostgreSQL 16 server binaries (`ACCEPTANCE_PG_BIN` can name their directory) and skips itself without them.
+
+That is **local** evidence. The ledger is real. GitHub, its signatures, its checks, the App key and the reviewers are stand-ins, and the dispatcher's database roles are rebuilt from the migrations rather than copied from production. A live run needs its own evidence.
+
+## Not built: for the Founder to decide
+
+- **Running the acceptance suite in CI.** It needs a PostgreSQL service in a workflow, which is an owner-controlled file.
+- **A standing policy,** under which the scheduler would admit listed repairs without a comment and a grant for each. It needs a migration, a workflow change and a Founder decision on scope, expiry and a daily limit. The broader activation hold on #471 stays in place.
