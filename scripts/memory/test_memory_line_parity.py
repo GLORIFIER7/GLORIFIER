@@ -136,10 +136,8 @@ class MemoryLineParityTests(FourLanguages):
         lines = [mutate(source, WIRE["template"].encode()) for _ in range(MUTATIONS)]
         verdicts = self.verdicts(lines)
         for line, verdict in zip(lines, verdicts, strict=True):
-            # The C importer and the reader's scope arguments see only this scope.
-            if any(verdict.values()) and not all(verdict.values()) and self.other_scope(line):
-                continue
-            self.assertEqual(len(set(verdict.values())), 1, (line, verdict))
+            if len(set(verdict.values())) != 1:
+                self.assertTrue(self.scope_explains_difference(line, verdict), (line, verdict))
         self.assertTrue(any(all(v.values()) for v in verdicts), "no mutation stayed valid")
         self.assertTrue(any(not any(v.values()) for v in verdicts), "no mutation became invalid")
 
@@ -152,12 +150,25 @@ class MemoryLineParityTests(FourLanguages):
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout[-4000:])
 
+    def test_scope_cannot_hide_a_reader_disagreement(self):
+        record = {**json.loads(WIRE["template"]), "tenantId": "other"}
+        outside = {"python": True, "typescript": False, "rust": False, "c": False}
+        self.assertTrue(self.scope_explains_difference(json.dumps(record).encode(), outside))
+        self.assertFalse(self.scope_explains_difference(json.dumps(record).encode(), {**outside, "c": True}))
+        malformed = json.dumps({**record, "content": ""}).encode()
+        self.assertFalse(self.scope_explains_difference(malformed, {**outside, "python": False, "rust": True}))
+
     @staticmethod
-    def other_scope(line):
-        """Valid v1, but not the one tenant, subject, category and version C was told to import."""
+    def scope_explains_difference(line, verdict):
+        """Only a valid record with precisely the expected per-reader refusals may differ."""
+        if not verdict["python"]:  # validate_jsonl checks the entire record without a caller scope.
+            return False
         try:
             record = json.loads(line)
-            return {**{field: record[field] for field in SCOPE}, "version": record["version"]} != {**SCOPE, "version": 1}
+            owner = all(record[field] == SCOPE[field] for field in ("tenantId", "subjectId"))
+            # Rust and TypeScript check ownership. C also pins category and version.
+            native = owner and record["category"] == SCOPE["category"] and record["version"] == 1
+            return verdict == {"python": True, "typescript": owner, "rust": owner, "c": native}
         except (ValueError, KeyError, TypeError):
             return False  # not v1 at all, so an accepting reader is a real disagreement to report
 
