@@ -9,6 +9,12 @@ import { hasGithubAppWriteConfiguration } from './github-app-auth';
 import { redactCredentials } from './credential-redaction';
 import { MAX_GRAPH_NODES, MAX_LEGACY_MISSION_STEPS, normalizeAutopilotGraph } from './autopilot-graph';
 import { listControlledAgents } from './governance/agent-control-plane';
+import {
+  assertSameMissionRequest,
+  evaluateAutopilotMissionAdmission,
+  type AutopilotMissionActorType,
+  type AutopilotMissionAdmission,
+} from './autopilot-admission';
 
 export type AutopilotMissionStatus =
   | 'queued'
@@ -91,6 +97,32 @@ export type AutopilotMissionStep = {
   error?: string;
 };
 
+/** What the owner found out about one step whose effect was unknown. A statement, not verification. */
+export type AutopilotMissionReconciliation = {
+  stepId: string;
+  outcome: 'effect-confirmed' | 'effect-absent';
+  evidenceRef: string;
+  decidedBy: string;
+  decidedAt: string;
+  note?: string;
+};
+
+export type AutopilotMissionCloseout = {
+  cancellation?: { requestedBy: string; requestedAt: string; reason: string };
+  reconciliation?: AutopilotMissionReconciliation[];
+  closedBy?: string;
+  closedAt?: string;
+};
+
+/** A decision by someone outside the mission, bound to the digest of the report they read. */
+export type AutopilotMissionReview = {
+  reviewer: string;
+  decision: 'accepted' | 'rejected';
+  reportSha256: string;
+  reviewedAt: string;
+  note?: string;
+};
+
 export type AutopilotMission = {
   id: string;
   requester: string;
@@ -99,7 +131,11 @@ export type AutopilotMission = {
   objective: string;
   status: AutopilotMissionStatus;
   verificationState: 'not-started' | 'pending-external-evidence' | 'verified' | 'reconciliation-required';
+  /** Absent on missions queued before admission decisions were recorded. */
+  admission?: AutopilotMissionAdmission;
   executionTrace?: AutopilotExecutionTrace;
+  closeout?: AutopilotMissionCloseout;
+  reviews?: AutopilotMissionReview[];
   recoveryAttempts?: number;
   planningAttempts?: number;
   version: number;
@@ -433,10 +469,32 @@ async function saveMission(
   return saved;
 }
 
+export type AutopilotMissionInput = {
+  requester: string;
+  idempotencyKey: string;
+  objective: string;
+  title?: string;
+  nextRunAt?: string;
+  now?: string;
+  /** Who is asking. An unstated actor is recorded as the system, never as a person. */
+  actorType?: AutopilotMissionActorType;
+};
+
 export async function createAutopilotMission(
   store: AutopilotMissionStore,
-  input: { requester: string; idempotencyKey: string; objective: string; title?: string; nextRunAt?: string; now?: string },
+  input: AutopilotMissionInput,
 ): Promise<AutopilotMission> {
+  return (await admitAutopilotMission(store, input)).mission;
+}
+
+/**
+ * Admit a mission by policy and store it once per requester and key. A faithful replay returns the
+ * stored mission; a key reused for other work is refused, so the new objective is never dropped.
+ */
+export async function admitAutopilotMission(
+  store: AutopilotMissionStore,
+  input: AutopilotMissionInput,
+): Promise<{ mission: AutopilotMission; created: boolean }> {
   const requester = requireNonEmpty(input.requester, 'requester', 256);
   const idempotencyKey = requireNonEmpty(input.idempotencyKey, 'idempotencyKey', 128);
   const objective = requireNonEmpty(input.objective, 'objective', MAX_OBJECTIVE_LENGTH);
@@ -453,6 +511,11 @@ export async function createAutopilotMission(
     objective,
     status: 'queued',
     verificationState: 'not-started',
+    admission: evaluateAutopilotMissionAdmission({
+      actorType: input.actorType ?? 'system',
+      admittedBy: requester,
+      evaluatedAt: createdAt,
+    }),
     version: 1,
     steps: [],
     evidenceRefs: [],
@@ -460,7 +523,8 @@ export async function createAutopilotMission(
     updatedAt: createdAt,
     ...(nextRunAt ? { nextRunAt } : {}),
   };
-  return store.create(mission);
+  const stored = await store.create(mission);
+  return { mission: stored, created: assertSameMissionRequest(stored, mission) };
 }
 
 export async function getAutopilotMission(
@@ -1063,6 +1127,12 @@ export function getAutopilotMissionControlStatus(options: {
       'fresh-github-rest-readback-for-each-mutation',
       'github-source-readback-verification',
       'bounded-idempotent-read-only-recovery',
+      'policy-recorded-mission-admission',
+      'owner-cancellation-without-false-claims',
+      'owner-reconciliation-with-evidence-references',
+      'durable-mission-receipts',
+      'digest-bound-independent-review',
+      'staged-final-report',
     ],
     remainingCapabilities: [
       'event-driven-triggers',

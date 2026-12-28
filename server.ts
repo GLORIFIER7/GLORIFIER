@@ -34,7 +34,10 @@ import {
 import { buildGeasBusinessIntelligenceAdvisory, summarizeSearchSourceEvidence } from './src/lib/business-intelligence-pipeline';
 import { agentManifest, agentTaskInferencePatch, createAgentTask, getAgentTask, listAgentCards, listAgentTasks, updateAgentTask, requireAgentTaskUpdate, initializeAgentRuntimePersistence, getAgentRuntimePersistenceStatus, withAgentTaskHeartbeat, getAgentTaskRecoveryObservation, canAccessAgentTask, resolveAgentTaskRequester } from './src/lib/agent-runtime';
 import { getAutopilotOrchestrationStatus } from './src/lib/autopilot-orchestrator';
-import { initializeAutopilotMissionControl, getAutopilotMissionControlStatus, getAutopilotMissionStore, createAutopilotMission, listAutopilotMissions, getAutopilotMission, AutopilotMissionValidationError } from './src/lib/autopilot-mission-control';
+import { initializeAutopilotMissionControl, getAutopilotMissionControlStatus, getAutopilotMissionStore, admitAutopilotMission, listAutopilotMissions, getAutopilotMission, AutopilotMissionValidationError } from './src/lib/autopilot-mission-control';
+import { AutopilotMissionAdmissionDeniedError, AutopilotMissionIdempotencyConflictError } from './src/lib/autopilot-admission';
+import { backfillAutopilotMissionReceipts, isReservedReceiptReference } from './src/lib/autopilot-mission-closeout';
+import { registerAutopilotCloseoutRoutes } from './src/lib/autopilot-closeout-route';
 import { initializeAgentHarnessPersistence, getAgentHarnessPersistenceStatus } from './src/lib/ai/agent-harness';
 import { initializeAgentStateFallbackWhenDatabaseMissing } from './src/lib/agent-persistence-bootstrap';
 import { initializeGLREconomicLayer, glrEconomicPolicy, createGLRPaymentIntent, authorizeGLRPaymentIntent, commitGLRPaymentIntent, recordGLRSettlementEvidence, getGLRPaymentIntent, listGLRPaymentIntents, getGLREconomicSnapshot } from './src/lib/glr-economic-layer';
@@ -3040,9 +3043,17 @@ app.post('/api/autopilot/missions', requireOwnerOrInternalService, async (req: R
   const store = getAutopilotMissionStore();
   if (!store) return res.status(503).json({ ok: false, error: 'Durable Autopilot mission persistence is unavailable' });
   try {
-    const mission = await createAutopilotMission(store, { requester, idempotencyKey, objective, title, nextRunAt });
-    return res.status(201).json({ ok: true, accepted: true, executionStarted: false, mission });
+    const { mission, created } = await admitAutopilotMission(store, {
+      requester, idempotencyKey, objective, title, nextRunAt, actorType: internalServiceRequest ? 'system' : 'human',
+    });
+    return res.status(created ? 201 : 200).json({ ok: true, accepted: true, duplicate: !created, executionStarted: false, mission });
   } catch (error) {
+    if (error instanceof AutopilotMissionIdempotencyConflictError) {
+      return res.status(409).json({ ok: false, error: error.message, missionId: error.existing.id });
+    }
+    if (error instanceof AutopilotMissionAdmissionDeniedError) {
+      return res.status(403).json({ ok: false, error: error.message, reasons: error.reasons });
+    }
     return apiError(res, error instanceof AutopilotMissionValidationError ? 400 : 503, 'Autopilot mission could not be accepted', error);
   }
 });
@@ -3078,6 +3089,12 @@ app.get('/api/autopilot/missions/:id', requireOwnerOrInternalService, async (req
   } catch (error) {
     return apiError(res, 503, 'Autopilot mission lookup unavailable', error);
   }
+});
+
+registerAutopilotCloseoutRoutes(app, {
+  requireOwner: requireOwner as express.RequestHandler,
+  requireOwnerOrInternalService: requireOwnerOrInternalService as express.RequestHandler,
+  getStore: getAutopilotMissionStore,
 });
 
 app.get('/api/agents/tasks', async (req: Request, res: Response) => {
@@ -3939,6 +3956,9 @@ app.post('/api/governance/provenance/events', requireOwnerOrInternalService, asy
     if (!type || !actorId) return apiError(res, 400, 'type and actorId are required');
     const allowed = ['observation','opportunity','analysis','decision','authorization','action','external-result','evidence','verification','economic-outcome','trust-anchor'];
     if (!allowed.includes(type)) return apiError(res, 400, 'Unsupported provenance event type');
+    if (isReservedReceiptReference(String(req.body?.externalRef || ''))) {
+      return apiError(res, 400, 'This external reference is reserved for mission receipts');
+    }
     const event = await appendProvenanceEvent(type as any, actorId, req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : {}, {
       sourceRef: req.body?.sourceRef ? String(req.body.sourceRef) : undefined,
       externalRef: req.body?.externalRef ? String(req.body.externalRef) : undefined
@@ -4510,7 +4530,13 @@ async function initializeBackend(): Promise<void> {
     ['repository free AI provider quota ledger', initializeRepositoryProviderBudget],
     ['federated A2A v3 persistence', initializeFederatedA2AV3],
     ['agent task persistence', initializeAgentRuntimePersistence],
-    ['Autopilot mission persistence', initializeAutopilotMissionControl],
+    ['Autopilot mission persistence', async () => {
+      await initializeAutopilotMissionControl();
+      // A receipt is evidence about finished work; failing to add one must not stop the server.
+      const store = getAutopilotMissionStore();
+      if (store) await backfillAutopilotMissionReceipts(store).catch(error =>
+        console.warn('[Autopilot] receipt backfill deferred:', error instanceof Error ? error.message : 'unknown error'));
+    }],
     ['agent harness session persistence', initializeAgentHarnessPersistence],
     ['revenue ledger', initializeRevenueLedger],
     ['plans and credits', initializeMonetizationTables],

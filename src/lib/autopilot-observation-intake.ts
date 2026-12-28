@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
+import { AutopilotMissionIdempotencyConflictError } from './autopilot-admission';
 import {
-  createAutopilotMission,
+  admitAutopilotMission,
   type AutopilotMission,
   type AutopilotMissionStore,
 } from './autopilot-mission-control';
@@ -25,6 +26,11 @@ export type AutopilotObservation = {
   summary: string;
   observedAt: string;
   evidenceRefs?: string[];
+  /**
+   * The event names a condition that can come back, not a single occurrence. While a mission for it
+   * is open, new reports join that mission; after it is closed, the next report opens a new one.
+   */
+  recurring?: boolean;
 };
 
 export type AutopilotObservationIntakeResult = {
@@ -39,6 +45,8 @@ const ALLOWED_SOURCES = new Set<AutopilotObservationSource>([
   'integration', 'security', 'opportunity', 'agent-runtime', 'business-operations',
 ]);
 const REQUESTER = 'glorifier-system-observation';
+const CLOSED_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+const MAX_RECURRENCES = 100;
 
 function requiredText(value: unknown, field: string, maxLength: number): string {
   if (typeof value !== 'string' || !value.trim()) throw new Error(`${field} must be a non-empty string.`);
@@ -68,10 +76,16 @@ export async function createAutopilotObservationMission(
   if (!Array.isArray(evidenceRefs) || evidenceRefs.length > 10) throw new Error('evidenceRefs must contain at most 10 references.');
   const refs = evidenceRefs.map((ref, index) => redactCredentials(requiredText(ref, `evidenceRefs[${index}]`, 2_048)));
   const digest = createHash('sha256').update(`${input.source}\n${sourceEventId}`).digest('hex');
-  const idempotencyKey = `observation:${input.source}:${digest}`;
-  const existing = store.findByIdempotencyKey
-    ? await store.findByIdempotencyKey(REQUESTER, idempotencyKey)
-    : (await store.list(REQUESTER, 100, false)).find(mission => mission.idempotencyKey === idempotencyKey) ?? null;
+  const baseKey = `observation:${input.source}:${digest}`;
+  const find = async (key: string) => store.findByIdempotencyKey
+    ? store.findByIdempotencyKey(REQUESTER, key)
+    : (await store.list(REQUESTER, 100, false)).find(mission => mission.idempotencyKey === key) ?? null;
+  let idempotencyKey = baseKey;
+  let existing = await find(idempotencyKey);
+  for (let round = 2; input.recurring && existing && CLOSED_STATUSES.has(existing.status) && round <= MAX_RECURRENCES; round += 1) {
+    idempotencyKey = `${baseKey}:${round}`;
+    existing = await find(idempotencyKey);
+  }
   const title = `[${input.severity.toUpperCase()}] ${input.source}: ${summary}`.slice(0, 160);
   const objective = [
     'Investigate this system observation, identify its root cause, and propose the smallest policy-compliant remediation.',
@@ -84,12 +98,21 @@ export async function createAutopilotObservationMission(
     `Summary: ${summary}`,
     `Evidence references: ${refs.length ? refs.join(', ') : 'none supplied'}`,
   ].join('\n');
-  const mission = await createAutopilotMission(store, {
-    requester: REQUESTER,
-    idempotencyKey,
-    title,
-    objective,
-    now: observedAt,
-  });
-  return { accepted: true, duplicate: Boolean(existing), executionStarted: false, mission };
+  // The key identifies the observed event. A repeated report of it carries a new time and wording,
+  // so it is the same mission, not a conflicting request.
+  if (existing) return { accepted: true, duplicate: true, executionStarted: false, mission: existing };
+  try {
+    const { mission, created } = await admitAutopilotMission(store, {
+      requester: REQUESTER,
+      idempotencyKey,
+      title,
+      objective,
+      now: observedAt,
+      actorType: 'system',
+    });
+    return { accepted: true, duplicate: !created, executionStarted: false, mission };
+  } catch (error) {
+    if (!(error instanceof AutopilotMissionIdempotencyConflictError)) throw error;
+    return { accepted: true, duplicate: true, executionStarted: false, mission: error.existing };
+  }
 }

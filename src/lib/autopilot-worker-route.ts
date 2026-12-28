@@ -11,6 +11,11 @@ import {
   type WorkerAutopilotMissionAccess,
 } from './autopilot-worker-store';
 import type { AutopilotMission, AutopilotMissionStore } from './autopilot-mission-control';
+import {
+  assertSameMissionRequest,
+  AutopilotMissionIdempotencyConflictError,
+  evaluateAutopilotMissionAdmission,
+} from './autopilot-admission';
 
 export type AutopilotWorkerRouteEnvironment = WorkerAuthEnvironment & {
   APP_STATE_HYPERDRIVE?: WorkerNeonBinding;
@@ -240,6 +245,7 @@ function buildMission(
   idempotencyKey: string,
   now: string,
   id: string,
+  actorType: 'human' | 'system',
 ): AutopilotMission {
   const objective = typeof body.objective === 'string' ? body.objective.trim() : '';
   if (!objective || objective.length > MAX_OBJECTIVE_LENGTH) {
@@ -265,6 +271,11 @@ function buildMission(
     objective,
     status: 'queued',
     verificationState: 'not-started',
+    admission: evaluateAutopilotMissionAdmission({
+      actorType,
+      admittedBy: requester,
+      evaluatedAt: createdAt.toISOString(),
+    }),
     version: 1,
     steps: [],
     evidenceRefs: [],
@@ -393,6 +404,7 @@ export async function handleAutopilotWorkerRequest(
         idempotencyValue.trim(),
         dependencies.now(),
         dependencies.createId(),
+        access.source === 'owner' ? 'human' : 'system',
       );
     } catch (error) {
       return jsonResponse({
@@ -403,9 +415,20 @@ export async function handleAutopilotWorkerRequest(
     }
 
     try {
-      const created = await store.create(mission);
-      return jsonResponse({ ok: true, accepted: true, executionStarted: false, mission: created }, 201);
+      const stored = await store.create(mission);
+      const created = assertSameMissionRequest(stored, mission);
+      return jsonResponse({
+        ok: true, accepted: true, duplicate: !created, executionStarted: false, mission: stored,
+      }, created ? 201 : 200);
     } catch (error) {
+      if (error instanceof AutopilotMissionIdempotencyConflictError) {
+        return jsonResponse({
+          ok: false,
+          code: 'IDEMPOTENCY_KEY_REUSED',
+          error: error.message,
+          missionId: error.existing.id,
+        }, 409);
+      }
       return unavailableStoreResponse(error);
     }
   }
