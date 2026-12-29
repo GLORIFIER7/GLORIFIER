@@ -37,6 +37,28 @@ test('catalog covers the requested companies and multiple public knowledge domai
   }
 });
 
+test('AI, education and quantum references remain reference-only and strictly scoped', () => {
+  const expected = ['openai-developers', 'anthropic-platform-docs', 'meta-ai-research',
+    'ibm-quantum-qiskit', 'google-quantum-cirq', 'aws-braket', 'azure-quantum', 'mit-opencourseware'];
+  const sources = listWorldKnowledgeSources();
+  assert.ok(sources.length >= 42);
+  for (const id of expected) {
+    const source = sources.find(entry => entry.id === id);
+    assert.ok(source, id);
+    assert.equal(source.disposition, 'REFERENCE_ONLY');
+    const candidate = prepareRegisteredKnowledgeCandidate(observation({
+      sourceId: id, sourceUrl: source.entryPoint,
+    }));
+    assert.equal(candidate.catalogReference.acquisitionAuthorized, false);
+    assert.equal(candidate.persistenceAuthorized, false);
+    assert.equal(candidate.sourceAuthenticityVerified, false);
+    assert.equal(candidate.evidence, 'NOT VERIFIED');
+    assert.throws(() => prepareRegisteredKnowledgeCandidate(observation({
+      sourceId: id, sourceUrl: 'https://unrelated.example.org/',
+    })), /outside registered scope/);
+  }
+});
+
 test('canonical architecture points to the catalogue and registered intake without authorizing acquisition', () => {
   const model = GLORIFIER_ARCHITECTURE_MODEL;
   assert.equal(model.internet.assimilation.sourceCatalog, 'docs/architecture/world-knowledge-sources.json');

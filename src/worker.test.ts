@@ -1057,7 +1057,7 @@ const run = async (): Promise<void> => {
           new Request('https://glorifier.glorifier.workers.dev/mcp', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ jsonrpc: '2.0', id: 90, method: 'resources/list' }),
+            body: JSON.stringify({ jsonrpc: '2.0', id: 90, method: 'logging/setLevel', params: { level: 'info' } }),
           }),
           env,
         );
@@ -1811,7 +1811,8 @@ const run = async (): Promise<void> => {
           env,
         );
         assert.equal(a2aCardResponse.status, 200);
-        assert.equal(a2aCardResponse.headers.get('cache-control'), 'no-store');
+        assert.equal(a2aCardResponse.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+        assert.ok(a2aCardResponse.headers.get('etag'));
         assert.match(a2aCardResponse.headers.get('content-type') ?? '', /^application\/json/i);
         const a2aCard = await a2aCardResponse.json() as {
           name: string;
@@ -1904,6 +1905,8 @@ const run = async (): Promise<void> => {
           env,
         );
         assert.equal(a2aUnsupportedMediaType.status, 415);
+        assert.equal((await a2aUnsupportedMediaType.json() as { error: { code: number } }).error.code, -32005,
+          'a wrong media type is ContentTypeNotSupportedError');
         assert.equal(capturedRequest, null);
 
         const a2aPreferredMediaType = await worker.fetch(
@@ -1947,6 +1950,8 @@ const run = async (): Promise<void> => {
           env,
         );
         assert.equal(a2aInvalidJson.status, 400);
+        assert.equal((await a2aInvalidJson.json() as { error: { code: number } }).error.code, -32700,
+          'malformed JSON is a JSON-RPC parse error');
         assert.equal(capturedRequest, null);
 
         capturedRequest = null;

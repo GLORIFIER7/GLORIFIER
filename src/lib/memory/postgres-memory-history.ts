@@ -120,13 +120,32 @@ export class PostgresMemoryHistoryStore {
   }
 
   private async current(query: MemoryQuery, scope: MemoryScope, memoryKey: string, lock = false): Promise<MemoryRecordV2 | null> {
-    const head = await query(`SELECT version FROM glorifier_memory_heads
-      WHERE ${scopeFilter} AND memory_key = $3${lock ? ' FOR UPDATE' : ''}`, [scope.tenantId, scope.subjectId, memoryKey]);
-    if (!head.rows[0]) return null;
-    const row = await query(`SELECT line FROM glorifier_memory_revisions
-      WHERE ${scopeFilter} AND memory_key = $3 AND version = $4`,
-    [scope.tenantId, scope.subjectId, memoryKey, head.rows[0].version]);
-    return parseRow(row.rows[0]);
+    const values = [scope.tenantId, scope.subjectId, memoryKey];
+    const headColumns = `head.version, head.revision_sha256 AS "headSha256", head.record_id AS "headRecordId"`;
+    const where = 'head.tenant_id = $1 AND head.subject_id = $2 AND head.memory_key = $3';
+    // Nonmutating readers use one snapshot so a concurrent erase cannot separate
+    // the pointer from its revision. Writers lock the pointer before reading the
+    // revision in a fresh statement snapshot (READ COMMITTED).
+    const head = (await query(lock
+      ? `SELECT ${headColumns} FROM glorifier_memory_heads head WHERE ${where} FOR UPDATE`
+      : `SELECT ${headColumns}, revision.revision_sha256 AS "revisionSha256", revision.line
+        FROM glorifier_memory_heads head LEFT JOIN glorifier_memory_revisions revision
+          USING (tenant_id, subject_id, memory_key, version)
+        WHERE ${where}`, values)).rows[0];
+    if (!head) return null;
+    const row = lock
+      ? (await query(`SELECT line, revision_sha256 AS "revisionSha256" FROM glorifier_memory_revisions
+        WHERE ${scopeFilter} AND memory_key = $3 AND version = $4`, [...values, head.version])).rows[0]
+      : head;
+    if (typeof row?.line !== 'string') throw new Error('stored memory head integrity check failed');
+    const record = parseRow(row)!;
+    const digest = memoryRevisionSha256(record);
+    if (record.tenantId !== scope.tenantId || record.subjectId !== scope.subjectId ||
+        record.memoryKey !== memoryKey || String(record.version) !== String(head.version) ||
+        record.recordId !== head.headRecordId || digest !== head.headSha256 || digest !== row.revisionSha256) {
+      throw new Error('stored memory head integrity check failed');
+    }
+    return record;
   }
 
   private async duplicateOf(query: MemoryQuery, record: MemoryRecordV2): Promise<MemoryRecordV2 | null> {
@@ -233,7 +252,7 @@ export class PostgresMemoryHistoryStore {
     const [updatedAt = '~', memoryKey = ''] = cursor?.split(cursorSeparator) ?? [];
     return this.transaction(async query => {
       // Mixed sort directions, so the position is spelled out instead of a row comparison.
-      const window = `SELECT memory_key, version, updated_at, expires_at, content,
+      const window = `SELECT memory_key, version, updated_at, expires_at, content, record_id, revision_sha256,
           row_number() OVER (ORDER BY updated_at DESC, memory_key) AS place
         FROM glorifier_memory_heads WHERE ${scopeFilter}
           AND (updated_at < $3 OR (updated_at = $3 AND memory_key > $4))
@@ -245,6 +264,8 @@ export class PostgresMemoryHistoryStore {
           stop AS (SELECT CASE WHEN (SELECT count(*) FROM matched) = $7 THEN (SELECT max(place) FROM matched)
             ELSE (SELECT count(*) FROM candidates) END AS place)
         SELECT revision.line, candidate.place::int AS place, candidate.updated_at AS "updatedAt", candidate.memory_key AS "memoryKey",
+          matched.version AS version, matched.record_id AS "headRecordId", matched.revision_sha256 AS "headSha256",
+          revision.revision_sha256 AS "revisionSha256", matched.expires_at AS "headExpiresAt", matched.content AS "headContent",
           matched.place IS NOT NULL AS matches
         FROM stop JOIN candidates candidate ON candidate.place <= stop.place
           LEFT JOIN matched ON matched.place = candidate.place
@@ -252,7 +273,18 @@ export class PostgresMemoryHistoryStore {
             AND revision.subject_id = $2 AND revision.memory_key = matched.memory_key AND revision.version = matched.version
         WHERE matched.place IS NOT NULL OR candidate.place = stop.place ORDER BY candidate.place`,
       [scope.tenantId, scope.subjectId, updatedAt, memoryKey, text, this.clock().toISOString(), bounded]);
-      const records = rows.filter(row => row.matches).map(row => parseRow(row)!);
+      const records = rows.filter(row => row.matches).map(row => {
+        if (typeof row.line !== 'string') throw new Error('stored memory search integrity check failed');
+        const record = parseRow(row)!;
+        const digest = memoryRevisionSha256(record);
+        if (record.tenantId !== scope.tenantId || record.subjectId !== scope.subjectId ||
+            record.memoryKey !== row.memoryKey || String(record.version) !== String(row.version) ||
+            record.recordId !== row.headRecordId || digest !== row.headSha256 || digest !== row.revisionSha256 ||
+            record.updatedAt !== row.updatedAt || record.expiresAt !== row.headExpiresAt || record.content !== row.headContent) {
+          throw new Error('stored memory search integrity check failed');
+        }
+        return record;
+      });
       const last = rows.at(-1);
       const scanned = last ? Number(last.place) : 0;
       const more = records.length === bounded || scanned === searchCandidates;
@@ -277,7 +309,16 @@ export class PostgresMemoryHistoryStore {
    * bundle continues after nextAfterKey; a key's history is never split.
    */
   async exportBundle(scope: MemoryScope, afterKey = ''): Promise<{ bundle: Buffer; sha256: string; nextAfterKey: string | null }> {
-    const { rows, deferredKey } = await this.transaction(async query => {
+    return this.exportBundleInternal(scope, afterKey, false);
+  }
+
+  /** Ranked recall needs a complete scope snapshot with terminal revisions bound to their heads. */
+  async exportRecallBundle(scope: MemoryScope): Promise<{ bundle: Buffer; sha256: string; nextAfterKey: string | null }> {
+    return this.exportBundleInternal(scope, '', true);
+  }
+
+  private async exportBundleInternal(scope: MemoryScope, afterKey: string, auditHeads: boolean) {
+    const { rows, deferredKey, heads } = await this.transaction(async query => {
       await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
       const collected: Array<Record<string, unknown>> = [];
       let bytes = 0;
@@ -289,14 +330,23 @@ export class PostgresMemoryHistoryStore {
         for (const row of page.rows) {
           bytes += Buffer.byteLength(String(row.line)) + 1;
           if (collected.length === maxBundleLines || bytes > maxBundleBytes) {
-            return { rows: collected, deferredKey: String(row.memoryKey) };
+            if (auditHeads) throw new Error('expected one bounded memory snapshot');
+            return { rows: collected, deferredKey: String(row.memoryKey), heads: null };
           }
           collected.push(row);
         }
         const last = page.rows.at(-1);
-        if (!last || page.rows.length < exportPage) return { rows: collected, deferredKey: null };
+        if (!last || page.rows.length < exportPage) break;
         position = [String(last.memoryKey), Number(last.version)];
       }
+      // Take the head metadata in the SAME repeatable-read snapshot as the
+      // revisions. Hash content in PostgreSQL to avoid sending it a second time.
+      const heads = auditHeads ? (await query(`SELECT tenant_id AS "tenantId", subject_id AS "subjectId",
+          memory_key AS "memoryKey", record_id AS "recordId", version, revision_sha256 AS "revisionSha256",
+          updated_at AS "updatedAt", expires_at AS "expiresAt", encode(sha256(convert_to(content, 'UTF8')), 'hex') AS "contentSha256"
+        FROM glorifier_memory_heads WHERE ${scopeFilter} ORDER BY memory_key LIMIT $3`,
+      [scope.tenantId, scope.subjectId, maxBundleLines + 1])).rows : null;
+      return { rows: collected, deferredKey: null, heads };
     });
     // Only the first excluded key can have an incomplete history in this bundle.
     const kept = deferredKey === null ? rows : rows.filter(row => row.memoryKey !== deferredKey);
@@ -312,6 +362,21 @@ export class PostgresMemoryHistoryStore {
           memoryRevisionSha256(record) !== row.revisionSha256) {
         throw new Error('stored memory revision integrity check failed');
       }
+    }
+    if (heads !== null) {
+      const terminal = new Map(records.map(record => [record.memoryKey, record]));
+      if (heads.length !== terminal.size) throw new Error('stored memory recall head integrity check failed');
+      for (const head of heads) {
+        const record = terminal.get(String(head.memoryKey));
+        if (!record || head.tenantId !== scope.tenantId || head.subjectId !== scope.subjectId ||
+            String(head.version) !== String(record.version) || head.recordId !== record.recordId ||
+            head.revisionSha256 !== memoryRevisionSha256(record) || head.updatedAt !== record.updatedAt ||
+            head.expiresAt !== record.expiresAt || head.contentSha256 !== sha256(record.content)) {
+          throw new Error('stored memory recall head integrity check failed');
+        }
+        terminal.delete(record.memoryKey);
+      }
+      if (terminal.size) throw new Error('stored memory recall head integrity check failed');
     }
     return { bundle, sha256: sha256(bundle), nextAfterKey: deferredKey === null ? null : String(kept.at(-1)!.memoryKey) };
   }

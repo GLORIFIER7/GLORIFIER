@@ -202,3 +202,35 @@ test('an appended event reads back intact, and a once-only event is recorded onc
   assert.equal(await findProvenanceEvent('evidence', 'mission:2:receipt'), null);
   await assert.rejects(appendProvenanceEventOnce('evidence', 'fixture', {}, ' '), /external reference/);
 });
+
+
+test('a lost provenance commit and failed rollback preserve the original error and discard the connection', async t => {
+  const oldUrl = process.env.DATABASE_URL;
+  const oldEnv = process.env.NODE_ENV;
+  process.env.DATABASE_URL = 'postgresql://fixture@127.0.0.1:1/fixture';
+  process.env.NODE_ENV = 'test';
+  t.after(() => {
+    if (oldUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = oldUrl;
+    if (oldEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = oldEnv;
+  });
+  t.mock.method(Pool.prototype, 'query', async () => ({ rows: [] }));
+  const commitError = new Error('fixture commit outcome unknown');
+  const rollbackError = new Error('fixture connection lost');
+  const released: boolean[] = [];
+  const calls: string[] = [];
+  t.mock.method(Pool.prototype, 'connect', async () => ({
+    async query(sql: string) {
+      calls.push(sql);
+      if (sql === 'COMMIT') throw commitError;
+      if (sql === 'ROLLBACK') throw rollbackError;
+      return { rows: [] };
+    },
+    release(discard?: boolean) { released.push(Boolean(discard)); },
+  }));
+  await assert.rejects(appendProvenanceEventOnce('evidence', 'fixture', {}, 'mission:fixture:receipt'), error => error === commitError);
+  assert.deepEqual(calls.slice(-2), ['COMMIT', 'ROLLBACK']);
+  assert.equal(calls.filter(sql => sql.includes('INSERT INTO glorifier_provenance_events')).length, 1, 'do not replay uncertain writes');
+  assert.deepEqual(released, [true]);
+});

@@ -104,18 +104,20 @@ const insertSnapshot = async (
 
 const refreshSnapshotCheck = async (
   client: SnapshotDbClient,
-  row: { id: string; snapshot?: IntegrationControlSnapshot },
-  fallback: IntegrationControlSnapshot
+  row: { id: string; snapshot: IntegrationControlSnapshot },
+  current: IntegrationControlSnapshot
 ): Promise<IntegrationControlSnapshot> => {
-  const checked = await client.query<{ last_checked_at: Date | string }>(
-    'UPDATE integration_control_snapshots SET last_checked_at = NOW() WHERE id = $1 RETURNING last_checked_at',
-    [row.id]
+  // Keep the id and synchronizedAt stable for unchanged content; last_checked_at tracks
+  // freshness, and the stored copy takes over the newest verification times.
+  const refreshed = { ...current, id: row.id, synchronizedAt: row.snapshot.synchronizedAt };
+  const checked = await client.query(
+    'UPDATE integration_control_snapshots SET last_checked_at = NOW(), snapshot = $2 WHERE id = $1',
+    [row.id, JSON.stringify(refreshed)]
   );
-  if (checked.rowCount !== 1 || !checked.rows[0]) {
+  if (checked.rowCount !== 1) {
     throw new Error(`integration snapshot ${row.id} missing during last_checked_at update`);
   }
-  // Keep synchronizedAt stable for unchanged content; last_checked_at tracks freshness.
-  return row.snapshot ?? fallback;
+  return refreshed;
 };
 
 const persistSnapshotInTransaction = async (
@@ -228,11 +230,14 @@ export const reconcileIntegrationControlPlane = async (actor = 'system') => {
     invariants: getIntegrationInvariants()
   };
 
-  // A synchronization timestamp is operational metadata, not snapshot content.
-  // Excluding it lets identical state reconcile without inserting another large JSONB row.
+  // A synchronization timestamp is operational metadata, not snapshot content. So is the time of
+  // the last verification, which the provider checks move every ten minutes: only whether there is
+  // one counts. This lets identical state reconcile without inserting another large JSONB row.
   const digestPayload = {
     authentication: snapshotBase.authentication,
-    connections: snapshotBase.connections,
+    connections: snapshotBase.connections.map(({ lastVerifiedAt, ...connection }) => ({
+      ...connection, verified: Boolean(lastVerifiedAt)
+    })),
     agents: snapshotBase.agents,
     providers: snapshotBase.providers,
     compute: snapshotBase.compute,

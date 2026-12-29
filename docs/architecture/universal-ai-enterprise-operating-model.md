@@ -14,6 +14,22 @@ GLORIFIER is intended to operate as a provider-neutral AI enterprise: a persiste
 
 This document composes the existing provider-neutral, governance, language SDK, enterprise operations, and interoperability contracts. It is not a replacement protocol and must not create a parallel provider registry or competing authorization system.
 
+### Founder's permanent strategic direction — GLR-ONE-PERSON-ENTERPRISE-001
+
+> GLORIFIER is my vision of a one-person enterprise with the operational capabilities of an entire technology organization.
+>
+> — Founder John Paul Villamarin Arlos, 2026-12-29
+
+The enterprise's strategic objective is a sovereign, provider-neutral, continuously improving, financially sustainable AI enterprise under permanent human authority. The Founder sets strategy and retains final authority; Dot coordinates enterprise operations; Digital Me is the persistent governed execution intelligence; GEAS independently evaluates authorization, risk, and evidence. Independent reviewers verify consequential changes. No agent, coordinator, or model can extend its own authority.
+
+The operational portfolio is executive coordination; software engineering and enterprise architecture; AI research and development; defensive cybersecurity; cloud, database administration, DevOps and reliability; quality assurance; product development and management; marketing, sales and business development; customer support; financial and revenue intelligence; governance, compliance and risk; and durable institutional memory. Map every function to the existing workforce, services, specialist agents and control planes. Give each a named responsibility, permitted inputs and actions, measurable acceptance criteria, evidence and escalation route. Do not create a parallel scheduler, governance engine, provider registry, memory store, or economic ledger.
+
+Apply the governed improvement sequence: **Observe → Research → Evaluate → Implement → Test → Independently Verify → Authorize → Integrate → Monitor → Improve.** Use GCEF, GAME, COORD/1, A2A, MCP, the existing native Rust-first workspace, and durable polyglot memory where applicable; retain functioning polyglot components until verified replacements are approved. Evaluate actual reliability, execution quality, recovery, latency, resources, security, and economic value rather than equating test counts or architecture breadth with enterprise capability.
+
+Prioritize existing-system reliability and one genuinely authorized, independently verified unattended mission, alongside legitimate revenue from existing products and services. Measure customer inquiries, approved quotes, verified delivery, cleared net settlement, actual operating costs and profitability. Estimates, offered prices, pending payments and sponsorship requests are not realized revenue. Additional expenditure remains USD 0 without express Founder authorization; preserve administrative MFA, signed commits, protected branches, human override, default-deny authorization, and independent review. This strategic declaration is not a runtime grant, production deployment authorization, or permission to publish, transfer credentials, contact customers, or spend.
+
+Use the existing [operational verification ledger](issue-471-verification-ledger.json), [AI enterprise operating model](ai-enterprise-operating-model.md), and [customer commerce and agent governance release gates](../CUSTOMER-COMMERCE-AND-AGENT-GOVERNANCE-RELEASE-GATES.md) as evidence sources. For enterprise roadmap summaries use VERIFIED, PARTIAL, BLOCKED, or NOT IMPLEMENTED within a stated scope; preserve raw statuses, failures, skips, and source/live distinctions in the authoritative verification ledger. Absence of current evidence does not prove a capability is absent.
+
 ## 2. Enterprise invariants
 
 1. **Provider independence:** No single AI vendor is the permanent system brain or a required dependency for core governance, identity, workflow state, or evidence.

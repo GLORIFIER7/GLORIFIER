@@ -7,6 +7,7 @@ import {
   type A2AExpressDependencies,
 } from './a2a-v1-express';
 import type { A2ATaskLike } from './a2a-v1';
+import { verifyAgentCardSignature, type PublicSigningJwk } from './a2a-agent-card-signature';
 import { test } from 'node:test';
 
 test('a2a-v1-express regression suite', async () => {
@@ -77,9 +78,23 @@ async function assertUnsupportedProtocolVersion(origin: string, version?: string
     body: JSON.stringify({ jsonrpc: '2.0', id: 91, method: 'SendMessage', params: {} }),
   });
   assert.equal(response.status, 400);
-  assert.equal(response.headers.get('content-type')?.split(';')[0], 'application/problem+json');
-  const body = await response.json() as { supportedVersions?: string[] };
-  assert.deepEqual(body.supportedVersions, ['1.0']);
+  // The JSON-RPC binding reports this as error -32009 (A2A 1.0 sections 5.4 and
+  // 9.5); problem+json belongs to the HTTP+JSON binding, which is not offered.
+  assert.equal(response.headers.get('content-type')?.split(';')[0], 'application/json');
+  const body = await response.json() as {
+    jsonrpc: string; id: unknown; result?: unknown;
+    error?: { code: number; data?: Array<Record<string, unknown>> };
+  };
+  assert.equal(body.jsonrpc, '2.0');
+  assert.equal(body.id, 91, 'the caller can correlate the refusal with its request');
+  assert.equal(body.result, undefined);
+  assert.equal(body.error?.code, -32009);
+  assert.deepEqual(body.error?.data, [{
+    '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+    reason: 'VERSION_NOT_SUPPORTED',
+    domain: 'a2a-protocol.org',
+    metadata: { supportedVersions: '1.0' },
+  }]);
 }
 
 function postAgentMessage(
@@ -205,6 +220,34 @@ await withServer({
   assert.equal(card.name, 'GLORIFIER Services');
 });
 
+// Discovery is cacheable only after revalidation, and signed when the owner
+// provisions the same key that the edge Worker uses.
+await withServer(baseDependencies(), async (origin) => {
+  const cardUrl = `${origin}/.well-known/agent-card.json`;
+  const response = await fetch(cardUrl);
+  assert.match(response.headers.get('cache-control') ?? '', /max-age=0, must-revalidate/);
+  const etag = response.headers.get('etag');
+  assert.ok(etag);
+  assert.equal('signatures' in (await response.json() as object), false);
+  const unchanged = await fetch(cardUrl, { headers: { 'If-None-Match': etag } });
+  assert.equal(unchanged.status, 304);
+  assert.equal((await fetch(`${origin}/.well-known/agent-card-jwks.json`)).status, 404);
+});
+
+const signingPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+const signingJwk = JSON.stringify({ ...await crypto.subtle.exportKey('jwk', signingPair.privateKey), kid: 'backend-card-key' });
+await withServer({ ...baseDependencies(), getAgentCardSigningKey: () => signingJwk }, async (origin) => {
+  const card = await (await fetch(`${origin}/.well-known/agent-card.json`)).json();
+  const jwks = await (await fetch(`${origin}/.well-known/agent-card-jwks.json`)).json() as { keys: PublicSigningJwk[] };
+  assert.equal(jwks.keys.length, 1);
+  assert.equal('d' in jwks.keys[0], false);
+  assert.deepEqual(await verifyAgentCardSignature(card, [{ kid: 'backend-card-key', jwk: jwks.keys[0] }]),
+    { valid: true, kid: 'backend-card-key' });
+});
+await withServer({ ...baseDependencies(), getAgentCardSigningKey: () => '{"kty":"EC"}' }, async (origin) => {
+  assert.equal((await fetch(`${origin}/.well-known/agent-card.json`)).status, 503, 'a broken key must not fall back to an unsigned card');
+});
+
 await withServer(baseDependencies(), (origin) => assertUnsupportedProtocolVersion(origin, '0.3'));
 
 await withServer(baseDependencies(), (origin) => assertUnsupportedProtocolVersion(origin));
@@ -264,7 +307,10 @@ await withServer(baseDependencies(), async (origin) => {
   assert.equal(body.error?.code, -32602, 'oversized JSON-RPC bodies must not leak an HTML parser error');
 });
 
-await withServer(baseDependencies(), async (origin) => {
+await withServer({
+  ...baseDependencies(),
+  initializePersistence: async () => { throw new Error('a refused media type must not reach the database'); },
+}, async (origin) => {
   const response = await fetch(`${origin}/api/a2a/v1`, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain', 'A2A-Version': '1.0' },
@@ -272,7 +318,7 @@ await withServer(baseDependencies(), async (origin) => {
   });
   assert.equal(response.status, 415);
   const body = await response.json() as { error?: { code: number } };
-  assert.equal(body.error?.code, -32600);
+  assert.equal(body.error?.code, -32005, 'a wrong media type is ContentTypeNotSupportedError');
 });
 
 await withServer({
@@ -365,9 +411,14 @@ await withServer({
 }, async (origin) => {
   const response = await postAgentMessage(origin, 'init-failure');
   assert.equal(response.status, 503);
-  const body = await response.json() as { error?: { code: number; data?: { code?: string } } };
+  const body = await response.json() as { id?: string; error?: { code: number; data?: unknown } };
+  assert.equal(body.id, 'init-failure', 'a client must be able to match the failure to its request');
   assert.equal(body.error?.code, -32000);
-  assert.equal(body.error?.data?.code, 'A2A_PERSISTENCE_UNAVAILABLE');
+  assert.deepEqual(body.error?.data, [{
+    '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+    reason: 'A2A_PERSISTENCE_UNAVAILABLE',
+    domain: 'a2a-protocol.org',
+  }]);
 });
 
 await withServer({

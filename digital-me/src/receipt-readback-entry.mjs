@@ -146,6 +146,8 @@ async function readMissionRow(options,missionId){
   // Loaded lazily so offline contract tests never need a database driver.
   const {default:pg}=await import('pg');
   const client=new pg.Client(options);
+  // Without a listener, a dropped connection ends the process before its failure is classified.
+  client.on('error',()=>{});
   try{
     await client.connect();
     const stream=client.connection.stream;
