@@ -583,6 +583,19 @@ jobs:
           ALPACA_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5418/glorifier_broker_test
           BRAND_MONITOR_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5418/glorifier_test
 
+      - name: Ensure SQLite C headers for memory replica parity
+        run: |
+          if ! test -f /usr/include/sqlite3.h; then
+            sudo apt-get update
+            sudo apt-get install -y libsqlite3-dev
+          fi
+
+      - name: PostgreSQL 18 durable memory history and replica acceptance
+        run: node --import tsx/esm --test src/lib/memory/postgres-memory-history.postgres.integration.test.ts
+        env:
+          NODE_ENV: test
+          MEMORY_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5418/glorifier_test
+
   supabase-default-privileges-integration:
     name: Supabase default privilege integration
     runs-on: ubuntu-latest

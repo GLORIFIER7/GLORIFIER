@@ -684,12 +684,23 @@ const handleGetTask: RpcOperation = async (dependencies, id, params) => {
   }
 };
 
-const validRpcId = (value: unknown): value is RpcId =>
+export const validRpcId = (value: unknown): value is RpcId =>
   typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value));
 
 const validRpcEnvelope = (value: unknown): value is JsonRecord & { id: RpcId; method: string } =>
   isRecord(value) && value.jsonrpc === '2.0' && typeof value.method === 'string' &&
   hasOwn(value, 'id') && validRpcId(value.id);
+
+// A2A 1.0 section 3.3.4: operations behind a capability that buildA2AAgentCard
+// declares as false must return that capability's error, not "method not found".
+// Move a method out of here in the same change that turns its capability on.
+const PUSH_NOTIFICATION_METHODS: ReadonlySet<string> = new Set([
+  'CreateTaskPushNotificationConfig', 'GetTaskPushNotificationConfig',
+  'ListTaskPushNotificationConfigs', 'DeleteTaskPushNotificationConfig',
+]);
+const UNSUPPORTED_METHODS: ReadonlySet<string> = new Set([
+  'SendStreamingMessage', 'SubscribeToTask', 'GetExtendedAgentCard',
+]);
 
 // Explicit protocol routing: a caller-controlled name cannot select a callable value.
 const dispatchRpcOperation = (
@@ -708,6 +719,12 @@ const dispatchRpcOperation = (
     case 'GetTask':
       return handleGetTask(dependencies, id, params);
     default:
+      if (PUSH_NOTIFICATION_METHODS.has(method)) {
+        return Promise.resolve(rpcError(id, -32003, 'Push notifications are not supported by this agent.'));
+      }
+      if (UNSUPPORTED_METHODS.has(method)) {
+        return Promise.resolve(rpcError(id, -32004, 'This operation is not supported by this agent.'));
+      }
       return Promise.resolve(rpcError(id, -32601, 'Method not found.'));
   }
 };

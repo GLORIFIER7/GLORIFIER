@@ -612,13 +612,13 @@ await test('A2A ListTasks retains invalid-params errors for rejected pagination 
 await test('A2A JSON-RPC rejects unsupported methods and invalid protocol versions', async () => {
   const { existing, handler } = createTestHandler();
 
-  const unsupportedMethod = await handler({
+  const unknownMethod = await handler({
     jsonrpc: '2.0',
     id: 7,
-    method: 'SendStreamingMessage',
+    method: 'NotAnA2AMethod',
     params: {},
   });
-  assert.equal((unsupportedMethod.error as { code: number }).code, -32601);
+  assert.equal((unknownMethod.error as { code: number }).code, -32601);
 
   const invalidVersion = await handler({
     jsonrpc: '1.0',
@@ -898,6 +898,28 @@ await test('A2A dispatch rejects inherited method names without admitting tasks'
     const response = await handler({ jsonrpc: '2.0', id: method, method, params: {} });
     assert.equal(response.error?.code, -32601, method);
     assert.equal(response.id, method);
+  }
+  assert.equal(created.length, 0);
+});
+
+// A2A 1.0 section 3.3.4: a capability that the Agent Card declares as false has
+// its own error. -32601 would say that the protocol has no such method.
+await test('A2A methods for undeclared capabilities return their own protocol errors', async () => {
+  const { handler, created } = createTestHandler();
+  const { capabilities } = buildA2AAgentCard('https://glorifier.example');
+  assert.deepEqual(capabilities, { streaming: false, pushNotifications: false, extendedAgentCard: false });
+  const expected: Array<[number, string[]]> = [
+    [-32003, ['CreateTaskPushNotificationConfig', 'GetTaskPushNotificationConfig',
+      'ListTaskPushNotificationConfigs', 'DeleteTaskPushNotificationConfig']],
+    [-32004, ['SendStreamingMessage', 'SubscribeToTask', 'GetExtendedAgentCard']],
+  ];
+  for (const [code, methods] of expected) {
+    for (const method of methods) {
+      const response = await handler({ jsonrpc: '2.0', id: method, method, params: {} });
+      assert.equal(response.error?.code, code, method);
+      assert.equal(response.id, method);
+      assert.equal(response.result, undefined);
+    }
   }
   assert.equal(created.length, 0);
 });

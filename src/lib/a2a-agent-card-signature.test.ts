@@ -123,7 +123,21 @@ test('discovery serves the unsigned card without a key, and a signed card plus J
   const { secret } = await testKey();
   const signedResponse = await serveAgentCardDiscovery(get('/.well-known/agent-card.json'), card(), origin, secret);
   const signed = await signedResponse.json();
-  assert.equal(signedResponse.headers.get('cache-control'), 'no-store');
+  // A2A 1.0 section 8.6.1: max-age and an ETag. Zero age means that a rotated or
+  // revoked key is never served from a cache without asking first.
+  assert.equal(signedResponse.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+  const etag = signedResponse.headers.get('etag') ?? '';
+  assert.match(etag, /^W\/"[0-9a-f]{64}"$/);
+  const conditional = (value: string, key = secret, subject = card()) => serveAgentCardDiscovery(
+    new Request(origin + '/.well-known/agent-card.json', { headers: { 'If-None-Match': value } }), subject, origin, key);
+  const unchanged = await conditional(`"other", ${etag}`);
+  assert.equal(unchanged.status, 304, 'ES256 signatures differ each time, so the tag covers the card and its key');
+  assert.equal(await unchanged.text(), '');
+  assert.equal(unchanged.headers.get('etag'), etag);
+  assert.equal((await conditional('*')).status, 304);
+  assert.equal((await conditional(etag, '')).status, 200, 'an unsigned card is another representation');
+  assert.equal((await conditional(etag, (await testKey('card-key-2')).secret)).status, 200, 'key rotation changes the tag');
+  assert.equal((await conditional(etag, secret, { ...card(), version: '9.9.9' })).status, 200, 'a changed card changes the tag');
   const jwks = await (await serveAgentCardDiscovery(get(A2A_AGENT_CARD_JWKS_PATH), card(), origin, secret)).json();
   assert.equal(jwks.keys.length, 1);
   assert.equal('d' in jwks.keys[0], false, 'the JWKS never exposes the private key');

@@ -2,14 +2,18 @@ import express, { type Express, type Request, type Response } from 'express';
 import {
   buildA2AAgentCard,
   createA2AJsonRpcHandler,
+  A2A_AGENT_CARD_PATH,
   A2A_PROTOCOL_VERSION,
   isCompatibleA2AProtocolVersion,
+  validatedA2AOrigin,
+  validRpcId,
   type A2ACancelTaskOutcome,
   type A2ACreateTaskInput,
   type A2AListTasksInput,
   type A2ATaskListPage,
   type A2ATaskLike,
 } from './a2a-v1';
+import { A2A_AGENT_CARD_JWKS_PATH, serveAgentCardDiscovery } from './a2a-agent-card-signature';
 
 export interface A2AExpressAuthenticatedRequest extends Request {
   auth?: { uid?: string };
@@ -18,6 +22,8 @@ export interface A2AExpressAuthenticatedRequest extends Request {
 export interface A2AExpressDependencies {
   getPublicBaseUrl(): string;
   getAgentVersion(): string;
+  /** Optional owner-provisioned EC P-256 private JWK. Without it the card is served unsigned. */
+  getAgentCardSigningKey?(): string | undefined;
   isPersistenceConfigured(): boolean;
   initializePersistence(): Promise<void>;
   createTask(input: A2ACreateTaskInput): A2ATaskLike | Promise<A2ATaskLike>;
@@ -27,20 +33,33 @@ export interface A2AExpressDependencies {
   cancelTask?(id: string, requesterAgentId: string): A2ACancelTaskOutcome | null | Promise<A2ACancelTaskOutcome | null>;
 }
 
+/** `reason` becomes a typed ErrorInfo detail, the only shape A2A 9.5 allows in `error.data`. */
 function jsonRpcHttpError(
   res: Response,
   status: number,
   code: number,
   message: string,
-  data?: unknown,
+  reason?: string,
+  metadata?: Record<string, string>,
 ) {
+  const id: unknown = (res.req.body as { id?: unknown } | null | undefined)?.id;
   return res.status(status).type('application/json').json({
     jsonrpc: '2.0',
-    id: null,
-    error: { code, message, ...(data === undefined ? {} : { data }) },
+    id: validRpcId(id) ? id : null,
+    error: {
+      code,
+      message,
+      ...(reason === undefined ? {} : {
+        data: [{
+          '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+          reason,
+          domain: 'a2a-protocol.org',
+          ...(metadata === undefined ? {} : { metadata }),
+        }],
+      }),
+    },
   });
 }
-
 
 /**
  * Install the exact production JSON parser and protocol-safe error mapping
@@ -81,19 +100,28 @@ async function initializeIfConfigured(dependencies: A2AExpressDependencies): Pro
 export function createA2AExpressRouter(dependencies: A2AExpressDependencies) {
   const router = express.Router();
 
-  router.get('/.well-known/agent-card.json', (_req: Request, res: Response) => {
+  // The same discovery as the edge Worker, so that both serve one signature and caching policy.
+  const serveDiscovery = (path: string) => async (req: Request, res: Response) => {
     const publicBaseUrl = dependencies.getPublicBaseUrl().trim();
     if (!publicBaseUrl) {
       return res.status(503).json({ ok: false, code: 'A2A_PUBLIC_URL_NOT_CONFIGURED' });
     }
     try {
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      return res.json(buildA2AAgentCard(publicBaseUrl, dependencies.getAgentVersion()));
+      const origin = validatedA2AOrigin(publicBaseUrl);
+      const card = buildA2AAgentCard(origin, dependencies.getAgentVersion()) as unknown as Record<string, unknown>;
+      const ifNoneMatch = req.get('If-None-Match');
+      const served = await serveAgentCardDiscovery(new Request(origin + path, {
+        method: req.method, headers: ifNoneMatch ? { 'If-None-Match': ifNoneMatch } : {},
+      }), card, origin, dependencies.getAgentCardSigningKey?.());
+      served.headers.forEach((value, name) => res.setHeader(name, value));
+      const body = await served.text();
+      return body ? res.status(served.status).send(body) : res.status(served.status).end();
     } catch {
       return res.status(503).json({ ok: false, code: 'A2A_PUBLIC_URL_INVALID' });
     }
-  });
+  };
+  router.get(A2A_AGENT_CARD_PATH, serveDiscovery(A2A_AGENT_CARD_PATH));
+  router.get(A2A_AGENT_CARD_JWKS_PATH, serveDiscovery(A2A_AGENT_CARD_JWKS_PATH));
 
   router.post('/api/a2a/v1', async (req: A2AExpressAuthenticatedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -103,25 +131,21 @@ export function createA2AExpressRouter(dependencies: A2AExpressDependencies) {
     // The protocol defines an omitted version as 0.3; this interface only
     // advertises 1.0, so reject omitted and unsupported versions explicitly.
     if (!isCompatibleA2AProtocolVersion(requestedVersion)) {
-      return res.status(400).type('application/problem+json').json({
-        type: 'https://a2a-protocol.org/errors/version-not-supported',
-        title: 'Protocol Version Not Supported',
-        status: 400,
-        detail: `The requested A2A protocol version ${requestedVersion || '0.3'} is not supported by this agent.`,
-        supportedVersions: [A2A_PROTOCOL_VERSION],
-      });
+      return jsonRpcHttpError(res, 400, -32009,
+        `A2A protocol version ${(requestedVersion || '0.3').slice(0, 32)} is not supported. Supported versions: ${A2A_PROTOCOL_VERSION}.`,
+        'VERSION_NOT_SUPPORTED', { supportedVersions: A2A_PROTOCOL_VERSION });
+    }
+
+    if (!req.is(['application/json', 'application/a2a+json'])) {
+      return jsonRpcHttpError(res, 415, -32005, 'Content-Type must be application/a2a+json or application/json.');
     }
 
     try {
       if (!(await initializeIfConfigured(dependencies))) {
-        return jsonRpcHttpError(res, 503, -32000, 'A2A persistent task storage is not configured.', { code: 'A2A_PERSISTENCE_NOT_CONFIGURED' });
+        return jsonRpcHttpError(res, 503, -32000, 'A2A persistent task storage is not configured.', 'A2A_PERSISTENCE_NOT_CONFIGURED');
       }
     } catch {
-      return jsonRpcHttpError(res, 503, -32000, 'A2A persistent task storage is unavailable.', { code: 'A2A_PERSISTENCE_UNAVAILABLE' });
-    }
-
-    if (!req.is(['application/json', 'application/a2a+json'])) {
-      return jsonRpcHttpError(res, 415, -32600, 'Content-Type must be application/a2a+json or application/json.');
+      return jsonRpcHttpError(res, 503, -32000, 'A2A persistent task storage is unavailable.', 'A2A_PERSISTENCE_UNAVAILABLE');
     }
 
     let bodyBytes: number;

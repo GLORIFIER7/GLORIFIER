@@ -2,6 +2,30 @@
 
 This is an initial standard-library client for the explicitly mapped GLORIFIER Neural routes. It is not a universal SDK and does not imply that a Neural service is deployed or ready.
 
+## Five-minute offline demo
+
+From a checkout of this repository, with Python 3.10 or later:
+
+```sh
+cd sdk/python
+python offline_demo.py
+```
+
+No packages, real credentials, database or running service are required. This source-checkout demo replaces the HTTP transport with local synthetic fixtures using the standard library. It exercises the SDK's health and readiness handling, rejects a missing task token before transport, and sends a fictional read-only task with approval requested to a fixture.
+
+Expected output:
+
+```text
+[SIMULATION] All responses below are local fixtures; no live execution.
+Health fixture: ok
+Readiness fixture: HTTP 503 correctly reported
+Missing token: task refused locally
+Simulated task: NOT VERIFIED - Fixture: approval required
+Offline demo complete. No inference, deployment or live authorization occurred.
+```
+
+The fixture demonstrates client behavior, not live server-side authorization or an operational Neural service. It is not bundled in the published v0.1.0 wheel. To reproduce the source contract tests, run `python -m unittest -v` in this directory. If you try the demo, report your Python version, OS and exact source revision with any reproducible issue; never include tokens or private information.
+
 ## Requirements
 
 - Python 3.10+

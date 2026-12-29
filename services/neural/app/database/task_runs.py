@@ -18,6 +18,9 @@ from app.database.worker_connection import close_worker_database, connect_worker
 
 
 RETENTION_DAYS = 30  # Proposed default; production collection still requires approval.
+# A completed task waits for its record, so a locked table must not hold the answer back. Set per
+# transaction, because a connection pooler may refuse it as a startup option.
+_LIMIT_WAIT = "SET LOCAL statement_timeout = '10s'"
 
 
 def _insert_worker_task_run(cursor, values) -> None:
@@ -153,6 +156,7 @@ class TaskRunRepository:
                 self._database_url,
                 **neon_connection_options(self._connect_timeout),
             ) as connection, connection.cursor() as cursor:
+                cursor.execute(_LIMIT_WAIT)
                 cursor.execute(
                     """INSERT INTO glorifier.task_runs
                        (request_id, action_class, status, provider, evidence, created_at, expires_at)
@@ -243,6 +247,7 @@ class TaskRunRepository:
                 self._database_url,
                 **neon_connection_options(self._connect_timeout),
             ) as connection, connection.cursor() as cursor:
+                cursor.execute(_LIMIT_WAIT)
                 cursor.execute(
                     """WITH expired AS (
                            SELECT id
