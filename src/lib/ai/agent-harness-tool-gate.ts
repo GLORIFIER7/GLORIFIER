@@ -438,7 +438,9 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
         : status === 'completed' ? 'tool.completed'
           : status === 'timed-out' ? 'tool.timed-out'
             : status === 'cancelled' ? 'tool.cancelled' : 'tool.failed';
-      emit(eventBase(eventType, status === 'completed' ? null : reason));
+      // A completed action may have its output withheld. Preserve the redacted
+      // containment reason in the event instead of reporting an ordinary completion.
+      emit(eventBase(eventType, status === 'completed' && hasResult ? null : reason));
       return Object.freeze(hasResult ? { status, reason, result: extra.result, receipt } : { status, reason, receipt });
     };
     const deny = (reason: string) => finish('denied', reason);
@@ -518,7 +520,15 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
         if (error instanceof AttemptCancelled) return finish('cancelled', 'cancelled-before-attempt');
         return deny(error instanceof AttemptTimeout ? 'pre-hook-timeout' : 'pre-hook-error');
       }
-      if (verdict && verdict.decision === 'deny') return deny('hook-denied');
+      if (verdict !== null && verdict !== undefined) {
+        // The only non-abstaining verdict is an explicit denial. A malformed
+        // response is not an authorization; never read hook-provided accessors.
+        const decision = readExact(verdict, ['decision', 'reason']);
+        if (!decision || decision.decision !== 'deny' || typeof decision.reason !== 'string') {
+          return deny('pre-hook-invalid');
+        }
+        return deny('hook-denied');
+      }
     }
 
     const key = stateKey(call.principal, call.sessionId);
@@ -574,7 +584,12 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
         for (const hook of postHooks) {
           const current = result;
           const transformed = await withinDeadline((signal) => hook({ ...hookInput(), result: structuredClone(current) }, signal), tool.timeoutMs, parentSignal);
-          if (transformed && Object.hasOwn(transformed, 'result')) result = transformed.result;
+          if (transformed !== null && transformed !== undefined) {
+            // A malformed redactor result must not silently release the raw value.
+            const fields = readExact(transformed, ['result']);
+            if (!fields) return finish('completed', 'post-hook-invalid', { resultWithheld: true });
+            result = fields.result;
+          }
         }
       } catch {
         return finish('completed', 'post-hook-error', { resultWithheld: true });
@@ -586,6 +601,15 @@ export function createGovernedToolGate(dependencies: GovernedToolGateDependencie
       try { settled = structuredClone(result); } catch { return withheld(); }
       const resultSha256 = digestOrNull(settled);
       if (resultSha256 === null) return withheld();
+      // A handler or redactor may await while the session owner or grant changes.
+      // A completed action is not replayed, but do not release its data under
+      // revoked, replaced, expired, or otherwise unavailable authority.
+      let resultDenial: string | null;
+      try { resultDenial = await authorize(); }
+      catch { return finish('completed', 'result-authorization-error', { resultWithheld: true }); }
+      if (resultDenial || parentSignal?.aborted) {
+        return finish('completed', `result-${resultDenial ?? CANCELLED}`, { resultWithheld: true });
+      }
       return finish('completed', 'completed', { result: settled, resultSha256 });
     }
     return finish('failed', 'handler-failed', { reconciliationRequired: !tool.idempotent });

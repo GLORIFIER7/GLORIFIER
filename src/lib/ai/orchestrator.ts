@@ -117,6 +117,13 @@ export class AIOrchestrator {
       throw new Error('The selected provider or model is not ready for inference.');
     }
 
+    // The durable trust decision must precede any inference (including
+    // collaboration and consensus). A store outage is never permission,
+    // and a local policy refusal is not a provider failure.
+    const admitted = await registerOrObserveModel({ provider: provider.id, model, capabilityScore: providerCapabilityScore(provider) });
+    if (!modelCanRun(admitted)) throw new Error('The selected model is not admitted by the AI trust layer.');
+    request.signal?.throwIfAborted();
+    if (!isProviderReadyForInference(provider, model)) throw new Error('Provider authorization changed before inference.');
     const started = Date.now();
     try {
       const response = await provider.generate({ ...request, model, disableRetries: true });
@@ -129,18 +136,33 @@ export class AIOrchestrator {
       const latencyMs = Date.now() - started;
       response.latencyMs = latencyMs;
       response.evaluation = evaluateResponse(response);
-      const trust = await registerOrObserveModel({ provider: response.provider, model: response.model, capabilityScore: providerCapabilityScore(provider) });
-      if (!modelCanRun(trust)) throw new Error(`Model ${response.provider}:${response.model} is quarantined by the AI trust layer.`);
-      if (!response.evaluation.passed) {
-        await recordModelSecurityEvent({ provider: response.provider, model: response.model, eventType: 'unsupported_claim', severity: 'warning', details: { reasons: response.evaluation.reasons } });
+      // Adapter-provided requested-model attribution is not proof of the
+      // actually served model. Refuse missing or substituted identities.
+      if (response.servedModel !== model) {
+        await recordModelSecurityEvent({ provider: provider.id, model, eventType: 'runtime_anomaly', severity: 'critical',
+          details: { reason: response.servedModel ? 'served_model_mismatch' : 'served_model_unreported' } });
+        throw new Error('The actually served model identity was not verified.');
       }
+      const trust = !response.evaluation.passed
+        ? await recordModelSecurityEvent({ provider: provider.id, model, eventType: 'unsupported_claim', severity: 'warning', details: { reasons: response.evaluation.reasons } })
+        : await getModelTrust(provider.id, model);
+      if (!modelCanRun(trust)) throw new Error('The model trust state prevents the response from being admitted.');
+      request.signal?.throwIfAborted();
+      if (!isProviderReadyForInference(provider, model)) throw new Error('Provider authorization changed during inference.');
       recordProviderSuccess(provider.id, latencyMs, response.usage);
       return response;
     } catch (error) {
       // An early-terminated answer is not a provider outage: record its reason, keep the
       // partial text on the error, and never re-dispatch inference because of it.
-      if (isIncompleteProviderResponseError(error)) recordProviderIncomplete(provider.id, error.completion.reason, error.usage);
-      else recordProviderFailure(provider.id);
+      if (isIncompleteProviderResponseError(error)) {
+        recordProviderIncomplete(provider.id, error.completion.reason, error.usage);
+        request.signal?.throwIfAborted();
+        const stillAdmitted = await getModelTrust(provider.id, model);
+        if (!modelCanRun(stillAdmitted) || !isProviderReadyForInference(provider, model)) {
+          throw new Error('Model trust or authorization changed during incomplete inference.');
+        }
+        request.signal?.throwIfAborted();
+      } else recordProviderFailure(provider.id);
       throw error;
     }
   }

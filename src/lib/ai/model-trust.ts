@@ -48,29 +48,40 @@ export async function initializeModelTrustRegistry() {
   `);
 }
 
+// A model trust row describes one exact provider/model identifier, not a display
+// name, arbitrary alias or untrusted provider response. Keep exact case and bounds.
+function modelTrustId(provider: string, model: string): string {
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(provider)
+    || typeof model !== 'string' || !model || model.length > 256
+    || /[\s\x00-\x1f\x7f]/u.test(model) || model.toLowerCase() === 'auto') {
+    throw new Error('Invalid provider/model trust identity.');
+  }
+  return `model-${crypto.createHash('sha256').update(`${provider}:${model}`).digest('hex').slice(0, 24)}`;
+}
+
 export async function registerOrObserveModel(input: {
   provider: string;
   model: string;
   capabilityScore?: number;
   metadata?: Record<string, unknown>;
 }) {
+  const id = modelTrustId(input.provider, input.model);
   await initializeModelTrustRegistry();
-  const id = `model-${crypto.createHash('sha256').update(`${input.provider}:${input.model}`).digest('hex').slice(0, 24)}`;
   const r = await getPostgresPool().query(
     `INSERT INTO ai_model_trust_registry(id,provider,model,status,capability_score,metadata,last_seen_at)
-     VALUES($1,$2,$3,'probation',$4,$5,NOW())
+     VALUES($1,$2,$3,'probation',COALESCE($4::integer,50),$5,NOW())
      ON CONFLICT(provider,model) DO UPDATE SET
-       capability_score=EXCLUDED.capability_score,
-       metadata=EXCLUDED.metadata,
+       capability_score=COALESCE($4::integer,ai_model_trust_registry.capability_score),
        last_seen_at=NOW(),
        updated_at=NOW()
      RETURNING *`,
-    [id, input.provider, input.model, input.capabilityScore ?? 50, JSON.stringify(input.metadata || {})]
+    [id, input.provider, input.model, input.capabilityScore ?? null, JSON.stringify(input.metadata || {})]
   );
   return mapModel(r.rows[0]);
 }
 
 export async function getModelTrust(provider: string, model: string) {
+  modelTrustId(provider, model);
   await initializeModelTrustRegistry();
   const r = await getPostgresPool().query(
     'SELECT * FROM ai_model_trust_registry WHERE provider=$1 AND model=$2',
@@ -95,45 +106,70 @@ export async function recordModelSecurityEvent(input: {
   evidenceRef?: string | null;
   details?: Record<string, unknown>;
 }) {
-  const model = await registerOrObserveModel({ provider: input.provider, model: input.model });
-  const db = getPostgresPool();
+  const id = modelTrustId(input.provider, input.model);
   const severity = input.severity || 'warning';
-  const violationIncrement = severity === 'critical' || severity === 'warning' ? 1 : 0;
-  const nextRisk = Math.min(100, model.riskScore + (severity === 'critical' ? 35 : severity === 'warning' ? 15 : 0));
-  const nextViolations = model.violationCount + violationIncrement;
-  const nextStatus: ModelTrustStatus =
-    nextViolations >= 3 || nextRisk >= 80 ? 'quarantined' :
-    nextRisk >= 50 ? 'degraded' : model.status === 'trusted' ? 'trusted' : 'probation';
-
-  await db.query(
-    'INSERT INTO ai_model_security_events(id,model_id,event_type,severity,evidence_ref,details) VALUES($1,$2,$3,$4,$5,$6)',
-    [`mse-${crypto.randomUUID()}`, model.id, input.eventType, severity, input.evidenceRef || null, JSON.stringify(input.details || {})]
-  );
-  const r = await db.query(
-    'UPDATE ai_model_trust_registry SET risk_score=$2,violation_count=$3,status=$4,updated_at=NOW() WHERE id=$1 RETURNING *',
-    [model.id, nextRisk, nextViolations, nextStatus]
+  if (!['info', 'warning', 'critical'].includes(severity)) throw new Error('Invalid security event severity.');
+  if (!['unsupported_claim', 'policy_violation', 'authorization_bypass', 'fabricated_evidence', 'malicious_instruction', 'runtime_anomaly'].includes(input.eventType)) {
+    throw new Error('Invalid security event type.');
+  }
+  await initializeModelTrustRegistry();
+  const risk = severity === 'critical' ? 35 : severity === 'warning' ? 15 : 0;
+  const violations = severity === 'info' ? 0 : 1;
+  // Row-locked UPSERT computes incident thresholds from current database state.
+  // Event and state are part of the same statement/transaction: no lost
+  // concurrent increments or receipt for a state transition that did not commit.
+  const r = await getPostgresPool().query(
+    `WITH changed AS (
+       INSERT INTO ai_model_trust_registry AS existing(id,provider,model,status,risk_score,violation_count)
+       VALUES($1,$2,$3,'probation',$4,$5)
+       ON CONFLICT(provider,model) DO UPDATE SET
+         risk_score=LEAST(100,existing.risk_score+EXCLUDED.risk_score),
+         violation_count=existing.violation_count+EXCLUDED.violation_count,
+         status=CASE
+           WHEN existing.status='quarantined' OR existing.violation_count+EXCLUDED.violation_count>=3
+             OR existing.risk_score+EXCLUDED.risk_score>=80 THEN 'quarantined'
+           WHEN existing.status='degraded' OR existing.risk_score+EXCLUDED.risk_score>=50 THEN 'degraded'
+           ELSE existing.status END,
+         last_seen_at=NOW(),updated_at=NOW()
+       RETURNING *
+     ), logged AS (
+       INSERT INTO ai_model_security_events(id,model_id,event_type,severity,evidence_ref,details)
+       SELECT $6,id,$7,$8,$9,$10 FROM changed RETURNING model_id
+     )
+     SELECT changed.* FROM changed JOIN logged ON changed.id=logged.model_id`,
+    [id,input.provider,input.model,risk,violations,`mse-${crypto.randomUUID()}`,input.eventType,severity,
+      input.evidenceRef || null,JSON.stringify(input.details || {})]
   );
   return mapModel(r.rows[0]);
 }
 
-export async function setModelTrustStatus(provider: string, model: string, status: ModelTrustStatus, actor = 'human-owner') {
-  await initializeModelTrustRegistry();
-  const current = await getModelTrust(provider, model);
-  const observed = current || await registerOrObserveModel({ provider, model });
+// No authenticated owner recovery flow reaches this module. A free-text actor
+// is attribution, not approval. Permit containment only; never restore trust
+// through this setter, and never clear an existing quarantine automatically.
+export async function setModelTrustStatus(provider: string, model: string, status: ModelTrustStatus, actor = 'containment') {
+  if (status !== 'degraded' && status !== 'quarantined') throw new Error('Trust recovery requires a separate verified human authorization.');
+  if (typeof actor !== 'string' || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(actor)) throw new Error('Invalid containment actor.');
+  const observed = await registerOrObserveModel({ provider, model });
   const r = await getPostgresPool().query(
-    'UPDATE ai_model_trust_registry SET status=$2,metadata=metadata || $3::jsonb,updated_at=NOW() WHERE id=$1 RETURNING *',
-    [observed.id, status, JSON.stringify({ lastStatusChangeActor: actor, lastStatusChangeAt: new Date().toISOString() })]
+    `WITH changed AS (
+       UPDATE ai_model_trust_registry SET status=$2,metadata=metadata || $3::jsonb,updated_at=NOW()
+       WHERE id=$1 AND (status<>'quarantined' OR $2='quarantined') RETURNING *
+     ), logged AS (
+       INSERT INTO ai_model_security_events(id,model_id,event_type,severity,details)
+       SELECT $4,id,'runtime_anomaly','info',$5 FROM changed RETURNING model_id
+     )
+     SELECT changed.* FROM changed JOIN logged ON changed.id=logged.model_id`,
+    [observed.id,status,JSON.stringify({lastStatusChangeActor:actor,lastStatusChangeAt:new Date().toISOString()}),
+      `mse-${crypto.randomUUID()}`,JSON.stringify({action:'containment',status,actor})]
   );
-  await getPostgresPool().query(
-    'INSERT INTO ai_model_security_events(id,model_id,event_type,severity,details) VALUES($1,$2,$3,$4,$5)',
-    [`mse-${crypto.randomUUID()}`, observed.id, 'runtime_anomaly', 'info', JSON.stringify({ action: 'status_change', status, actor })]
-  );
+  if (!r.rows[0]) throw new Error('Containment cannot clear a quarantine.');
   return mapModel(r.rows[0]);
 }
 
 export function modelCanRun(model: ModelTrustRecord | null) {
-  if (!model) return true;
-  return model.status !== 'quarantined';
+  return Boolean(model && (model.status === 'probation' || model.status === 'trusted')
+    && Number.isSafeInteger(model.riskScore) && model.riskScore >= 0 && model.riskScore < 50
+    && Number.isSafeInteger(model.violationCount) && model.violationCount >= 0 && model.violationCount < 3);
 }
 
 function mapModel(x: any): ModelTrustRecord {
@@ -143,7 +179,7 @@ function mapModel(x: any): ModelTrustRecord {
     model: x.model,
     status: x.status,
     riskScore: Number(x.risk_score || 0),
-    capabilityScore: Number(x.capability_score || 50),
+    capabilityScore: Number(x.capability_score ?? 50),
     violationCount: Number(x.violation_count || 0),
     lastSeenAt: new Date(x.last_seen_at).toISOString(),
     metadata: x.metadata || {}

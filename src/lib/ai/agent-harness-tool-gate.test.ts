@@ -769,3 +769,107 @@ test('scoped hook cancellation blocks dispatch or withholds an already completed
     assert.equal(Object.hasOwn(outcome, 'result'), false);
   }
 });
+
+test('malformed pre-tool verdicts fail closed without invoking accessors', async () => {
+  let reads = 0;
+  let executions = 0;
+  const getter = Object.defineProperty({}, 'decision', { get() { reads++; return 'allow'; } });
+  for (const verdict of [{ decision: 'allow' }, false, { decision: 'deny', reason: 'blocked', extra: true }, getter]) {
+    const { gate } = harness({
+      tools: [fakeTool({ handler: async () => { executions++; return null; } })],
+      overrides: { preToolUse: [() => verdict as never] },
+    });
+    const outcome = await gate.execute(call());
+    assert.equal(outcome.status, 'denied');
+    assert.equal(outcome.reason, 'pre-hook-invalid');
+    assert.equal(outcome.receipt.attempts, 0);
+  }
+  assert.equal(executions, 0);
+  assert.equal(reads, 0);
+});
+
+test('malformed post-tool verdicts withhold the completed result without replay or disclosure', async () => {
+  let reads = 0;
+  let executions = 0;
+  const getter = Object.defineProperty({}, 'result', { enumerable: true, get() { reads++; return SECRET; } });
+  for (const verdict of [{ decision: 'allow' }, false, { result: SECRET, extra: true }, getter]) {
+    const { gate, events } = harness({
+      tools: [fakeTool({ handler: async () => { executions++; return SECRET; } })],
+      overrides: { postToolUse: [() => verdict as never] },
+    });
+    const request = call();
+    const outcome = await gate.execute(request);
+    assert.equal(outcome.status, 'completed');
+    assert.equal(outcome.reason, 'post-hook-invalid');
+    assert.equal(outcome.receipt.resultWithheld, true);
+    assert.equal(outcome.receipt.resultSha256, null);
+    assert.equal(outcome.receipt.attempts, 1);
+    assert.equal(Object.hasOwn(outcome, 'result'), false);
+    assert.equal(events.at(-1)?.reason, 'post-hook-invalid');
+    assert.equal((await gate.execute(request)).reason, 'duplicate-call');
+  }
+  assert.equal(executions, 4);
+  assert.equal(reads, 0);
+});
+
+test('revocation during handler or redaction withholds results after an already completed action', async () => {
+  for (const revokeDuring of ['handler', 'post-hook'] as const) {
+    let revoked = false;
+    let executions = 0;
+    const { gate, events } = harness({
+      grant: () => grantFor({ revoked }),
+      tools: [fakeTool({ idempotent: false, handler: async () => {
+        executions++;
+        if (revokeDuring === 'handler') revoked = true;
+        return SECRET;
+      } })],
+      overrides: { postToolUse: [() => {
+        if (revokeDuring === 'post-hook') revoked = true;
+        return null;
+      }] },
+    });
+    const request = call();
+    const outcome = await gate.execute(request);
+    assert.equal(outcome.status, 'completed');
+    assert.equal(outcome.reason, 'result-grant-revoked');
+    assert.equal(outcome.receipt.resultWithheld, true);
+    assert.equal(outcome.receipt.resultSha256, null);
+    assert.equal(outcome.receipt.attempts, 1);
+    assert.equal(Object.hasOwn(outcome, 'result'), false);
+    assert.equal(events.at(-1)?.reason, 'result-grant-revoked');
+    assert.equal((await gate.execute(request)).reason, 'duplicate-call');
+    assert.equal(executions, 1);
+  }
+});
+
+test('unavailable, expired, replaced or foreign result authority never releases completed data', async () => {
+  const cases = [
+    ['principal-mismatch', 'owner'],
+    ['grant-expired', 'expiry'],
+    ['grant-changed', 'replacement'],
+    ['grant-lookup-failed', 'unavailable'],
+  ] as const;
+  for (const [reason, scenario] of cases) {
+    let completed = false;
+    const { gate } = harness({
+      tools: [fakeTool({ handler: async () => { completed = true; return SECRET; } })],
+      overrides: {
+        resolveSessionPrincipal: async () => completed && scenario === 'owner' ? 'github:1' : 'github:32674233',
+        resolveGrant: async () => {
+          if (!completed) return grantFor();
+          if (scenario === 'unavailable') throw new Error('synthetic store failure');
+          if (scenario === 'expiry') return grantFor({ expiresAt: '2026-12-16T05:00:00Z' });
+          if (scenario === 'replacement') return grantFor({ grantId: 'new-grant' });
+          return grantFor();
+        },
+      },
+    });
+    const outcome = await gate.execute(call());
+    assert.equal(outcome.status, 'completed');
+    assert.equal(outcome.reason, `result-${reason}`);
+    assert.equal(outcome.receipt.resultWithheld, true);
+    assert.equal(outcome.receipt.resultSha256, null);
+    assert.equal(outcome.receipt.grantId, 'grant-1');
+    assert.equal(Object.hasOwn(outcome, 'result'), false);
+  }
+});
