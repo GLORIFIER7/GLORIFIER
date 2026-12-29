@@ -42,15 +42,14 @@ measurable coverage of selected useful sources, not universal copying or control
 ### Federated world-knowledge catalog
 
 `world-knowledge-sources.json` is the initial extensible **reference-only** catalog.
-It contains 34 curated entry points across twelve knowledge domains, including
+The initial 34 curated entry points across twelve knowledge domains include
 Google developer, cloud and research resources; Microsoft Learn and Research;
 AWS and Amazon Science; IBM Documentation, Redbooks and Research; and Alibaba
 Cloud and DAMO Academy, plus public investor relations for all five ecosystems
 (Alphabet for Google). Other seeds cover research literature, biomedical
 citations, public standards, general knowledge, education, economics,
 agriculture, corporate filings, patents, earth science and public statistics.
-The catalog is not a mirror, a universal
-index, or a license clearance. The source references were checked on 2026-12-22;
+Eight additional reference-only entry points checked on 2026-12-29 (OpenAI, Anthropic, Meta, IBM Quantum/Qiskit, Google Quantum AI/Cirq, Amazon Braket, Azure Quantum and MIT OpenCourseWare) expand the catalog to 42. This is reference registration only, not ingestion, license clearance, provider availability or QPU eligibility. The catalog is not a mirror or universal index. The baseline reference check remains 2026-12-22;
 individual pages, datasets, API access, rights, claims and regional availability
 must be assessed independently during acquisition. In particular preprints,
 research indexes, and links to third-party full text are not equivalent to

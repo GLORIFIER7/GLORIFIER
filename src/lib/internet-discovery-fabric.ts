@@ -132,6 +132,15 @@ export async function runInternetDiscoveryFabricCycle(
 
   // Provider registry: server-side probes are the authoritative availability signal.
   for (const provider of getGlobalProviderDiscoverySnapshot()) {
+    // A configured provider can expose a public model list without verified
+    // credentials (notably NVIDIA). Do not promote configuration to authorization.
+    const probeEvidence = typeof provider.lastCheckedAt === 'string' &&
+      Number.isFinite(Date.parse(provider.lastCheckedAt)) &&
+      Date.parse(provider.lastCheckedAt) <= Date.parse(observedAt);
+    const authorization: WorldGraphObservation['authorization'] = !provider.configured ||
+      provider.authorization === 'not-configured' ? 'not-authorized' :
+      provider.authorization === 'configured' ?
+        (provider.authenticated && probeEvidence ? 'authorized' : 'configured') : 'pending';
     results.push(await persist({
       subjectId: `provider:${provider.id}`,
       subjectType: 'provider',
@@ -139,11 +148,11 @@ export async function runInternetDiscoveryFabricCycle(
       source: 'GLORIFIER Provider Registry',
       endpoint: provider.endpoint || null,
       observedAt,
-      lifecycle: lifecycleFor(provider.authorization === 'configured' ? 'authorized' : provider.authorization === 'not-configured' ? 'not-authorized' : provider.authorization, provider.availability),
-      authorization: provider.authorization === 'configured' ? 'authorized' : provider.authorization === 'not-configured' ? 'not-authorized' : provider.authorization,
+      lifecycle: lifecycleFor(authorization, provider.availability),
+      authorization,
       availability: provider.availability,
       capabilities: provider.capabilities,
-      evidenceRefs: provider.lastCheckedAt ? [`provider-probe:${provider.id}:${provider.lastCheckedAt}`] : [],
+      evidenceRefs: probeEvidence ? [`provider-probe:${provider.id}:${provider.lastCheckedAt}`] : [],
       metadata: { actor, authenticated: provider.authenticated, configured: provider.configured, models: provider.models, latencyMs: provider.latencyMs, reason: provider.reason }
     }));
   }

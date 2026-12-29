@@ -4,9 +4,21 @@
 // Only fixed labels and standard error codes are returned, never message text,
 // because messages can echo connection strings or other secrets.
 const POLICY = 'DISPATCHER_RUNTIME_DENIED';
+const SOURCE = 'SCHEDULER_SOURCE_DENIED';
+const EVIDENCE = 'DISPATCHER_GITHUB_EVIDENCE_DENIED';
+
+// A signed-main refusal names the check that refused (for example
+// RULE_TYPE_REQUIRED_SIGNATURES when main's ruleset lost that rule). Only the
+// fixed labels set by our own evidence reader are printed.
+function sourceReason(cause) {
+  const check = cause?.message === EVIDENCE && typeof cause.code === 'string' ? cause.code : '';
+  return /^[A-Z]{2,20}(?:_[A-Z]{2,20}){1,5}$/.test(check)
+    ? { reason: 'source_check', check } : { reason: 'source_check' };
+}
 
 export function dispatcherFailureReason(error) {
   if (error?.message === POLICY) return { reason: 'policy_check' };
+  if (error?.message === SOURCE) return sourceReason(error.cause);
   const code = typeof error?.code === 'string' ? error.code : '';
   // Node system errors such as ECONNREFUSED, ETIMEDOUT or EPIPE. Checked first,
   // because five-letter ones like EPIPE also fit the SQLSTATE shape below, and
