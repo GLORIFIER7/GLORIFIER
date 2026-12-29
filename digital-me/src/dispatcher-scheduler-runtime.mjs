@@ -30,7 +30,7 @@ function tickOutcome(result){
 export async function checkSchedulerStartup({sourceSha,readMain}){
   if(!sha(sourceSha)||typeof readMain!=='function')throw Error('SCHEDULER_SOURCE_DENIED');
   let m;
-  try{m=await readMain();}catch{throw Error('SCHEDULER_SOURCE_DENIED');}
+  try{m=await readMain();}catch(cause){throw Error('SCHEDULER_SOURCE_DENIED',{cause});}
   if(!sha(m?.sha)||m.verified!==true||m.reason!=='valid')throw Error('SCHEDULER_SOURCE_DENIED');
   return m.sha===sourceSha;
 }
