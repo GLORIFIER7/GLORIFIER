@@ -239,6 +239,18 @@
       "to": "{\"contextArchiveSha256\":null,\"effects\":[{\"action\":\"open draft pull request\",\"claim\":null,\"evidenceSha256\":null,\"id\":\"push\",\"state\":\"planned\",\"target\":\"GLORIFIER7/GLORIFIER\"}],\"format\":\"glorifier-checkpoint-v1\",\"goal\":\"Fix the café test\",\"memoryBundleSha256\":null,\"next\":[\"Run the checks\",\"Report\"],\"taskId\":\"task-7\"}"
     },
     {
+      "name": "a finished action rewritten as not applied",
+      "valid": false,
+      "from": "{\"contextArchiveSha256\":null,\"effects\":[{\"action\":\"open draft pull request\",\"claim\":\"worker-1.attempt-1\",\"evidenceSha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"id\":\"push\",\"state\":\"done\",\"target\":\"GLORIFIER7/GLORIFIER\"}],\"format\":\"glorifier-checkpoint-v1\",\"goal\":\"Fix the café test\",\"memoryBundleSha256\":null,\"next\":[\"Run the checks\",\"Report\"],\"taskId\":\"task-7\"}",
+      "to": "{\"contextArchiveSha256\":null,\"effects\":[{\"action\":\"open draft pull request\",\"claim\":\"worker-1.attempt-1\",\"evidenceSha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"id\":\"push\",\"state\":\"not-applied\",\"target\":\"GLORIFIER7/GLORIFIER\"}],\"format\":\"glorifier-checkpoint-v1\",\"goal\":\"Fix the café test\",\"memoryBundleSha256\":null,\"next\":[\"Run the checks\",\"Report\"],\"taskId\":\"task-7\"}"
+    },
+    {
+      "name": "an action that never happened rewritten as finished",
+      "valid": false,
+      "from": "{\"contextArchiveSha256\":null,\"effects\":[{\"action\":\"open draft pull request\",\"claim\":\"worker-1.attempt-1\",\"evidenceSha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"id\":\"push\",\"state\":\"not-applied\",\"target\":\"GLORIFIER7/GLORIFIER\"}],\"format\":\"glorifier-checkpoint-v1\",\"goal\":\"Fix the café test\",\"memoryBundleSha256\":null,\"next\":[\"Run the checks\",\"Report\"],\"taskId\":\"task-7\"}",
+      "to": "{\"contextArchiveSha256\":null,\"effects\":[{\"action\":\"open draft pull request\",\"claim\":\"worker-1.attempt-1\",\"evidenceSha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"id\":\"push\",\"state\":\"done\",\"target\":\"GLORIFIER7/GLORIFIER\"}],\"format\":\"glorifier-checkpoint-v1\",\"goal\":\"Fix the café test\",\"memoryBundleSha256\":null,\"next\":[\"Run the checks\",\"Report\"],\"taskId\":\"task-7\"}"
+    },
+    {
       "name": "a finished action disappears",
       "valid": false,
       "from": "{\"contextArchiveSha256\":null,\"effects\":[{\"action\":\"open draft pull request\",\"claim\":\"worker-1.attempt-1\",\"evidenceSha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"id\":\"push\",\"state\":\"done\",\"target\":\"GLORIFIER7/GLORIFIER\"}],\"format\":\"glorifier-checkpoint-v1\",\"goal\":\"Fix the café test\",\"memoryBundleSha256\":null,\"next\":[\"Run the checks\",\"Report\"],\"taskId\":\"task-7\"}",
