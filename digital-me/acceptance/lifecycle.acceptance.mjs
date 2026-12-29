@@ -83,6 +83,16 @@ describe('Digital Me governed mission lifecycle',{concurrency:4,skip,timeout:240
     assert.equal((await world.mission(id)).status,'reconciliation-required');assert.deepEqual(kinds(world),ONCE);
   }));
 
+  // GitHub delivers the hourly schedule only every 3 to 11 hours.
+  for (const [hours,outcome] of [[11,'PUBLISHED'],[25,null]])
+    test('a scheduler run '+hours+' hours after the grant '+(outcome?'still publishes':'finds it expired and does nothing'),granted(async(world,id)=>{
+      await world.admin.query(`UPDATE public.digital_me_dispatcher_grants SET expires_at=expires_at-$2::interval,
+        envelope=jsonb_set(envelope,'{expiresAt}',to_jsonb(to_char((expires_at-$2::interval) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) WHERE mission_id=$1`,[id,hours+' hours']);
+      const {publish} = await world.tick();
+      assert.equal(publish?.report.outcome.status??null,outcome);
+      assert.deepEqual(kinds(world),outcome?ONCE:[]);
+    }));
+
   test('a mission without a grant is reported and never claimed',t=>scenario(t,async(world,id)=>{
     const {routine,publish} = await world.tick();
     assert.equal(routine.report.eligibleMissions,0);assert.equal(publish,null);
