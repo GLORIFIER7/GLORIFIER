@@ -6,6 +6,7 @@ import { Pool } from 'pg';
 import {
   A2A_MAX_MACHINE_CLIENTS, createPostgresA2AMachineClientStore, type A2AMachineClientRecord,
 } from './a2a-machine-auth.ts';
+import { decideA2ATask, listWaitingA2ATasks } from './a2a-owner-decision.ts';
 import { AmbiguousProviderExecutionError } from './ai/completion.ts';
 import { getPostgresPool } from './db/postgres.ts';
 import {
@@ -18,6 +19,7 @@ import {
   getA2ATaskForIdempotencyKeyForProtocol,
   initializeA2ARuntime,
   listA2ATaskPageForProtocol,
+  type A2ATask,
   type A2ATaskStatusFilter,
 } from './a2a-runtime.ts';
 import { initializeAIWebNetwork, synchronizeAIWebNetwork } from './ai-web-network.ts';
@@ -800,3 +802,34 @@ test('PostgreSQL gives the last machine-client slot to one of several connection
     assert.equal(await stores[3].admit(machineClient('one-too-many', now)), false);
   });
 });
+
+test('the owner decides once on a waiting request, and an approval that was cut off can be sent again', () => withFixtureSigning(async () => {
+  const requester = newOwner();
+  const ask = (objective: string) => createA2ATaskForProtocol({ requesterAgentId: requester, capability: 'research', objective });
+  const waiting = async () => (await listWaitingA2ATasks()).filter(task => task.requesterAgentId === requester).map(task => task.objective);
+  let runs = 0;
+  const run = (task: A2ATask) => executeA2ATask(task, async () => { runs += 1; return { text: 'done', provider: 'fixture', model: 'fixture' }; });
+
+  const refused = await ask('refuse');
+  const approved = await ask('approve');
+  assert.deepEqual((await waiting()).sort((a, b) => a.localeCompare(b, 'en')), ['approve', 'refuse']);
+  assert.equal((await decideA2ATask(refused.id, 'rejected', 'owner', run)).outcome, 'refused');
+  assert.equal((await getA2ATaskForRequesterProtocol(refused.id, requester))?.status, 'canceled');
+  assert.equal((await decideA2ATask(refused.id, 'approved', 'owner', run)).outcome, 'not-waiting');
+
+  // The process ends after the decision is stored and before the task is claimed.
+  await assert.rejects(decideA2ATask(approved.id, 'approved', 'owner', async () => { throw new Error('process ended'); }), /process ended/);
+  assert.equal((await decideA2ATask(approved.id, 'rejected', 'owner', run)).outcome, 'already-decided');
+  assert.equal(runs, 0);
+  const results = await Promise.all([1, 2, 3].map(() => decideA2ATask(approved.id, 'approved', 'owner', run)));
+  assert.equal(runs, 1);
+  assert.deepEqual(results.map(result => result.outcome).sort((a, b) => a.localeCompare(b, 'en')), ['executed', 'not-waiting', 'not-waiting']);
+  assert.equal((await getA2ATaskForRequesterProtocol(approved.id, requester))?.status, 'completed');
+  assert.deepEqual(await waiting(), []);
+  assert.equal((await decideA2ATask('missing', 'approved', 'owner', run)).outcome, 'not-found');
+  const { rows } = await getPostgresPool().query(
+    "SELECT payload FROM glorifier_provenance_events WHERE external_ref = ANY($1) ORDER BY sequence",
+    [[refused, approved].map(task => `a2a-task:${task.id}:owner-decision`)]);
+  assert.deepEqual(rows.map(row => row.payload.decision), ['rejected', 'approved']);
+  assert.equal(JSON.stringify(rows).includes('"approve"'), false, 'the ledger keeps a digest of the request, not its text');
+}));

@@ -60,6 +60,7 @@ export function approvalOutcome(decision: 'approved' | 'rejected', ok: boolean, 
   if (decision === 'rejected' && ok) return 'Rejected. Nothing was run.';
   if (answer.task?.status === 'completed') return 'Approved. The task ran and finished; its result is on the task.';
   if (answer.task?.status === 'failed') return `Approved, but the task failed: ${answer.task.error || 'no reason was given'}`;
+  if (answer.task?.status === 'blocked') return `Approved, but it is not known whether the task finished, so it will not run again: ${answer.task.error || 'no reason was given'}`;
   if (ok && answer.executionStarted === false) return 'Approved and recorded. Nothing was run.';
   return answer.error || 'The decision could not be completed.';
 }

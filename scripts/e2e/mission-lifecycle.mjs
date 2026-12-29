@@ -275,6 +275,24 @@ async function main() {
     assert.deepEqual((await call('GET', '/api/connections/approvals')).body.approvals, []);
     return { taskAfterApproval: settled.status, reason: settled.error ?? null };
   });
+  let waitingA2A;
+  await check('policy-evaluation', 'a request from another agent waits for the owner, who can refuse it', async () => {
+    const ask = async objective => (await call('POST', '/api/a2a/tasks', { as: 'e2e-stranger', body: { capability: 'research', objective } })).body;
+    const [refused, kept] = [await ask('Refuse this.'), await ask('Run this once.')];
+    assert.equal(refused.status, 'awaiting_human_approval');
+    waitingA2A = kept.task.id;
+    const waiting = (await call('GET', '/api/a2a/approvals')).body.tasks;
+    assert.deepEqual(waiting.map(task => task.objective).sort((a, b) => a.localeCompare(b, 'en')), ['Refuse this.', 'Run this once.']);
+    assert.equal((await call('GET', '/api/a2a/approvals', { as: 'e2e-stranger' })).status, 403);
+    const decide = (decision, as) => call('POST', `/api/a2a/tasks/${refused.task.id}/decision`, { as, body: { decision } });
+    assert.equal((await decide('approved', 'e2e-stranger')).status, 403);
+    assert.equal((await decide('maybe')).status, 400);
+    const answer = await decide('rejected');
+    assert.equal(answer.status, 200);
+    assert.equal(answer.body.task.status, 'canceled');
+    assert.equal(answer.body.task.attempts, 0);
+    assert.equal((await decide('approved')).status, 409);
+  });
   await stopServer();
 
   // --- A read-only mission and a change, both to the end ----------------------------------------
@@ -309,7 +327,7 @@ async function main() {
     assert.deepEqual(finished.outstanding, ['independent-review']);
     const chain = (await call('GET', '/api/governance/provenance/verify')).body.verification;
     assert.equal(chain.ok, true);
-    assert.equal(chain.checked, 3);
+    assert.equal(chain.checked, 4, 'the refused request, the cancelled mission and the two finished missions');
     return { sequence: finished.receipt.sequence, eventHash: finished.receipt.eventHash };
   });
   await check('independent-review', 'the owner cannot review their own mission; a second administrator can', async () => {
@@ -368,6 +386,35 @@ async function main() {
     assert.equal(stageState(settled.body.report, 'durable-receipt'), 'complete');
     assert.equal(settled.body.report.endToEndComplete, false);
   });
+
+  await check('policy-evaluation', 'a request that waited through the restarts runs once on the approval of the owner', async () => {
+    assert.deepEqual((await call('GET', '/api/a2a/approvals')).body.tasks.map(task => task.id), [waitingA2A]);
+    const approve = () => call('POST', `/api/a2a/tasks/${waitingA2A}/decision`, { body: { decision: 'approved' } });
+    const answers = await Promise.all([approve(), approve()]);
+    const { rows: [stored] } = await pool.query('SELECT status, attempts, error FROM a2a_tasks WHERE id = $1', [waitingA2A]);
+    assert.ok(['completed', 'failed'].includes(stored.status), stored.status);
+    assert.ok(stored.attempts > 0);
+    assert.equal(answers.filter(answer => answer.body.executionStarted).length, 1, 'two taps start one run');
+    assert.equal((await approve()).status, 409);
+    assert.deepEqual((await call('GET', '/api/a2a/approvals')).body.tasks, []);
+    const { rows } = await pool.query("SELECT payload->>'decision' AS decision FROM glorifier_provenance_events WHERE external_ref LIKE 'a2a-task:%' ORDER BY sequence");
+    assert.deepEqual(rows.map(row => row.decision), ['rejected', 'approved'], 'one record for each decision');
+    return { answers: answers.map(answer => answer.status), taskAfterApproval: stored.status, reason: stored.error };
+  });
+  let evidence;
+  await check('durable-receipt', 'evidence is recorded and linked by the owner, and nobody else can read it', async () => {
+    const graphRoute = '/api/governance/evidence-graph';
+    assert.deepEqual((await call('GET', graphRoute)).body.graph, { nodes: [], edges: [], truncated: false });
+    const add = async (type, payload) => (await call('POST', `${graphRoute}/nodes`, { body: { type, payload, ref: change.id } })).body.node;
+    const [seen, decided] = [await add('observation', { report: finished.reportSha256 }), await add('decision', { accepted: true })];
+    const link = to => call('POST', `${graphRoute}/edges`, { body: { from: seen.id, to } });
+    assert.equal((await link('ev-unknown')).status, 400);
+    assert.equal((await link(decided.id)).status, 201);
+    evidence = (await call('GET', graphRoute)).body.graph;
+    assert.deepEqual(evidence, { nodes: [seen, decided], edges: [{ from: seen.id, to: decided.id, relation: 'supports' }], truncated: false });
+    assert.equal((await call('GET', graphRoute, { as: null })).status, 401);
+    assert.equal((await call('GET', graphRoute, { as: 'e2e-stranger' })).status, 403);
+  });
   await stopServer();
 
   // --- Everything survives another restart ------------------------------------------------------
@@ -379,7 +426,8 @@ async function main() {
     assert.equal(again.receipt.eventHash, finished.receipt.eventHash);
     const chain = (await call('GET', '/api/governance/provenance/verify')).body.verification;
     assert.equal(chain.ok, true);
-    assert.equal(chain.checked, 4, 'one receipt for each closed mission');
+    assert.equal(chain.checked, 9, 'a receipt for each of the four closed missions, two decisions on requests, two evidence nodes and their link');
+    assert.deepEqual((await call('GET', '/api/governance/evidence-graph')).body.graph, evidence, 'the evidence graph outlives the server');
     const { rows } = await pool.query('SELECT status, count(*)::int AS n FROM glorifier_autopilot_missions WHERE requester = $1 GROUP BY status ORDER BY status', [OWNER]);
     assert.deepEqual(rows, [{ status: 'cancelled', n: 2 }, { status: 'completed', n: 2 }]);
     return { chainEntries: chain.checked };
