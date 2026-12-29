@@ -45,3 +45,40 @@ Report test counts, toolchain, exact commit/patch, build/run timing, host archit
 | 9 Other | Remaining services and SDKs | Review actual risk/performance need; keep working code by default. #1525 active SDK transport review is excluded. |
 
 Source inventory: 1,529 tracked paths; 356 TS, 60 TSX, 273 MJS, 110 Python, 29 SQL, 13 JS, five Rust, seven Solidity, one C, and standalone SDKs in multiple languages. This is an exact tree inventory, not line-by-line security assessment. Existing Rust memory reader is read-only and scope-bound, not a native transactional engine. Neither live operation, full cross-platform toolchain coverage, independent security approval nor benchmark superiority follows from compiling this workspace. No known performance baseline on equivalent production workloads; establish fixed fixture digests, warm/cold repeated runs, throughput, latency percentiles, errors, recovery, CPU, RSS, binary and compilation size/time, and actual attributable cost where available before selecting migrations. Record failures and skips separately. The protected signed review process and rollback to prior authoritative implementation are required.
+
+## Measured: reading memory bundles (lane 2, 2026-12-29)
+
+`scripts/memory/benchmark_readers.py` checks the same seeded memory v2 bundle with each
+reader. Median of 15 runs after warm-up, x86_64 at 2.1 GHz, Rust 1.100.1 release build,
+Node 22.24.0, Python 3.13.18. The 10,000-record file has SHA-256 `17ec0d2e6f343269f5d182998528ee464dd7fcde956d97d7d91055c8ce436fa4`.
+
+| Records | Size | Inside Node (TypeScript) | Rust, started from Node | Rust program | C program | Python program |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 9 KiB | 0.5 ms | 3.4 ms | 1.9 ms | 2.1 ms | 43.3 ms |
+| 200 | 175 KiB | 6.0 ms | 4.7 ms | 3.2 ms | 4.6 ms | 59.4 ms |
+| 1,000 | 896 KiB | 26.8 ms | 9.7 ms | 7.6 ms | 15.0 ms | 112.5 ms |
+| 10,000 | 8,975 KiB | 262.7 ms | 61.2 ms | 58.8 ms | 136.8 ms | 712.8 ms |
+
+The work is not quite equal. TypeScript and Python also check the SHA-256 links, which
+takes 17.5 ms of the 10,000-record row. TypeScript returns the records, while Rust only counts them.
+C also looks each record up in SQLite.
+
+**Decision: nothing moves to Rust now.**
+
+- Inside the app, starting a Rust program is slower for small bundles and only wins from
+  about 200 records. Nothing in the app reads bundles yet, so there is no time to save.
+- The TypeScript reader parsed every line twice. Removing that took the largest row from
+  about 395 ms to 260 ms, with no new language.
+- For checking large files by hand, the Rust reader is about 12 times faster than Python. It
+  stays available as an extra check. It cannot replace the Python `verify` command until it
+  checks digests, which needs the `sha2` crate and an approved manifest and lockfile change.
+
+Look again when the app reads bundles of more than a few hundred records on a request, or
+when `sha2` is approved.
+
+**Next candidate: process supervision (lanes 3 and 5).** The application code under
+`src/` starts no programs. Digital Me does, and its time limit stops only the first one:
+after a test run is cut off, a helper that the test started, or a test file that ignores
+the stop signal, keeps running (reproduced on Node 22.24.0). Repair that in the existing
+code first, by stopping the whole process group. A Rust supervisor is worth measuring
+against that repaired version, not against today's.

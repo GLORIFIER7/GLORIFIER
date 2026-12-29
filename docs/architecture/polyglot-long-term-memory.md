@@ -254,7 +254,9 @@ No `DATABASE_URL` means `createOptionalPostgresLongTermMemoryStore()` returns `n
 node --experimental-transform-types --test \
   src/lib/memory/long-term-memory.test.ts \
   src/lib/memory/portable-memory-line.test.ts \
-  src/lib/memory/memory-record-v2.test.ts
+  src/lib/memory/memory-record-v2.test.ts \
+  src/lib/memory/context-compaction.test.ts \
+  src/lib/memory/portable-checkpoint.test.ts
 
 # Python 3.12 contract tests use Git for the public catalog fixture
 python3 -m unittest discover -s scripts/memory -p 'test_*.py'
