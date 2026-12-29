@@ -402,6 +402,64 @@ function withEnvironment(keys: string[]) {
   };
 }
 
+for (const [served, verification] of [
+  ['nvidia/dated-snapshot', 'differs'],
+  [undefined, 'unreported'],
+  ['nvidia/test-model', 'matches'],
+] as const) {
+  test(`NVIDIA verification records the served model (${served ?? 'unreported'}) separately from the request`, async (t) => {
+    const restore = withEnvironment(['DATABASE_URL', 'NVIDIA_API_KEY']);
+    t.after(() => {
+      restore();
+      getGlobalProviderDiscoverySnapshot(); // Observe restoration so this case's proof cannot leak.
+    });
+    const registry = useOfflineRegistry(t);
+    const model = 'nvidia/test-model';
+    const fixtureKey = `test-nvidia-model-evidence-${verification}`;
+    process.env.NVIDIA_API_KEY = fixtureKey; // Distinct configuration generation for every case.
+    const discovered = await discoverGlobalProviders('nvidia-model-evidence', { persistConnections: false });
+    const before = discovered.find((entry) => entry.id === 'nvidia');
+    assert.equal(before?.authenticated, false, 'each case must start without a prior inference proof');
+    assert.equal(before?.authorization, 'pending');
+    assert.deepEqual(before?.models, [model]);
+    process.env.DATABASE_URL = 'postgresql://test:test@database.invalid/offline';
+    const fetcher = globalThis.fetch;
+    const responseText = `offline NVIDIA response: ${verification}`;
+    const inferenceRequests: Array<{ url: string; model: string; authorization: string | null }> = [];
+    t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'POST') return fetcher(input, init);
+      const url = input instanceof Request ? input.url : String(input);
+      inferenceRequests.push({ url, model: JSON.parse(String(init.body)).model, authorization: new Headers(init.headers).get('authorization') });
+      return Response.json({ model: served, choices: [{ message: { content: responseText }, finish_reason: 'stop' }] });
+    });
+    let metadata: Record<string, unknown> = {};
+    let event: Record<string, unknown> = {};
+    registry.hooks.onStatement = (statement, values) => {
+      if (statement === 'UPSERT' && values[0] === 'provider-nvidia') metadata = JSON.parse(String(values[11]));
+      if (statement === 'EVENT' && values[2] === 'provider_inference_verified') event = JSON.parse(String(values[4]));
+    };
+    const result = await executeThroughProviderRegistry({
+      requiredProvider: 'nvidia', model, messages: [{ role: 'user', content: 'offline test' }],
+    });
+    assert.equal(result.executionOutcome, 'completed');
+    assert.deepEqual(result.attemptedProviders, ['nvidia']);
+    assert.equal(result.response?.text, responseText);
+    assert.deepEqual(inferenceRequests, [{ url: 'https://nvidia.example.test/v1/chat/completions', model, authorization: `Bearer ${fixtureKey}` }]);
+    const after = getGlobalProviderDiscoverySnapshot().find((entry) => entry.id === 'nvidia');
+    assert.equal(after?.authenticated, true);
+    assert.equal(after?.authorization, 'configured');
+    assert.deepEqual(after?.models, [model]);
+    assert.equal(metadata.lastInferenceModel, served ?? null);
+    assert.equal(metadata.lastInferenceRequestedModel, model);
+    assert.equal(metadata.lastInferenceModelVerification, verification);
+    assert.equal(event.modelId, served ?? null);
+    assert.equal(event.requestedModel, model);
+    assert.equal(event.servedModel, served ?? null);
+    assert.equal(event.servedModelVerification, verification);
+    assert.deepEqual(metadata.models, [model], 'a served snapshot is not a new routing candidate');
+  });
+}
+
 test('NVIDIA verification commits its registry row and event together, only while the configuration is current', async (t) => {
   const restore = withEnvironment(['NVIDIA_API_KEY', 'DATABASE_URL']);
   const registry = useOfflineRegistry(t);

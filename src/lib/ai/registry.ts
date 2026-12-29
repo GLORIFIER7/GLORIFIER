@@ -320,7 +320,7 @@ const dispatchOnce = async (
       state.errors.push(`${provider.id}: unusable response; execution outcome unconfirmed; not retried.`);
       return undefined;
     }
-    if (recordVerification) await recordVerification(response.model);
+    if (recordVerification) await recordVerification(response.model, response.servedModel);
     providerCooldownUntil.delete(provider.id);
     providerLastFailure.delete(provider.id);
     return response;
