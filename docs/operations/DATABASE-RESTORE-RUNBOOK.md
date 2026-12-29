@@ -28,7 +28,14 @@ Each backup sends the whole database over the network and counts toward the plan
 
 Restore into a new, empty database. Never restore over the running one.
 
-1. **Roles first.** Remove Neon's and PostgreSQL's own roles from `roles.sql`, keep the application's (`glorifier_worker_app_rw`, `digital_me_dispatcher`, `digital_me_admission`, `glorifier_dispatcher_grant_reader` and any login that belongs to one of them), and run it. Roles are not part of a dump. Without them every table and row comes back, so the restore looks complete, but the row-level security policies and grants that name them are missing, and `read_digital_me_dispatcher_grant` can be called by everyone.
+1. **Roles first.** Roles are not part of a dump. Without them every table and row comes back, so the restore looks complete, but the row-level security policies and grants that name them are missing, and `read_digital_me_dispatcher_grant` can be called by everyone. This keeps the application's roles, with any login that belongs to one of them, and leaves out the words that only a superuser may use. On Neon nobody is one, and the file as dumped would leave every role without its login.
+
+   ```bash
+   grep -E '^(CREATE ROLE|ALTER ROLE|GRANT) .*(glorifier_|digital_me_)' roles.sql \
+     | sed -E 's/ (NOSUPERUSER|NOREPLICATION|NOBYPASSRLS)//g; s/ GRANTED BY [^;]+//' > application-roles.sql
+   psql "$RESTORED_URL" -v ON_ERROR_STOP=1 -f application-roles.sql
+   ```
+
 2. **All or nothing.** Without `--single-transaction`, a restore that is cut off leaves some of the tables.
 
    ```bash
@@ -67,7 +74,8 @@ Restore into a new, empty database. Never restore over the running one.
 
 | Case | Result |
 | --- | --- |
-| Roles created first | 149 tables restored, no difference in 2,500 compared entries |
+| Roles created first, by an owner that is no superuser | 149 tables restored, no difference in 2,505 compared entries |
+| The same with the role file as dumped | PostgreSQL refuses part of it, and three roles have no login; the check names them |
 | Roles missing | `pg_restore` ends with 1 and 10 errors; all rows present; 7 policies and every role's grants missing |
 | Cut off, with `--single-transaction` | no tables left behind |
 | Cut off, without it | 124 of 149 tables left behind |

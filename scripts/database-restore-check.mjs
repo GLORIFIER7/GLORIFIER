@@ -4,8 +4,8 @@
 //   node scripts/database-restore-check.mjs compare before.json after.json
 //
 // A fingerprint lists every table, column, constraint, index, policy, trigger, function, view,
-// sequence and grant, with the number of rows and one checksum per table. It holds no stored
-// values. `compare` prints each difference and ends with 1 when there is one.
+// sequence, grant and role that acts on them, with the number of rows and one checksum per table.
+// It holds no stored values. `compare` prints each difference and ends with 1 when there is one.
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
@@ -18,6 +18,22 @@ const notFromExtension = (catalog, oid) =>
 const grants = (kind, name) => `
   SELECT 'grant ${kind} ' || ${name} || ' to ' || coalesce(r.rolname, 'PUBLIC'),
     string_agg(a.privilege_type || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END, ', ' ORDER BY a.privilege_type)`;
+
+// The roles that a grant or policy of this database names, and all that act through them. A member
+// that may only administer a role, like the one that created it, gets none of its rights.
+const ACTING_ROLES = `
+  WITH RECURSIVE acting AS (
+    SELECT s.refobjid AS id FROM pg_shdepend s
+      WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+        AND s.refclassid = 'pg_authid'::regclass AND s.deptype IN ('a', 'r')
+    UNION
+    SELECT m.member FROM pg_auth_members m JOIN acting ON acting.id = m.roleid WHERE m.inherit_option OR m.set_option
+  )
+  SELECT 'role ' || r.rolname, concat_ws(', ', CASE WHEN r.rolcanlogin THEN 'login' ELSE 'no login' END,
+      CASE WHEN r.rolsuper THEN 'superuser' END, CASE WHEN r.rolbypassrls THEN 'bypasses row security' END,
+      (SELECT 'in ' || string_agg(DISTINCT g.rolname || CASE WHEN m.inherit_option THEN '' ELSE ' by SET ROLE' END, ' and ')
+        FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid AND (m.inherit_option OR m.set_option)))
+    FROM pg_roles r JOIN acting ON acting.id = r.oid`;
 
 const OBJECTS = `
   SELECT 'extension ' || extname AS name, extversion AS value FROM pg_extension
@@ -78,7 +94,8 @@ const OBJECTS = `
   UNION ALL (${grants('schema', 'n.nspname')}
     FROM pg_namespace n CROSS JOIN LATERAL aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a LEFT JOIN pg_roles r ON r.oid = a.grantee
     WHERE a.grantee <> n.nspowner AND ${OWN}
-    GROUP BY n.nspname, r.rolname)`;
+    GROUP BY n.nspname, r.rolname)
+  UNION ALL (${ACTING_ROLES})`;
 
 const byName = (a, b) => (a < b ? -1 : Number(a > b));
 

@@ -49,10 +49,10 @@ const check = (args: string[], databaseUrl = '') => spawnSync(process.execPath,
   [root('scripts/database-restore-check.mjs'), ...args],
   { encoding: 'utf8', env: { ...process.env, DATABASE_URL: databaseUrl }, timeout: 30_000 });
 
-const fingerprint = (database: string) => {
+const fingerprint = (database: string, file = database) => {
   const result = check(['fingerprint'], urlOf(database));
   assert.equal(result.status, 0, result.stderr);
-  const path = join(folder, database + '.json');
+  const path = join(folder, file + '.json');
   writeFileSync(path, result.stdout);
   return path;
 };
@@ -138,6 +138,32 @@ test('a complete restore passes the check, and every kind of loss is named', { t
     const result = check(['compare', original, fingerprint(damaged)]);
     assert.equal(result.status, 1, `not noticed: ${damage}`);
     assert.match(result.stdout, named, damage);
+  }
+});
+
+test('a role that lost its way to a right, or gained one, is named', { timeout: 30_000 }, async () => {
+  // Roles belong to the whole server, so a dump leaves them out, and a copy on it shares them.
+  const [reader, person] = ['reader', 'person'].map(name => `glorifier_restore_${name}_${suffix}`);
+  await admin.query(`CREATE ROLE ${reader}; CREATE ROLE ${person} LOGIN IN ROLE ${reader}`);
+  const copy = await copyOfSource();
+  try {
+    await within(copy, client => client.query(`GRANT SELECT ON payments TO ${reader}`));
+    const original = fingerprint(copy, 'original');
+    for (const [damage, repair] of [
+      [`REVOKE ${reader} FROM ${person}`, `GRANT ${reader} TO ${person}`],
+      [`ALTER ROLE ${person} BYPASSRLS`, `ALTER ROLE ${person} NOBYPASSRLS`],
+      [`GRANT pg_read_all_data TO ${person}`, `REVOKE pg_read_all_data FROM ${person}`],
+    ]) {
+      await admin.query(damage);
+      const result = check(['compare', original, fingerprint(copy)]);
+      assert.equal(result.status, 1, `not noticed: ${damage}`);
+      assert.match(result.stdout, new RegExp(`role ${person}`), damage);
+      await admin.query(repair);
+      assert.equal(check(['compare', original, fingerprint(copy)]).status, 0, repair);
+    }
+  } finally {
+    await within(copy, client => client.query(`DROP OWNED BY ${reader}`));
+    await admin.query(`DROP ROLE ${person}; DROP ROLE ${reader}`);
   }
 });
 
