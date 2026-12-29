@@ -387,19 +387,15 @@ async function main() {
     assert.equal(settled.body.report.endToEndComplete, false);
   });
 
-  await check('policy-evaluation', 'a request that waited through the restarts runs once on the approval of the owner', async () => {
-    assert.deepEqual((await call('GET', '/api/a2a/approvals')).body.tasks.map(task => task.id), [waitingA2A]);
-    const approve = () => call('POST', `/api/a2a/tasks/${waitingA2A}/decision`, { body: { decision: 'approved' } });
-    const answers = await Promise.all([approve(), approve()]);
-    const { rows: [stored] } = await pool.query('SELECT status, attempts, error FROM a2a_tasks WHERE id = $1', [waitingA2A]);
-    assert.ok(['completed', 'failed'].includes(stored.status), stored.status);
-    assert.ok(stored.attempts > 0);
-    assert.equal(answers.filter(answer => answer.body.executionStarted).length, 1, 'two taps start one run');
-    assert.equal((await approve()).status, 409);
-    assert.deepEqual((await call('GET', '/api/a2a/approvals')).body.tasks, []);
-    const { rows } = await pool.query("SELECT payload->>'decision' AS decision FROM glorifier_provenance_events WHERE external_ref LIKE 'a2a-task:%' ORDER BY sequence");
-    assert.deepEqual(rows.map(row => row.decision), ['rejected', 'approved'], 'one record for each decision');
-    return { answers: answers.map(answer => answer.status), taskAfterApproval: stored.status, reason: stored.error };
+  await check('policy-evaluation', 'a request outlives the restarts, and an approval without an open model does not use it up', async () => {
+    const waiting = async () => (await call('GET', '/api/a2a/approvals')).body.tasks.map(task => task.id);
+    assert.deepEqual(await waiting(), [waitingA2A]);
+    const answer = await call('POST', `/api/a2a/tasks/${waitingA2A}/decision`, { body: { decision: 'approved' } });
+    assert.equal(answer.status, 503);
+    assert.match(answer.body.error, /nothing was run\. The request still waits/);
+    assert.deepEqual(await waiting(), [waitingA2A]);
+    const { rows } = await pool.query("SELECT payload->>'decision' AS decision FROM glorifier_provenance_events WHERE external_ref LIKE 'a2a-task:%'");
+    assert.deepEqual(rows.map(row => row.decision), ['rejected'], 'only the decision that was carried out is recorded');
   });
   let evidence;
   await check('durable-receipt', 'evidence is recorded and linked by the owner, and nobody else can read it', async () => {
@@ -426,7 +422,7 @@ async function main() {
     assert.equal(again.receipt.eventHash, finished.receipt.eventHash);
     const chain = (await call('GET', '/api/governance/provenance/verify')).body.verification;
     assert.equal(chain.ok, true);
-    assert.equal(chain.checked, 9, 'a receipt for each of the four closed missions, two decisions on requests, two evidence nodes and their link');
+    assert.equal(chain.checked, 8, 'a receipt for each of the four closed missions, the refused request, two evidence nodes and their link');
     assert.deepEqual((await call('GET', '/api/governance/evidence-graph')).body.graph, evidence, 'the evidence graph outlives the server');
     const { rows } = await pool.query('SELECT status, count(*)::int AS n FROM glorifier_autopilot_missions WHERE requester = $1 GROUP BY status ORDER BY status', [OWNER]);
     assert.deepEqual(rows, [{ status: 'cancelled', n: 2 }, { status: 'completed', n: 2 }]);

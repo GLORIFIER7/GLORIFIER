@@ -34,6 +34,7 @@ path, which has its own tests.
    It gets one receipt. The owner's own review is refused and a second administrator's is accepted.
 4. The server is killed after the branch was made but before it heard back. After the restart the
    write is not repeated and not reported as done. The owner settles it with a reference.
-5. A request from another agent waits for the owner. A refused one never runs. One that waited through
-   the restarts runs once on the approval, also when the owner taps twice.
+5. A request from another agent waits for the owner. A refused one never runs. No model is open here, so
+   approving the other one runs nothing and leaves it waiting. The run after an approval, also with
+   three taps at once, is tested in `src/lib/a2a-runtime.postgres.integration.test.ts`.
 6. After another restart every report, receipt and evidence link reads the same.

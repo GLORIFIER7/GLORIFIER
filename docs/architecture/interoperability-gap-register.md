@@ -720,6 +720,7 @@ Read on signed main `b3bc78417214042c6840cfb61936ee6d9cf31696`, with the applica
 | Gap | Why it cannot finish | Who can close it |
 |---|---|---|
 | Missions in production | No model route at $0 is authorized for missions, each mission ID is approved in the server's settings, and an independent review needs a second administrator | Owner decision |
+| Requests of other agents in production | The owner can now decide on them, but no model is open to what other agents type. Free Gemini serves only the project's own standing jobs, on purpose. An approval says so, runs nothing and leaves the request waiting | Owner decision on a model route at $0 |
 | Digital Me finding its own work | One reviewed repair waits. It needs the Founder's admission, grant and publication approval. [#1626](https://github.com/GLORIFIER7/GLORIFIER/pull/1626) applies the same repair by hand, so merging it would leave none | Owner decision |
 | Federated A2A v3 | `POST /api/federated-a2a/v3/tasks/:id/verify` always answers 503, because no evidence verifier is connected. Verified and settled can never be reached | Source change after a verifier is chosen |
 | Production Worker | Runs `afb4244` from 2026-12-11, 219 commits behind this main | Owner approval of a deploy |

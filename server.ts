@@ -15,6 +15,7 @@ import { verifySolanaGLRTransfer } from './src/lib/glr-solana-verifier';
 import { aiOrchestrator, runSpecialistCouncil, specialistRoles, isStandingMissionRequestAuthorized, SpecialistCouncilIncompleteError, SpecialistCouncilInputError } from './src/lib/ai';
 import { initializeRepositoryProviderBudget } from './src/lib/ai/repository-provider-budget';
 import { executeThroughProviderRegistry, planStandingGeminiMission, type StandingGeminiPlan } from './src/lib/ai/registry';
+import { readyModelRoute } from './src/lib/ai/ready-route';
 import { isStandingGeminiRequest, type StandingGeminiMission } from './src/lib/ai/standing-gemini';
 import { completionEvidence, describeServedModel, executionCompletionDiagnostics, servedModelEvidence, type AICompletion } from './src/lib/ai/completion';
 import { DEFAULT_MODEL_COUNCIL_TIMEOUT_MS, resolveModelCouncilParticipants } from './src/lib/ai/model-council-routing.mjs';
@@ -3036,9 +3037,14 @@ app.post('/api/a2a/tasks/:id/decision', requireOwner, async (req: Request, res: 
   const owner = String((req as AuthenticatedRequest).auth?.uid || '').trim();
   if (!owner) return apiError(res, 401, 'Authenticated owner identity is required');
   try {
-    const result = await decideA2ATask(String(req.params.id), decision, owner, runOwnerApprovedA2ATask);
+    const result = await decideA2ATask(String(req.params.id), decision, owner, {
+      // Free Gemini does not count: it is open to the standing jobs alone, never to what another agent typed.
+      isOpen: () => readyModelRoute('gemini') !== null,
+      run: runOwnerApprovedA2ATask,
+    });
     if (result.outcome === 'not-found') return apiError(res, 404, 'A2A task not found');
     if (result.outcome === 'not-waiting') return apiError(res, 409, 'This request is no longer waiting for a decision');
+    if (result.outcome === 'no-model') return apiError(res, 503, 'No AI model is open to requests from other agents, so nothing was run. The request still waits.');
     if (result.outcome === 'already-decided') return apiError(res, 409, 'This request was already decided the other way');
     if (result.outcome === 'refused') return res.json({ ok: true, executionStarted: false, task: result.task });
     const completed = result.task.status === 'completed';

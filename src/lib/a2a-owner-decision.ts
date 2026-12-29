@@ -9,7 +9,7 @@ export type WaitingA2ATask = Pick<A2ATask, 'id' | 'requesterAgentId' | 'targetAg
 export type A2ADecision = 'approved' | 'rejected';
 export type A2ADecisionResult =
   | { outcome: 'not-found' }
-  | { outcome: 'not-waiting' | 'already-decided' | 'refused' | 'executed'; task: A2ATask };
+  | { outcome: 'not-waiting' | 'no-model' | 'already-decided' | 'refused' | 'executed'; task: A2ATask };
 
 const isWaiting = (task: A2ATask): boolean => task.status === 'queued' && task.attempts === 0;
 
@@ -34,14 +34,17 @@ export async function listWaitingA2ATasks(limit = 50): Promise<WaitingA2ATask[]>
 /**
  * Record the owner's decision first, once for each task, and only then act on it. The same decision
  * may be sent again, for example after a crash in between; the claim in the task store still lets
- * the task run once at most. A different second decision changes nothing.
+ * the task run once at most. A different second decision changes nothing. An approval while no model
+ * is open is not recorded: the run would only fail and use up the request.
  */
 export async function decideA2ATask(
-  id: string, decision: A2ADecision, owner: string, execute: (task: A2ATask) => Promise<A2ATask>,
+  id: string, decision: A2ADecision, owner: string,
+  model: { isOpen: () => boolean; run: (task: A2ATask) => Promise<A2ATask> },
 ): Promise<A2ADecisionResult> {
   const task = await getA2ATaskForProtocol(id);
   if (!task) return { outcome: 'not-found' };
   if (!isWaiting(task)) return { outcome: 'not-waiting', task };
+  if (decision === 'approved' && !model.isOpen()) return { outcome: 'no-model', task };
   const { event } = await appendProvenanceEventOnce('authorization', owner, {
     a2aTaskId: task.id, decision, requesterAgentId: task.requesterAgentId, capability: task.capability,
     // The exact request that was decided on, without copying its text into the ledger.
@@ -49,7 +52,7 @@ export async function decideA2ATask(
   }, `a2a-task:${task.id}:owner-decision`);
   if (event.payload.decision !== decision) return { outcome: 'already-decided', task };
   if (decision === 'approved') {
-    const settled = await execute(task);
+    const settled = await model.run(task);
     // The run updates the task it was given. Untouched means that another approval claimed it first.
     return { outcome: isWaiting(task) ? 'not-waiting' : 'executed', task: settled };
   }

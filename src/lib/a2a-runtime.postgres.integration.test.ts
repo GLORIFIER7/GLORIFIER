@@ -808,25 +808,30 @@ test('the owner decides once on a waiting request, and an approval that was cut 
   const ask = (objective: string) => createA2ATaskForProtocol({ requesterAgentId: requester, capability: 'research', objective });
   const waiting = async () => (await listWaitingA2ATasks()).filter(task => task.requesterAgentId === requester).map(task => task.objective);
   let runs = 0;
-  const run = (task: A2ATask) => executeA2ATask(task, async () => { runs += 1; return { text: 'done', provider: 'fixture', model: 'fixture' }; });
+  const isOpen = () => true;
+  const model = { isOpen, run: (task: A2ATask) => executeA2ATask(task, async () => { runs += 1; return { text: 'done', provider: 'fixture', model: 'fixture' }; }) };
 
   const refused = await ask('refuse');
   const approved = await ask('approve');
   assert.deepEqual((await waiting()).sort((a, b) => a.localeCompare(b, 'en')), ['approve', 'refuse']);
-  assert.equal((await decideA2ATask(refused.id, 'rejected', 'owner', run)).outcome, 'refused');
+  assert.equal((await decideA2ATask(refused.id, 'rejected', 'owner', model)).outcome, 'refused');
   assert.equal((await getA2ATaskForRequesterProtocol(refused.id, requester))?.status, 'canceled');
-  assert.equal((await decideA2ATask(refused.id, 'approved', 'owner', run)).outcome, 'not-waiting');
+  assert.equal((await decideA2ATask(refused.id, 'approved', 'owner', model)).outcome, 'not-waiting');
+
+  // Without a model the approval is not used up, and the owner may still decide either way.
+  assert.equal((await decideA2ATask(approved.id, 'approved', 'owner', { ...model, isOpen: () => false })).outcome, 'no-model');
+  assert.deepEqual(await waiting(), ['approve']);
 
   // The process ends after the decision is stored and before the task is claimed.
-  await assert.rejects(decideA2ATask(approved.id, 'approved', 'owner', async () => { throw new Error('process ended'); }), /process ended/);
-  assert.equal((await decideA2ATask(approved.id, 'rejected', 'owner', run)).outcome, 'already-decided');
+  await assert.rejects(decideA2ATask(approved.id, 'approved', 'owner', { isOpen, run: async () => { throw new Error('process ended'); } }), /process ended/);
+  assert.equal((await decideA2ATask(approved.id, 'rejected', 'owner', model)).outcome, 'already-decided');
   assert.equal(runs, 0);
-  const results = await Promise.all([1, 2, 3].map(() => decideA2ATask(approved.id, 'approved', 'owner', run)));
+  const results = await Promise.all([1, 2, 3].map(() => decideA2ATask(approved.id, 'approved', 'owner', model)));
   assert.equal(runs, 1);
   assert.deepEqual(results.map(result => result.outcome).sort((a, b) => a.localeCompare(b, 'en')), ['executed', 'not-waiting', 'not-waiting']);
   assert.equal((await getA2ATaskForRequesterProtocol(approved.id, requester))?.status, 'completed');
   assert.deepEqual(await waiting(), []);
-  assert.equal((await decideA2ATask('missing', 'approved', 'owner', run)).outcome, 'not-found');
+  assert.equal((await decideA2ATask('missing', 'approved', 'owner', model)).outcome, 'not-found');
   const { rows } = await getPostgresPool().query(
     "SELECT payload FROM glorifier_provenance_events WHERE external_ref = ANY($1) ORDER BY sequence",
     [[refused, approved].map(task => `a2a-task:${task.id}:owner-decision`)]);
