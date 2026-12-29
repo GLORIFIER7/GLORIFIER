@@ -10,6 +10,20 @@ GLORIFIER is a provider-neutral AI orchestration platform for coordinating model
 
 [Repository](https://github.com/GLORIFIER7/GLORIFIER) · [Issues](https://github.com/GLORIFIER7/GLORIFIER/issues) · [Security policy](SECURITY.md) · [Support](SUPPORT.md) · [Public project references](docs/knowledge/public-references.json)
 
+## Try GLORIFIER in five minutes
+
+Start with the [Python SDK v0.1.0](https://github.com/GLORIFIER7/GLORIFIER/releases/tag/python-sdk-v0.1.0) and its [offline hands-on demo](sdk/python/README.md#five-minute-offline-demo). With Git and Python 3.10+ installed:
+
+```bash
+git clone --depth 1 https://github.com/GLORIFIER7/GLORIFIER.git
+cd GLORIFIER/sdk/python
+python offline_demo.py
+```
+
+No installation of third-party packages, API keys, database, AI inference or hosted service is needed. The demo shows the actual client handling local synthetic health, readiness and approval-required task responses; it does not execute a live mission or prove server-side policy enforcement.
+
+New contributors are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md), try the [SDK contract tests](sdk/README.md), or share a reproducible experience in [Issues](https://github.com/GLORIFIER7/GLORIFIER/issues). For security concerns, use the [private reporting process](SECURITY.md).
+
 **Use it in your own repository:** the [GitHub Actions starter kit](https://glorifier.pages.dev/store/) packages CodeQL, npm audit, actionlint and Dependabot settings for JavaScript and TypeScript projects. Buying it helps pay for this project.
 
 ## At a glance

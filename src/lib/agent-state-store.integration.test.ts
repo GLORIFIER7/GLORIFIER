@@ -352,6 +352,50 @@ test('features work on a database where nothing has been used yet', async t => {
       assert.equal(await isRepositoryProviderDayUsed('by-requests', 5), true);
     });
 
+    await t.test('a real quota transaction with a lost BEGIN acknowledgement is never returned to the pool', { timeout: 15_000 }, async () => {
+      const { reserveRepositoryProviderRequest } = await import('./ai/repository-provider-budget.ts');
+      // The isolated new-installation schema is already created above. One real
+      // connection lets us check that the next borrower cannot inherit its transaction.
+      const dedicated = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 5_000 });
+      const original = new Error('fixture lost BEGIN acknowledgement');
+      let originalPid: number | undefined;
+      let beginCount = 0;
+      try {
+        const adapter = {
+          async connect() {
+            const client = await dedicated.connect();
+            originalPid = (await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+            return {
+              async query(sql: string, values?: unknown[]) {
+                const result = await client.query(sql, values);
+                if (sql === 'BEGIN') {
+                  beginCount += 1;
+                  // BEGIN succeeded on the server, but its acknowledgement was lost
+                  // before the reservation code can mark the transaction active.
+                  throw original;
+                }
+                return result;
+              },
+              release(discard?: boolean) { client.release(discard); },
+            };
+          },
+        };
+        await assert.rejects(reserveRepositoryProviderRequest({
+          providerId: 'fixture-lost-begin', inputTokenUpperBound: 50,
+          limits: { requestsPerMinute: 2, requestsPerDay: 2, maxTokensPerDay: 200, maxInputTokens: 100, maxOutputTokens: 50 },
+          pool: adapter,
+        }), error => error === original);
+        assert.equal(beginCount, 1);
+        const { rows } = await dedicated.query('SELECT pg_backend_pid() AS pid');
+        assert.ok(originalPid);
+        assert.notEqual(rows[0].pid, originalPid, 'an uncertain transaction must not be reissued');
+        const count = await dedicated.query("SELECT COUNT(*)::int AS count FROM glorifier_repository_provider_usage WHERE provider_id = 'fixture-lost-begin'");
+        assert.equal(count.rows[0].count, 0, 'no reservation or replay was recorded');
+      } finally {
+        await dedicated.end();
+      }
+    });
+
     await t.test('a recorded outcome can be disputed', async () => {
       const { disputeOutcome, recordVerifiedOutcome } = await import('./verified-outcomes.ts');
       const outcome = await recordVerifiedOutcome({

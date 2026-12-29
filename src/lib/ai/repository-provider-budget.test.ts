@@ -224,3 +224,51 @@ test('reads whether the requests of the UTC day are used up without counting one
     assert.equal(pool.released, true);
   }
 });
+
+
+for (const phase of ['BEGIN', 'INSERT', 'COMMIT'] as const) {
+  for (const rollbackFails of (phase === 'BEGIN' ? [false] : [false, true])) {
+    test(`failed quota ${phase}, rollback failure=${rollbackFails}: original error, safe release, no replay`, async () => {
+      const calls: string[] = [];
+      const releases: boolean[] = [];
+      const original = new Error('fixture quota failure');
+      const rollbackFailure = new Error('fixture rollback refused');
+      const pool = {
+        async connect() {
+          return {
+            async query(sql: string) {
+              calls.push(sql);
+              if (sql.startsWith(phase)) throw original;
+              if (sql === 'ROLLBACK' && rollbackFails) throw rollbackFailure;
+              return { rowCount: 1, rows: [] };
+            },
+            release(discard?: boolean) { releases.push(Boolean(discard)); },
+          };
+        },
+      };
+      await assert.rejects(reserveRepositoryProviderRequest({
+        providerId: 'gemini', inputTokenUpperBound: 200, limits, pool,
+      }), error => error === original);
+      assert.equal(calls.filter(sql => sql.startsWith(phase)).length, 1, phase);
+      assert.equal(calls.filter(sql => sql === 'ROLLBACK').length, phase === 'BEGIN' ? 0 : 1);
+      assert.deepEqual(releases, [phase === 'BEGIN' || rollbackFails], phase);
+    });
+  }
+}
+
+test('failed quota observation discards the read client rather than returning it to the pool', async () => {
+  const original = new Error('fixture read connection lost');
+  const releases: boolean[] = [];
+  let reads = 0;
+  const pool = {
+    async connect() {
+      return {
+        async query() { reads += 1; throw original; },
+        release(discard?: boolean) { releases.push(Boolean(discard)); },
+      };
+    },
+  };
+  await assert.rejects(isRepositoryProviderDayUsed('gemini', 20, pool), error => error === original);
+  assert.equal(reads, 1);
+  assert.deepEqual(releases, [true]);
+});

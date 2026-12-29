@@ -1,4 +1,4 @@
-import type { EvidenceNodeType } from './governance/evidence-graph';
+import type { EvidenceEdge, EvidenceNodeType } from './governance/evidence-graph';
 
 /** The caller sent something that cannot be recorded as evidence. Safe to show to the caller. */
 export class EvidenceInputError extends Error {
@@ -37,6 +37,11 @@ export function readEvidenceNodeInput(body: unknown): { type: EvidenceNodeType; 
     payload: object(input.payload, 'payload'),
     ...(input.ref === undefined || input.ref === null || input.ref === '' ? {} : { ref: text(input.ref, 'ref') }),
   };
+}
+
+export function readEvidenceEdgeInput(body: unknown): EvidenceEdge {
+  const input = object(body, 'body');
+  return { from: text(input.from, 'from'), to: text(input.to, 'to'), relation: text(input.relation ?? 'supports', 'relation') };
 }
 
 /**

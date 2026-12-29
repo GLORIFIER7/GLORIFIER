@@ -1,4 +1,4 @@
-import { getConnectedProviders, getProviderCircuitStatus, isProviderReadyForInference, normalizeRequestedModel } from './ai/registry';
+import { readyModelRoute } from './ai/ready-route';
 import { getNVIDIAArchitectureSnapshot, getNVIDIAArchitecturePolicy } from './nvidia-architecture';
 
 export type FactorySignalStatus = 'verified' | 'configured' | 'unavailable' | 'not-configured';
@@ -58,16 +58,10 @@ function configuredSignal(
   };
 }
 
-/** Where a request that names no provider would go now. Mirrors the choice in executeThroughProviderRegistry. */
+/** Where a request that names no provider would go now. */
 function readyAgentRuntime(): FactoryOperationsSnapshot['agentRuntime'] {
-  const coolingDown = new Set(getProviderCircuitStatus().filter((entry) => entry.circuit === 'cooldown').map((entry) => entry.id));
-  for (const provider of getConnectedProviders()) {
-    const model = normalizeRequestedModel(provider.models()[0]);
-    if (model && !coolingDown.has(provider.id) && isProviderReadyForInference(provider, model)) {
-      return { provider: provider.name, model, status: 'available' };
-    }
-  }
-  return { provider: null, model: null, status: 'unavailable' };
+  const route = readyModelRoute();
+  return route ? { ...route, status: 'available' } : { provider: null, model: null, status: 'unavailable' };
 }
 
 export function getAIFactoryOperationsSnapshot(): FactoryOperationsSnapshot {

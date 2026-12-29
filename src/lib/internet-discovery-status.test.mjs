@@ -36,6 +36,7 @@ const records = [
 ];
 const recentFirst = (a, b) => b.observed_at.localeCompare(a.observed_at) || b.id.localeCompare(a.id);
 let nextQuery;
+let providerFixtures = [];
 
 const deps = {
   './db/postgres': 'getPostgresPool',
@@ -46,12 +47,15 @@ const deps = {
 globalThis.__canonicalStatusFixture = {
   canonicalInternetNodes: canonicalNodes,
   getPostgresPool: () => ({ query: (...args) => nextQuery(...args) }),
-  getGlobalProviderDiscoverySnapshot: () => [],
+  getGlobalProviderDiscoverySnapshot: () => providerFixtures,
   listRegisteredAgents: async () => [],
   getLatestGlobalSyncManifest: () => null
 };
 const hooks = registerHooks({
   resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith('/internet-discovery-fabric.ts') && specifier === './db/schema-setup') {
+      return next(new URL('./db/schema-setup.ts', context.parentURL).href, context);
+    }
     if (!context.parentURL?.endsWith('/internet-discovery-fabric.ts') || !Object.hasOwn(deps, specifier)) {
       return next(specifier, context);
     }
@@ -136,4 +140,44 @@ test('HTTP status handler exposes the composite result while retaining the 100-r
   const server = await readFile(new URL('../../server.ts', import.meta.url), 'utf8');
   const route = server.slice(server.indexOf("app.get('/api/internet-discovery/status'"), server.indexOf("app.post('/api/internet-discovery/run'"));
   assert.match(route, /\.\.\.\(await getInternetDiscoveryFabricStatus\(100\)\)/);
+});
+
+test('provider observations separate configured credentials, authentication, and availability', async t => {
+  const base = { name: 'Fixture', endpoint: 'https://provider.example/', configured: true,
+    authenticated: true, authorization: 'configured', availability: 'available',
+    capabilities: [], models: [], latencyMs: 1, reason: null, lastCheckedAt: earlier };
+  providerFixtures = [
+    { ...base, id: 'configured-only', authenticated: false },
+    { ...base, id: 'pending', authorization: 'pending' },
+    { ...base, id: 'verified' },
+    { ...base, id: 'unreachable', authenticated: false, availability: 'unreachable' },
+    { ...base, id: 'unconfigured', configured: false, authenticated: false,
+      authorization: 'not-configured', availability: 'unconfigured' },
+    { ...base, id: 'missing-observation', lastCheckedAt: null },
+    { ...base, id: 'invalid-observation', lastCheckedAt: 'not-a-time' },
+    { ...base, id: 'future-observation', lastCheckedAt: '9999-01-01T00:00:00.000Z' }
+  ];
+  t.after(() => { providerFixtures = []; });
+  const inserted = [];
+  nextQuery = async (sql, args) => {
+    if (sql.includes('CREATE TABLE IF NOT EXISTS')) return { rows: [] };
+    assert.match(sql, /INSERT INTO glorifier_world_graph_observations/);
+    inserted.push(args);
+    return { rows: [] };
+  };
+  const cycle = await discovery.runInternetDiscoveryFabricCycle();
+  const providers = cycle.observations.filter(item => item.subjectType === 'provider');
+  const actual = providers.map(item => [item.subjectId, item.authorization, item.lifecycle]);
+  assert.deepEqual(actual, [
+    ['provider:configured-only', 'configured', 'AVAILABLE'],
+    ['provider:pending', 'pending', 'AVAILABLE'],
+    ['provider:verified', 'authorized', 'VERIFIED'],
+    ['provider:unreachable', 'configured', 'DEGRADED'],
+    ['provider:unconfigured', 'not-authorized', 'IDENTIFIED'],
+    ['provider:missing-observation', 'configured', 'AVAILABLE'],
+    ['provider:invalid-observation', 'configured', 'AVAILABLE'],
+    ['provider:future-observation', 'configured', 'AVAILABLE']
+  ]);
+  assert.deepEqual(inserted.filter(args => args[2] === 'provider').map(args => [args[1], args[8], args[7]]), actual);
+  for (const provider of providers.slice(-3)) assert.deepEqual(provider.evidenceRefs, []);
 });

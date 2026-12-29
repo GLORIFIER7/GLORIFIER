@@ -173,8 +173,8 @@ export async function listConnections(status?: ConnectionStatus) {
   await initializeConnectionRegistry();
   const db = getPostgresPool();
   const r = status
-    ? await db.query('SELECT * FROM connection_registry WHERE status=$1 ORDER BY provider,display_name',[status])
-    : await db.query('SELECT * FROM connection_registry ORDER BY provider,display_name');
+    ? await db.query('SELECT * FROM connection_registry WHERE status=$1 ORDER BY provider,display_name,id',[status])
+    : await db.query('SELECT * FROM connection_registry ORDER BY provider,display_name,id');
   return r.rows.map(mapConnection);
 }
 

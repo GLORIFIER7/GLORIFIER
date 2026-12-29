@@ -192,6 +192,8 @@ GET /api/a2a/capabilities
 GET /api/a2a/tasks
 GET /api/a2a/tasks/:id
 POST /api/a2a/tasks
+GET /api/a2a/approvals
+POST /api/a2a/tasks/:id/decision
 POST /api/a2a/handoffs/verify
 POST /api/a2a/e2e-test
 GET /.well-known/glorifier-agent.json

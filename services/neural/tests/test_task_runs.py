@@ -86,7 +86,7 @@ def test_delete_expired_uses_bounded_expiry_only_batch(monkeypatch):
         def __exit__(self, *_args):
             return False
 
-        def execute(self, query, params):
+        def execute(self, query, params=None):
             self.query = query
             self.params = params
 
@@ -147,7 +147,8 @@ def test_task_run_repository_uses_authenticated_tls_for_writes_and_cleanup(monke
         def __exit__(self, *_args):
             return False
 
-        def execute(self, query, params):
+        def execute(self, query, params=None):
+            calls[-1].setdefault("first_query", query)
             calls[-1]["query"] = query
             calls[-1]["params"] = params
 
@@ -183,11 +184,16 @@ def test_task_run_repository_uses_authenticated_tls_for_writes_and_cleanup(monke
     assert len(calls) == 2
     for call in calls:
         assert call["dsn"] == database_url
+        assert call["first_query"].startswith("SET LOCAL statement_timeout")
         assert call["kwargs"] == {
             "connect_timeout": 3,
             "sslmode": "verify-full",
             "sslrootcert": "system",
             "channel_binding": "require",
+            "keepalives_idle": 5,
+            "keepalives_interval": 5,
+            "keepalives_count": 2,
+            "tcp_user_timeout": 15_000,
         }
     assert "INSERT INTO glorifier.task_runs" in calls[0]["query"]
     assert "DELETE FROM glorifier.task_runs" in calls[1]["query"]
@@ -223,7 +229,7 @@ def test_worker_task_run_write_is_committed_and_verified_by_readback(monkeypatch
     inserted_id = None
 
     class Cursor:
-        def execute(self, query, params):
+        def execute(self, query, params=None):
             nonlocal inserted_id
             calls.append((query, params))
             if query.lstrip().startswith("INSERT"):
@@ -324,7 +330,7 @@ def test_worker_task_run_repository_supports_neon_write_hyperdrive(monkeypatch):
     request_id = str(uuid4())
 
     class Cursor:
-        def execute(self, query, params):
+        def execute(self, query, params=None):
             calls.append((query, params))
 
         def fetchone(self):

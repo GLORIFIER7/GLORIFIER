@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  isOpenMission, missionStatus, missionVerdict, stageName, stageState, unsettledSteps,
+  isOpenMission, missionStatus, missionVerdict, reusedKeyMessage, stageName, stageState, unsettledSteps,
   type MissionReport, type MissionSummary,
 } from '../lib/mission-screen';
 import { isKnownEmpty, listReadProblem } from '../lib/screen-results';
@@ -8,12 +8,18 @@ import { isKnownEmpty, listReadProblem } from '../lib/screen-results';
 const button = 'min-h-11 rounded-sm border border-slate-700 px-3 text-xs text-slate-200 hover:bg-slate-900 disabled:opacity-50';
 const field = 'mt-1 block w-full rounded-sm border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100';
 
+class RefusedRequest extends Error {
+  constructor(message: string, readonly code?: unknown) {
+    super(message);
+  }
+}
+
 async function request(path: string, body?: object) {
   const response = await fetch('/api/autopilot/missions' + path, body
     ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
     : { cache: 'no-store' });
   const answer = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(answer.error || listReadProblem(response.status, 'the missions'));
+  if (!response.ok) throw new RefusedRequest(answer.error || listReadProblem(response.status, 'the missions'), answer.code);
   return answer;
 }
 
@@ -134,7 +140,14 @@ export const MissionControl: React.FC = () => {
     }
   };
   const create = () => act(async () => {
-    await request('', { idempotencyKey: requestKey, objective });
+    try {
+      await request('', { idempotencyKey: requestKey, objective });
+    } catch (error) {
+      const reused = error instanceof RefusedRequest ? reusedKeyMessage(error.code) : null;
+      if (!reused) throw error;
+      setRequestKey(crypto.randomUUID());
+      return reused;
+    }
     setObjective('');
     setRequestKey(crypto.randomUUID());
     return 'Mission accepted. It starts only after its exact ID is approved on the server.';
