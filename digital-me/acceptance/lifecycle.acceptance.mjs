@@ -59,6 +59,30 @@ describe('Digital Me governed mission lifecycle',{concurrency:4,skip,timeout:240
     assert.equal(report.recipeInventory.find(row=>row.recipeId===repair.recipeId).state,'already-applied');
   }));
 
+  test('with interruption recovery switched off, as production runs today, a whole mission still finishes',granted(async(world,id)=>{
+    const off = {recoveryApproved:false}, routine = await world.work('routine',off);
+    assert.equal(routine.publicationRequired,true,routine.log);
+    assert.equal((await world.work('publish',off)).report.outcome.status,'PUBLISHED');
+    assert.equal((await world.work('routine',off)).report.outcome.status,'IDLE');
+    world.github.reviewAndMerge((await world.mission(id)).payload.dispatcher.pr);
+    const last = await world.work('routine',off);
+    assert.equal(last.report.reconciliation.reconciled,1,last.log);
+    assert.equal((await world.mission(id)).status,'completed');assert.deepEqual(kinds(world),ONCE);
+  }));
+
+  test('with interruption recovery switched off, a run cut off after publishing waits for a person and repeats nothing',granted(async(world,id)=>{
+    const off = {recoveryApproved:false};
+    assert.equal((await world.work('routine',off)).publicationRequired,true);
+    assert.equal((await world.work('publish',{...off,killAt:'awaiting-review:before'})).signal,'SIGKILL');
+    assert.deepEqual(kinds(world),ONCE);
+    for (let run = 0;run < 3;run++) {
+      await world.age(id);
+      const {code,publicationRequired,log} = await world.work('routine',off);
+      assert.equal(code,0,log);assert.equal(publicationRequired,false,log);
+    }
+    assert.equal((await world.mission(id)).status,'reconciliation-required');assert.deepEqual(kinds(world),ONCE);
+  }));
+
   test('a mission without a grant is reported and never claimed',t=>scenario(t,async(world,id)=>{
     const {routine,publish} = await world.tick();
     assert.equal(routine.report.eligibleMissions,0);assert.equal(publish,null);
@@ -228,6 +252,22 @@ describe('Digital Me governed mission lifecycle',{concurrency:4,skip,timeout:240
     await laterRuns(world,id);
     assert.deepEqual(await phase(world,id),['blocked','awaiting-review']);
     await reviewAndReconcile(world,id);assert.deepEqual(kinds(world),ONCE);
+  }));
+
+  test('a ledger that goes away under a waiting query gives a classified failure, not a crash',granted(async(world,id)=>{
+    const blocker = await world.admin.connect();blocker.on('error',()=>{});
+    await blocker.query('BEGIN');await blocker.query('LOCK TABLE public.glorifier_autopilot_missions IN ACCESS EXCLUSIVE MODE');
+    const worker = world.startWorker('routine');
+    for (let wait = 0;wait < 100;wait++) {
+      const {rows} = await blocker.query("SELECT 1 FROM pg_stat_activity WHERE usename='digital_me_dispatcher_login' AND wait_event_type='Lock'");
+      if (rows.length) break;
+      await new Promise(done=>setTimeout(done,200));
+    }
+    world.crashLedger();blocker.release(true);
+    const {code,log} = await worker.done;
+    assert.equal(code,1);assert.match(log,/"status":"DISPATCHER_RUNTIME_DENIED"/);assert.doesNotMatch(log,/Unhandled/);
+    world.restartLedger();
+    assert.equal((await world.mission(id)).version,1);assert.equal((await world.tick()).publish.report.outcome.status,'PUBLISHED');
   }));
 
   test('a ledger crash in the middle of a publication loses nothing and repeats nothing',granted(async(world,id)=>{

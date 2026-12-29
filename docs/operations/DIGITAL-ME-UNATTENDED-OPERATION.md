@@ -18,6 +18,8 @@ A mission and its grant belong to one main SHA. When main moves first, the missi
 
 ## When a run is cut off
 
+**Switched off in production today.** Until the opt-in under "Activation boundary" is authorized, the scheduler reports `INTERRUPTION_RECOVERY_NOT_AUTHORIZED`, and a mission that is cut off stays in `reconciliation-required` for a person. Nothing is repeated, and a mission that is not cut off finishes as usual. What follows is what happens once it is authorized.
+
 The dispatcher records its publication intent in the ledger before its first outside write. The next scheduler run settles a stopped mission from that record and from what GitHub shows. It reads GitHub and never repeats a write whose effect is there.
 
 | Where the run stopped | What the next run does | Report counter |
@@ -27,6 +29,8 @@ The dispatcher records its publication intent in the ledger before its first out
 | After the draft was created and its CI started | Adopts that draft | `adopted` |
 | GitHub is unreachable, or shows anything that is not exactly this mission's work | Leaves the mission quarantined, unchanged | `unresolved` |
 | On the second attempt | Ends the mission as `RETRY_LIMIT_REACHED` | `exhausted` |
+
+A database connection that drops during a run ends that run with a classified failure and exit code 1; the next run starts from the ledger.
 
 At most ten missions are settled per run, starting at a different one each time; the rest are counted as `deferred`. Codex-scoped missions are not touched by this lane.
 
