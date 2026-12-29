@@ -9,8 +9,10 @@
 -- SHA of signed main that the admission ran at. An unedited or malformed value
 -- matches nothing and issues nothing.
 --
--- Scope: one mission, one exact main SHA, this one reviewed repair, two hours, $0,
+-- Scope: one mission, one exact main SHA, this one reviewed repair, 24 hours, $0,
 -- draft publication only, revocable. No merge, deploy, secret or wallet authority.
+-- Why 24 hours: GitHub starts the scheduler every 3 to 11 hours, and the grant must still
+-- be valid when a person approves the publication. Any merge to main ends it sooner.
 -- What it can publish is the diff in digital-me/repairs/scheduler-refusal-reason.patch
 -- and nothing else.
 BEGIN;
@@ -27,7 +29,7 @@ WITH input AS (
   WHERE i.base_sha ~ '^[a-f0-9]{40}$'
     AND i.recipe_id IN ('scheduler-refusal-reason')
 ), eligible AS (
-  SELECT id, requester, base_sha, recipe_id, statement_timestamp() + interval '2 hours' AS expiry
+  SELECT id, requester, base_sha, recipe_id, statement_timestamp() + interval '24 hours' AS expiry
   FROM decoded
   WHERE id ~ '^mission-coding-[a-f0-9]{64}$'
     AND requester = 'github:32674233' AND status = 'blocked' AND version = 1

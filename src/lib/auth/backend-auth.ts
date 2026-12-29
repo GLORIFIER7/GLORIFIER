@@ -58,6 +58,38 @@ export interface AuthenticatedRequest extends Request {
   auth?: DecodedIdToken;
 }
 
+/** The sign-in service could not say whether the token is good. Nobody is signed in or out by this. */
+export class AuthenticationUnavailableError extends Error {}
+
+const SIGN_IN_CHECK_LIMIT_MS = 10_000;
+
+/**
+ * Checks a Firebase token against Google, for a limited time: Firebase Admin sets no limit of its
+ * own when it fetches the public keys, so a Google that never answers would hold every request.
+ */
+async function verifyFirebaseToken(token: string): Promise<DecodedIdToken> {
+  let limit: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      getAdminAuth().verifyIdToken(token, true),
+      new Promise<never>((_resolve, reject) => {
+        limit = setTimeout(() => reject(new AuthenticationUnavailableError('The sign-in service did not answer.')), SIGN_IN_CHECK_LIMIT_MS);
+      }),
+    ]);
+  } catch (error) {
+    // Firebase Admin reports a failed key download with the code of a malformed token, so only
+    // its message tells the two apart.
+    const { code, message } = error as { code?: unknown; message?: unknown };
+    if (String(code).startsWith('app/network-') || /^Error (?:while making request|fetching)\b/.test(String(message))) {
+      throw new AuthenticationUnavailableError('The sign-in service could not be reached.');
+    }
+    throw error;
+  } finally {
+    clearTimeout(limit);
+  }
+}
+
+/** Resolves to null for a missing or refused token, and rejects when it could not be checked. */
 export async function verifyBearerToken(req: Request): Promise<DecodedIdToken | null> {
   const header = req.get('authorization') || '';
   if (!header.startsWith('Bearer ')) return null;
@@ -82,8 +114,9 @@ export async function verifyBearerToken(req: Request): Promise<DecodedIdToken | 
         exp: principal.exp,
       } as unknown as DecodedIdToken;
     }
-    return await getAdminAuth().verifyIdToken(token, true);
-  } catch {
+    return await verifyFirebaseToken(token);
+  } catch (error) {
+    if (error instanceof AuthenticationUnavailableError) throw error;
     return null;
   }
 }
@@ -110,6 +143,10 @@ function respondAuthenticationRequired(res: Response, message: string) {
   return res.status(401).json({ ok: false, error: message });
 }
 
+/** Refused all the same, but signing in again would not help. */
+const respondAuthenticationUnavailable = (res: Response) =>
+  res.status(503).json({ ok: false, error: 'Authentication unavailable' });
+
 export function createRequireAuthentication(verify: TokenVerifier = verifyBearerToken) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (isInternalServiceRequest(req)) {
@@ -120,7 +157,7 @@ export function createRequireAuthentication(verify: TokenVerifier = verifyBearer
       if (!decoded) return respondAuthenticationRequired(res, 'Authentication required');
       req.auth = decoded;
       next();
-    }).catch(() => respondAuthenticationRequired(res, 'Authentication unavailable'));
+    }).catch(() => respondAuthenticationUnavailable(res));
   };
 }
 
@@ -148,7 +185,7 @@ export function createRequireOwner(verify: TokenVerifier = verifyBearerToken) {
       if (!isOwner(decoded)) return res.status(403).json({ ok: false, error: 'Owner authorization required' });
       req.auth = decoded;
       next();
-    }).catch(() => res.status(401).json({ ok: false, error: 'Authentication unavailable' }));
+    }).catch(() => respondAuthenticationUnavailable(res));
   };
 }
 
