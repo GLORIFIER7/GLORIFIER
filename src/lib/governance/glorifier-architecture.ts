@@ -67,6 +67,14 @@ export const GLORIFIER_ARCHITECTURE_MODEL = {
       hardwareExecutionAuthorized: false,
       paidExecutionAuthorized: false
     },
+    multidisciplinary: {
+      referenceRegistry: 'digital-me/src/universal-intelligence.mjs',
+      scope: 'Nine bounded local reference domains; no live acquisition or execution grant.',
+      independentReviewRequired: true,
+      unattendedExecutionAuthorized: false,
+      persistenceAuthorized: false,
+      paidExecutionAuthorized: false
+    },
     postQuantum: 'Inventory cryptographic dependencies and assess NIST FIPS 203, 204 and 205; no keys or signing-policy changes without separate review.'
   },
   glorifier: {
