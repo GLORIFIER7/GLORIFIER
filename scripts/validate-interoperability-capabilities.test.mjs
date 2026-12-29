@@ -467,6 +467,9 @@ test('Issue 471 ledger rows use the agreed status words, and local evidence alon
       assert.match(read.commit_sha, /^[0-9a-f]{40}$/, item.id);
       assert.ok(read.evidence.length > 0 && read.tests, item.id);
     }
+    for (const reading of [item, item.current_observation, item.local_acceptance]) {
+      if (reading?.observation_time_utc) assert.ok(Date.parse(reading.observation_time_utc) <= Date.now(), `${item.id}: a reading cannot lie in the future`);
+    }
     // An older reading stays in place; a newer one stands beside it with its own time and evidence.
     if (item.current_observation) {
       const older = item.later_observation ?? item;

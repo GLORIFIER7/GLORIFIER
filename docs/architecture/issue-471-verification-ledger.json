@@ -1211,7 +1211,7 @@
         }
       },
       "local_acceptance": {
-        "observation_time_utc": "2026-12-29T09:40:00Z",
+        "observation_time_utc": "2026-12-29T09:21:46Z",
         "origin": "LOCAL_ISOLATED",
         "observation": "A mission that the owner approved by its exact ID was planned, executed, verified, receipted and reported by the real server on a private PostgreSQL. The model, the sign-in check and GitHub are stand-ins, so this shows the control flow and not general autonomy.",
         "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
@@ -1290,7 +1290,7 @@
         }
       },
       "local_acceptance": {
-        "observation_time_utc": "2026-12-29T09:40:00Z",
+        "observation_time_utc": "2026-12-29T09:26:29Z",
         "origin": "LOCAL_ISOLATED",
         "observation": "The unmodified scheduler entry found, claimed, proved, published and reconciled a granted mission against a private PostgreSQL 16 ledger, and was killed around every ledger write and outside write without repeating an effect. GitHub, its signatures and checks, the App key and the reviewers are stand-ins. The interruption recovery it exercises is switched off in the production workflows.",
         "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
@@ -1674,7 +1674,7 @@
         ]
       },
       "local_acceptance": {
-        "observation_time_utc": "2026-12-29T09:40:00Z",
+        "observation_time_utc": "2026-12-29T09:23:50Z",
         "origin": "LOCAL_ISOLATED",
         "observation": "The host agent's enrollment, lease, expiry, revocation and receipt paths passed on a private PostgreSQL 16. The transport is a stub and time is controlled; no real host was used.",
         "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
@@ -1755,7 +1755,7 @@
       "id": "governed-mission-lifecycle",
       "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "One owner objective passes policy evaluation, admission, durable storage, orchestration, authorized tool execution, verification, receipt, independent review, reconciliation and the final report, in an authorized environment",
-      "observation_time_utc": "2026-12-29T09:40:00Z",
+      "observation_time_utc": "2026-12-29T09:21:46Z",
       "origin": "LOCAL_ISOLATED",
       "observation": "The real server on a private PostgreSQL 16.16 took four missions through every stage, including a kill between an outside write and its answer. Before #1615 a mission could not be cancelled, settled, receipted, reviewed or reported, and no screen used the mission routes. The model, sign-in check and GitHub are stand-ins, and outside hosts are refused.",
       "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
@@ -1784,7 +1784,7 @@
       "id": "database-and-task-recovery",
       "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "Concurrent claims, duplicates, interrupted transactions, worker crashes, ended leases, cancellation, lost connections, backup and restore behave safely on real PostgreSQL and in the production environment",
-      "observation_time_utc": "2026-12-29T09:40:00Z",
+      "observation_time_utc": "2026-12-29T09:23:50Z",
       "origin": "LOCAL_ISOLATED",
       "observation": "All eleven PostgreSQL suites passed, each on its own new PostgreSQL 16 server without a network. They cover competing claims, duplicate submissions, lost commits and connections, ended leases, refused stale writes, payment replay and a memory backup with restore. A database restart no longer stops the server (#1614), first requests no longer collide while tables are set up (#1616), and a task cut off by a crash ends without a restart (#1620).",
       "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
@@ -1817,7 +1817,7 @@
       "id": "polyglot-durable-memory",
       "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "The same memory record survives C, TypeScript, Python, Rust and PostgreSQL byte for byte, with history, provenance, refusal of conflicts and a reviewed public subset, and the application uses it (#1468)",
-      "observation_time_utc": "2026-12-29T09:40:00Z",
+      "observation_time_utc": "2026-12-29T09:27:23Z",
       "origin": "LOCAL_ISOLATED",
       "observation": "On this commit the C store passed 37 tests with address, leak and undefined-behavior sanitizers and no report, the Rust workspace passed 37 tests, the TypeScript adapter 10 and the PostgreSQL history 18. The hosted polyglot job, which also runs Python and the four-language comparison, passed on f72d129, the merge of #1618.",
       "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
@@ -1850,7 +1850,7 @@
       "id": "zero-cost-local-model-route",
       "status": "IMPLEMENTED BUT NOT VERIFIED",
       "acceptance_criterion": "A mission runs on a model that costs nothing, on hardware that the owner controls",
-      "observation_time_utc": "2026-12-29T09:40:00Z",
+      "observation_time_utc": "2026-12-29T09:21:46Z",
       "origin": "LOCAL_ISOLATED",
       "observation": "The Ollama route could never work before #1615: discovery asked a wrong address, model names without a tag never matched, and the compute path read another setting. It now passes with a local stand-in that speaks the documented API. No real Ollama server was used.",
       "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
