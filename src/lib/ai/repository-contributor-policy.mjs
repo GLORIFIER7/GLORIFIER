@@ -25,7 +25,7 @@ const EVIDENCE_HOSTS = Object.freeze({
   huggingface: ['huggingface.co'],
   ollama: ['ollama.com'],
   mistral: ['console.mistral.ai', 'docs.mistral.ai'],
-  qwen: ['modelstudio.console.aliyun.com', 'help.aliyun.com', 'dashscope.console.aliyun.com'],
+  qwen: ['modelstudio.console.alibabacloud.com', 'modelstudio.console.aliyun.com', 'help.aliyun.com', 'dashscope.console.aliyun.com'],
   deepseek: ['platform.deepseek.com', 'api-docs.deepseek.com'],
   together: ['api.together.ai', 'docs.together.ai'],
   fireworks: ['fireworks.ai', 'docs.fireworks.ai'],
@@ -44,8 +44,8 @@ const PROVIDER_PROFILES = Object.freeze([
   { id: 'openrouter', name: 'OpenRouter free models', modes: ['free-model'], note: 'Only model IDs ending in :free or the free router are allowed; never route to paid models.' },
   { id: 'huggingface', name: 'Hugging Face Inference Providers', modes: ['monthly-credit-grant'], note: 'Use only the documented free-user monthly credit grant; pay-as-you-go and credit purchases are disabled.' },
   { id: 'ollama', name: 'Ollama / local Llama runtime', modes: ['local-self-hosted'], note: 'Use an already-owned loopback runtime only; no rented GPU or cloud inference endpoint.' },
-  { id: 'mistral', name: 'Mistral AI', modes: ['vendor-free-tier', 'promotional-credits'], note: 'Free eligibility and quotas must be attested from the current account.' },
-  { id: 'qwen', name: 'Alibaba Qwen', modes: ['vendor-free-tier', 'promotional-credits'], note: 'Free eligibility and quotas must be attested from the current account.' },
+  { id: 'mistral', name: 'Mistral AI', modes: ['promotional-credits'], note: 'Require a current promotional grant and an enforceable $0 invoicing boundary.' },
+  { id: 'qwen', name: 'Alibaba Qwen', modes: ['promotional-credits'], note: 'Require a current promotional grant and an enforceable $0 invoicing boundary.' },
   { id: 'deepseek', name: 'DeepSeek', modes: ['promotional-credits'], note: 'Require a current promotional grant and an enforceable $0 invoicing boundary.' },
   { id: 'together', name: 'Together AI', modes: ['promotional-credits'], note: 'Require a current promotional grant and an enforceable $0 invoicing boundary.' },
   { id: 'fireworks', name: 'Fireworks AI', modes: ['promotional-credits'], note: 'Require a current promotional grant and an enforceable $0 invoicing boundary.' },
@@ -112,13 +112,25 @@ const PROVIDER_ENDPOINT_HOSTS = Object.freeze({
   huggingface: ['router.huggingface.co'],
   ollama: [],
   mistral: ['api.mistral.ai'],
-  qwen: ['dashscope-intl.aliyuncs.com', 'dashscope.aliyuncs.com', 'dashscope-us.aliyuncs.com'],
+  qwen: ['dashscope-intl.aliyuncs.com', 'dashscope.aliyuncs.com', 'dashscope-us.aliyuncs.com', 'cn-hongkong.dashscope.aliyuncs.com'],
   deepseek: ['api.deepseek.com'],
   together: ['api.together.ai'],
   fireworks: ['api.fireworks.ai'],
   llmsrelay: ['api.llmsrelay.com'],
   cloudflare_workers_ai: ['api.cloudflare.com']
 });
+
+// Dedicated Model Studio hosts use a workspace ID and a documented region.
+// Keep the deployed endpoint and the owner-attested endpoint independently pinned.
+const QWEN_WORKSPACE_REGIONS = new Set([
+  'cn-beijing', 'ap-southeast-1', 'ap-northeast-1', 'eu-central-1', 'us-east-1', 'cn-hongkong',
+]);
+
+function isQwenWorkspaceHost(hostname) {
+  const labels = hostname.split('.');
+  return labels.length === 5 && /^llm-[a-z0-9]{1,59}$/.test(labels[0])
+    && QWEN_WORKSPACE_REGIONS.has(labels[1]) && labels.slice(2).join('.') === 'maas.aliyuncs.com';
+}
 
 export function normalizeRepositoryProviderEndpoint(providerIdValue, rawUrl) {
   const providerId = normalizeRepositoryProviderId(providerIdValue);
@@ -127,15 +139,19 @@ export function normalizeRepositoryProviderEndpoint(providerIdValue, rawUrl) {
     const url = new URL(rawUrl);
     if (url.username || url.password || url.search || url.hash) return null;
     const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const normalizedPath = stripTrailingPathSlashes(url.pathname);
     if (providerId === 'meta' || providerId === 'ollama') {
       const loopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
       if (url.protocol !== 'http:' || !loopback || (url.port && !/^\d{1,5}$/.test(url.port))) return null;
     } else {
       const allowedHosts = PROVIDER_ENDPOINT_HOSTS[providerId] || [];
-      if (url.protocol !== 'https:' || (url.port && url.port !== '443') ||
-          !allowedHosts.some((host) => hostname === host || hostname.endsWith('.' + host))) return null;
+      if (url.protocol !== 'https:' || (url.port && url.port !== '443')) return null;
+      if (providerId === 'qwen') {
+        // Interactive plan hosts under DashScope are unsuitable for backend use.
+        if (normalizedPath !== '/compatible-mode/v1') return null;
+        if (!allowedHosts.includes(hostname) && !isQwenWorkspaceHost(hostname)) return null;
+      } else if (!allowedHosts.some((host) => hostname === host || hostname.endsWith('.' + host))) return null;
     }
-    const normalizedPath = stripTrailingPathSlashes(url.pathname);
     return url.origin + normalizedPath;
   } catch {
     return null;

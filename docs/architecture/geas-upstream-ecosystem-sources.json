@@ -194,6 +194,22 @@
       "source": "github_org",
       "allow_read_only_discovery": true,
       "authorization_to_import": false
+    },
+    {
+      "owner": "deepseek-ai",
+      "ecosystem": "DeepSeek",
+      "scope": "Harness plugin and session lifecycle; reference-only",
+      "source": "github_org",
+      "allow_read_only_discovery": true,
+      "authorization_to_import": false
+    },
+    {
+      "owner": "QwenLM",
+      "ecosystem": "Alibaba Qwen",
+      "scope": "Coding agents, retrieval and tool orchestration; reference-only",
+      "source": "github_org",
+      "allow_read_only_discovery": true,
+      "authorization_to_import": false
     }
   ],
   "candidates": [
@@ -697,6 +713,72 @@
         "license_path": "LICENSE",
         "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "license_note": "Root Apache-2.0 license observed at pinned main. No upstream code, models, binaries or assets imported; per-file and dependency rights remain unverified.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED"
+      }
+    },
+    {
+      "repository": "deepseek-ai/deepseek-harness",
+      "capability": "plugin-lifecycle",
+      "priority": "P1",
+      "glorifier_target": "Native agent harness, bounded event inspection and GEAS permission enforcement",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "c66d0951286d8351e85186dc50d660ae2703ba4c",
+        "commit_at": "2026-12-29T12:29:57Z",
+        "observed_on": "2026-12-29",
+        "archived": false,
+        "reported_spdx": "MIT",
+        "license_path": "LICENSE",
+        "license_sha256": "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
+        "license_note": "Root license observed at exact revision; per-file rights and dependencies remain unverified. No upstream code imported.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED"
+      }
+    },
+    {
+      "repository": "QwenLM/qwen-code",
+      "capability": "coding-agent",
+      "priority": "P1",
+      "glorifier_target": "GCEF isolated repository tasks, COORD/1 and governed tool gate",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "fc03a26a981804b78ee78ddcb12071f3290e30f2",
+        "commit_at": "2026-12-29T16:57:27Z",
+        "observed_on": "2026-12-29",
+        "archived": false,
+        "reported_spdx": "Apache-2.0",
+        "license_path": "LICENSE",
+        "license_sha256": "55367b61ccd2a016a0159ad886bd66a3ee6cb5e873d0c75c803c897dd245b075",
+        "license_note": "Root license observed at exact revision; per-file rights and dependencies remain unverified. No upstream code imported.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED"
+      }
+    },
+    {
+      "repository": "QwenLM/Qwen-Agent",
+      "capability": "agent-orchestration",
+      "priority": "P1",
+      "glorifier_target": "Digital Me durable memory, A2A/MCP and governed agent harness",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "31a4d36d123688581a9e9744427272b33ce940e0",
+        "commit_at": "2026-03-04T08:13:57Z",
+        "observed_on": "2026-12-29",
+        "archived": false,
+        "reported_spdx": "Apache-2.0",
+        "license_path": "LICENSE",
+        "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "license_note": "Root license observed at exact revision; per-file rights and dependencies remain unverified. No upstream code imported.",
         "dependency_review": "NOT_VERIFIED",
         "security_review": "NOT_VERIFIED"
       }
