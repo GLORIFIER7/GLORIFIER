@@ -120,13 +120,32 @@ export class PostgresMemoryHistoryStore {
   }
 
   private async current(query: MemoryQuery, scope: MemoryScope, memoryKey: string, lock = false): Promise<MemoryRecordV2 | null> {
-    const head = await query(`SELECT version FROM glorifier_memory_heads
-      WHERE ${scopeFilter} AND memory_key = $3${lock ? ' FOR UPDATE' : ''}`, [scope.tenantId, scope.subjectId, memoryKey]);
-    if (!head.rows[0]) return null;
-    const row = await query(`SELECT line FROM glorifier_memory_revisions
-      WHERE ${scopeFilter} AND memory_key = $3 AND version = $4`,
-    [scope.tenantId, scope.subjectId, memoryKey, head.rows[0].version]);
-    return parseRow(row.rows[0]);
+    const values = [scope.tenantId, scope.subjectId, memoryKey];
+    const headColumns = `head.version, head.revision_sha256 AS "headSha256", head.record_id AS "headRecordId"`;
+    const where = 'head.tenant_id = $1 AND head.subject_id = $2 AND head.memory_key = $3';
+    // Nonmutating readers use one snapshot so a concurrent erase cannot separate
+    // the pointer from its revision. Writers lock the pointer before reading the
+    // revision in a fresh statement snapshot (READ COMMITTED).
+    const head = (await query(lock
+      ? `SELECT ${headColumns} FROM glorifier_memory_heads head WHERE ${where} FOR UPDATE`
+      : `SELECT ${headColumns}, revision.revision_sha256 AS "revisionSha256", revision.line
+        FROM glorifier_memory_heads head LEFT JOIN glorifier_memory_revisions revision
+          USING (tenant_id, subject_id, memory_key, version)
+        WHERE ${where}`, values)).rows[0];
+    if (!head) return null;
+    const row = lock
+      ? (await query(`SELECT line, revision_sha256 AS "revisionSha256" FROM glorifier_memory_revisions
+        WHERE ${scopeFilter} AND memory_key = $3 AND version = $4`, [...values, head.version])).rows[0]
+      : head;
+    if (typeof row?.line !== 'string') throw new Error('stored memory head integrity check failed');
+    const record = parseRow(row)!;
+    const digest = memoryRevisionSha256(record);
+    if (record.tenantId !== scope.tenantId || record.subjectId !== scope.subjectId ||
+        record.memoryKey !== memoryKey || String(record.version) !== String(head.version) ||
+        record.recordId !== head.headRecordId || digest !== head.headSha256 || digest !== row.revisionSha256) {
+      throw new Error('stored memory head integrity check failed');
+    }
+    return record;
   }
 
   private async duplicateOf(query: MemoryQuery, record: MemoryRecordV2): Promise<MemoryRecordV2 | null> {
