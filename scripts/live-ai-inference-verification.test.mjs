@@ -182,7 +182,7 @@ test("the evidence keeps the attested model and the model that answered apart", 
   assert.deepEqual(models(await openai({ model: "gpt-4o-2024-08-06" })), ["VERIFIED", "gpt-4o", "gpt-4o-2024-08-06", "differs"]);
 });
 
-test("Anthropic model catalogue preserves its query string and uses the Messages API (historical Sonnet 4.5 fixture)", async () => {
+test("Anthropic model catalogue preserves its query string and uses the Messages API", async () => {
   const anthropicAttestation = {
     ...attestation,
     providerId: "anthropic",
