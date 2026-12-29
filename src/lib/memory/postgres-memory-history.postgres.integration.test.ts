@@ -7,6 +7,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import { Pool } from 'pg';
 import { formatMemoryBundle, maxBundleLines, memoryRevisionSha256, parseMemoryBundle, type MemoryRecordV2 } from './memory-record-v2';
 import { createPostgresMemoryTransaction } from './postgres-memory-adapter';
+import { CheckpointHistory, checkpointFormat, resumeCheckpoint, type Checkpoint } from './portable-checkpoint';
 import { PostgresMemoryHistoryStore, type MemoryDraft, type MemoryTransaction } from './postgres-memory-history';
 
 // Refuse anything but the disposable local fixture before a pool exists.
@@ -436,4 +437,98 @@ test('a reviewed bundle keeps an offline C store and PostgreSQL in step, in both
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test('of two workers one starts the action, and after a crash another language refuses to repeat it', async () => {
+  const history = new CheckpointHistory(store, mine);
+  const at = (state: 'planned' | 'started' | 'done', claim: string | null = null): Checkpoint => ({
+    format: checkpointFormat, taskId: 'task-7', goal: 'Open the draft', next: ['Report'],
+    effects: [{ id: 'push', action: 'open draft', target: 'repository', state, claim, evidenceSha256: state === 'done' ? 'a1'.repeat(32) : null }],
+    contextArchiveSha256: null, memoryBundleSha256: null,
+  });
+  const { record: planned } = await history.begin(at('planned'));
+  // Eight workers read the same plan and all try to start it.
+  const claims = await Promise.all(Array.from({ length: 8 }, (_, worker) => history.advance(planned!, at('started', `worker-${worker}`))));
+  assert.deepEqual(claims.map(claim => claim.outcome).sort(), [...Array(7).fill('conflict'), 'stored']);
+  const winner = claims.find(claim => claim.outcome === 'stored')!.record!;
+  const claim = `worker-${claims.findIndex(({ outcome }) => outcome === 'stored')}`;
+  // The winner may repeat its own write after a lost reply, and nobody else can.
+  assert.equal((await history.advance(planned!, at('started', claim))).outcome, 'unchanged');
+
+  const folder = mkdtempSync(path.join(tmpdir(), 'memory-checkpoint-'));
+  try {
+    const elsewhere = async () => {
+      writeFileSync(path.join(folder, 'bundle.jsonl'), (await store.exportBundle(mine)).bundle);
+      const { run, reconcile, settled } = JSON.parse(execFileSync('python3', ['scripts/memory/portable_checkpoint.py',
+        path.join(folder, 'bundle.jsonl'), '--tenant', mine.tenantId, '--subject', mine.subjectId, '--task', 'task-7'], { encoding: 'utf8' }));
+      return { run, reconcile, settled };
+    };
+    assert.deepEqual(await elsewhere(), { run: [], reconcile: ['push'], settled: [] });
+    assert.throws(() => history.advance(winner, at('planned')), /invalid checkpoint step/);
+    assert.equal((await history.advance(winner, at('done', claim))).outcome, 'stored');
+    assert.deepEqual(await elsewhere(), { run: [], reconcile: [], settled: ['push'] });
+    assert.deepEqual(resumeCheckpoint((await history.read('task-7'))!.checkpoint), await elsewhere());
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+// AgentMemory ranked retrieval must not consume canonical but corrupt search rows.
+test('search rejects wrong embedded scope, tampering and inconsistent head metadata', async () => {
+  const record = await stored(draft('search-integrity'));
+  const canonicalLine = formatMemoryBundle([record]).toString('utf8').slice(0, -1);
+  assert.deepEqual((await store.search(mine, 'search-integrity')).records, [record]);
+  for (const corrupted of [
+    { ...record, tenantId: theirs.tenantId },
+    { ...record, subjectId: 'different-subject' },
+    { ...record, memoryKey: 'changed-key' },
+    { ...record, recordId: 'mem_' + 'f'.repeat(32) },
+    { ...record, content: 'changed content' },
+    { ...record, expiresAt: now.toISOString() },
+  ]) {
+    await pool.query('UPDATE glorifier_memory_revisions SET line=$1', [formatMemoryBundle([corrupted]).toString('utf8').slice(0, -1)]);
+    const beforeSearch = await everything();
+    await assert.rejects(store.search(mine, 'search-integrity'), /stored memory search integrity/);
+    assert.deepEqual(await everything(), beforeSearch, 'refusal must not change storage');
+    await pool.query('UPDATE glorifier_memory_revisions SET line=$1', [canonicalLine]);
+  }
+  await pool.query("UPDATE glorifier_memory_heads SET content='changed head content'");
+  await assert.rejects(store.search(mine, 'search-integrity'), /stored memory search integrity/);
+  await pool.query('UPDATE glorifier_memory_heads SET content=$1', [record.content]);
+  assert.deepEqual((await store.search(mine, 'search-integrity')).records, [record]);
+  await pool.query('DELETE FROM glorifier_memory_revisions');
+  const dangling = await everything();
+  await assert.rejects(store.search(mine, 'search-integrity'), /stored memory search integrity/);
+  assert.deepEqual(await everything(), dangling);
+});
+
+// Real database recall must not resurrect an old public revision or leak other owners.
+test('ranked recall uses an audited complete snapshot and refuses dangling or inconsistent heads', async () => {
+  const { recallMemoryHistory } = await import('./memory-recall');
+  const policy = { ...mine, allowedClassifications: ['public'] as const };
+  const old = await stored(draft('ranked-note', { classification: 'public', content: 'review release' }));
+  const revised = (await store.revise(draft('ranked-note', { classification: 'public', content: 'release requires review' }), digest(old))).record!;
+  const query = { query: 'review release', limit: 10 };
+  const intact = await recallMemoryHistory(store, policy, query);
+  assert.equal(intact.evidence[0].revisionSha256, digest(revised));
+  assert.equal(intact.evidence[0].version, 2);
+  await stored(draft('foreign', { ...theirs, classification: 'public', content: 'review release '.repeat(20) }));
+  await stored(draft('other-subject', { subjectId: 'other-agent', classification: 'public', content: 'review release '.repeat(20) }));
+  await stored(draft('restricted', { classification: 'restricted', content: 'review release '.repeat(20) }));
+  await stored(draft('expired', { classification: 'public', expiresAt: now.toISOString(), content: 'review release '.repeat(15) }));
+  assert.deepEqual(await recallMemoryHistory(store, policy, query), intact);
+  const before = await everything();
+  const refuse = async () => { const corrupted = await everything();
+    await assert.rejects(recallMemoryHistory(store, policy, query), /recall head integrity/);
+    assert.deepEqual(await everything(), corrupted);
+  };
+  const where = [mine.tenantId, mine.subjectId, 'ranked-note'];
+  await pool.query('UPDATE glorifier_memory_heads SET revision_sha256=$4 WHERE tenant_id=$1 AND subject_id=$2 AND memory_key=$3', [...where, 'f'.repeat(64)]);
+  await refuse();
+  await pool.query('UPDATE glorifier_memory_heads SET revision_sha256=$4 WHERE tenant_id=$1 AND subject_id=$2 AND memory_key=$3', [...where, digest(revised)]);
+  assert.deepEqual(await everything(), before);
+  await pool.query('DELETE FROM glorifier_memory_revisions WHERE tenant_id=$1 AND subject_id=$2 AND memory_key=$3 AND version=2', where);
+  await refuse();
+  await pool.query('DELETE FROM glorifier_memory_heads WHERE tenant_id=$1 AND subject_id=$2 AND memory_key=$3', where);
+  await refuse();
 });

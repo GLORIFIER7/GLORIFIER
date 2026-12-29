@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Request } from 'express';
+import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import {
   authenticationStatus,
   createRequireAuthentication,
@@ -10,6 +12,8 @@ import {
   initializeAuthenticationBackend,
   isInternalServiceRequest,
   isOwner,
+  requireAuthentication,
+  requireOwner,
   verifyBearerToken,
   type TokenVerifier,
 } from './backend-auth';
@@ -223,4 +227,51 @@ try {
   if (previous === undefined) delete process.env.GLORIFIER_INTERNAL_SERVICE_TOKEN;
   else process.env.GLORIFIER_INTERNAL_SERVICE_TOKEN = previous;
 }
+});
+
+test('an outage of the sign-in service ends in 503, and only a bad token in 401', async t => {
+  const app = initializeApp({ projectId: 'demo-outage' });
+  t.after(() => deleteApp(app));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const verification = t.mock.method(getAuth(), 'verifyIdToken', async () => { throw new Error('unused'); });
+  const signedIn = async (guard: typeof requireAuthentication, wait = 0) => {
+    let answer: { status: number; body?: unknown } | undefined;
+    const response = {
+      setHeader() { return this; },
+      status(status: number) { answer = { status }; return this; },
+      json(body: unknown) { answer!.body = body; return this; },
+    };
+    guard({ get: (name: string) => name.toLowerCase() === 'authorization' ? 'Bearer a.b.c' : undefined } as never, response as never,
+      () => { answer = { status: 200 }; });
+    await new Promise(resolve => setImmediate(resolve));
+    if (wait) {
+      assert.equal(answer, undefined, 'a slow check is still given its time');
+      t.mock.timers.tick(wait);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    return answer;
+  };
+  const failure = (code: string, message: string) => Object.assign(new Error(message), { code });
+
+  for (const guard of [requireAuthentication, requireOwner]) {
+    verification.mock.mockImplementation(() => new Promise<never>(() => undefined));
+    assert.deepEqual(await signedIn(guard, 10_000), { status: 503, body: { ok: false, error: 'Authentication unavailable' } }, 'no answer');
+    for (const outage of [
+      failure('auth/argument-error', 'Error while making request: Client network socket disconnected. Error code: ECONNRESET'),
+      failure('auth/argument-error', 'Error fetching public keys for Google certs: 503'),
+      failure('app/network-timeout', 'Error while making request: timeout of 25000ms exceeded.'),
+    ]) {
+      verification.mock.mockImplementation(async () => { throw outage; });
+      assert.equal((await signedIn(guard))?.status, 503, outage.message);
+    }
+    for (const refusal of [
+      failure('auth/id-token-expired', 'Firebase ID token has expired.'),
+      failure('auth/id-token-revoked', 'The Firebase ID token has been revoked.'),
+      failure('auth/argument-error', 'Firebase ID token has invalid signature.'),
+      new Error('something else'),
+    ]) {
+      verification.mock.mockImplementation(async () => { throw refusal; });
+      assert.equal((await signedIn(guard))?.status, 401, refusal.message);
+    }
+  }
 });

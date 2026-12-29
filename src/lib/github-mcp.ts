@@ -580,7 +580,7 @@ const handleInitialize = (id: JsonRpcId, paramsValue: unknown): Response => {
     id,
     result: {
       protocolVersion,
-      capabilities: { tools: { listChanged: false } },
+      capabilities: { tools: { listChanged: false }, resources: {}, prompts: {}, completions: {} },
       serverInfo: SERVER_INFO,
       instructions: SERVER_DISCOVERY_INSTRUCTIONS,
     },
@@ -727,48 +727,56 @@ const listedTools = (fixtures?: McpConformanceFixtures): JsonRecord[] =>
   fixtures?.tools ? [...tools, ...fixtures.tools.map(tool => ({ ...tool.definition }))] : tools;
 const MCP_TOOL_SCHEMA_TEMPLATE = 'glorifier://mcp/tools/{name}';
 const MCP_TOOL_SCHEMA_PREFIX = 'glorifier://mcp/tools/';
-const modernResourceResult = (id: JsonRpcId, value: JsonRecord): Response => jsonResponse({
-  jsonrpc: '2.0',
-  id,
-  result: { ...modernCompleteResult(value), ttlMs: 3_600_000, cacheScope: 'public' },
-});
+// resultType, _meta server details and cache hints exist only in 2026-07-28, and
+// that revision reports a refused request with HTTP 400. Earlier revisions get
+// the plain result, and a JSON-RPC error in an HTTP 200 answer.
+const protocolResult = (id: JsonRpcId, value: JsonRecord, modern: boolean): Response =>
+  jsonResponse({ jsonrpc: '2.0', id, result: modern ? modernCompleteResult(value) : value });
+const invalidParams = (id: JsonRpcId, message: string, modern: boolean): Response =>
+  rpcError(id, -32602, message, modern ? 400 : 200);
+const catalogResult = (id: JsonRpcId, value: JsonRecord, modern: boolean): Response =>
+  protocolResult(id, modern ? { ...value, ttlMs: 3_600_000, cacheScope: 'public' } : value, modern);
 
-const handleModernResource = (message: McpMessage, id: JsonRpcId, fixtures?: McpConformanceFixtures): Response => {
+const handleResource = (
+  message: McpMessage, id: JsonRpcId, modern: boolean, fixtures?: McpConformanceFixtures,
+): Response => {
   const params = isRecord(message.params) ? message.params : {};
   if (message.method === 'resources/list' || message.method === 'resources/templates/list') {
-    if (Object.hasOwn(params, 'cursor')) return rpcError(id, -32602, 'Invalid resource cursor.', 400);
+    if (Object.hasOwn(params, 'cursor')) return invalidParams(id, 'Invalid resource cursor.', modern);
     return message.method === 'resources/list'
-      ? modernResourceResult(id, { resources: [MCP_SCOPE_RESOURCE, MCP_ICON_RESOURCE, MCP_AUDIO_RESOURCE,
-          ...(fixtures?.resources ?? []).map(fixture => fixture.resource)] })
-      : modernResourceResult(id, { resourceTemplates: [{
+      ? catalogResult(id, { resources: [MCP_SCOPE_RESOURCE, MCP_ICON_RESOURCE, MCP_AUDIO_RESOURCE,
+          ...(fixtures?.resources ?? []).map(fixture => fixture.resource)] }, modern)
+      : catalogResult(id, { resourceTemplates: [{
           uriTemplate: MCP_TOOL_SCHEMA_TEMPLATE,
           name: 'Public tool schema',
           description: 'Read the declared schema of an exposed GLORIFIER GitHub tool by exact name.',
           mimeType: 'application/json',
-        }, ...(fixtures?.resourceTemplates ?? []).map(fixture => fixture.template)] });
+        }, ...(fixtures?.resourceTemplates ?? []).map(fixture => fixture.template)] }, modern);
   }
   const uri = params.uri;
-  if (uri === MCP_SCOPE_RESOURCE.uri) return modernResourceResult(id, { contents: [scopeContents()] });
-  if (uri === MCP_ICON_RESOURCE.uri) return modernResourceResult(id, { contents: [iconContents()] });
-  if (uri === MCP_AUDIO_RESOURCE.uri) return modernResourceResult(id, { contents: [audioContents()] });
+  if (uri === MCP_SCOPE_RESOURCE.uri) return catalogResult(id, { contents: [scopeContents()] }, modern);
+  if (uri === MCP_ICON_RESOURCE.uri) return catalogResult(id, { contents: [iconContents()] }, modern);
+  if (uri === MCP_AUDIO_RESOURCE.uri) return catalogResult(id, { contents: [audioContents()] }, modern);
   if (typeof uri === 'string' && uri.startsWith(MCP_TOOL_SCHEMA_PREFIX)) {
     const tool = tools.find(candidate => uri === MCP_TOOL_SCHEMA_PREFIX + candidate.name);
-    if (tool) return modernResourceResult(id, { contents: [{
+    if (tool) return catalogResult(id, { contents: [{
       uri, mimeType: 'application/json', text: JSON.stringify(tool),
-    }] });
+    }] }, modern);
   }
   if (typeof uri === 'string' && fixtures) {
     const resource = fixtures.resources?.find(fixture => fixture.resource.uri === uri);
-    if (resource) return modernResourceResult(id, { contents: [resource.contents()] });
+    if (resource) return catalogResult(id, { contents: [resource.contents()] }, modern);
     for (const template of fixtures.resourceTemplates ?? []) {
       const contents = template.read(uri);
-      if (contents) return modernResourceResult(id, { contents: [contents] });
+      if (contents) return catalogResult(id, { contents: [contents] }, modern);
     }
   }
-  // The 2026-07-28 revision names the missing resource in error.data.uri.
+  if (typeof uri !== 'string') return invalidParams(id, 'Resource uri is required.', modern);
+  // Every revision names the missing resource in error.data.uri. The 2025
+  // revisions give it the code -32002, which 2026-07-28 replaced with -32602.
   return jsonResponse({
-    jsonrpc: '2.0', id, error: { code: -32602, message: 'Resource not found.', data: { uri } },
-  }, 400);
+    jsonrpc: '2.0', id, error: { code: modern ? -32602 : -32002, message: 'Resource not found.', data: { uri } },
+  }, modern ? 400 : 200);
 };
 
 // Static guidance uses the public tool catalog only. No inference or I/O.
@@ -782,39 +790,46 @@ const prompts = [
   { name: MCP_MEDIA_PROMPT, description: 'Inspect the public interoperability icon and PCM audio reference tone.' },
 ];
 
-const handleModernPrompt = (message: McpMessage, id: JsonRpcId, fixtures?: McpConformanceFixtures): Response => {
+// Only 2026-07-28 lets a stateless server ask for the missing argument, so an
+// older client must send it.
+const listedPrompts = (modern: boolean): JsonRecord[] => modern ? prompts : prompts.map(prompt =>
+  prompt.name === MCP_TOOL_GUIDE_PROMPT
+    ? { ...prompt, arguments: [{ name: 'name', description: 'Exact public tool name.', required: true }] }
+    : prompt);
+
+const handlePrompt = (
+  message: McpMessage, id: JsonRpcId, modern: boolean, fixtures?: McpConformanceFixtures,
+): Response => {
   const params = isRecord(message.params) ? message.params : {};
   if (message.method === 'prompts/list') {
-    if (Object.hasOwn(params, 'cursor')) return rpcError(id, -32602, 'Invalid prompt cursor.', 400);
-    return modernResourceResult(id, { prompts: [...prompts, ...(fixtures?.prompts ?? []).map(fixture => fixture.prompt)] });
+    if (Object.hasOwn(params, 'cursor')) return invalidParams(id, 'Invalid prompt cursor.', modern);
+    return catalogResult(id, { prompts: [...listedPrompts(modern), ...(fixtures?.prompts ?? []).map(fixture => fixture.prompt)] }, modern);
   }
   const rawArgs = Object.hasOwn(params, 'arguments') ? params.arguments : {};
-  if (!isRecord(rawArgs)) return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
+  if (!isRecord(rawArgs)) return invalidParams(id, 'Invalid prompt arguments.', modern);
   let args: JsonRecord = rawArgs;
   const prompt = prompts.find(candidate => candidate.name === params.name);
   if (!prompt) {
     const fixture = fixtures?.prompts?.find(candidate => candidate.prompt.name === params.name);
-    if (!fixture) return rpcError(id, -32602, 'Prompt not found.', 400);
-    const context = fixtureCallContext(params, true);
-    if ('error' in context) return rpcError(id, -32602, context.error, 400);
+    if (!fixture) return invalidParams(id, 'Prompt not found.', modern);
+    const context = fixtureCallContext(params, modern);
+    if ('error' in context) return invalidParams(id, context.error, modern);
     const messages = fixture.get(args, context);
-    if (!messages) return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
-    const protocolResponse = fixtureProtocolResponse(id, messages, true);
+    if (!messages) return invalidParams(id, 'Invalid prompt arguments.', modern);
+    const protocolResponse = fixtureProtocolResponse(id, messages, modern);
     if (protocolResponse) return protocolResponse;
-    return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({
-      description: fixture.prompt.description, messages,
-    }) });
+    return protocolResult(id, { description: fixture.prompt.description, messages }, modern);
   }
   // This prompt selects only already-public static guidance. No continuation
   // state is issued or trusted, no authorization is derived from elicitation,
   // and retrying the same selection has no side effects.
   if (Object.hasOwn(params, 'requestState')) {
-    return rpcError(id, -32602, 'Unexpected request state.', 400);
+    return invalidParams(id, 'Unexpected request state.', modern);
   }
   if (Object.hasOwn(params, 'inputResponses') && !isRecord(params.inputResponses)) {
-    return rpcError(id, -32602, 'Invalid input responses.', 400);
+    return invalidParams(id, 'Invalid input responses.', modern);
   }
-  if (prompt.name === MCP_TOOL_GUIDE_PROMPT && Object.keys(args).length === 0) {
+  if (modern && prompt.name === MCP_TOOL_GUIDE_PROMPT && Object.keys(args).length === 0) {
     const metadata = isRecord(params._meta) ? params._meta : {};
     const capabilities = metadata['io.modelcontextprotocol/clientCapabilities'];
     const elicitation = isRecord(capabilities) ? capabilities.elicitation : undefined;
@@ -838,19 +853,19 @@ const handleModernPrompt = (message: McpMessage, id: JsonRpcId, fixtures?: McpCo
       } });
     }
     const selection = responses.tool_selection;
-    if (!isRecord(selection)) return rpcError(id, -32602, 'Invalid tool selection.', 400);
+    if (!isRecord(selection)) return invalidParams(id, 'Invalid tool selection.', modern);
     if (selection.action === 'decline' || selection.action === 'cancel') {
-      return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({
+      return protocolResult(id, {
         description: prompt.description, messages: [{ role: 'user', content: {
           type: 'text', text: 'No public tool was selected. No tool was executed.',
         } }],
-      }) });
+      }, modern);
     }
     const content = selection.content;
     if (selection.action !== 'accept' || !isRecord(content) ||
         Object.keys(content).length !== 1 ||
         !tools.some(tool => tool.name === content.name)) {
-      return rpcError(id, -32602, 'Invalid tool selection.', 400);
+      return invalidParams(id, 'Invalid tool selection.', modern);
     }
     args = { name: content.name };
   }
@@ -864,16 +879,16 @@ const handleModernPrompt = (message: McpMessage, id: JsonRpcId, fixtures?: McpCo
   } else if (prompt.name === MCP_TOOL_GUIDE_PROMPT && Object.keys(args).length === 1 && Object.hasOwn(args, 'name')) {
     const selectedName = args.name;
     const tool = tools.find(candidate => candidate.name === selectedName);
-    if (!tool) return rpcError(id, -32602, 'Unknown public tool name.', 400);
+    if (!tool) return invalidParams(id, 'Unknown public tool name.', modern);
     messages.push({ role: 'user', content: { type: 'text',
       text: `Explain the read-only use of ${tool.name}, including its declared argument constraints. Do not claim execution or request elevated access.` } });
     messages.push({ role: 'user', content: { type: 'resource', resource: {
       uri: MCP_TOOL_SCHEMA_PREFIX + tool.name, mimeType: 'application/json', text: JSON.stringify(tool),
     } } });
   } else {
-    return rpcError(id, -32602, 'Invalid prompt arguments.', 400);
+    return invalidParams(id, 'Invalid prompt arguments.', modern);
   }
-  return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({ description: prompt.description, messages }) });
+  return protocolResult(id, { description: prompt.description, messages }, modern);
 };
 
 const validateCompletionParams = (value: unknown): { prefix: string } | { error: string } => {
@@ -895,7 +910,9 @@ const validateCompletionParams = (value: unknown): { prefix: string } | { error:
   return { prefix: argument.value };
 };
 
-const handleModernCompletion = (message: McpMessage, id: JsonRpcId, fixtures?: McpConformanceFixtures): Response => {
+const handleCompletion = (
+  message: McpMessage, id: JsonRpcId, modern: boolean, fixtures?: McpConformanceFixtures,
+): Response => {
   const validated = validateCompletionParams(message.params);
   if ('error' in validated) {
     const params = isRecord(message.params) ? message.params : {};
@@ -904,16 +921,12 @@ const handleModernCompletion = (message: McpMessage, id: JsonRpcId, fixtures?: M
       typeof argument.name === 'string' && typeof argument.value === 'string' && argument.value.length <= 128
       ? fixtures.complete(ref, { name: argument.name, value: argument.value })
       : null;
-    if (!values) return rpcError(id, -32602, validated.error, 400);
-    return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({
-      completion: { values, total: values.length, hasMore: false },
-    }) });
+    if (!values) return invalidParams(id, validated.error, modern);
+    return protocolResult(id, { completion: { values, total: values.length, hasMore: false } }, modern);
   }
   const values = tools.map(tool => tool.name).filter(name => name.startsWith(validated.prefix))
     .sort((left, right) => left.localeCompare(right, 'en'));
-  return jsonResponse({ jsonrpc: '2.0', id, result: modernCompleteResult({
-    completion: { values, total: values.length, hasMore: false },
-  }) });
+  return protocolResult(id, { completion: { values, total: values.length, hasMore: false } }, modern);
 };
 
 const handleServerDiscover = (id: JsonRpcId): Response => jsonResponse({
@@ -1079,6 +1092,15 @@ const handleLegacyJsonRpcMethod = (
       return jsonResponse({ jsonrpc: '2.0', id, result: { tools: listedTools(fixtures) } });
     case 'tools/call':
       return handleProgressToolCall(request, id, message.params, false, readToken, fixtures);
+    case 'resources/list':
+    case 'resources/templates/list':
+    case 'resources/read':
+      return handleResource(message, id, false, fixtures);
+    case 'prompts/list':
+    case 'prompts/get':
+      return handlePrompt(message, id, false, fixtures);
+    case 'completion/complete':
+      return handleCompletion(message, id, false, fixtures);
     default:
       return rpcError(id, -32601, 'Method not found.');
   }
@@ -1107,12 +1129,12 @@ const handleModernJsonRpcMethod = (
     case 'resources/list':
     case 'resources/templates/list':
     case 'resources/read':
-      return handleModernResource(message, id, fixtures);
+      return handleResource(message, id, true, fixtures);
     case 'prompts/list':
     case 'prompts/get':
-      return handleModernPrompt(message, id, fixtures);
+      return handlePrompt(message, id, true, fixtures);
     case 'completion/complete':
-      return handleModernCompletion(message, id, fixtures);
+      return handleCompletion(message, id, true, fixtures);
     case 'tools/call':
       return handleProgressToolCall(request, id, message.params, true, readToken, fixtures);
     default:
@@ -1494,9 +1516,9 @@ const enforceMcpToolRateLimit = async (
   if (message.jsonrpc === '2.0' && message.method === 'completion/complete' &&
       Object.hasOwn(message, 'id') && isJsonRpcId(message.id)) {
     const mode = resolveMcpProtocolMode(request, message, message.id);
-    completion = 'mode' in mode && mode.mode === 'modern' &&
+    completion = 'mode' in mode && (mode.mode === 'legacy' || (
       !validateModernRequestEnvelope(message, message.id) &&
-      !validateModernRoutingHeaders(request, message, message.id) &&
+      !validateModernRoutingHeaders(request, message, message.id))) &&
       !('error' in validateCompletionParams(message.params));
   }
   if (!candidate && !completion) return null;

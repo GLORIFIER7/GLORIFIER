@@ -196,6 +196,17 @@ export async function verifyAgentCardSignature(card: unknown, trusted: readonly 
   return { valid: false, reason };
 }
 
+// ES256 signatures are randomized, so the tag is weak and covers what the body
+// means: the signed text of the card, and which key signs it.
+async function discoveryTag(body: JsonRecord, key: AgentCardSigningKey | null): Promise<string> {
+  const covered = canonicalJson([agentCardSigningPayload(body), key?.publicJwk ?? null]);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(covered)));
+  return 'W/"' + Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('') + '"';
+}
+
+const matchesTag = (header: string | null, tag: string): boolean =>
+  (header ?? '').split(',').some((value) => value.trim() === '*' || value.trim().replace(/^W\//, '') === tag.slice(2));
+
 /**
  * Serves the Agent Card, signed when the operator configured a signing key, and the
  * matching public JWKS. A configured but unusable key fails closed rather than
@@ -219,8 +230,14 @@ export async function serveAgentCardDiscovery(
   }
   const isJwks = new URL(request.url).pathname === A2A_AGENT_CARD_JWKS_PATH;
   if (isJwks && !key) return Response.json({ ok: false, error: 'Not found' }, { status: 404, headers });
+  const tag = await discoveryTag(isJwks && key ? agentCardJwks(key) : card, key);
+  // A2A 1.0 section 8.6.1 asks for max-age and an ETag. Zero age: a cache must ask
+  // again, so a rotated or revoked key is never served stale.
+  const cacheable = { ...headers, 'Cache-Control': 'public, max-age=0, must-revalidate', ETag: tag };
+  if (matchesTag(request.headers.get('If-None-Match'), tag)) return new Response(null, { status: 304, headers: cacheable });
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: 200, headers: { ...cacheable, 'Content-Type': 'application/json' } });
+  }
   const body = isJwks && key ? agentCardJwks(key) : key ? await signAgentCard(card, key, origin + A2A_AGENT_CARD_JWKS_PATH) : card;
-  return request.method === 'HEAD'
-    ? new Response(null, { status: 200, headers: { ...headers, 'Content-Type': 'application/json' } })
-    : Response.json(body, { headers });
+  return Response.json(body, { headers: cacheable });
 }

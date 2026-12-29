@@ -31,7 +31,7 @@ The server does not expose GitHub write, merge, deployment, secret, or credentia
 - Upstream GitHub responses are bounded at 1,000,000 bytes; requests use an eight-second timeout and manual redirect handling.
 - A supplied `Origin` must match the request origin. Requests without an `Origin` header are accepted.
 - Tool calls pass through the Cloudflare `MCP_RATE_LIMITER` binding. The checked-in Wrangler configuration specifies 10 calls per 60 seconds. A rate-limiter service error fails closed with `503`.
-- Legacy JSON-RPC methods include `initialize`, `ping`, `tools/list`, and `tools/call`. Modern methods include `server/discover`, `tools/list`, and `tools/call`. Modern unknown methods return HTTP `404` with JSON-RPC `-32601`; version/header failures return HTTP `400` with protocol-specific errors. Notifications, and JSON-RPC responses that a client posts, return `202` without a body.
+- Legacy JSON-RPC methods include `initialize`, `ping`, `tools/list`, and `tools/call`, and since 2026-12-28 also the resource, prompt and completion methods listed [below](#same-catalog-for-the-2025-revisions--2026-12-28). Modern methods include `server/discover`, `tools/list`, and `tools/call`. Modern unknown methods return HTTP `404` with JSON-RPC `-32601`; version/header failures return HTTP `400` with protocol-specific errors. Notifications, and JSON-RPC responses that a client posts, return `202` without a body.
 - JSON-RPC batches are accepted only for `2025-03-26` (also the default when `MCP-Protocol-Version` is absent), because that revision requires servers to receive them. A batch holds at most 10 messages, each tool call consumes its own quota, `initialize` is refused inside a batch, and replies come back as one JSON array. Every other revision still rejects arrays with `400`.
 - The endpoint returns JSON responses. It does not implement a server-sent-events GET stream or session state; GET is intentionally rejected.
 
@@ -342,3 +342,20 @@ Before the next run, the owner renews or replaces the service token in Cloudflar
 - **What changed.** Run [52122932188](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52122932188) on `ea33c1b` still got the 403 at 14:56 UTC. The owner then deployed `GITHUB_MCP_READ_TOKEN`, Cloudflare shows a new version of the Worker at 15:13:06 UTC, and the next read passed. The secret itself was not read or shown.
 - **Deployed source.** The version before that one matched `9b439ec`, and the route's source files are unchanged from there to `db895fc`. The version of 15:13:06 UTC was not compared again.
 - **What it doesn't show.** This is still not full conformance: the raw tally keeps 72 failures, and no independent external client has connected. When the token ends, the smoke fails again and names the secret.
+
+## Same catalog for the 2025 revisions — 2026-12-28
+
+Clients that negotiate `2025-03-26`, `2025-06-18` or `2025-11-25` now get the public, read-only resources, prompts and completions that `2026-07-28` clients already had: `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, `prompts/get` and `completion/complete`. `initialize` declares those capabilities. An unknown resource answers `-32002` on the 2025 revisions and `-32602` on `2026-07-28`, as each revision asks. Completion requests count against the same per-client quota.
+
+Official runner at `96a6f9478b7f2e125cf0360a213383cf57533893`, **local loopback only**, source `a2b35479eb1c703adece896ac83879b4d3596120` compared with `1dc7ee15253ef5e22b21f19c9573d1bdf0be5f6a`:
+
+| Frozen requirements | Catalog | Before | After |
+|---|---|---|---|
+| `2025-11-25` | Product | 35 passed, 26 failed | 37 passed, 24 failed |
+| `2025-11-25` | With the suite's samples | 42 passed, 19 failed | 52 passed, 9 failed |
+| `2026-07-28` | Product | 104 passed, 65 failed | unchanged; passes when judged by the expected list |
+| `2026-07-28` | With the suite's samples | 143 passed, 36 failed | unchanged; every scored scenario passes |
+
+- **What still fails on `2025-11-25` with the samples.** Log levels, resource subscriptions, sampling and elicitation: eight scored checks that need a session. This route keeps none and declares none of them. The ninth, `json-schema-2020-12`, is not scored.
+- **The 33 expected staging failures.** Each entry was checked again. The 31 sample entries pass on the same route code when the suite's samples are present, and the two DNS entries pass on loopback, the only place where the runner supports them. None of them is a defect of the route.
+- **What it doesn't show.** Nothing was sent to staging or production, and the author of the change ran the suites. Full MCP conformance stays **NOT VERIFIED**.
