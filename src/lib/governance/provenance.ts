@@ -137,6 +137,7 @@ async function appendEvent(
 
   const pool = getPostgresPool();
   const client = await pool.connect();
+  let discard = false;
   try {
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('glorifier:provenance-chain'))");
@@ -178,10 +179,11 @@ async function appendEvent(
     await client.query('COMMIT');
     return { event: { ...base, eventHash }, created: true };
   } catch (error) {
-    await client.query('ROLLBACK');
+    // Keep the original failure and never reuse a client whose rollback failed.
+    try { await client.query('ROLLBACK'); } catch { discard = true; }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 

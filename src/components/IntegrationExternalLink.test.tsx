@@ -10,7 +10,7 @@ import { createPolicyHolder, policyStore } from '../lib/policy-changes';
 import { approvalOutcome, filterAgents, isKnownEmpty, listReadProblem, readableAnalysis } from '../lib/screen-results';
 import { createSaveQueue } from '../lib/save-queue';
 import { requestSentinelPatch } from '../lib/sentinel-patch-request';
-import { missionVerdict, type MissionReport } from '../lib/mission-screen';
+import { missionVerdict, reusedKeyMessage, type MissionReport } from '../lib/mission-screen';
 import type { CodeSentinelError, DataFootprintSource, SentinelBotState } from '../types';
 import { AICeoControl } from './AICeoControl';
 import { AgentMinerDashboard } from './AgentMinerDashboard';
@@ -21,7 +21,7 @@ import { ConnectionAuthorizationDashboard } from './ConnectionAuthorizationDashb
 import { IntegrationExternalLink } from './IntegrationExternalLink';
 import { LinuxHostControl } from './LinuxHostControl';
 import { MissionControl, MissionReportButton, MissionReportView } from './MissionControl';
-import { PendingApprovalList } from './PendingConnectionApprovals';
+import { a2aApproval, decisionRoute, PendingApprovalList } from './PendingConnectionApprovals';
 import { SocialSignInButton } from './SocialSignInButton';
 
 test('omits external integration anchors for rejected URLs', () => {
@@ -266,10 +266,24 @@ test('an approval request says what a tap does, and its outcome is never better 
   assert.match(markup(null), /runs nothing/);
   assert.doesNotMatch(markup(null), /Approve and run/);
   assert.equal(approvalOutcome('rejected', true, {}), 'Rejected. Nothing was run.');
+  assert.equal(approvalOutcome('rejected', false, { error: 'Not saved', task: { status: 'blocked' } }), 'Not saved', 'a refusal is never called an approval');
   assert.match(approvalOutcome('approved', true, { task: { status: 'completed' } }), /ran and finished/);
   assert.match(approvalOutcome('approved', false, { task: { status: 'failed', error: 'no provider' } }), /failed: no provider/);
+  assert.match(approvalOutcome('approved', false, { task: { status: 'blocked', error: 'connection lost' } }), /not known whether the task finished/);
   assert.match(approvalOutcome('approved', true, { executionStarted: false }), /Nothing was run/);
   assert.equal(approvalOutcome('approved', false, { error: 'Already decided' }), 'Already decided');
+});
+
+test('a request from another agent shows all of its text, as text, and goes to its own decision route', () => {
+  const approval = a2aApproval({ id: 'a2a/1', requesterAgentId: 'peer-7', capability: 'research', objective: '<b>Compare</b> two sources', input: { depth: 2 }, createdAt: '2026-01-01T00:00:00.000Z' });
+  const markup = renderToStaticMarkup(createElement(PendingApprovalList, { approvals: [approval], busy: null, onDecide: () => {} }));
+  assert.match(markup, /&lt;b&gt;Compare&lt;\/b&gt; two sources/);
+  assert.match(markup, /&quot;depth&quot;: 2/);
+  assert.match(markup, /aria-label="Approve and run the request from peer-7"/);
+  // A long text scrolls inside its box, so the box itself must take the keyboard focus.
+  assert.match(markup, /<pre tabindex="0" role="region" aria-label="Text of the request from peer-7"/i);
+  assert.equal(decisionRoute(approval), '/api/a2a/tasks/a2a%2F1/decision');
+  assert.equal(decisionRoute({ ...approval, action: 'agent-task' }), '/api/connections/approvals/a2a%2F1/decision');
 });
 
 test('reports are gated by server capability and can be refreshed while selected', () => {
@@ -312,4 +326,9 @@ test('a mission report offers only the decisions its state allows, and is never 
   assert.equal(missionVerdict(closed), 'Completed. Still open: Independent review.');
   assert.equal(missionVerdict({ ...closed, outstanding: [], endToEndComplete: true }), 'Finished and confirmed at every stage.');
   assert.doesNotMatch(renderToStaticMarkup(createElement(MissionControl)), /No missions yet/, 'nothing was read at the first paint');
+});
+
+test('only a key that already belongs to a mission is replaced, so a lost answer never blocks or doubles a request', () => {
+  assert.match(String(reusedKeyMessage('IDEMPOTENCY_KEY_REUSED')), /did arrive/);
+  for (const code of [undefined, 'BACKEND_ORIGIN_NOT_CONFIGURED']) assert.equal(reusedKeyMessage(code), null);
 });

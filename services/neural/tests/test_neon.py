@@ -79,6 +79,10 @@ def test_neon_probe_uses_tls_bounded_connection_and_read_only_query(monkeypatch)
         "sslmode": "verify-full",
         "sslrootcert": "system",
         "channel_binding": "require",
+        "keepalives_idle": 5,
+        "keepalives_interval": 5,
+        "keepalives_count": 2,
+        "tcp_user_timeout": 15_000,
     }
     assert calls["dsn"] == dsn
 
@@ -105,6 +109,10 @@ def test_neon_connection_options_accepts_bounded_integer_timeouts(timeout_second
         "sslmode": "verify-full",
         "sslrootcert": "system",
         "channel_binding": "require",
+        "keepalives_idle": 5,
+        "keepalives_interval": 5,
+        "keepalives_count": 2,
+        "tcp_user_timeout": 15_000,
     }
 
 

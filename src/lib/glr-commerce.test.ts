@@ -20,7 +20,7 @@ import { PaymentRefusedError, createPayPalOrder, isPayPalMessage } from './payme
 import { refusal } from './refusal';
 import { createPayoutRequest, getAvailablePayoutBalance, initializePayoutRegistry, reservePayout } from './payouts';
 import { buildRevenueControlPlaneSnapshot, listRevenueGovernanceEvents } from './revenue-control-plane';
-import { aiRequestsLeft, reserveAiRequest } from './revenue/ai-credits';
+import { aiRequestsLeft, reserveAiRequest, reserveCustomerAiRequest } from './revenue/ai-credits';
 import { getRevenueSummary, initializeRevenueLedger, listRevenueEvents, recordRevenueEvent } from './revenue/engine';
 import { GUMROAD_BALANCE, getFundingStatus, importGumroadSales } from './revenue/gumroad';
 import { captureCheckout, createCheckout, getSubscription, initializeMonetizationTables, recordPayPalReversal } from './revenue/monetization';
@@ -711,6 +711,51 @@ test('AI dispatch reserves a plan or free credit; ambiguous outcomes never refun
   database.rejects = () => true;
   assert.deepEqual(await ask(), [503, 'AI quota reservation unavailable'], 'a failed quota reservation must not dispatch AI');
   assert.equal(warn.mock.callCount(), 1);
+});
+
+test('failed free-credit rollback discards its client and refuses dispatch without replay', async t => {
+  useEnvironment(t, { DATABASE_URL: 'postgresql://test:test@127.0.0.1:1/test', PAYPAL_ENV: 'sandbox' });
+  t.mock.method(console, 'warn', () => {});
+  const pool = getPostgresPool();
+  t.mock.method(pool, 'query', async () => ({ rowCount: 0, rows: [] }));
+  const releases: boolean[] = [];
+  const statements: string[] = [];
+  t.mock.method(pool, 'connect', async () => ({
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql.startsWith('INSERT INTO glorifier_work_units') || sql === 'ROLLBACK') {
+        throw new Error('fixture connection failed');
+      }
+      return { rowCount: 0, rows: [] };
+    },
+    release(discard?: boolean) { releases.push(Boolean(discard)); },
+  }));
+  assert.deepEqual(await reserveCustomerAiRequest('offline-customer-fixture'),
+    { ok: false, status: 503, error: 'AI quota reservation unavailable' });
+  assert.equal(statements.filter(sql => sql.startsWith('INSERT INTO glorifier_work_units')).length, 1);
+  assert.equal(statements.at(-1), 'ROLLBACK');
+  assert.deepEqual(releases, [true]);
+});
+
+test('free-credit BEGIN rejection discards the uncertain client without retry or dispatch', async t => {
+  useEnvironment(t, { DATABASE_URL: 'postgresql://test:test@127.0.0.1:1/test', PAYPAL_ENV: 'sandbox' });
+  t.mock.method(console, 'warn', () => {});
+  const pool = getPostgresPool();
+  t.mock.method(pool, 'query', async () => ({ rowCount: 0, rows: [] }));
+  const releases: boolean[] = [];
+  const statements: string[] = [];
+  t.mock.method(pool, 'connect', async () => ({
+    async query(sql: string) {
+      statements.push(sql);
+      if (sql === 'BEGIN') throw new Error('fixture lost BEGIN acknowledgment');
+      return { rowCount: 0, rows: [] };
+    },
+    release(discard?: boolean) { releases.push(Boolean(discard)); },
+  }));
+  assert.deepEqual(await reserveCustomerAiRequest('offline-customer-fixture'),
+    { ok: false, status: 503, error: 'AI quota reservation unavailable' });
+  assert.deepEqual(statements, ['BEGIN'], 'no statements after uncertain BEGIN');
+  assert.deepEqual(releases, [true]);
 });
 
 test('two payout requests at the same time cannot reserve the same earnings', async (t) => {

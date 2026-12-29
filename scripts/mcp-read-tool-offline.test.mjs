@@ -309,6 +309,67 @@ test('both revisions return method errors for ID-bearing notification-named requ
   assert.equal(limiter.limit.mock.callCount(), 0);
 });
 
+test('every 2025 revision is offered the same public catalog as 2026-07-28', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('the static catalog must not contact GitHub'));
+  const keys = [];
+  const limiter = { async limit({ key }) { keys.push(key); return { success: true }; } };
+  const call = async (version, method, params = {}) => {
+    const request = makeVersionedRequest(version, method, params);
+    if (params.uri ?? params.name) request.headers.set('Mcp-Name', params.uri ?? params.name);
+    const response = await githubMcpRoute(request, limiter);
+    return { status: response.status, body: await response.json() };
+  };
+  const plain = ({ resultType: _type, _meta, ttlMs: _ttl, cacheScope: _scope, ...result }) => result;
+  const modern = async (method, params) => plain((await call('2026-07-28', method, params)).body.result);
+  const guide = { name: 'glorifier_tool_guide', arguments: { name: 'github_read_file' } };
+  const completion = { ref: { type: 'ref/prompt', name: 'glorifier_tool_guide' }, argument: { name: 'name', value: 'github_read' } };
+  const uris = (await modern('resources/list')).resources.map(resource => resource.uri);
+  assert.equal(uris.length, 3);
+
+  for (const version of ['2025-03-26', '2025-06-18', '2025-11-25']) {
+    const handshake = await call(version, 'initialize', { protocolVersion: version, capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    assert.deepEqual(handshake.body.result.capabilities,
+      { tools: { listChanged: false }, resources: {}, prompts: {}, completions: {} }, version);
+    for (const [method, params] of [
+      ['resources/list'], ['resources/templates/list'], ['prompts/get', guide], ['completion/complete', completion],
+      ...[...uris, 'glorifier://mcp/tools/github_read_file'].map(uri => ['resources/read', { uri }]),
+      ...['glorifier_access_scope', 'glorifier_public_media_guide'].map(name => ['prompts/get', { name }]),
+    ]) {
+      const answer = await call(version, method, params);
+      assert.equal(answer.status, 200, `${version} ${method}`);
+      // Exactly the shared part: no resultType, cache hint or _meta of a later revision.
+      assert.deepEqual(answer.body.result, await modern(method, params), `${version} ${method}`);
+    }
+
+    // These clients cannot be asked for the argument, so the listing requires it.
+    const listed = (await call(version, 'prompts/list')).body.result.prompts;
+    assert.deepEqual(listed.map(prompt => prompt.name), (await modern('prompts/list')).prompts.map(prompt => prompt.name));
+    assert.equal(listed.find(prompt => prompt.name === guide.name).arguments[0].required, true);
+
+    const uri = 'glorifier://mcp/nope';
+    for (const [method, params, error] of [
+      ['prompts/get', { name: guide.name }, { code: -32602, message: 'Invalid prompt arguments.' }],
+      ['prompts/get', { name: 'unknown' }, { code: -32602, message: 'Prompt not found.' }],
+      ['resources/read', { uri }, { code: -32002, message: 'Resource not found.', data: { uri } }],
+      ['resources/read', {}, { code: -32602, message: 'Resource uri is required.' }],
+      ['resources/list', { cursor: 'bogus' }, { code: -32602, message: 'Invalid resource cursor.' }],
+      ['completion/complete', {}, { code: -32602, message: 'Invalid completion reference or argument.' }],
+      ['resources/subscribe', { uri: uris[0] }, { code: -32601, message: 'Method not found.' }],
+    ]) {
+      const refused = await call(version, method, params);
+      assert.equal(refused.status, 200, 'an older transport reports it in the JSON-RPC body');
+      assert.deepEqual(refused.body.error, error, `${version} ${method}`);
+    }
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.ok(keys.length > 0 && keys.every(key => key === 'mcp-completion:unknown-client'), 'only valid completions use quota');
+  assert.equal(keys.length, 6, 'an older client spends completion quota like a new one');
+
+  const blocked = await githubMcpRoute(makeVersionedRequest('2025-11-25', 'completion/complete', completion),
+    { async limit() { return { success: false }; } });
+  assert.equal(blocked.status, 429);
+});
+
 // 2025-03-26 requires servers to receive JSON-RPC batches. Later revisions removed them.
 const batchRequest = (body, version, extraHeaders = {}) => new Request('https://preview.example.test/mcp', {
   method: 'POST',

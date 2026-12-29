@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parsePortableMemoryRecord, type MemoryRecord } from './long-term-memory.ts';
-import { maxPortableLineBytes, parsePortableMemoryLine } from './portable-memory-line.ts';
+import { checkPortableText, maxPortableLineBytes, parseJsonBytes } from './portable-memory-line.ts';
 
 /**
  * glorifier-memory-v2: one canonical line per record revision. The same record is
@@ -62,7 +62,7 @@ export function checkMemoryRecordV2(value: unknown): MemoryRecordV2 {
     throw new Error('invalid memory v2 fields');
   }
   // The v1 rules hold unchanged: field types first, then the text rules of its strict line reader.
-  parsePortableMemoryLine(Buffer.from(JSON.stringify(parsePortableMemoryRecord(pickV1(record)))));
+  checkPortableText(parsePortableMemoryRecord(pickV1(record)));
   if (typeof record.recordId !== 'string' || !recordIdPattern.test(record.recordId)) throw new Error('invalid recordId');
   if (!classifications.includes(record.classification)) throw new Error('invalid classification');
   if (!optional(record.sourceRevision, identifierPattern)) throw new Error('invalid sourceRevision');
@@ -85,13 +85,7 @@ export function checkMemoryRecordV2(value: unknown): MemoryRecordV2 {
 export function parseMemoryLineV2(bytes: Uint8Array): MemoryRecordV2 {
   const body = bytes.at(-1) === 0x0a ? bytes.subarray(0, -1) : bytes;
   if (body.byteLength + 1 > maxPortableLineBytes) throw new Error('invalid memory line: exceeds 16 KiB');
-  let value: unknown;
-  try {
-    value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body));
-  } catch {
-    throw new Error('invalid memory line: not one UTF-8 JSON value');
-  }
-  const record = checkMemoryRecordV2(value);
+  const record = checkMemoryRecordV2(parseJsonBytes(body).value);
   // Comparing bytes also refuses repeated fields, spaces and other spellings of the same text.
   if (!Buffer.from(canonicalMemoryLine(record)).equals(body)) throw new Error('invalid memory line: not canonical');
   return record;

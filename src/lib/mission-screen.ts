@@ -52,6 +52,14 @@ export const stageName = (stage: string): string => STAGE_WORDS[stage] ?? stage;
 export const stageState = (state: string): string => STATE_WORDS[state] ?? state;
 export const isOpenMission = (status: string): boolean => !['completed', 'failed', 'cancelled'].includes(status);
 
+/**
+ * A key that already belongs to a mission means that an earlier answer was lost, so the next request
+ * needs a new key. After any other refusal the key stays, so a retry cannot create a second mission.
+ */
+export const reusedKeyMessage = (code: unknown): string | null => code === 'IDEMPOTENCY_KEY_REUSED'
+  ? 'Your earlier request did arrive, and its mission is in the list. Press the button again to ask for this one as well.'
+  : null;
+
 /** Steps whose effect nobody knows yet. Only the owner can say what happened. */
 export const unsettledSteps = (report: MissionReport) =>
   report.record.steps.filter(step => step.status === 'reconciliation-required');

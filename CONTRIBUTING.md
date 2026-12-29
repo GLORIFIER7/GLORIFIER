@@ -9,6 +9,8 @@ Thank you for contributing.
 3. For security vulnerabilities, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 4. Never commit secrets or credentials.
 
+New to the codebase? Start with the [five-minute offline Python SDK demo](sdk/python/README.md#five-minute-offline-demo), then run the local contract tests. No hosted service or real token is needed. Look for [good first issues](https://github.com/GLORIFIER7/GLORIFIER/labels/good%20first%20issue) and ask whether an unassigned issue is still available before beginning. Reproducible documentation corrections, test cases, and platform feedback are welcome; maintainer review and signed publication requirements still apply.
+
 ## Development principles
 
 Contributions should preserve these project principles:

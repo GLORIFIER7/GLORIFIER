@@ -713,6 +713,28 @@ Agent Card signing (A2A section 8.4) is **IMPLEMENTED** and **TESTED** (`src/lib
 
 Full A2A conformance remains **NOT VERIFIED**. A corrected formal score needs a reviewed upstream TCK revision and an authorized staging rerun.
 
+## Repository-wide audit: what still cannot finish a real workflow — 2026-12-29
+
+Read on signed main `b3bc78417214042c6840cfb61936ee6d9cf31696`, with the application run offline on a private PostgreSQL and every read route opened as the owner. Statuses and evidence are in the [verification ledger](./issue-471-verification-ledger.json). Everything here is local evidence unless it says otherwise.
+
+| Gap | Why it cannot finish | Who can close it |
+|---|---|---|
+| Missions in production | No model route at $0 is authorized for missions, each mission ID is approved in the server's settings, and an independent review needs a second administrator | Owner decision |
+| Requests of other agents in production | The owner can now decide on them, but no model is open to what other agents type. Free Gemini serves only the project's own standing jobs, on purpose. An approval says so, runs nothing and leaves the request waiting | Owner decision on a model route at $0 |
+| Digital Me finding its own work | One reviewed repair waits. It needs the Founder's admission, grant and publication approval. [#1626](https://github.com/GLORIFIER7/GLORIFIER/pull/1626) applies the same repair by hand, so merging it would leave none | Owner decision |
+| Federated A2A v3 | `POST /api/federated-a2a/v3/tasks/:id/verify` always answers 503, because no evidence verifier is connected. Verified and settled can never be reached | Source change after a verifier is chosen |
+| Production Worker | Runs `afb4244` from 2026-12-11, 219 commits behind this main | Owner approval of a deploy |
+| Tests that no hosted job runs | `scripts/e2e/mission-lifecycle.mjs`, `digital-me/acceptance/lifecycle.acceptance.mjs` and `src/lib/memory/postgres-memory-history.postgres.integration.test.ts` | Owner-controlled workflow change |
+| Local model route | Works with a stand-in only; no Ollama server is available | A machine of the owner |
+| Red runs of the coding-intake workflow | A comment by some review bots starts a run that GitHub ends at start-up. No command of the owner is lost. GitHub's API gives no reason, so the cause is **NOT OBSERVABLE** from here | Owner view of the run page |
+
+Closed with this record:
+
+- **Requests of other agents:** `POST /api/a2a/tasks` and protocol sends answered that approval is needed, but nothing took the owner's answer, so such a task could never run. The owner now approves or refuses it on the Connections screen or with `POST /api/a2a/tasks/:id/decision`. The decision is stored first, once for each task, and an approved task runs once at most.
+- **Evidence graph:** it was kept in memory, was empty after every restart and could be read without signing in. It is now read from the provenance ledger and needs the owner.
+
+Three patch files at the repository root (`471-*.patch`, added by #1549) are not used by any script or document.
+
 ## #471 acceptance boundary — 2026-12-12
 
 Digital Me is optional for interoperability. Its source, signer-transition patches,
@@ -738,3 +760,22 @@ database role checks; those checks are not on its MCP or A2A request path.
 Keep [#471](https://github.com/GLORIFIER7/GLORIFIER/issues/471) open until these
 runtime gates pass. Do not repeat unchanged runs or substitute offline diagnostics
 for independent live acceptance.
+
+## A2A application route under the official suite — 2026-12-28
+
+The earlier A2A scores came from the isolated staging handler, which corrects errors in its own layer. The application's own route (`src/lib/a2a-v1-express.ts` with the durable runtime and PostgreSQL) had never been run against the suite. Pinned TCK `5e6f37c2d38eb3d7684686243c34d365c83df49b`, unmodified, **local loopback only**:
+
+| Target | Source | Passed | Failed |
+|---|---|---|---|
+| Application route | `1dc7ee15253ef5e22b21f19c9573d1bdf0be5f6a` | 35 | 16 |
+| Application route | `a2b35479eb1c703adece896ac83879b4d3596120` | 46 | 6 |
+| Application route, client that asks for an immediate task (diagnostic) | `a2b35479eb1c703adece896ac83879b4d3596120` | 52 | 10, the same ones as the staging handler |
+| Staging handler | both | 52 | 10 |
+
+- **Fixed.** An unsupported or missing version answers `-32009`, a wrong media type `-32005`, undeclared push operations `-32003`, and undeclared streaming, subscription and extended-card operations `-32004`. Errors from the application route carry the request id and typed details. The application route can sign the Agent Card like the edge Worker does, and both send caching headers that the suite accepts.
+- **The six that remain.** All of them send a message and wait for the answer, which is the A2A default. The route refuses waiting sends on purpose, because a task needs the owner's approval first. A2A also allows answering such a send with a task in `TASK_STATE_AUTH_REQUIRED`. That would change the public contract, so it is an owner decision.
+- **The staging handler's ten.** Five are suite fixture defects with open upstream fixes (a2a-tck pull requests 268, 203 and 277). Five expect a test agent that reacts to message id prefixes, which the owner decided not to add.
+- **Outside clients on loopback.** The official JavaScript SDK 1.0.1 and Python SDK 1.4.1 submitted, replayed, read, listed and canceled tasks. A second principal could not see, cancel or continue them.
+- **Machine sign-in.** Registration, token, use, isolation and revocation worked end to end on loopback with the switch turned on only there. In `server.ts` it stays off, as [#1081](https://github.com/GLORIFIER7/GLORIFIER/issues/1081) asks. Status: **IMPLEMENTED BUT NOT VERIFIED** outside loopback.
+
+The author of the change ran these checks, so they are not an independent verification, and nothing was sent to staging or production. Full A2A conformance remains **NOT VERIFIED**.

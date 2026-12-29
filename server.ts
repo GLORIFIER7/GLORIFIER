@@ -15,6 +15,7 @@ import { verifySolanaGLRTransfer } from './src/lib/glr-solana-verifier';
 import { aiOrchestrator, runSpecialistCouncil, specialistRoles, isStandingMissionRequestAuthorized, SpecialistCouncilIncompleteError, SpecialistCouncilInputError } from './src/lib/ai';
 import { initializeRepositoryProviderBudget } from './src/lib/ai/repository-provider-budget';
 import { executeThroughProviderRegistry, planStandingGeminiMission, type StandingGeminiPlan } from './src/lib/ai/registry';
+import { readyModelRoute } from './src/lib/ai/ready-route';
 import { isStandingGeminiRequest, type StandingGeminiMission } from './src/lib/ai/standing-gemini';
 import { completionEvidence, describeServedModel, executionCompletionDiagnostics, servedModelEvidence, type AICompletion } from './src/lib/ai/completion';
 import { DEFAULT_MODEL_COUNCIL_TIMEOUT_MS, resolveModelCouncilParticipants } from './src/lib/ai/model-council-routing.mjs';
@@ -37,7 +38,7 @@ import { getAutopilotOrchestrationStatus } from './src/lib/autopilot-orchestrato
 import { initializeAutopilotMissionControl, getAutopilotMissionControlStatus, getAutopilotMissionStore, admitAutopilotMission, listAutopilotMissions, getAutopilotMission, AutopilotMissionValidationError } from './src/lib/autopilot-mission-control';
 import { AutopilotMissionAdmissionDeniedError, AutopilotMissionIdempotencyConflictError } from './src/lib/autopilot-admission';
 import { backfillAutopilotMissionReceipts, isReservedReceiptReference } from './src/lib/autopilot-mission-closeout';
-import { EvidenceInputError, readEvidenceNodeInput, readOutcomeInput } from './src/lib/evidence-input';
+import { EvidenceInputError, readEvidenceEdgeInput, readEvidenceNodeInput, readOutcomeInput } from './src/lib/evidence-input';
 import { registerAutopilotCloseoutRoutes } from './src/lib/autopilot-closeout-route';
 import { initializeAgentHarnessPersistence, getAgentHarnessPersistenceStatus } from './src/lib/ai/agent-harness';
 import { initializeAgentStateFallbackWhenDatabaseMissing } from './src/lib/agent-persistence-bootstrap';
@@ -79,7 +80,7 @@ import { LINUX_PHILOSOPHY_ARCHITECTURE } from './src/lib/governance/linux-philos
 import { enrollLinuxHostAgent, authenticateLinuxHostAgent, recordLinuxHostAgentHeartbeat, createLinuxHostAgentTask, claimLinuxHostAgentTask, completeLinuxHostAgentTask, revokeLinuxHostAgent, listLinuxHostAgents, listLinuxHostAgentTasks } from './src/lib/linux-host-agent';
 import { isSafeLinuxHostRuntimeId, isSafeLinuxHostTaskId } from './src/lib/linux-host-agent-contract';
 import { getArchitectureConsolidationSnapshot, listCapabilities, listArchitectureProviders, listSpecialistPlugins, listArchitectureAudit, listVerificationRecords } from './src/lib/governance/architecture-core';
-import { getGeasPolicy, registerAgent, getAgent, listControlledAgents, authorizeAgentAction, quarantineAgent, getEvidenceGraph, hasEvidenceNode, linkEvidence, recordEvidenceNode, recordAgentTrace, getAgentObservabilitySnapshot, appendProvenanceEvent, listProvenanceEvents, verifyProvenanceChain, getProvenanceArchitecture } from './src/lib/governance';
+import { getGeasPolicy, registerAgent, getAgent, listControlledAgents, authorizeAgentAction, quarantineAgent, getEvidenceGraph, hasEvidenceNodes, linkEvidence, recordEvidenceNode, recordAgentTrace, getAgentObservabilitySnapshot, appendProvenanceEvent, listProvenanceEvents, verifyProvenanceChain, getProvenanceArchitecture } from './src/lib/governance';
 import { initializeGeasArchitectureScientist, runGeasArchitectureScan, getLatestGeasArchitectureScan, getGeasArchitectureModel, getGeasArchitectureSources, getGeasArchitecturePatterns, getGeasArchitectureControls, getGeasArchitectureReliabilityContract, getGeasSovereigntyDefaults, createAIImpactAssessment, createFinOpsArchitectureDecision, startGeasArchitectureScientistDaemon } from './src/lib/governance/geas-architecture-scientist';
 import { getPermanentGlorifierStack, validatePermanentStack } from './src/lib/governance/permanent-stack';
 import { getGeasArchitectureManifest, validateGeasArchitectureManifest, evaluateAuthorityChain, attenuateAuthority, createTelemetryEnvelope, getGeasDegradedModeContracts, reconcileGeasArchitecture, persistGeasManifest, persistGeasAuthorityEnvelope, persistGeasTelemetryEnvelope, persistGeasReconciliation, persistGeasFinOpsRecord, initializeGeasReconciliation } from './src/lib/governance/geas-reconciliation';
@@ -97,10 +98,11 @@ import { getCryptographicAssetVerificationPolicy, initializeCryptographicAssetVe
 import { initializeMobileDeviceRegistry, registerMobileDevice, getMobileDevice, revokeMobileDevice, recordMobileTelemetry } from './src/lib/mobile/deviceRegistry';
 import { getAgentMinerSnapshot, runAgentMinerCycle, setAgentMinerRunning, setComputeWorkerAuthorization, startAgentMinerDaemon, restoreAgentMinerState } from './src/lib/agent-miner';
 import { initializeAgentMinerState } from './src/lib/agent-miner-state';
-import { initializeA2ARuntime, getA2AProtocolManifest, discoverA2ACapabilities, createA2ATask, getA2ATask, getA2ATaskForProtocol, getA2ATaskForRequesterProtocol, getA2ATaskForIdempotencyKeyForProtocol, createA2ATaskForProtocol, listA2ATasks, listA2ATaskPageForProtocol, cancelA2ATaskForRequesterProtocol, executeA2ATask, verifySignedHandoff, runA2AE2ETest, a2aExecutorResultFromRegistry } from './src/lib/a2a-runtime';
+import { type A2ATask, initializeA2ARuntime, getA2AProtocolManifest, discoverA2ACapabilities, createA2ATask, getA2ATask, getA2ATaskForProtocol, getA2ATaskForRequesterProtocol, getA2ATaskForIdempotencyKeyForProtocol, createA2ATaskForProtocol, listA2ATasks, listA2ATaskPageForProtocol, cancelA2ATaskForRequesterProtocol, executeA2ATask, verifySignedHandoff, runA2AE2ETest, a2aExecutorResultFromRegistry } from './src/lib/a2a-runtime';
 import { createA2AExpressRouter, configureA2AJsonRpcBodyParsing } from './src/lib/a2a-v1-express';
 import { createA2AMachineAuthRouter, createA2AMachineIdentityResolver, createPostgresA2AMachineClientStore, type A2AMachineAuthDependencies } from './src/lib/a2a-machine-auth';
 import { isAuthorizedA2AExecution } from './src/lib/a2a-v1';
+import { decideA2ATask, listWaitingA2ATasks } from './src/lib/a2a-owner-decision';
 import { canonicalActionHash, buildEvidenceRecord, getEconomicIntegrityPolicy, listApiAssets, registerApiAsset, problemDetails } from './src/lib/governance/geas-architecture-controls';
 import { startGlorifierDaemon, getGlorifierDaemonSnapshot, runGlorifierDaemonCycle, stopGlorifierDaemon } from './src/lib/glorifier-daemon';
 import { initializeAIWebNetwork, synchronizeAIWebNetwork, runAIWebNetworkCycle, getAIWebNetworkSnapshot, getAIWebNetworkPolicy } from './src/lib/ai-web-network';
@@ -2933,6 +2935,7 @@ app.get('/api/a2a/manifest', (_req: Request, res: Response) => {
 app.use(createA2AExpressRouter({
   getPublicBaseUrl: () => String(process.env.GLORIFIER_PUBLIC_URL || ''),
   getAgentVersion: () => process.env.GLORIFIER_AGENT_VERSION || '0.2.1',
+  getAgentCardSigningKey: () => process.env.A2A_AGENT_CARD_SIGNING_JWK,
   isPersistenceConfigured: () => Boolean(process.env.DATABASE_URL),
   initializePersistence: initializeA2ARuntime,
   createTask: createA2ATaskForProtocol,
@@ -2980,6 +2983,17 @@ app.get('/api/a2a/tasks/:id', (req: Request, res: Response) => {
   return res.json({ ok: true, task });
 });
 
+/** Runs a task that the owner approved, on the one model route of this protocol. */
+const runOwnerApprovedA2ATask = (task: A2ATask) => executeA2ATask(task, (prompt, options) => runIntelligenceModel(
+  'gemini',
+  prompt,
+  {
+    systemInstruction: typeof options?.systemInstruction === 'string' ? options.systemInstruction : undefined,
+    jsonMode: options?.jsonMode === true,
+    includeIncomplete: true,
+  }
+));
+
 app.post('/api/a2a/tasks', async (req: Request, res: Response) => {
   const body = req.body || {};
   const auth = (req as AuthenticatedRequest).auth;
@@ -3009,16 +3023,34 @@ app.post('/api/a2a/tasks', async (req: Request, res: Response) => {
   if (!humanApproved) {
     return res.status(202).json({ ok: true, task, status: 'awaiting_human_approval', humanApprovalRequired: true });
   }
-  const completed = await executeA2ATask(task, (prompt, options) => runIntelligenceModel(
-    'gemini',
-    prompt,
-    {
-      systemInstruction: typeof options?.systemInstruction === 'string' ? options.systemInstruction : undefined,
-      jsonMode: options?.jsonMode === true,
-      includeIncomplete: true,
-    }
-  ));
+  const completed = await runOwnerApprovedA2ATask(task);
   return res.status(completed.status === 'completed' ? 200 : 503).json({ ok: completed.status === 'completed', task: completed });
+});
+
+app.get('/api/a2a/approvals', requireOwner, async (_req: Request, res: Response) => {
+  try { return res.json({ ok: true, tasks: await listWaitingA2ATasks() }); }
+  catch (error) { return unexpectedError(res, 503, 'The waiting requests could not be read', error); }
+});
+
+app.post('/api/a2a/tasks/:id/decision', requireOwner, async (req: Request, res: Response) => {
+  const decision = req.body?.decision;
+  if (decision !== 'approved' && decision !== 'rejected') return apiError(res, 400, 'decision must be approved or rejected');
+  const owner = String((req as AuthenticatedRequest).auth?.uid || '').trim();
+  if (!owner) return apiError(res, 401, 'Authenticated owner identity is required');
+  try {
+    const result = await decideA2ATask(String(req.params.id), decision, owner, {
+      // Free Gemini does not count: it is open to the standing jobs alone, never to what another agent typed.
+      isOpen: () => readyModelRoute('gemini') !== null,
+      run: runOwnerApprovedA2ATask,
+    });
+    if (result.outcome === 'not-found') return apiError(res, 404, 'A2A task not found');
+    if (result.outcome === 'not-waiting') return apiError(res, 409, 'This request is no longer waiting for a decision');
+    if (result.outcome === 'no-model') return apiError(res, 503, 'No AI model is open to requests from other agents, so nothing was run. The request still waits.');
+    if (result.outcome === 'already-decided') return apiError(res, 409, 'This request was already decided the other way');
+    if (result.outcome === 'refused') return res.json({ ok: true, executionStarted: false, task: result.task });
+    const completed = result.task.status === 'completed';
+    return res.status(completed ? 200 : 503).json({ ok: completed, executionStarted: true, task: result.task });
+  } catch (error) { return unexpectedError(res, 503, 'The decision could not be completed', error); }
 });
 
 app.post('/api/a2a/handoffs/verify', (req: Request, res: Response) => {
@@ -3090,7 +3122,7 @@ app.post('/api/autopilot/missions', requireOwnerOrInternalService, async (req: R
     return res.status(created ? 201 : 200).json({ ok: true, accepted: true, duplicate: !created, executionStarted: false, mission });
   } catch (error) {
     if (error instanceof AutopilotMissionIdempotencyConflictError) {
-      return res.status(409).json({ ok: false, error: error.message, missionId: error.existing.id });
+      return res.status(409).json({ ok: false, code: 'IDEMPOTENCY_KEY_REUSED', error: error.message, missionId: error.existing.id });
     }
     if (error instanceof AutopilotMissionAdmissionDeniedError) {
       return res.status(403).json({ ok: false, error: error.message, reasons: error.reasons });
@@ -3974,16 +4006,17 @@ app.post('/api/agents/control-plane/:agentId/quarantine', requireOwner, (req: Re
 
 registerGeasPolicyPreview(app, requireAuthentication);
 
-app.get('/api/governance/evidence-graph', (_req: Request, res: Response) => {
-  return res.json({ ok:true, graph:getEvidenceGraph() });
+// Evidence payloads are system-wide records, so reading them needs the same rights as the ledger they come from.
+app.get('/api/governance/evidence-graph', requireOwnerOrInternalService, async (_req: Request, res: Response) => {
+  try { return res.json({ ok: true, graph: await getEvidenceGraph() }); }
+  catch (error) { return unexpectedError(res, 503, 'Unable to read the evidence graph', error); }
 });
+
+const evidenceActor = (req: Request): string => String((req as any).auth?.uid || 'authenticated-actor');
 
 app.post('/api/governance/evidence-graph/nodes', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
-    const input = readEvidenceNodeInput(req.body);
-    const actorId = String((req as any).auth?.uid || 'authenticated-actor');
-    const recorded = await recordEvidenceNode(input, node =>
-      appendProvenanceEvent(node.type, actorId, { evidenceNodeId: node.id, payload: node.payload }, { sourceRef: node.ref }));
+    const recorded = await recordEvidenceNode(readEvidenceNodeInput(req.body), evidenceActor(req));
     return res.status(201).json({ ok: true, ...recorded });
   } catch (error) {
     if (error instanceof EvidenceInputError) return apiError(res, 400, error.message);
@@ -3992,13 +4025,14 @@ app.post('/api/governance/evidence-graph/nodes', requireOwnerOrInternalService, 
 });
 
 app.post('/api/governance/evidence-graph/edges', requireOwnerOrInternalService, async (req: Request, res: Response) => {
-  const from = String(req.body?.from || ''), to = String(req.body?.to || ''), relation = String(req.body?.relation || 'supports');
-  if (!hasEvidenceNode(from) || !hasEvidenceNode(to)) return apiError(res, 400, 'Both evidence nodes must exist before linking.');
   try {
-    const actorId = String((req as any).auth?.uid || 'authenticated-actor');
-    const provenance = await appendProvenanceEvent('evidence', actorId, { evidenceEdge: { from, to, relation } });
-    return res.status(201).json({ ok: true, edge: linkEvidence(from, to, relation), provenance });
-  } catch (error) { return unexpectedError(res, 503, 'Unable to link evidence', error); }
+    const edge = readEvidenceEdgeInput(req.body);
+    if (!(await hasEvidenceNodes(edge.from, edge.to))) return apiError(res, 400, 'Both evidence nodes must exist before linking.');
+    return res.status(201).json({ ok: true, ...(await linkEvidence(edge, evidenceActor(req))) });
+  } catch (error) {
+    if (error instanceof EvidenceInputError) return apiError(res, 400, error.message);
+    return unexpectedError(res, 503, 'Unable to link evidence', error);
+  }
 });
 
 app.get('/api/governance/provenance/architecture', (_req: Request, res: Response) => {
