@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
+import type { PoolClient } from 'pg';
 import { verifyAssetCryptographicProof, type CryptographicAssetProof } from './cryptographic-asset-verification';
 import { getPostgresPool } from './db/postgres';
 
@@ -13,7 +14,8 @@ const nonce = 'fixture-nonce';
 function stubDatabase(t: TestContext) {
   const evidence: unknown[][] = [];
   let usedAt: Date | null = null;
-  t.mock.method(getPostgresPool(), 'query', async (sql: string, values: unknown[] = []) => {
+  const pool = getPostgresPool();
+  t.mock.method(pool, 'query', async (sql: string, values: unknown[] = []) => {
     if (sql.includes('SELECT id,nonce,asset_account_id')) {
       return { rows: [{ id: challengeId, nonce, asset_account_id: null, expires_at: new Date(Date.now() + 60_000), used_at: usedAt }] };
     }
@@ -28,6 +30,12 @@ function stubDatabase(t: TestContext) {
     }
     return { rows: [], rowCount: 0 };
   });
+  // Asset registry startup now holds a dedicated transaction client. Keep
+  // that checkout in the same offline fixture as the pooled queries.
+  t.mock.method(pool, 'connect', async () => ({
+    query: pool.query.bind(pool),
+    release() {},
+  } as unknown as PoolClient));
   return evidence;
 }
 

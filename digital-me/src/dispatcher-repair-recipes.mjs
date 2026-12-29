@@ -2,13 +2,15 @@ import * as admissionSqlstate from './coding-repair-recipe.mjs';
 
 import * as dispatcherReceipt from './dispatcher-receipt-recipe.mjs';
 import * as schedulerEvidence from './dispatcher-scheduler-evidence-recipe.mjs';
+import {createPatchRecipe,readReviewedPatch} from './dispatcher-patch-recipe.mjs';
 
-import {reviewedDispatcherRecipeIds,isReviewedDispatcherRecipe} from './dispatcher-recipe-catalog.mjs';
+import {reviewedDispatcherRecipeIds,isReviewedDispatcherRecipe,reviewedRepairs} from './dispatcher-recipe-catalog.mjs';
 
 const recipes = new Map([
   [admissionSqlstate.recipeId, Object.freeze({...admissionSqlstate,title:'fix(digital-me): classify admission SQLSTATE failures'})],
   [dispatcherReceipt.recipeId, Object.freeze({...dispatcherReceipt,title:'fix(digital-me): bound dispatcher provenance receipts'})],
   [schedulerEvidence.recipeId, Object.freeze({...schedulerEvidence,title:'fix(ci): report governed scheduler failures by exact workflow title'})],
+  ...reviewedRepairs.map(repair=>[repair.recipeId,createPatchRecipe(repair,readReviewedPatch(repair.recipeId))]),
 ]);
 if(recipes.size!==reviewedDispatcherRecipeIds.length||!reviewedDispatcherRecipeIds.every(id=>recipes.has(id)))throw Error('RECIPE_CATALOG_MISMATCH');
 

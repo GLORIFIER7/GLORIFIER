@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { createMemoizedAsyncInitializer } from './connection-approval';
 import { getPostgresPool } from './db/postgres';
+import { SCHEMA_LOCKS } from './db/schema-setup';
 
 export type AssetClass = 'crypto' | 'fiat' | 'gaming' | 'stock' | 'bond' | 'etf' | 'other';
 
@@ -30,8 +31,14 @@ export interface AssetAccountRecord {
  * this before every read let two reads deadlock each other.
  */
 export const initializeAssetRegistry = createMemoizedAsyncInitializer(async () => {
-  const db = getPostgresPool();
-  await db.query(`
+  const client = await getPostgresPool().connect();
+  let discard = true;
+  try {
+    await client.query('BEGIN');
+    // Hold the existing schema lock through the parameterized seed writes as well.
+    // Concurrent inserts can otherwise collide on the secondary unique identities
+    // even when their deployment IDs are identical.
+    await client.query(SCHEMA_LOCKS + `
     CREATE TABLE IF NOT EXISTS asset_account_registry (
       id TEXT PRIMARY KEY,
       provider TEXT NOT NULL,
@@ -169,9 +176,19 @@ export const initializeAssetRegistry = createMemoizedAsyncInitializer(async () =
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_asset_account_events_time ON asset_account_events(asset_account_id, created_at DESC);
-  `);
-  await seedCanonicalGLRRegistry();
-  await seedCanonicalNFTRegistry();
+    `);
+    await seedCanonicalGLRRegistry(client);
+    await seedCanonicalNFTRegistry(client);
+    await client.query('COMMIT');
+    discard = false;
+  } catch (error) {
+    // A failed transaction may have lost its connection. Never return that client
+    // to the pool, and keep the original error for the retryable initializer.
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release(discard);
+  }
 });
 
 export async function ensureCoreAssetIntegrations() {

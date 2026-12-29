@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export const GLORIFIER_VERIFIED_OUTCOMES_VERSION = 'GVO-1.0';
 
 export type OutcomeVerificationStatus = 'not_verified'|'evidence_backed'|'verified'|'disputed';
 
 export async function initializeVerifiedOutcomes() {
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS glorifier_verified_outcomes (
       id TEXT PRIMARY KEY,
       opportunity_ref TEXT NOT NULL,

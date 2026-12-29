@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export type MonetizationOpportunityStatus = 'discovered' | 'qualified' | 'proposed' | 'negotiation' | 'contracted' | 'invoiced' | 'paid' | 'lost' | 'rejected';
 
@@ -12,7 +13,7 @@ export interface MonetizationOpportunity {
 
 export async function initializeMonetizationEngine(){
   const db=getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS monetization_opportunities (
       id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT NOT NULL, description TEXT,
       status TEXT NOT NULL DEFAULT 'discovered', estimated_value NUMERIC, currency TEXT,

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from '../db/postgres';
+import { applySchema } from '../db/schema-setup';
 
 export type ModelTrustStatus = 'unknown' | 'probation' | 'trusted' | 'degraded' | 'quarantined';
 export type ModelThreatType = 'unsupported_claim' | 'policy_violation' | 'authorization_bypass' | 'fabricated_evidence' | 'malicious_instruction' | 'runtime_anomaly';
@@ -18,7 +19,7 @@ export interface ModelTrustRecord {
 
 export async function initializeModelTrustRegistry() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS ai_model_trust_registry (
       id TEXT PRIMARY KEY,
       provider TEXT NOT NULL,

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { initializePayoutRegistry, readPayoutBalance, withEarningsLock } from './payouts';
 import { initializeRevenueLedger } from './revenue/engine';
 import { revenueAccountReference } from './revenue/monetization';
@@ -31,7 +32,7 @@ export function getAutonomousGrowthPolicy() {
 }
 
 export async function initializeAutonomousGrowth() {
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS glorifier_growth_actions (
       id TEXT PRIMARY KEY,
       action_type TEXT NOT NULL,

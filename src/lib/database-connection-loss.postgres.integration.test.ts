@@ -85,9 +85,17 @@ test('the application pool survives lost connections and connects again', { time
         return 'ready';
       },
       'commit-held': async () => {
-        const result = await outcome(held.query('COMMIT'));
-        held.release();
-        return result;
+        // When FATAL arrives as a query error before the socket ends, pg has not
+        // necessarily marked the checked-out client unqueryable yet. Release
+        // with the error so the connection is discarded, never reissued.
+        try {
+          await held.query('COMMIT');
+          held.release();
+          return 'fulfilled';
+        } catch (error) {
+          held.release(error);
+          return 'rejected';
+        }
       },
       'start-long': async () => { running = outcome(pool.query('SELECT pg_sleep(20)')); return 'ready'; },
       'finish-long': () => running,
@@ -132,6 +140,7 @@ test('the application pool survives lost connections and connects again', { time
   assert.equal(await next('hold'), 'ready');
   assert.ok(await endConnections());
   assert.equal(await next('commit-held'), 'rejected', 'a transaction whose connection is gone is never reported as committed');
+  assert.equal(await next('idle'), 'ready', 'discarding a failed checked-out client allows a fresh query without retry');
 
   assert.equal(await next('start-long'), 'ready');
   await untilActivity("query LIKE '%pg_sleep%' AND state = 'active'");

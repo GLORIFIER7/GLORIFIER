@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { listAssetAccounts, listAssetHoldings, recordAssetEvidence } from './asset-registry';
 import { getCryptographicTrustPolicy, requestCryptographicOperation } from './cryptographic-trust-gateway';
 
@@ -32,7 +33,7 @@ export function getUniversalAssetIntelligencePolicy() {
 }
 
 export async function initializeUniversalAssetIntelligence() {
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS universal_asset_intelligence_events (
       id TEXT PRIMARY KEY,
       event_type TEXT NOT NULL,

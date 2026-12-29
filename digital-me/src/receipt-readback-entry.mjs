@@ -36,7 +36,7 @@ const eventFields={schemaVersion:is.count,missionId:is.missionId,repository:is.r
   at:is.time,workerId:is.workerId,attempt:is.count,recipeId:is.label,grantId:is.grantId,base:is.sha,head:is.sha,pr:is.count,
   candidateDigest:is.hex64,mergeSha:is.sha,mainSha:is.sha,mergedAt:is.time,reviewerId:is.count,checkIds:is.checkIds,
   maximumCostMicrousd:is.count,signatureVerified:is.bool,ciJobsCreated:is.bool,protectedSourceVerified:is.bool,
-  repairRuntimeVerified:is.bool};
+  repairRuntimeVerified:is.bool,recovered:is.bool,publication:is.label,mergedHead:is.sha};
 const candidateFields={baselinePassed:is.bool,redReproduced:is.bool,greenPassed:is.bool,independentVerifierPassed:is.bool};
 
 // Preserve fixed historical omission labels for known schema fields. Unknown keys

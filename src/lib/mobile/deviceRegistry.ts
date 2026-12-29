@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getPostgresPool } from '../db/postgres';
+import { applySchema } from '../db/schema-setup';
 
 export interface DeviceRegistration {
   deviceId: string;
@@ -22,7 +23,7 @@ let initialized = false;
 export async function initializeMobileDeviceRegistry(): Promise<void> {
   if (initialized || !process.env.DATABASE_URL) return;
   const pool = getPostgresPool();
-  await pool.query(`
+  await applySchema(pool, `
     CREATE TABLE IF NOT EXISTS glorifier_mobile_devices (
       id UUID PRIMARY KEY,
       user_uid TEXT NOT NULL,

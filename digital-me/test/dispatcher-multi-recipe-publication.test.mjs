@@ -20,9 +20,9 @@ const file=(path,sha,bytes)=>({type:'file',path,sha,encoding:'base64',content:by
 const source=(path)=>{const i=recipe.recipePaths.indexOf(path);assert.ok(i>=0);return file(path,changes[i].before,sourceBytes[i]);};
 const output=(path)=>{const c=changes.find(f=>f.path===path);assert.ok(c);return file(path,c.after,Buffer.from(c.contents,'base64'));};
 const files=changes.map(f=>({filename:f.path,sha:f.after,status:'modified'}));
-const verification={verified:true,reason:'valid',signature:'-----BEGIN PGP SIGNATURE-----',payload:'author '+bot+' <359913464+'+bot+'@users.noreply.github.com> 123 +0000\ncommitter GitHub <noreply@github.com> 123 +0000\n\nmessage'};
-const commit={sha:head,author:{login:bot,id:359913464},committer:{login:'web-flow',id:19864447},parents:[{sha:base}],files,commit:{tree:{sha:tree},verification}};
-const draft={number:pr,state:'open',draft:true,user:{login:bot,id:359913464},base:{ref:'main',sha:base,repo:{full_name:repo,id:1377237797}},head:{ref:branch,sha:head,repo:{full_name:repo,id:1377237797}}};
+const verification={verified:true,reason:'valid',verified_at:'2026-11-28T16:13:41Z',signature:'-----BEGIN PGP SIGNATURE-----',payload:'author '+bot+' <359913464+'+bot+'@users.noreply.github.com> 123 +0000\ncommitter GitHub <noreply@github.com> 123 +0000\n\nmessage'};
+const commit={sha:head,author:{login:bot,id:359913464},committer:{login:'web-flow',id:19864447},parents:[{sha:base}],files,commit:{tree:{sha:tree},committer:{date:'2026-11-28T16:13:40Z'},verification}};
+const draft={number:pr,state:'open',draft:true,merged:false,user:{login:bot,id:359913464},base:{ref:'main',sha:base,repo:{full_name:repo,id:1377237797}},head:{ref:branch,sha:head,repo:{full_name:repo,id:1377237797}}};
 const contentMatch=(path,revision)=>path.startsWith(root+'/contents/')&&path.endsWith('?ref='+revision);
 const contentPath=path=>path.slice((root+'/contents/').length,path.indexOf('?ref='));
 function publisherFixture({tamper=false}={}){
@@ -59,7 +59,7 @@ test('unregistered recipe, changed candidate digest and tampered immutable sourc
 const checks=['Required CI','CodeQL (python, none)','CodeQL (javascript-typescript, none)','npm-security','Dependency Review','validate-and-build'];
 const rules={id:28293483,enforcement:'active',bypass_actors:[],target:'branch',conditions:{ref_name:{include:['refs/heads/main'],exclude:[]}},rules:[{type:'required_signatures'},{type:'non_fast_forward'},{type:'deletion'},{type:'pull_request',parameters:{required_approving_review_count:1,dismiss_stale_reviews_on_push:true,require_last_push_approval:true,require_code_owner_review:true,required_review_thread_resolution:true}},{type:'required_status_checks',parameters:{strict_required_status_checks_policy:true,required_status_checks:checks.map(context=>({context,integration_id:15368}))}},{type:'code_scanning',parameters:{code_scanning_tools:[{tool:'CodeQL',security_alerts_threshold:'high_or_higher',alerts_threshold:'errors'}]}},{type:'code_quality',parameters:{severity:'all'}}]};
 const mergedAt='2026-11-28T16:14:01Z',reviewAt='2026-11-28T16:13:47Z';
-function mergeFixture({tamper=false,wrongReview=false}={}){
+function mergeFixture({tamper=false,wrongReview=false,routes=()=>undefined}={}){
  const pull={...draft,state:'closed',draft:false,merged:true,merge_commit_sha:merge,merged_at:mergedAt};
  const merged={sha:merge,parents:[{sha:base}],files,commit:{tree:{sha:tree},verification:{verified:true,reason:'valid'}}};
  const folders=['1','2','3','4'].map(n=>n.repeat(40));
@@ -72,6 +72,7 @@ function mergeFixture({tamper=false,wrongReview=false}={}){
   changes.filter(f=>f.path.startsWith('digital-me/test/')).map(blob),
  ];
  const api=async p=>{
+  const special=routes(p);if(special)return special;
   if(contentMatch(p,base)){const f=source(contentPath(p));return tamper?{...f,content:Buffer.from('wrong bytes').toString('base64')}:f;}
   if(p===root+'/rulesets/28293483')return rules;
   if(p===root+'/commits/main')return {sha:current,commit:{verification:{verified:true,reason:'valid'}}};
@@ -101,4 +102,205 @@ test('generic merge proof denies wrong recipe, wrong digest, changed source and 
  await assert.rejects(()=>mergeFixture()({digest:'0'.repeat(64)}),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
  await assert.rejects(()=>mergeFixture({tamper:true})(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
  await assert.rejects(()=>mergeFixture({wrongReview:true})(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+});
+
+// Main moved while the draft waited, so its branch was updated and that head was merged.
+function updatedMergeFixture(change={}){
+ const moved='9'.repeat(40),mergedHead='8'.repeat(40),mergedTree='7'.repeat(40),ok={verified:true,reason:'valid',verified_at:'2026-11-28T16:13:44Z'};
+ const state={update:{sha:mergedHead,parents:[{sha:head},{sha:moved}],commit:{tree:{sha:mergedTree},committer:{date:'2026-11-28T16:13:43Z'},verification:ok}},
+  merged:{sha:merge,parents:[{sha:moved}],files,commit:{tree:{sha:mergedTree},verification:ok}},reviewed:mergedHead,checked:mergedHead,reviewAt,checkAt:reviewAt,moved:{status:'ahead',behind_by:0,base_commit:{sha:base},merge_base_commit:{sha:base}},...change};
+ const pull={...draft,state:'closed',draft:false,merged:true,merge_commit_sha:merge,merged_at:mergedAt,base:{...draft.base,sha:moved},head:{...draft.head,sha:mergedHead}};
+ const read=mergeFixture({routes:p=>{
+  if(p===root+'/pulls/'+pr)return pull;
+  if(p===root+'/commits/'+mergedHead)return state.update;
+  if(p===root+'/commits/'+merge)return state.merged;
+  if(p===root+'/compare/'+base+'...'+moved+'?per_page=1')return state.moved;
+  if(p===root+'/pulls/'+pr+'/reviews?per_page=100')return [{id:1,state:'APPROVED',user:{id:32674233,login:'GLORIFIER7'},commit_id:state.reviewed,submitted_at:state.reviewAt}];
+  if(p===root+'/commits/'+mergedHead+'/check-runs?per_page=100')return {total_count:6,check_runs:checks.map((name,i)=>({name,id:i+1,app:{id:15368},head_sha:state.checked,status:'completed',conclusion:'success',completed_at:state.checkAt}))};
+ }});
+ return {read,mergedHead,state};
+}
+test('a draft merged after a signed update from main is certified on the head that was merged',async()=>{
+ const f=updatedMergeFixture(),result=await f.read();
+ assert.equal(result.status,'MERGED');assert.equal(result.head,head);assert.equal(result.mergedHead,f.mergedHead);
+ const good=f.state,extra={...good.merged,files:[...files,{filename:'other.mjs',sha:tree,status:'modified'}]};
+ for(const change of [{reviewed:head},{checked:head},{reviewAt:'2026-11-28T16:13:43Z'},{checkAt:'2026-11-28T16:13:44Z'},{merged:extra},{merged:{...good.merged,commit:{...good.merged.commit,tree:{sha:tree}}}},
+  {update:{...good.update,parents:[{sha:head}]}},{update:{...good.update,commit:{...good.update.commit,verification:{verified:false,reason:'unsigned'}}}},
+  {moved:{...good.moved,status:'diverged'}}])
+  await assert.rejects(()=>updatedMergeFixture(change).read(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/,JSON.stringify(Object.keys(change)));
+});
+
+// One GitHub that remembers. `lose` drops the answer after the effect, as a killed runner does.
+function rememberingGithub({tip=null,pull=null,commits={[head]:commit},lose=null}={}){
+ const state={tip,pull,commits,effects:[]};
+ const effect=(kind,change)=>{state.effects.push(kind);const value=change();if(lose===kind){lose=null;throw Error('answer lost');}return value;};
+ const association=()=>({number:pr,base:state.pull?.base??draft.base,head:state.pull?.head??draft.head});
+ const run={id:12,check_suite_id:14,run_attempt:1,head_branch:branch,head_sha:association().head.sha,event:'pull_request',
+  path:'.github/workflows/ci.yml',conclusion:null,pull_requests:[association()]};
+ const suite={id:14,app:{id:15368},head_sha:run.head_sha,head_branch:branch,pull_requests:[association()]};
+ const jobs={total_count:1,jobs:[{id:13,name:'build',run_id:12,run_attempt:1,head_sha:run.head_sha,status:'in_progress',conclusion:null}]};
+ const api=async(path,method='GET',body)=>{
+  if(method==='POST'&&path===root+'/git/refs')return effect('branch',()=>{assert.equal(state.tip,null);state.tip=body.sha;return {ref,object:{sha:body.sha}};});
+  if(method==='POST'&&path==='/graphql')return effect('commit',()=>{assert.equal(state.tip,base);state.tip=head;return {data:{createCommitOnBranch:{commit:{oid:head}}}};});
+  if(method==='POST'&&path===root+'/pulls')return effect('pull',()=>{assert.equal(state.pull,null);state.pull=draft;return draft;});
+  assert.equal(method,'GET');
+  if(contentMatch(path,base))return source(contentPath(path));
+  if(path.startsWith(root+'/contents/'))return output(contentPath(path));
+  if(path.startsWith(root+'/pulls?'))return state.pull?[state.pull]:[];
+  if(path===root+'/git/matching-refs/heads/'+branch)return state.tip?[{ref,object:{type:'commit',sha:state.tip}},{ref:ref+'-other',object:{type:'commit',sha:merge}}]:[];
+  if(path===root+'/pulls/'+pr)return state.pull;
+  if(path===root+'/pulls/'+pr+'/commits?per_page=100')return Object.values(state.commits);
+  if(path.startsWith(root+'/commits/'))return state.commits[path.split('/').at(-1)];
+  if(path.startsWith(root+'/actions/runs?'))return {total_count:1,workflow_runs:[run]};
+  if(path===root+'/check-suites/14')return suite;
+  if(path===root+'/actions/runs/12/attempts/1/jobs?per_page=100'){
+   if(state.afterBuild)state.pull={...state.pull,...state.afterBuild};
+   return jobs;
+  }
+  throw Error('unexpected route '+path);
+ };
+ const evidence=createGithubEvidence({api,resolveManifest:async()=>assert.fail('recovery must not trust a candidate')});
+ return {state,run,suite,jobs,publish:createReceiptPublisher({api,assertFence:async()=>true}),look:()=>evidence.readInterruptedPublication({missionId,base,digest,recipeId})};
+}
+test('a publication cut off after any of its writes is continued, and no write is sent twice',async()=>{
+ for(const [kind,left] of [['branch','BRANCH_ONLY'],['commit','COMMIT_ONLY'],['pull','DRAFT']]){
+  const github=rememberingGithub({lose:kind});
+  assert.equal((await github.look()).status,'ABSENT');
+  await assert.rejects(()=>github.publish(candidate,fence),/SIGNED_RECEIPT_PUBLICATION_DENIED/);
+  assert.equal((await github.look()).status,left);
+  assert.deepEqual(await github.publish(candidate,fence),{pr,head});
+  assert.deepEqual(await github.publish(candidate,fence),{pr,head});
+  assert.deepEqual(github.state.effects,['branch','commit','pull']);
+ }
+});
+test('a branch or draft that is not exactly this mission\'s own work is never written to or adopted',async()=>{
+ const foreign={...commit,sha:merge,author:{login:'someone',id:7}},extra={...commit,files:[...files,{filename:'other.mjs',sha:tree,status:'modified'}]};
+ const unsigned={...commit,commit:{...commit.commit,verification:{...verification,verified:false}}};
+ for(const [state,named] of [
+  [{tip:merge,commits:{[merge]:foreign}},'foreign commit'],[{tip:head,commits:{[head]:extra}},'extra file'],[{tip:head,commits:{[head]:unsigned}},'unsigned'],
+  [{tip:head,pull:{...draft,user:{login:'someone',id:7}}},'foreign draft'],
+ ]){
+  const github=rememberingGithub(state);
+  await assert.rejects(()=>github.publish(candidate,fence),/SIGNED_RECEIPT_PUBLICATION_DENIED/,named);
+  await assert.rejects(()=>github.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/,named);
+  assert.deepEqual(github.state.effects,[],named);
+ }
+ // A closed draft is a reviewer's decision: it is reported, never published again.
+ const closed=rememberingGithub({tip:head,pull:{...draft,state:'closed',draft:false}});
+ await assert.rejects(()=>closed.publish(candidate,fence),/SIGNED_RECEIPT_PUBLICATION_DENIED/);
+ assert.deepEqual(closed.state.effects,[]);assert.equal((await closed.look()).status,'CLOSED_UNMERGED');
+});
+test('a draft counts as published only once its CI started, and may carry signed updates from main',async()=>{
+ const idle=rememberingGithub({tip:head,pull:draft});idle.suite.app.id=1;
+ await assert.rejects(()=>idle.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ const update=(over={})=>({sha:merge,parents:[{sha:head},{sha:current}],author:{login:'GLORIFIER7',id:32674233},commit:{verification:{verified:true,reason:'valid'}},...over});
+ const updated=over=>rememberingGithub({tip:merge,pull:{...draft,base:{...draft.base,sha:current},head:{...draft.head,sha:merge}},commits:{[head]:commit,[merge]:update(over)}});
+ assert.deepEqual(await updated().look(),{status:'DRAFT',pr,head,signatureVerified:true,ciJobsCreated:true});
+ for(const over of [{parents:[{sha:head}]},{commit:{verification:{verified:false,reason:'unsigned'}}},{parents:[{sha:current},{sha:head}]}])
+  await assert.rejects(()=>updated(over).look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+});
+
+test('interrupted publication requires the build for the actual pull and its current head',async()=>{
+ for(const change of [
+  f=>{f.run.pull_requests[0].number=pr+1;},
+  f=>{f.suite.pull_requests[0].head={...draft.head,sha:current};},
+  f=>{f.run.pull_requests=[];f.suite.pull_requests=[];},
+  f=>{f.run.head_sha=current;f.suite.head_sha=current;f.jobs.jobs[0].head_sha=current;},
+  f=>{f.jobs.jobs[0].status='queued';},
+  f=>{f.jobs.jobs[0].run_attempt=2;},
+  f=>{f.jobs.jobs=[];f.jobs.total_count=0;},
+ ]){
+  const f=rememberingGithub({tip:head,pull:draft});
+  change(f);
+  await assert.rejects(()=>f.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+  assert.deepEqual(f.state.effects,[]);
+ }
+ const linked=rememberingGithub({tip:head,pull:draft});
+ linked.run.pull_requests=[];
+ assert.equal((await linked.look()).status,'DRAFT');
+});
+
+test('a recovered build on a synthetic merge needs both exact parents',async()=>{
+ const fixture=parents=>{
+  const f=rememberingGithub({tip:head,pull:{...draft,merge_commit_sha:merge},commits:{[head]:commit,[merge]:{sha:merge,parents}}});
+  f.run.head_sha=merge;
+  f.suite.head_sha=merge;
+  f.jobs.jobs[0].head_sha=merge;
+  return f;
+ };
+ assert.equal((await fixture([{sha:base},{sha:head}]).look()).status,'DRAFT');
+ await assert.rejects(()=>fixture([{sha:base},{sha:current}]).look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+});
+
+test('a synthetic build is refused if its test merge changes while CI is read',async()=>{
+ for(const afterBuild of [{merge_commit_sha:current},{state:'closed'}]){
+  const f=rememberingGithub({tip:head,pull:{...draft,merge_commit_sha:merge},
+    commits:{[head]:commit,[merge]:{sha:merge,parents:[{sha:base},{sha:head}]}}});
+  f.run.head_sha=merge;
+  f.suite.head_sha=merge;
+  f.jobs.jobs[0].head_sha=merge;
+  f.state.afterBuild=afterBuild;
+  await assert.rejects(()=>f.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+  assert.deepEqual(f.state.effects,[]);
+ }
+});
+
+test('only a live draft is called a draft, including at the final read',async()=>{
+ const look=over=>rememberingGithub({tip:head,pull:{...draft,...over}});
+ const merged={state:'closed',draft:false,merged:true,merged_at:mergedAt,merge_commit_sha:merge};
+ assert.equal((await look({draft:false}).look()).status,'REVIEW_READY');
+ assert.deepEqual(await look(merged).look(),{status:'MERGE_OBSERVED',head,pr,signatureVerified:true,ciJobsCreated:true,mergeSha:merge,mergedAt});
+ const closed=look({state:'closed'});closed.jobs.jobs=[];
+ assert.equal((await closed.look()).status,'CLOSED_UNMERGED');
+ for(const invalid of [{draft:undefined},{merged:undefined},{merged:true},{...merged,draft:true},{...merged,merged_at:null}]){
+  await assert.rejects(()=>look(invalid).look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ }
+ for(const after of [{draft:false},{state:'closed'},merged,{user:{id:3,login:'unrelated'}}]){
+  const f=look({});f.state.afterBuild=after;
+  await assert.rejects(()=>f.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ }
+});
+
+test('the same synthetic build remains evidence after a squash merge only for the exact PR and parents',async()=>{
+ const synthetic='2'.repeat(40);
+ const fixture=()=>{
+  const f=rememberingGithub({tip:head,pull:{...draft,merge_commit_sha:synthetic},
+   commits:{[head]:commit,[synthetic]:{sha:synthetic,parents:[{sha:base},{sha:head}]}}});
+  f.run.head_sha=synthetic;
+  f.suite.head_sha=synthetic;
+  f.jobs.jobs[0].head_sha=synthetic;
+  return f;
+ };
+ const finish=f=>{f.state.pull={...draft,state:'closed',draft:false,merged:true,merge_commit_sha:merge,merged_at:mergedAt};};
+ const valid=fixture();
+ assert.equal((await valid.look()).status,'DRAFT');
+ finish(valid);
+ assert.deepEqual(await valid.look(),{status:'MERGE_OBSERVED',pr,head,signatureVerified:true,ciJobsCreated:true,mergeSha:merge,mergedAt});
+ for(const change of [
+  f=>{f.state.commits[synthetic].parents.reverse();},
+  f=>{f.state.commits[synthetic].parents[0].sha=current;},
+  f=>{f.state.commits[synthetic].parents[1].sha=current;},
+  f=>{f.state.commits[synthetic].parents.push({sha:current});},
+  f=>{f.state.commits[synthetic].sha=current;},
+  f=>{f.run.pull_requests[0].number=pr+1;},
+  f=>{f.suite.pull_requests[0].base={...draft.base,sha:current};},
+  f=>{f.jobs.jobs[0].head_sha=head;},
+  f=>{f.state.afterBuild={merge_commit_sha:current};},
+ ]){
+  const f=fixture();finish(f);change(f);
+  await assert.rejects(()=>f.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ }
+});
+
+test('closing an unchanged draft after main moves needs no merge ancestry',async()=>{
+ const closed={...draft,state:'closed',merged:false,merged_at:null,base:{...draft.base,sha:current}};
+ const read=(first,second=first)=>{
+  let reads=0;
+  return mergeFixture({routes:path=>path===root+'/pulls/'+pr?(reads++===0?first:second):undefined})();
+ };
+ assert.deepEqual(await read(closed),{status:'CLOSED_UNMERGED'});
+ for(const change of [{merged:undefined},{merged_at:mergedAt},{user:{login:'other',id:7}},{head:{...draft.head,ref:'foreign'}}])
+  await assert.rejects(()=>read({...closed,...change}),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ await assert.rejects(()=>read(closed,{...closed,state:'open'}),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ await assert.rejects(()=>read({...closed,merged:true,draft:false,merged_at:mergedAt,merge_commit_sha:merge}),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
 });

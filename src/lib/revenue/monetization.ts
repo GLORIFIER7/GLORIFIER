@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { capturePayPalOrder, createPayPalOrder, isPayPalMessage, PaymentRefusedError, paypalEnvironment, paypalMinorUnits } from '../payments/paypal';
 import { getPostgresPool } from '../db/postgres';
+import { applySchema } from '../db/schema-setup';
 import { DEBIT_MINOR, LIVE_PAYPAL_CAPTURE, VALID_FEE_MINOR } from './ledger-fees';
 import { recordRevenueEvent } from './engine';
 
@@ -13,7 +14,7 @@ export const MONETIZATION_PLANS = {
 };
 
 export async function initializeMonetizationTables() {
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS subscriptions (
       id BIGSERIAL PRIMARY KEY,
       provider TEXT NOT NULL,

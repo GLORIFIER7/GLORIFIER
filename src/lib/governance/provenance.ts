@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from '../db/postgres';
+import { applySchema } from '../db/schema-setup';
 
 export type ProvenanceEventType =
   | 'observation'
@@ -27,7 +28,7 @@ export interface ProvenanceEvent {
   createdAt: string;
 }
 
-function canonicalize(value: unknown): string {
+export function canonicalize(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return '[' + value.map(canonicalize).join(',') + ']';
   const record = value as Record<string, unknown>;
@@ -38,8 +39,33 @@ function hashEvent(input: Omit<ProvenanceEvent, 'eventHash'>): string {
   return crypto.createHash('sha256').update(canonicalize(input)).digest('hex');
 }
 
+type ProvenanceRow = Record<string, any>;
+const PROVENANCE_COLUMNS = 'id,sequence,event_type,actor_id,payload,source_ref,external_ref,previous_hash,event_hash,created_at';
+
+function parseEvent(row: ProvenanceRow): ProvenanceEvent {
+  return {
+    id: row.id,
+    sequence: Number(row.sequence),
+    type: row.event_type as ProvenanceEventType,
+    actorId: row.actor_id,
+    payload: row.payload || {},
+    sourceRef: row.source_ref || undefined,
+    externalRef: row.external_ref || undefined,
+    // Preserve a malformed empty persisted reference for integrity verification.
+    previousHash: row.previous_hash ?? null,
+    eventHash: row.event_hash,
+    createdAt: new Date(row.created_at).toISOString()
+  };
+}
+
+/** True when the stored event still hashes to its own recorded hash. */
+export function isProvenanceEventIntact(event: ProvenanceEvent): boolean {
+  const { eventHash, ...base } = event;
+  return eventHash === hashEvent(base);
+}
+
 async function ensureTable() {
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS glorifier_provenance_events (
       sequence BIGSERIAL PRIMARY KEY,
       id TEXT NOT NULL UNIQUE,
@@ -65,6 +91,47 @@ export async function appendProvenanceEvent(
   payload: Record<string, unknown>,
   options: { sourceRef?: string; externalRef?: string } = {}
 ): Promise<ProvenanceEvent> {
+  return (await appendEvent(type, actorId, payload, options, false)).event;
+}
+
+/**
+ * Append an event unless one with this type and external reference exists; then return that one.
+ * The check runs under the chain lock, so concurrent callers can never record it twice.
+ */
+export async function appendProvenanceEventOnce(
+  type: ProvenanceEventType,
+  actorId: string,
+  payload: Record<string, unknown>,
+  externalRef: string,
+): Promise<{ event: ProvenanceEvent; created: boolean }> {
+  if (!externalRef.trim()) throw new Error('A once-only provenance event needs an external reference.');
+  return appendEvent(type, actorId, payload, { externalRef }, true);
+}
+
+export async function findProvenanceEvent(
+  type: ProvenanceEventType,
+  externalRef: string,
+): Promise<ProvenanceEvent | null> {
+  await ensureTable();
+  const result = await getPostgresPool().query(
+    `SELECT ${PROVENANCE_COLUMNS} FROM glorifier_provenance_events
+     WHERE event_type = $1 AND external_ref = $2 ORDER BY sequence ASC LIMIT 1`,
+    [type, externalRef]
+  );
+  return result.rows[0] ? parseEvent(result.rows[0]) : null;
+}
+
+async function appendEvent(
+  type: ProvenanceEventType,
+  actorId: string,
+  payload: Record<string, unknown>,
+  options: { sourceRef?: string; externalRef?: string },
+  once: boolean,
+): Promise<{ event: ProvenanceEvent; created: boolean }> {
+  // Hash exactly what a later read returns. JSON storage drops undefined values and turns dates
+  // into strings, and an empty reference is stored as NULL; hashing the raw input would make an
+  // untouched event look tampered with.
+  const storedPayload = JSON.parse(JSON.stringify(payload ?? {})) as Record<string, unknown>;
   const createdAt = new Date().toISOString();
   await ensureTable();
 
@@ -73,6 +140,17 @@ export async function appendProvenanceEvent(
   try {
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('glorifier:provenance-chain'))");
+    if (once) {
+      const existing = await client.query(
+        `SELECT ${PROVENANCE_COLUMNS} FROM glorifier_provenance_events
+         WHERE event_type = $1 AND external_ref = $2 ORDER BY sequence ASC LIMIT 1`,
+        [type, options.externalRef]
+      );
+      if (existing.rows[0]) {
+        await client.query('COMMIT');
+        return { event: parseEvent(existing.rows[0]), created: false };
+      }
+    }
     const previous = await client.query(
       'SELECT sequence, event_hash FROM glorifier_provenance_events ORDER BY sequence DESC LIMIT 1'
     );
@@ -83,9 +161,9 @@ export async function appendProvenanceEvent(
       sequence,
       type,
       actorId,
-      payload,
-      sourceRef: options.sourceRef,
-      externalRef: options.externalRef,
+      payload: storedPayload,
+      sourceRef: options.sourceRef || undefined,
+      externalRef: options.externalRef || undefined,
       previousHash,
       createdAt
     };
@@ -98,7 +176,7 @@ export async function appendProvenanceEvent(
        base.sourceRef || null, base.externalRef || null, base.previousHash, eventHash, base.createdAt]
     );
     await client.query('COMMIT');
-    return { ...base, eventHash };
+    return { event: { ...base, eventHash }, created: true };
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -113,23 +191,11 @@ const provenanceReadLimit = (limit: number): number => Math.min(Math.max(limit, 
 export async function listProvenanceEvents(limit = 100): Promise<ProvenanceEvent[]> {
   await ensureTable();
   const result = await getPostgresPool().query(
-    `SELECT id,sequence,event_type,actor_id,payload,source_ref,external_ref,previous_hash,event_hash,created_at
+    `SELECT ${PROVENANCE_COLUMNS}
      FROM glorifier_provenance_events ORDER BY sequence DESC LIMIT $1`,
     [provenanceReadLimit(limit)]
   );
-  return result.rows.map(row => ({
-    id: row.id,
-    sequence: Number(row.sequence),
-    type: row.event_type as ProvenanceEventType,
-    actorId: row.actor_id,
-    payload: row.payload || {},
-    sourceRef: row.source_ref || undefined,
-    externalRef: row.external_ref || undefined,
-    // Preserve a malformed empty persisted reference for integrity verification.
-    previousHash: row.previous_hash ?? null,
-    eventHash: row.event_hash,
-    createdAt: new Date(row.created_at).toISOString()
-  }));
+  return result.rows.map(parseEvent);
 }
 
 export async function verifyProvenanceChain(limit = 1000) {
@@ -148,11 +214,9 @@ export async function verifyProvenanceChain(limit = 1000) {
       if (events.length < provenanceReadLimit(limit)) failure('missing_genesis');
     }
     if (previousSequence !== undefined && event.sequence !== previousSequence + 1) failure('sequence_discontinuity');
-    const { eventHash, ...base } = event;
-    const recalculated = hashEvent(base);
     if (event.previousHash !== previousHash) failures.push({ id: event.id, sequence: event.sequence, reason: 'previous_hash_mismatch' });
-    if (eventHash !== recalculated) failures.push({ id: event.id, sequence: event.sequence, reason: 'event_hash_mismatch' });
-    previousHash = eventHash;
+    if (!isProvenanceEventIntact(event)) failures.push({ id: event.id, sequence: event.sequence, reason: 'event_hash_mismatch' });
+    previousHash = event.eventHash;
     previousSequence = event.sequence;
   }
   return {

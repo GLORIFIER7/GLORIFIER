@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { governRevenueAction } from './revenue-control-plane';
 import { initializeRevenueLedger } from './revenue/engine';
 import { GUMROAD_BALANCE } from './revenue/gumroad';
@@ -27,7 +28,7 @@ function assertPayoutPrincipal(userReference: string) {
 }
 
 export async function initializePayoutRegistry() {
-  await getPostgresPool().query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS payout_requests (
       id TEXT PRIMARY KEY,
       user_reference TEXT NOT NULL,

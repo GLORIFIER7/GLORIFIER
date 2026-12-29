@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { initializeLinuxRuntimeRegistry, listLinuxRuntimes } from './linux-runtime';
 import {
   isLinuxHostAgentAction,
@@ -54,7 +55,7 @@ async function initializeLinuxHostAgentTables(): Promise<void> {
         'ALTER TABLE linux_agent_tasks ADD COLUMN IF NOT EXISTS lease_token_sha256 TEXT;',
         'CREATE INDEX IF NOT EXISTS idx_linux_agent_tasks_expiry ON linux_agent_tasks(status, expires_at);',
       ].join('\n');
-      await getPostgresPool().query(schema);
+      await applySchema(getPostgresPool(), schema);
     })();
   }
   try {

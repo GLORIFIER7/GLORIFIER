@@ -144,12 +144,13 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
         if (store) {
           try {
             const observedAt = new Date().toISOString();
-            const hour = observedAt.slice(0, 13);
             const errorDigest = createHash('sha256').update(message).digest('hex');
             const severity = /authentication|security|verification|integration-control/i.test(name) ? 'high' : 'medium';
             await createAutopilotObservationMission(store, {
               source: 'daemon-component',
-              sourceEventId: `${name}:${hour}:${errorDigest}`,
+              // One open mission per failure, however many cycles repeat it.
+              sourceEventId: `${name}:${errorDigest}`,
+              recurring: true,
               severity,
               summary: `${name} failed during daemon cycle ${cycleCount}: ${message}`.slice(0, 2_000),
               observedAt,

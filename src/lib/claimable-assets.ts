@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export type ClaimableType = 'voucher' | 'crypto_reward' | 'airdrop' | 'credit' | 'special_subscription' | 'gaming_reward' | 'other';
 export type ClaimableStatus = 'discovered' | 'eligible' | 'claim_prepared' | 'awaiting_human_approval' | 'claimed' | 'expired' | 'rejected';
@@ -26,7 +27,7 @@ export interface ClaimableAsset {
 
 export async function initializeClaimableAssetRegistry() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS claimable_asset_registry (
       id TEXT PRIMARY KEY,
       provider TEXT NOT NULL,

@@ -15,6 +15,7 @@ import { estimateRepositoryInputTokenUpperBound, reserveRepositoryProviderReques
 import { createA2ATaskForProtocol, executeA2ATask, getA2ARuntimeStatus } from './a2a-runtime';
 import { authorizeCapability } from './capability-authorization';
 import { evaluateGeasPolicy, getGeasPolicy } from './governance/geas-policy-engine';
+import { recordAutopilotMissionReceipt } from './autopilot-mission-closeout';
 import { MAX_LEGACY_MISSION_STEPS, getAutopilotGraphAncestors, getReadyAutopilotGraphWave, normalizeAutopilotGraph } from './autopilot-graph';
 import { executeAutopilotToolStep, normalizeGithubToolInvocation } from './autopilot-execution-fabric';
 import { AUTOPILOT_WRITE_FILES, AUTOPILOT_WRITE_PREFIXES, isAllowedAutopilotWritePath, normalizeAutopilotWriteBranch } from './autopilot-github-write';
@@ -1136,6 +1137,17 @@ export async function processNextAutopilotMission(
     }
     await pauseHeartbeat();
     const finalMission = await store.get(planned.id);
+    // The mission is already completed durably here, so a failed receipt is reported, not thrown:
+    // throwing would record a finished mission as failed. Start-up writes any missing receipt.
+    let receiptRecorded = false;
+    if (finalMission?.status === 'completed') {
+      try {
+        await recordAutopilotMissionReceipt(finalMission, WORKER_ID);
+        receiptRecorded = true;
+      } catch (receiptError) {
+        console.error('[Autopilot] mission receipt was not recorded:', receiptError instanceof Error ? receiptError.message : 'unknown error');
+      }
+    }
     return {
       status: finalMission?.status || 'unknown',
       missionId: planned.id,
@@ -1145,6 +1157,7 @@ export async function processNextAutopilotMission(
       contributionAttribution: planningMetadata?.contributionAttribution ?? null,
       githubWriterIdentity: results.find(result => result.writerIdentity)?.writerIdentity ?? null,
       dispatchedSteps: results,
+      receiptRecorded,
       verification: finalMission?.verificationState === 'verified'
         ? 'GITHUB_SOURCE_READBACK_MATCH'
         : 'PENDING_EXTERNAL_EVIDENCE',

@@ -1,3 +1,5 @@
+// Registers the evidence input tests with this file's existing CI script.
+import '../evidence-input.test';
 import assert from 'node:assert/strict';
 import {
   validateA2AConformanceEvidence,

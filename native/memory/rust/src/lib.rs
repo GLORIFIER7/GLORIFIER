@@ -2,6 +2,8 @@
 //! This is a local data boundary, not a permission check or evidence verifier.
 #![forbid(unsafe_code)]
 
+pub mod v2;
+
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,7 +13,7 @@ use std::io::{self, BufRead, Read};
 pub const MAX_LINE_BYTES: usize = 16_384;
 pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RECORDS: usize = 1_000;
-const MAX_VERSION: u64 = 9_007_199_254_740_991;
+pub(crate) const MAX_VERSION: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemoryError {
@@ -22,6 +24,8 @@ pub enum MemoryError {
     TooManyRecords,
     ScopeMismatch,
     DuplicateKey,
+    NotCanonical,
+    BrokenHistory,
     Io(io::ErrorKind),
 }
 
@@ -31,10 +35,14 @@ impl fmt::Display for MemoryError {
             Self::InvalidJson => write!(f, "invalid memory record JSON"),
             Self::InvalidField(field) => write!(f, "invalid memory field: {field}"),
             Self::LineTooLong => write!(f, "memory record line exceeds 16 KiB"),
-            Self::InputTooLarge => write!(f, "memory export exceeds 16 MiB"),
-            Self::TooManyRecords => write!(f, "memory export exceeds 1,000 records"),
+            Self::InputTooLarge => write!(f, "memory export exceeds its byte limit"),
+            Self::TooManyRecords => write!(f, "memory export exceeds its record limit"),
             Self::ScopeMismatch => write!(f, "memory record outside the expected scope"),
             Self::DuplicateKey => write!(f, "duplicate memory key"),
+            Self::NotCanonical => write!(f, "memory v2 line is not canonical"),
+            Self::BrokenHistory => {
+                write!(f, "memory v2 bundle is out of order or skips a revision")
+            }
             Self::Io(kind) => write!(f, "memory read failed ({kind:?})"),
         }
     }
@@ -109,7 +117,7 @@ impl MemoryRecord {
     }
 }
 
-fn valid_id(value: &str) -> bool {
+pub(crate) fn valid_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 128
@@ -119,10 +127,14 @@ fn valid_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(b))
 }
 
+pub(crate) fn valid_category(value: &str) -> bool {
+    matches!(value, "identity" | "fact" | "decision" | "episode")
+}
+
 // Require a non-blank string under both existing text conventions. Rust's
 // Unicode whitespace includes U+0085; Python additionally strips U+001C-001F,
 // and JavaScript trims U+FEFF. Do not normalize or modify the stored text.
-fn valid_text(value: &str, max_bytes: usize) -> bool {
+pub(crate) fn valid_text(value: &str, max_bytes: usize) -> bool {
     value.len() <= max_bytes
         && !value.contains('\0')
         && value
@@ -137,7 +149,7 @@ fn decimal(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0, |n, b| n * 10 + u32::from(*b - b'0'))
 }
 
-fn valid_timestamp(value: &str) -> bool {
+pub(crate) fn valid_timestamp(value: &str) -> bool {
     let b = value.as_bytes();
     if b.len() != 24 {
         return false;
@@ -211,10 +223,7 @@ pub fn parse_record(bytes: &[u8]) -> Result<MemoryRecord, MemoryError> {
             return Err(MemoryError::InvalidField(field));
         }
     }
-    if !matches!(
-        r.category.as_str(),
-        "identity" | "fact" | "decision" | "episode"
-    ) {
+    if !valid_category(&r.category) {
         return Err(MemoryError::InvalidField("category"));
     }
     if !valid_text(&r.content, 8192) {

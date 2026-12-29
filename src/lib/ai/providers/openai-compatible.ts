@@ -1,4 +1,5 @@
 import { stripTrailingSlashes } from '../../linear-string.js';
+import { ollamaOpenAIUrl } from '../ollama-endpoint';
 import type { AIProvider, AIRequest, AIResponse } from '../types';
 import { IncompleteProviderResponseError, normalizeOpenAIFinishReason, reportedServedModel } from '../completion';
 
@@ -69,7 +70,7 @@ export class OpenAICompatibleProvider implements AIProvider {
     const model = request.model || this.defaultModel;
     if (!model) throw new Error(`${this.name} model is not configured: missing ${this.config.modelEnv}.`);
 
-    const cleanBaseUrl = stripTrailingSlashes(this.baseUrl);
+    const cleanBaseUrl = this.id === 'ollama' ? ollamaOpenAIUrl(this.baseUrl) : stripTrailingSlashes(this.baseUrl);
     const response = await fetch(`${cleanBaseUrl}/chat/completions`, {
       method: 'POST',
       redirect: 'error',

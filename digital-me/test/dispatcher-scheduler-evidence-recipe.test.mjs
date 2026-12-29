@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
-import {isReviewedDispatcherRecipe} from '../src/dispatcher-recipe-catalog.mjs';
+import {isReviewedDispatcherRecipe,reviewedRepairs} from '../src/dispatcher-recipe-catalog.mjs';
 import {inspectDispatcherRecipes,prepareDispatcherCandidate} from '../src/dispatcher-repair-recipes.mjs';
 import {planDispatcherGrant} from '../src/dispatcher-grant-plan.mjs';
 import {deriveRepair,pinnedProofAssets,pinnedProofAssetsFor,readRepairFiles,repairStatus,recipeId,recipePaths,verifyCandidate} from '../src/dispatcher-scheduler-evidence-recipe.mjs';
@@ -165,7 +165,8 @@ test('post-intake-retry profile recognizes only the reviewed applied tuple, neve
   }
   assert.equal(sha256(currentWorkflow),'789f2ccfaaf85e56baa4b28ad517e3e293e29116ab787ab2af744f8f5e926389');
   const base=git(cwd,'rev-parse','HEAD');
-  const inventory=inspectDispatcherRecipes(cwd,base);
+  // Another reviewed repair may be waiting on this source; it is not what this test is about.
+  const inventory=inspectDispatcherRecipes(cwd,base).map(row=>reviewedRepairs.some(repair=>repair.recipeId===row.recipeId)?{...row,state:'already-applied'}:row);
   assert.equal(inventory.find(row=>row.recipeId===recipeId).state,'already-applied');
   assert.deepEqual(await verifyCandidate(cwd,base),{outcome:'already-applied'});
   assert.throws(()=>deriveRepair(files),/REPAIR_ALREADY_APPLIED/);

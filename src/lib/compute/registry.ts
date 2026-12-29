@@ -40,7 +40,7 @@ export function listComputeResources(): ComputeResource[] {
       status: authenticated ? 'ready' : 'degraded',
       endpoint: ollama,
       concurrency: Math.max(1, Number(env('OLLAMA_CONCURRENCY') || 2)),
-      models: (env('OLLAMA_MODELS') || '').split(',').map(v => v.trim()).filter(Boolean),
+      models: (env('OLLAMA_MODELS') || env('OLLAMA_MODEL') || '').split(',').map(v => v.trim()).filter(Boolean),
       capabilities: ['llm-inference', 'code', 'reasoning', 'local-data', ...(authenticated ? ['authenticated'] : [])]
     });
   }

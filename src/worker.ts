@@ -1340,7 +1340,10 @@ export default {
       incomingUrl.pathname === '/api/autopilot/missions' ||
       incomingUrl.pathname.startsWith('/api/autopilot/missions/')
     ) {
-      const response = await handleAutopilotWorkerRequest(request, incomingUrl.pathname, env);
+      // Close-out is still proxied. Advertise it only when the same egress checks below permit it.
+      const origin = resolveBackendOrigin(env.GLORIFIER_BACKEND_ORIGIN);
+      const closeoutProxyReady = origin !== null && originHostAllowlisted(origin, env.GLORIFIER_BACKEND_ALLOWED_HOSTS);
+      const response = await handleAutopilotWorkerRequest(request, incomingUrl.pathname, env, undefined, closeoutProxyReady);
       if (response) return response;
     }
 

@@ -1,4 +1,5 @@
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { newId } from './new-id';
 
 const query = (text: string, values?: unknown[]) => getPostgresPool().query(text, values);
@@ -25,7 +26,7 @@ let initialized = false;
 
 export async function initializeInventionRegistry() {
   if (initialized) return;
-  await query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS glorifier_invention_registry (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
@@ -41,7 +42,7 @@ export async function initializeInventionRegistry() {
       metadata JSONB NOT NULL DEFAULT '{}'::jsonb
     )
   `);
-  await query(`CREATE INDEX IF NOT EXISTS idx_glorifier_invention_status ON glorifier_invention_registry(status)`);
+  await applySchema(getPostgresPool(), `CREATE INDEX IF NOT EXISTS idx_glorifier_invention_status ON glorifier_invention_registry(status)`);
   initialized = true;
 }
 

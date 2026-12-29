@@ -24,6 +24,8 @@ import {
 } from './autopilot-mission-control.ts';
 import { getPostgresPool } from './db/postgres.ts';
 import { registerAgent } from './governance/agent-control-plane.ts';
+// Registers the close-out tests with this file's existing CI script.
+import './autopilot-mission-closeout.test.ts';
 
 class MemoryMissionStore implements AutopilotMissionStore {
   readonly records = new Map<string, AutopilotMission>();
@@ -119,7 +121,7 @@ test('Autopilot mission creation is idempotent and requester-scoped', async () =
   const duplicate = await createAutopilotMission(store, {
     requester: 'owner-1',
     idempotencyKey: 'request-001',
-    objective: 'A duplicate request must not create a second mission.',
+    objective: 'Continuously maintain the approved engineering backlog.',
     now: '2026-11-13T08:01:00.000Z',
   });
   const otherRequester = await createAutopilotMission(store, {

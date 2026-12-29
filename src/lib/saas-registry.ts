@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export type SaasPlanStatus = 'draft' | 'active' | 'archived';
 export type SaasSubscriptionStatus = 'trialing' | 'active' | 'past_due' | 'cancelled' | 'expired';
 
 export async function initializeSaasRegistry() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS saas_tenants (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, external_ref TEXT,
       status TEXT NOT NULL DEFAULT 'active', metadata JSONB NOT NULL DEFAULT '{}',

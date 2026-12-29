@@ -144,7 +144,7 @@ test('stale owner missions are invalidated through the scoped ledger, never by r
   assert.doesNotMatch(block,/requireThat|LIMIT 101/);
   const statement=block.slice(0,block.indexOf(';\n')+1);
   assert.match(statement,/\.catch\(\(\)=>\(\{status:'STALE_INVALIDATION_INCOMPLETE'\}\)\);$/);
-  assert.ok(entry.includes('reviewRemediation,staleMissions}'));
+  assert.ok(entry.includes('reviewRemediation,staleMissions,interrupted}'));
 });
 
 test('a push to main also starts a tick, because GitHub drops most cron events here',()=>{
@@ -211,4 +211,9 @@ test('publication waits on a fail-closed check of the approval gate, run without
   // Nothing but the gate check feeds the fresh attestation, so the key job is transitively gated.
   assert.doesNotMatch(fresh,/needs: \[dispatcher, publication-approval\]/);
   assert.equal(count(workflow,'needs: [dispatcher, publication-approval]'),1);
+});
+
+test('new interruption recovery is not activated by the existing production workflow',()=>{
+  assert.doesNotMatch(workflow,/DIGITAL_ME_INTERRUPTION_RECOVERY_APPROVED_SOURCE_SHA/);
+  assert.match(entry,/const interrupted=await runApprovedInterruptionRecovery\(\{sourceSha:base,approvedSourceSha:env\.DIGITAL_ME_INTERRUPTION_RECOVERY_APPROVED_SOURCE_SHA\},async\(\)=>\{[\s\S]*return read\(/);
 });

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { after, before, test } from 'node:test';
-import { Pool } from 'pg';
+import { Client, Pool } from 'pg';
 import { PostgresAgentStateStore, type AgentStateQuery } from './agent-state-store.ts';
 // CI runs only the database test files its workflow names, so this one brings its neighbour along.
 import './database-connection-loss.postgres.integration.test.ts';
@@ -138,6 +138,25 @@ test('refreshes running-task leases and refuses late heartbeats after completion
 
   await store.save('task', { ...recentTask, status: 'completed', updatedAt: new Date().toISOString() });
   assert.equal(await store.heartbeatRunningTask(recentTask.id), false, 'late heartbeat must not revive a completed task');
+});
+
+test('only one worker can start the unchanged approved task', async () => {
+  const task = {
+    id: 'task-approval-' + randomUUID(),
+    status: 'awaiting-approval',
+    approvalQuota: { kind: 'customer', uid: 'alice' },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  await store.save('task', task);
+  const altered = { ...task, approvalQuota: { kind: 'owner' } };
+  assert.equal(await store.claimApprovedAgentTask(altered), false);
+  const claims = await Promise.all([store.claimApprovedAgentTask(task), peerStore.claimApprovedAgentTask(task)]);
+  assert.equal(claims.filter(Boolean).length, 1);
+  const running = await store.get<typeof task>('task', task.id);
+  assert.equal(running?.status, 'running');
+  assert.deepEqual(running?.approvalQuota, task.approvalQuota);
+  assert.equal(await store.claimApprovedAgentTask(task), false);
 });
 
 test('isolates task queries by requester before applying the limit', async () => {
@@ -433,4 +452,163 @@ test('PostgreSQL miner workers observe durable peer pause before the next schedu
   assert.equal(resumed.cyclesCompleted, baseline + 1);
   assert.ok(['RUNNING','DEGRADED'].includes(resumed.status));
   await first.read('pause');
+});
+
+// Two processes that start together on an empty database, as after a restore into a new one.
+// Each runs every module's schema setup several times at once, the way first requests do.
+test('every schema setup survives concurrent first use and never waits on a table lock again', { timeout: 60_000 }, async t => {
+  const database = 'glorifier_setup_test_' + randomUUID().replace(/-/g, '');
+  const url = new URL(process.env.AGENT_STATE_TEST_DATABASE_URL!);
+  url.username ||= (await adminPool!.query('SELECT current_user AS name')).rows[0].name;
+  url.pathname = '/' + database;
+  await adminPool!.query(`CREATE DATABASE ${database}`);
+  t.after(() => adminPool!.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`));
+  const program = `
+    import { readdirSync, readFileSync } from 'node:fs';
+    import { getPostgresPool } from './src/lib/db/postgres.ts';
+    const setups = [];
+    for (const file of readdirSync('src/lib', { recursive: true })) {
+      // The A2A runtime keeps its own once-per-process guard.
+      if (!file.endsWith('.ts') || /\\.test\\.|fixture|worker|a2a-runtime/.test(file)) continue;
+      if (!/CREATE TABLE IF NOT EXISTS/.test(readFileSync('src/lib/' + file, 'utf8'))) continue;
+      for (const [name, setup] of Object.entries(await import('./src/lib/' + file))) {
+        if (/^initialize/.test(name) && typeof setup === 'function' && setup.length === 0) setups.push([name, setup]);
+      }
+    }
+    process.send(setups.length);
+    process.on('message', async step => {
+      const failures = [];
+      for (const [name, setup] of setups) {
+        const deadline = new Promise((_, reject) => { if (step === 'locked') setTimeout(reject, 3_000, new Error('waited on a lock')); });
+        const results = await Promise.allSettled(Array.from({ length: 4 }, () => Promise.race([setup(), deadline])));
+        for (const { reason } of results.filter(result => result.status === 'rejected')) failures.push(name + ': ' + (reason?.message ?? reason));
+      }
+      process.send([...new Set(failures)]);
+    });
+    process.on('disconnect', async () => { await getPostgresPool().end(); process.exit(0); });
+  `;
+  const children = [1, 2].map(() => spawn(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', program], {
+    env: { PATH: process.env.PATH, NODE_ENV: 'test', DATABASE_URL: url.toString() },
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  }));
+  t.after(() => { for (const child of children) child.kill('SIGKILL'); });
+  const answers = () => Promise.all(children.map(async child =>
+    (await once(child, 'message', { signal: AbortSignal.timeout(30_000) }))[0]));
+  const run = (step: string) => { const pending = answers(); for (const child of children) child.send(step); return pending; };
+
+  const [found] = await answers();
+  assert.ok(found > 40, `the modules' setups were found (${found})`);
+  assert.deepEqual(await run('first use'), [[], []]);
+
+  // An open write holds the lock that CREATE INDEX needs, and conflicts with ALTER TABLE as well.
+  const writer = new Client({ connectionString: url.toString() });
+  await writer.connect();
+  try {
+    const { rows } = await writer.query("SELECT quote_ident(relname) AS name FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace");
+    await writer.query('BEGIN');
+    await writer.query(`LOCK TABLE ${rows.map(row => row.name).join(', ')} IN ROW EXCLUSIVE MODE`);
+    assert.deepEqual(await run('locked'), [[], []]);
+  } finally { await writer.end(); }
+});
+
+test('asset seeds commit atomically across fresh processes and refuse a conflicting canonical identity', { timeout: 45_000 }, async t => {
+  const database = 'glorifier_asset_seed_test_' + randomUUID().replace(/-/g, '');
+  const url = new URL(process.env.AGENT_STATE_TEST_DATABASE_URL!);
+  url.username ||= (await adminPool!.query('SELECT current_user AS name')).rows[0].name;
+  url.pathname = '/' + database;
+  await adminPool!.query(`CREATE DATABASE ${database}`);
+  const db = new Pool({ connectionString: url.toString() });
+  const children: ReturnType<typeof spawn>[] = [];
+  t.after(async () => {
+    for (const child of children) if (child.exitCode === null) child.kill('SIGKILL');
+    await db.end();
+    await adminPool!.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+  });
+  const program = `
+    import { initializeConnectionRegistry } from './src/lib/connection-registry.ts';
+    import { initializeAssetRegistry } from './src/lib/asset-registry.ts';
+    import { getPostgresPool } from './src/lib/db/postgres.ts';
+    let result;
+    try {
+      await initializeConnectionRegistry();
+      await initializeAssetRegistry();
+      result = 'ok';
+    } catch (error) {
+      result = error?.code ?? 'unknown';
+    } finally {
+      await getPostgresPool().end();
+    }
+    process.send(result, () => process.disconnect());
+  `;
+  const runWorker = async (source: string) => {
+    const child = spawn(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', source], {
+      env: { PATH: process.env.PATH, NODE_ENV: 'test', DATABASE_URL: url.toString() },
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    });
+    children.push(child);
+    // Close follows exit and IPC shutdown. A crash must not leave us waiting for a message.
+    let result: unknown;
+    child.once('message', message => { result = message; });
+    const [code, signal] = await once(child, 'close', { signal: AbortSignal.timeout(15_000) });
+    assert.equal(code, 0, `Asset seed worker failed (${signal ?? 'code ' + code})`);
+    assert.notEqual(result, undefined, 'Asset seed worker exited without a result');
+    return result;
+  };
+
+  await assert.rejects(runWorker('process.exit(17)'), /Asset seed worker failed \(code 17\)/);
+  const initialize = () => runWorker(program);
+  assert.deepEqual(await Promise.all([initialize(), initialize()]), ['ok', 'ok']);
+  assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM canonical_asset_registry')).rows[0].count, 3);
+  assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM canonical_asset_deployments')).rows[0].count, 5);
+
+  // Deliberately inject a contradiction into the disposable database. A restart
+  // must refuse the conflicting identity, not suppress the unique-key error, and
+  // roll back preceding GLR seed updates. No production data is used.
+  await db.query("UPDATE canonical_asset_deployments SET deployment_id='fixture-conflicting-id' WHERE deployment_id='glorifier-erc1155-ethereum-mainnet'");
+  await db.query("UPDATE canonical_asset_registry SET canonical_metadata=JSONB_BUILD_OBJECT('fixture', true) WHERE asset_id='glr'");
+  assert.equal(await initialize(), '23505');
+  const metadata = await db.query("SELECT canonical_metadata FROM canonical_asset_registry WHERE asset_id='glr'");
+  assert.deepEqual(metadata.rows[0].canonical_metadata, { fixture: true });
+  const identity = await db.query("SELECT deployment_id FROM canonical_asset_deployments WHERE asset_id='glorifier-erc1155'");
+  assert.deepEqual(identity.rows, [{ deployment_id: 'fixture-conflicting-id' }]);
+});
+
+test('the setup timeout covers waiting for another process to release the advisory lock', async () => {
+  const { applySchema } = await import('./db/schema-setup.ts');
+  // Bound even a broken implementation, with a different error (57014) if lock_timeout was ineffective.
+  const contender = new Pool({
+    connectionString: process.env.AGENT_STATE_TEST_DATABASE_URL,
+    options: '-c search_path=' + schemaName,
+    statement_timeout: 12_000,
+  });
+  const holder = await pool!.connect();
+  try {
+    await holder.query('BEGIN');
+    await holder.query("SELECT pg_advisory_xact_lock(hashtext('glorifier_schema_setup')::bigint)");
+    await assert.rejects(applySchema(contender, 'SELECT 1;'), { code: '55P03' });
+  } finally {
+    holder.release(true);
+    await contender.end();
+  }
+});
+
+test('a schema setup that failed runs again, and one that succeeded does not', async t => {
+  const { applySchema, forgetAppliedSchema } = await import('./db/schema-setup.ts');
+  const statements = 'CREATE TABLE IF NOT EXISTS setup_probe (id INT); CREATE INDEX IF NOT EXISTS setup_probe_idx ON setup_probe(id);';
+  await pool!.query('CREATE TABLE setup_probe (id INT)');
+  const writer = await pool!.connect();
+  t.after(() => writer.release());
+  await writer.query('BEGIN');
+  await writer.query('INSERT INTO setup_probe VALUES (1)');
+  await assert.rejects(applySchema(pool!, statements), { code: '55P03' }, 'a busy table fails the setup instead of holding up every later write');
+  await writer.query('COMMIT');
+  await Promise.all([applySchema(pool!, statements), applySchema(pool!, statements)]);
+  const indexExists = async () => (await pool!.query("SELECT to_regclass('setup_probe_idx') IS NOT NULL AS present")).rows[0].present;
+  assert.equal(await indexExists(), true, 'retry created the previously blocked index');
+  await pool!.query('DROP TABLE setup_probe');
+  await applySchema(pool!, statements);
+  assert.equal((await pool!.query("SELECT to_regclass('setup_probe') AS name")).rows[0].name, null, 'cached setup leaves the table absent');
+  forgetAppliedSchema(pool!);
+  await applySchema(pool!, statements);
+  assert.equal(await indexExists(), true, 'explicit invalidation reruns the schema');
 });

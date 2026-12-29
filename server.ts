@@ -32,14 +32,18 @@ import {
   runBusinessIntelligenceHealthCheck,
 } from './src/lib/business-intelligence-scientist';
 import { buildGeasBusinessIntelligenceAdvisory, summarizeSearchSourceEvidence } from './src/lib/business-intelligence-pipeline';
-import { agentManifest, agentTaskInferencePatch, createAgentTask, getAgentTask, listAgentCards, listAgentTasks, updateAgentTask, requireAgentTaskUpdate, initializeAgentRuntimePersistence, getAgentRuntimePersistenceStatus, withAgentTaskHeartbeat, getAgentTaskRecoveryObservation, canAccessAgentTask, resolveAgentTaskRequester } from './src/lib/agent-runtime';
+import { agentManifest, agentTaskInferencePatch, claimApprovedAgentTask, createAgentTask, getAgentTask, listAgentCards, listAgentTasks, updateAgentTask, requireAgentTaskUpdate, initializeAgentRuntimePersistence, getAgentRuntimePersistenceStatus, withAgentTaskHeartbeat, getAgentTaskRecoveryObservation, canAccessAgentTask, resolveAgentTaskRequester, type AgentTask } from './src/lib/agent-runtime';
 import { getAutopilotOrchestrationStatus } from './src/lib/autopilot-orchestrator';
-import { initializeAutopilotMissionControl, getAutopilotMissionControlStatus, getAutopilotMissionStore, createAutopilotMission, listAutopilotMissions, getAutopilotMission, AutopilotMissionValidationError } from './src/lib/autopilot-mission-control';
+import { initializeAutopilotMissionControl, getAutopilotMissionControlStatus, getAutopilotMissionStore, admitAutopilotMission, listAutopilotMissions, getAutopilotMission, AutopilotMissionValidationError } from './src/lib/autopilot-mission-control';
+import { AutopilotMissionAdmissionDeniedError, AutopilotMissionIdempotencyConflictError } from './src/lib/autopilot-admission';
+import { backfillAutopilotMissionReceipts, isReservedReceiptReference } from './src/lib/autopilot-mission-closeout';
+import { EvidenceInputError, readEvidenceNodeInput, readOutcomeInput } from './src/lib/evidence-input';
+import { registerAutopilotCloseoutRoutes } from './src/lib/autopilot-closeout-route';
 import { initializeAgentHarnessPersistence, getAgentHarnessPersistenceStatus } from './src/lib/ai/agent-harness';
 import { initializeAgentStateFallbackWhenDatabaseMissing } from './src/lib/agent-persistence-bootstrap';
 import { initializeGLREconomicLayer, glrEconomicPolicy, createGLRPaymentIntent, authorizeGLRPaymentIntent, commitGLRPaymentIntent, recordGLRSettlementEvidence, getGLRPaymentIntent, listGLRPaymentIntents, getGLREconomicSnapshot } from './src/lib/glr-economic-layer';
 import { addBrandTerm, listBrandTerms, listBrandObservations, listBrandAlerts, recordBrandObservation, classifyBrandMatch, isBrandObservationTimestamp } from './src/lib/brand-monitor';
-import { initializeConnectionRegistry, registerConnection, listConnections, getConnection, recordConnectionEvent, requestConnectionApproval, verifyConnection, type ConnectionRecord } from './src/lib/connection-registry';
+import { initializeConnectionRegistry, registerConnection, listConnections, getConnection, recordConnectionEvent, requestConnectionApproval, listPendingConnectionApprovals, getConnectionApproval, decideConnectionApproval, verifyConnection, type ConnectionRecord } from './src/lib/connection-registry';
 import { ensureGlobalProviderConnections, getGlobalCollaborationStatus, recordGlobalCollaboration } from './src/lib/global-collaboration';
 import { performGlobalGlorifierSync, getLatestGlobalSyncManifest } from './src/lib/global-sync';
 import { listRegisteredAgents, synchronizeRegisteredAgents } from './src/lib/agent-registry';
@@ -67,7 +71,7 @@ import { initializeVerifiedOutcomes, recordVerifiedOutcome } from './src/lib/ver
 import { PaymentRefusedError } from './src/lib/payments/paypal';
 import { initializeMonetizationTables, createCheckout, captureCheckout, getSubscription, recordPayPalReversal } from './src/lib/revenue/monetization';
 import { validateSpecialistCouncilInput } from './src/lib/ai/specialist-council';
-import { aiRequestsLeft, reserveAiRequest } from './src/lib/revenue/ai-credits';
+import { aiRequestsLeft, reserveAiRequest, reserveCustomerAiRequest } from './src/lib/revenue/ai-credits';
 import { getFundingStatus } from './src/lib/revenue/gumroad';
 import { getAutonomousGrowthStatus } from './src/lib/autonomous-growth';
 import { initializePayoutRegistry, createPayoutRequest, getAvailablePayoutBalance, listPayoutRequests } from './src/lib/payouts';
@@ -75,7 +79,7 @@ import { LINUX_PHILOSOPHY_ARCHITECTURE } from './src/lib/governance/linux-philos
 import { enrollLinuxHostAgent, authenticateLinuxHostAgent, recordLinuxHostAgentHeartbeat, createLinuxHostAgentTask, claimLinuxHostAgentTask, completeLinuxHostAgentTask, revokeLinuxHostAgent, listLinuxHostAgents, listLinuxHostAgentTasks } from './src/lib/linux-host-agent';
 import { isSafeLinuxHostRuntimeId, isSafeLinuxHostTaskId } from './src/lib/linux-host-agent-contract';
 import { getArchitectureConsolidationSnapshot, listCapabilities, listArchitectureProviders, listSpecialistPlugins, listArchitectureAudit, listVerificationRecords } from './src/lib/governance/architecture-core';
-import { getGeasPolicy, registerAgent, getAgent, listControlledAgents, authorizeAgentAction, quarantineAgent, getEvidenceGraph, addEvidenceNode, linkEvidence, recordAgentTrace, getAgentObservabilitySnapshot, appendProvenanceEvent, listProvenanceEvents, verifyProvenanceChain, getProvenanceArchitecture } from './src/lib/governance';
+import { getGeasPolicy, registerAgent, getAgent, listControlledAgents, authorizeAgentAction, quarantineAgent, getEvidenceGraph, hasEvidenceNode, linkEvidence, recordEvidenceNode, recordAgentTrace, getAgentObservabilitySnapshot, appendProvenanceEvent, listProvenanceEvents, verifyProvenanceChain, getProvenanceArchitecture } from './src/lib/governance';
 import { initializeGeasArchitectureScientist, runGeasArchitectureScan, getLatestGeasArchitectureScan, getGeasArchitectureModel, getGeasArchitectureSources, getGeasArchitecturePatterns, getGeasArchitectureControls, getGeasArchitectureReliabilityContract, getGeasSovereigntyDefaults, createAIImpactAssessment, createFinOpsArchitectureDecision, startGeasArchitectureScientistDaemon } from './src/lib/governance/geas-architecture-scientist';
 import { getPermanentGlorifierStack, validatePermanentStack } from './src/lib/governance/permanent-stack';
 import { getGeasArchitectureManifest, validateGeasArchitectureManifest, evaluateAuthorityChain, attenuateAuthority, createTelemetryEnvelope, getGeasDegradedModeContracts, reconcileGeasArchitecture, persistGeasManifest, persistGeasAuthorityEnvelope, persistGeasTelemetryEnvelope, persistGeasReconciliation, persistGeasFinOpsRecord, initializeGeasReconciliation } from './src/lib/governance/geas-reconciliation';
@@ -584,6 +588,46 @@ app.get('/api/connections', async (req: Request, res: Response) => {
     const connections = await listConnections(req.query.status as any);
     res.json({ ok: true, connections: connections.map((connection) => connectionView(req, connection)) });
   } catch (error) { return unexpectedError(res, 503, 'Connection registry unavailable', error); }
+});
+
+// Before /:id, which would otherwise read "approvals" as a connection.
+app.get('/api/connections/approvals', requireOwner, async (_req: Request, res: Response) => {
+  try { return res.json({ ok: true, approvals: await listPendingConnectionApprovals() }); }
+  catch (error) { return unexpectedError(res, 503, 'Approval requests unavailable', error); }
+});
+
+// An owner can approve a task, but the quota belongs to the original submitter.
+app.post('/api/connections/approvals/:approvalId/decision', requireOwner, async (req: Request, res: Response) => {
+  const decision = req.body?.decision;
+  if (decision !== 'approved' && decision !== 'rejected') return apiError(res, 400, 'decision must be approved or rejected');
+  const decidedBy = String((req as AuthenticatedRequest).auth?.uid || '').trim();
+  if (!decidedBy) return apiError(res, 401, 'Authenticated owner identity is required');
+  try {
+    const approval = await getConnectionApproval(String(req.params.approvalId));
+    if (!approval) return apiError(res, 404, 'Approval request not found');
+    const task = approval.relatedTaskId ? await getAgentTask(approval.relatedTaskId) : null;
+    const taskWaits = task?.status === 'awaiting-approval';
+    if (decision === 'approved' && approval.relatedTaskId) {
+      if (!task || !taskWaits) return apiError(res, 409, 'The task of this request is no longer waiting for approval');
+      const quota = task.approvalQuota;
+      if (approval.action !== 'agent-task' || task.id !== approval.relatedTaskId || !task.approvalRequired ||
+          task.connectionId !== approval.connectionId || task.requester !== approval.requestedBy ||
+          !(quota?.kind === 'owner' || quota?.kind === 'internal' ||
+            (quota?.kind === 'customer' && typeof quota.uid === 'string' && quota.uid.trim() && quota.uid === task.requester))) {
+        return apiError(res, 409, 'The original task and quota identity could not be verified. Reject and resubmit the task.');
+      }
+      const connection = await getConnection(approval.connectionId);
+      if (connection?.status !== 'authorized') return apiError(res, 409, 'Connection is not authorized');
+    }
+    const decided = await decideConnectionApproval(approval.id, decision, decidedBy, taskWaits);
+    if (!decided) return apiError(res, 409, 'This request was already decided');
+    if (!task || !taskWaits) return res.json({ ok: true, approval: decided, executionStarted: false });
+    if (decision === 'rejected') {
+      const rejected = await requireAgentTaskUpdate(task.id, { status: 'failed', error: 'The owner rejected this request. Nothing was run.' });
+      return res.json({ ok: true, approval: decided, executionStarted: false, task: rejected });
+    }
+    return await runAgentTask(res, task);
+  } catch (error) { return unexpectedError(res, 503, 'The decision could not be completed', error); }
 });
 
 app.get('/api/connections/:id', async (req: Request, res: Response) => {
@@ -3041,9 +3085,17 @@ app.post('/api/autopilot/missions', requireOwnerOrInternalService, async (req: R
   const store = getAutopilotMissionStore();
   if (!store) return res.status(503).json({ ok: false, error: 'Durable Autopilot mission persistence is unavailable' });
   try {
-    const mission = await createAutopilotMission(store, { requester, idempotencyKey, objective, title, nextRunAt });
-    return res.status(201).json({ ok: true, accepted: true, executionStarted: false, mission });
+    const { mission, created } = await admitAutopilotMission(store, {
+      requester, idempotencyKey, objective, title, nextRunAt, actorType: internalServiceRequest ? 'system' : 'human',
+    });
+    return res.status(created ? 201 : 200).json({ ok: true, accepted: true, duplicate: !created, executionStarted: false, mission });
   } catch (error) {
+    if (error instanceof AutopilotMissionIdempotencyConflictError) {
+      return res.status(409).json({ ok: false, error: error.message, missionId: error.existing.id });
+    }
+    if (error instanceof AutopilotMissionAdmissionDeniedError) {
+      return res.status(403).json({ ok: false, error: error.message, reasons: error.reasons });
+    }
     return apiError(res, error instanceof AutopilotMissionValidationError ? 400 : 503, 'Autopilot mission could not be accepted', error);
   }
 });
@@ -3081,6 +3133,12 @@ app.get('/api/autopilot/missions/:id', requireOwnerOrInternalService, async (req
   }
 });
 
+registerAutopilotCloseoutRoutes(app, {
+  requireOwner: requireOwner as express.RequestHandler,
+  requireOwnerOrInternalService: requireOwnerOrInternalService as express.RequestHandler,
+  getStore: getAutopilotMissionStore,
+});
+
 app.get('/api/agents/tasks', async (req: Request, res: Response) => {
   const auth = (req as AuthenticatedRequest).auth;
   const requesterUid = typeof auth?.uid === 'string' ? auth.uid.trim() : '';
@@ -3116,69 +3174,38 @@ app.get('/api/agents/tasks/:id', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/agents/tasks', async (req: Request, res: Response) => {
-  const { capability, objective, input, requester: requestedRequester, connectionId } = req.body || {};
-  const auth = (req as AuthenticatedRequest).auth;
-  const requesterUid = typeof auth?.uid === 'string' ? auth.uid.trim() : '';
-  const internalServiceRequest = isInternalServiceRequest(req);
-  const mayOverrideRequester = Boolean((auth && isOwner(auth)) || internalServiceRequest);
-  const defaultRequester = requestedRequester ?? (internalServiceRequest ? 'glorifier-internal-service' : 'human-owner');
-  const requester = resolveAgentTaskRequester(requesterUid, defaultRequester, mayOverrideRequester);
-  if (typeof capability !== 'string' || !capability.trim() || typeof objective !== 'string' || !objective.trim()) {
-    return res.status(400).json({ ok: false, error: 'capability and objective must be non-empty strings' });
-  }
-  if (!requester) {
-    return res.status(401).json({ ok: false, error: 'Authenticated requester identity is required' });
-  }
-
-  let approvalRequired = false;
-  if (connectionId) {
-    const connection = await getConnection(String(connectionId));
-    if (!connection) return res.status(404).json({ ok: false, error: 'Requested connection not found' });
-    approvalRequired = connection.requiresHumanApproval || ['high','critical'].includes(connection.risk);
-    if (connection.status !== 'authorized') {
-      return res.status(409).json({ ok: false, error: 'Connection is not authorized', connection: connectionView(req, connection) });
-    }
-  }
-
-  // Approval-only records do not dispatch. Refuse an unfunded immediate task before
-  // persisting it, so a quota denial cannot leave executable work in the queue.
-  if (!approvalRequired && !await reserveAiRequest(req, res)) return;
-  const runOnFreeGemini = await standingGeminiRun('agent-runtime', req, res);
-  if (runOnFreeGemini === null) return;
-  let task;
+/** Run one accepted agent task and answer with its durable outcome. A failed run is never retried. */
+async function runAgentTask(
+  res: Response,
+  task: AgentTask,
+  runOnFreeGemini?: () => ReturnType<typeof executeThroughProviderRegistry>,
+) {
+  const { requester, capability, objective, input } = task;
   try {
-    task = await createAgentTask({ capability, objective, input, requester, connectionId: connectionId ? String(connectionId) : undefined, approvalRequired });
-  } catch (error) {
-    return apiError(res, 503, 'Agent task persistence is not ready', error);
-  }
-  if (approvalRequired) {
-    let approvalId: string;
-    try {
-      task = await requireAgentTaskUpdate(task.id, { status: 'awaiting-approval' });
-      const approval = await requestConnectionApproval(String(connectionId), requester, 'agent-task', [capability], task.id);
-      approvalId = String(approval.id);
-    } catch (error) {
-      try {
-        await requireAgentTaskUpdate(task.id, { status: 'failed', error: 'Human approval request could not be created.' });
-      } catch (persistenceError) {
-        console.error('[AgentTask] Could not persist failed state after approval-request failure:', persistenceError);
+    if (task.approvalRequired) {
+      if (!task.approvalQuota || !await claimApprovedAgentTask(task)) {
+        return apiError(res, 409, 'The approved task changed or was already claimed.');
       }
-      return apiError(res, 503, 'Human approval request could not be created', error);
+    } else {
+      await requireAgentTaskUpdate(task.id, { status: 'running' });
     }
-    return res.status(202).json({ ok: true, task, status: 'awaiting_human_approval', approvalId, humanApprovalRequired: true });
-  }
-
-  try {
-    await requireAgentTaskUpdate(task.id, { status: 'running' });
   } catch (error) {
     console.error('[AgentTask] Could not persist running state before inference:', error);
     return res.status(503).json({
       ok: false,
       taskId: task.id,
-      status: 'queued',
+      status: task.status,
       error: 'Task was created but could not be marked running durably; inference was not started.',
     });
+  }
+
+  // Only the winner of the durable claim may consume quota. A refusal is terminal.
+  if (task.approvalRequired && task.approvalQuota?.kind === 'customer') {
+    const reservation = await reserveCustomerAiRequest(task.approvalQuota.uid);
+    if (reservation.ok === false) {
+      const failed = await requireAgentTaskUpdate(task.id, { status: 'failed', error: reservation.error });
+      return res.status(reservation.status).json({ ok: false, task: failed, executionStarted: false, error: reservation.error });
+    }
   }
 
   const prompt = [
@@ -3303,7 +3330,67 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
       error: 'Inference completed, but the task result could not be persisted. The result is included in this response only.',
     });
   }
+}
+
+app.post('/api/agents/tasks', async (req: Request, res: Response) => {
+  const { capability, objective, input, requester: requestedRequester, connectionId } = req.body || {};
+  const auth = (req as AuthenticatedRequest).auth;
+  const requesterUid = typeof auth?.uid === 'string' ? auth.uid.trim() : '';
+  const internalServiceRequest = isInternalServiceRequest(req);
+  const mayOverrideRequester = Boolean((auth && isOwner(auth)) || internalServiceRequest);
+  const defaultRequester = requestedRequester ?? (internalServiceRequest ? 'glorifier-internal-service' : 'human-owner');
+  const requester = resolveAgentTaskRequester(requesterUid, defaultRequester, mayOverrideRequester);
+  if (typeof capability !== 'string' || !capability.trim() || typeof objective !== 'string' || !objective.trim()) {
+    return res.status(400).json({ ok: false, error: 'capability and objective must be non-empty strings' });
+  }
+  if (!requester) {
+    return res.status(401).json({ ok: false, error: 'Authenticated requester identity is required' });
+  }
+
+  let approvalRequired = false;
+  if (connectionId) {
+    const connection = await getConnection(String(connectionId));
+    if (!connection) return res.status(404).json({ ok: false, error: 'Requested connection not found' });
+    approvalRequired = connection.requiresHumanApproval || ['high','critical'].includes(connection.risk);
+    if (connection.status !== 'authorized') {
+      return res.status(409).json({ ok: false, error: 'Connection is not authorized', connection: connectionView(req, connection) });
+    }
+  }
+
+  // Approval-only records do not dispatch. Refuse an unfunded immediate task before
+  // persisting it, so a quota denial cannot leave executable work in the queue.
+  if (!approvalRequired && !await reserveAiRequest(req, res)) return;
+  const runOnFreeGemini = await standingGeminiRun('agent-runtime', req, res);
+  if (runOnFreeGemini === null) return;
+  let task;
+  try {
+    task = await createAgentTask({ capability, objective, input, requester, connectionId: connectionId ? String(connectionId) : undefined, approvalRequired });
+  } catch (error) {
+    return apiError(res, 503, 'Agent task persistence is not ready', error);
+  }
+  if (approvalRequired) {
+    let approvalId: string;
+    try {
+      // Never use submitted labels, input or the future approver to infer an exemption.
+      const approvalQuota: AgentTask['approvalQuota'] = internalServiceRequest ? { kind: 'internal' }
+        : isOwner(auth) ? { kind: 'owner' } : { kind: 'customer', uid: auth?.uid ?? '' };
+      task = await requireAgentTaskUpdate(task.id, { status: 'awaiting-approval', approvalQuota });
+      const approval = await requestConnectionApproval(String(connectionId), requester, 'agent-task', [capability], task.id);
+      approvalId = String(approval.id);
+    } catch (error) {
+      try {
+        await requireAgentTaskUpdate(task.id, { status: 'failed', error: 'Human approval request could not be created.' });
+      } catch (persistenceError) {
+        console.error('[AgentTask] Could not persist failed state after approval-request failure:', persistenceError);
+      }
+      return apiError(res, 503, 'Human approval request could not be created', error);
+    }
+    return res.status(202).json({ ok: true, task, status: 'awaiting_human_approval', approvalId, humanApprovalRequired: true });
+  }
+
+  return runAgentTask(res, task, runOnFreeGemini);
 });
+
 app.get('/api/agents/persistence', (_req: Request, res: Response) => {
   res.json({
     ok: true,
@@ -3894,20 +3981,25 @@ app.get('/api/governance/evidence-graph', (_req: Request, res: Response) => {
 
 app.post('/api/governance/evidence-graph/nodes', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
-    const node=addEvidenceNode(req.body?.type, req.body?.payload || {}, req.body?.ref ? String(req.body.ref) : undefined);
+    const input = readEvidenceNodeInput(req.body);
     const actorId = String((req as any).auth?.uid || 'authenticated-actor');
-    const provenance = await appendProvenanceEvent(node.type, actorId, { evidenceNodeId: node.id, payload: node.payload }, { sourceRef: node.ref });
-    return res.status(201).json({ok:true,node,provenance});
-  } catch(error) { return apiError(res,400,'Unable to add evidence node',error); }
+    const recorded = await recordEvidenceNode(input, node =>
+      appendProvenanceEvent(node.type, actorId, { evidenceNodeId: node.id, payload: node.payload }, { sourceRef: node.ref }));
+    return res.status(201).json({ ok: true, ...recorded });
+  } catch (error) {
+    if (error instanceof EvidenceInputError) return apiError(res, 400, error.message);
+    return unexpectedError(res, 503, 'Unable to add evidence node', error);
+  }
 });
 
 app.post('/api/governance/evidence-graph/edges', requireOwnerOrInternalService, async (req: Request, res: Response) => {
+  const from = String(req.body?.from || ''), to = String(req.body?.to || ''), relation = String(req.body?.relation || 'supports');
+  if (!hasEvidenceNode(from) || !hasEvidenceNode(to)) return apiError(res, 400, 'Both evidence nodes must exist before linking.');
   try {
-    const edge=linkEvidence(String(req.body?.from || ''),String(req.body?.to || ''),String(req.body?.relation || 'supports'));
     const actorId = String((req as any).auth?.uid || 'authenticated-actor');
-    const provenance = await appendProvenanceEvent('evidence', actorId, { evidenceEdge: edge });
-    return res.status(201).json({ok:true,edge,provenance});
-  } catch(error) { return apiError(res,400,'Unable to link evidence',error); }
+    const provenance = await appendProvenanceEvent('evidence', actorId, { evidenceEdge: { from, to, relation } });
+    return res.status(201).json({ ok: true, edge: linkEvidence(from, to, relation), provenance });
+  } catch (error) { return unexpectedError(res, 503, 'Unable to link evidence', error); }
 });
 
 app.get('/api/governance/provenance/architecture', (_req: Request, res: Response) => {
@@ -3940,6 +4032,9 @@ app.post('/api/governance/provenance/events', requireOwnerOrInternalService, asy
     if (!type || !actorId) return apiError(res, 400, 'type and actorId are required');
     const allowed = ['observation','opportunity','analysis','decision','authorization','action','external-result','evidence','verification','economic-outcome','trust-anchor'];
     if (!allowed.includes(type)) return apiError(res, 400, 'Unsupported provenance event type');
+    if (isReservedReceiptReference(String(req.body?.externalRef || ''))) {
+      return apiError(res, 400, 'This external reference is reserved for mission receipts');
+    }
     const event = await appendProvenanceEvent(type as any, actorId, req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : {}, {
       sourceRef: req.body?.sourceRef ? String(req.body.sourceRef) : undefined,
       externalRef: req.body?.externalRef ? String(req.body.externalRef) : undefined
@@ -4174,22 +4269,12 @@ app.put('/api/app-state', async (req: Request, res: Response) => {
 
 app.post('/api/evidence/outcomes', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
-    const body = req.body || {};
-    const outcome = await recordVerifiedOutcome({
-      opportunityRef: String(body.opportunityRef || 'command-center-action'),
-      governanceEventId: body.governanceEventId ? String(body.governanceEventId) : null,
-      observedWhat: body.observedWhat || {},
-      opportunityWhat: body.opportunityWhat || {},
-      actionWhat: body.actionWhat || {},
-      authorizedBy: body.authorizedBy ? String(body.authorizedBy) : 'human-owner',
-      authorizationAt: body.authorizationAt || new Date().toISOString(),
-      evidence: Array.isArray(body.evidence) ? body.evidence : [],
-      economicOutcome: body.economicOutcome || {},
-      actor: body.actor || 'command-center'
-    });
-    res.status(201).json({ ok: true, outcome });
+    const actor = String((req as AuthenticatedRequest).auth?.uid || 'glorifier-internal-service');
+    const outcome = await recordVerifiedOutcome({ ...readOutcomeInput(req.body), actor });
+    return res.status(201).json({ ok: true, outcome });
   } catch (error) {
-    apiError(res, 400, error instanceof Error ? error.message : 'Unable to record evidence');
+    if (error instanceof EvidenceInputError) return apiError(res, 400, error.message);
+    return unexpectedError(res, 503, 'Unable to record evidence', error);
   }
 });
 
@@ -4511,7 +4596,13 @@ async function initializeBackend(): Promise<void> {
     ['repository free AI provider quota ledger', initializeRepositoryProviderBudget],
     ['federated A2A v3 persistence', initializeFederatedA2AV3],
     ['agent task persistence', initializeAgentRuntimePersistence],
-    ['Autopilot mission persistence', initializeAutopilotMissionControl],
+    ['Autopilot mission persistence', async () => {
+      await initializeAutopilotMissionControl();
+      // A receipt is evidence about finished work; failing to add one must not stop the server.
+      const store = getAutopilotMissionStore();
+      if (store) await backfillAutopilotMissionReceipts(store).catch(error =>
+        console.warn('[Autopilot] receipt backfill deferred:', error instanceof Error ? error.message : 'unknown error'));
+    }],
     ['agent harness session persistence', initializeAgentHarnessPersistence],
     ['revenue ledger', initializeRevenueLedger],
     ['plans and credits', initializeMonetizationTables],

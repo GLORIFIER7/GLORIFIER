@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { registerConnection, getConnection, requestConnectionApproval, recordConnectionEvent } from './connection-registry';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export const OPENPROFILE_INTEGRATION = {
   id: 'openprofile',
@@ -26,7 +27,7 @@ export const OPENPROFILE_INTEGRATION = {
 };
 
 export async function initializeOpenProfileIntegration() {
-  await getPostgresPool().query(`CREATE TABLE IF NOT EXISTS openprofile_oidc_states (state TEXT PRIMARY KEY, nonce TEXT NOT NULL, code_verifier TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), expires_at TIMESTAMPTZ NOT NULL, actor TEXT NOT NULL);`);
+  await applySchema(getPostgresPool(), `CREATE TABLE IF NOT EXISTS openprofile_oidc_states (state TEXT PRIMARY KEY, nonce TEXT NOT NULL, code_verifier TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), expires_at TIMESTAMPTZ NOT NULL, actor TEXT NOT NULL);`);
   const clientIdConfigured = Boolean(process.env.OPENPROFILE_CLIENT_ID);
   return registerConnection({
     id: 'conn-openprofile',

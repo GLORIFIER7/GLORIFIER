@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 import { aiOrchestrator } from './ai/orchestrator';
 import { runSpecialistCouncil, specialistRoles } from './ai/specialist-council';
 import { selectGovernanceCouncilRoles } from './governance-council-roles';
@@ -47,7 +48,7 @@ let initialized = false;
 
 export async function initializeGovernanceLoop() {
   if (initialized) return;
-  await query(`
+  await applySchema(getPostgresPool(), `
     CREATE TABLE IF NOT EXISTS glorifier_governance_cycles (
       id TEXT PRIMARY KEY,
       task_id TEXT NOT NULL,

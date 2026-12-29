@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
+import { applySchema } from './db/schema-setup';
 
 export type RevenueEventType =
   | 'finding-accepted'
@@ -33,7 +34,7 @@ export interface BountyRevenueSummary {
 
 export async function initializeBountyRevenueLedger() {
   const db = getPostgresPool();
-  await db.query(`
+  await applySchema(db, `
     CREATE TABLE IF NOT EXISTS bounty_revenue_ledger (
       id TEXT PRIMARY KEY,
       program_id TEXT NOT NULL,

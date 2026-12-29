@@ -7,9 +7,10 @@ import {
 } from '../lib/linux-host-control';
 import { defaultPolicy } from '../data/initialData';
 import { createPolicyHolder, policyStore } from '../lib/policy-changes';
-import { filterAgents, isKnownEmpty, listReadProblem, readableAnalysis } from '../lib/screen-results';
+import { approvalOutcome, filterAgents, isKnownEmpty, listReadProblem, readableAnalysis } from '../lib/screen-results';
 import { createSaveQueue } from '../lib/save-queue';
 import { requestSentinelPatch } from '../lib/sentinel-patch-request';
+import { missionVerdict, type MissionReport } from '../lib/mission-screen';
 import type { CodeSentinelError, DataFootprintSource, SentinelBotState } from '../types';
 import { AICeoControl } from './AICeoControl';
 import { AgentMinerDashboard } from './AgentMinerDashboard';
@@ -19,6 +20,8 @@ import { AgentNetworkDashboard } from './AgentNetworkDashboard';
 import { ConnectionAuthorizationDashboard } from './ConnectionAuthorizationDashboard';
 import { IntegrationExternalLink } from './IntegrationExternalLink';
 import { LinuxHostControl } from './LinuxHostControl';
+import { MissionControl, MissionReportButton, MissionReportView } from './MissionControl';
+import { PendingApprovalList } from './PendingConnectionApprovals';
 import { SocialSignInButton } from './SocialSignInButton';
 
 test('omits external integration anchors for rejected URLs', () => {
@@ -252,4 +255,61 @@ test('saves go out one at a time, so an older one cannot land last', async () =>
   await settle();
   assert.deepEqual(sent.slice(5).map(({ state }) => state), [{ grants: ['of the second account'] }]);
   assert.deepEqual(problems.slice(3), [null], 'the first account\'s failure is not shown to the second');
+});
+
+test('an approval request says what a tap does, and its outcome is never better than the task', () => {
+  const approval = { id: 'a1', connectionId: 'c1', connectionName: 'CRM', requestedBy: 'agent-1', action: 'agent-task', scope: ['research'], relatedTaskId: 't1', createdAt: '2026-01-01T00:00:00.000Z' };
+  const markup = (relatedTaskId: string | null) => renderToStaticMarkup(createElement(PendingApprovalList, { approvals: [{ ...approval, relatedTaskId }], busy: null, onDecide: () => {} }));
+  assert.match(markup('t1'), /aria-label="Approve and run the request for CRM"[^>]*>Approve and run<\/button>/);
+  assert.match(markup(null), /aria-label="Approve the request for CRM"[^>]*>Approve<\/button>/);
+  assert.match(markup('t1'), /aria-label="Reject the request for CRM"/);
+  assert.match(markup(null), /runs nothing/);
+  assert.doesNotMatch(markup(null), /Approve and run/);
+  assert.equal(approvalOutcome('rejected', true, {}), 'Rejected. Nothing was run.');
+  assert.match(approvalOutcome('approved', true, { task: { status: 'completed' } }), /ran and finished/);
+  assert.match(approvalOutcome('approved', false, { task: { status: 'failed', error: 'no provider' } }), /failed: no provider/);
+  assert.match(approvalOutcome('approved', true, { executionStarted: false }), /Nothing was run/);
+  assert.equal(approvalOutcome('approved', false, { error: 'Already decided' }), 'Already decided');
+});
+
+test('reports are gated by server capability and can be refreshed while selected', () => {
+  const render = (available: boolean, selected: boolean, busy = false) =>
+    renderToStaticMarkup(createElement(MissionReportButton, {
+      available, selected, busy, title: 'Verify receipt', onRead: () => {},
+    }));
+  assert.equal(render(false, false), '');
+  assert.equal(render(false, true), '');
+  assert.match(render(true, false), /aria-label="Open report for Verify receipt"/);
+  assert.match(render(true, true), /aria-label="Refresh report for Verify receipt"/);
+  assert.match(render(true, true, true), /disabled/);
+});
+
+test('a mission report offers only the decisions its state allows, and is never called finished too early', () => {
+  const base: MissionReport = {
+    missionId: 'm1', final: false, status: 'reconciliation-required', reportSha256: 'a'.repeat(64), endToEndComplete: false,
+    outstanding: ['durable-receipt', 'reconciliation'],
+    stages: [{ stage: 'reconciliation', state: 'missing', detail: '1 step(s) have an unknown effect.' }],
+    record: { steps: [{ id: 'branch', objective: 'Create the branch.', status: 'reconciliation-required' }] },
+  };
+  const markup = (report: MissionReport) => renderToStaticMarkup(createElement(MissionReportView, {
+    report, busy: false, onCancel: () => {}, onReconcile: () => {}, onReview: () => {},
+  }));
+  const steps = [...base.record.steps, { id: 'verify', objective: 'Verify the change.', status: 'reconciliation-required' }];
+  const multiple = markup({ ...base, record: { steps } });
+  for (const step of steps) {
+    assert.ok(multiple.includes(`>${step.objective}</legend>`));
+    for (const label of ['It happened', 'It did not happen', 'Where you saw that']) {
+      assert.ok(multiple.includes(`aria-label="${label} for step ${step.id}"`));
+    }
+  }
+  assert.match(markup(base), /It did not happen/);
+  assert.match(markup(base), /Cancel mission/);
+  assert.doesNotMatch(markup(base), /Accept this report/);
+  assert.match(missionVerdict(base), /not final yet/);
+  const closed: MissionReport = { ...base, final: true, status: 'completed', outstanding: ['independent-review'], record: { steps: [] } };
+  assert.match(markup(closed), /Accept this report/);
+  assert.doesNotMatch(markup(closed), /Cancel mission|It did not happen/);
+  assert.equal(missionVerdict(closed), 'Completed. Still open: Independent review.');
+  assert.equal(missionVerdict({ ...closed, outstanding: [], endToEndComplete: true }), 'Finished and confirmed at every stage.');
+  assert.doesNotMatch(renderToStaticMarkup(createElement(MissionControl)), /No missions yet/, 'nothing was read at the first paint');
 });

@@ -52,3 +52,14 @@ export function dataStatusFigures(summary: DataStatusSummary): Array<[label: str
   ];
   return figures.filter((figure): figure is [string, number] => typeof figure[1] === 'number');
 }
+
+type DecisionAnswer = { error?: string; executionStarted?: boolean; task?: { status?: string; error?: string } };
+
+/** What an approval decision led to. A task that was approved but failed is never shown as done. */
+export function approvalOutcome(decision: 'approved' | 'rejected', ok: boolean, answer: DecisionAnswer): string {
+  if (decision === 'rejected' && ok) return 'Rejected. Nothing was run.';
+  if (answer.task?.status === 'completed') return 'Approved. The task ran and finished; its result is on the task.';
+  if (answer.task?.status === 'failed') return `Approved, but the task failed: ${answer.task.error || 'no reason was given'}`;
+  if (ok && answer.executionStarted === false) return 'Approved and recorded. Nothing was run.';
+  return answer.error || 'The decision could not be completed.';
+}
