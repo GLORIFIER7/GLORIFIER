@@ -17,7 +17,7 @@ const definitions: ProviderDefinition[] = [
  {id:'qwen',name:'Alibaba Qwen',kind:'openai-compatible',endpoint:'',keyEnv:'QWEN_API_KEY',baseUrlEnv:'QWEN_BASE_URL',modelEnv:'QWEN_MODEL',capabilities:['chat','reasoning','code']},
  {id:'xai',name:'xAI',kind:'openai-compatible',endpoint:'https://api.x.ai/v1',keyEnv:'XAI_API_KEY',baseUrlEnv:'XAI_BASE_URL',modelEnv:'XAI_MODEL',defaultModel:'grok-4',capabilities:['chat','reasoning','code']},
  {id:'mistral',name:'Mistral AI',kind:'openai-compatible',endpoint:'https://api.mistral.ai/v1',keyEnv:'MISTRAL_API_KEY',baseUrlEnv:'MISTRAL_BASE_URL',modelEnv:'MISTRAL_MODEL',defaultModel:'mistral-large-latest',capabilities:['chat','reasoning','code']},
- {id:'deepseek',name:'DeepSeek',kind:'openai-compatible',endpoint:'https://api.deepseek.com/v1',keyEnv:'DEEPSEEK_API_KEY',baseUrlEnv:'DEEPSEEK_BASE_URL',modelEnv:'DEEPSEEK_MODEL',defaultModel:'deepseek-reasoner',capabilities:['chat','reasoning','code']},
+ {id:'deepseek',name:'DeepSeek',kind:'openai-compatible',endpoint:'https://api.deepseek.com/v1',keyEnv:'DEEPSEEK_API_KEY',baseUrlEnv:'DEEPSEEK_BASE_URL',modelEnv:'DEEPSEEK_MODEL',capabilities:['chat','reasoning','code']},
  {id:'groq',name:'Groq',kind:'openai-compatible',endpoint:'https://api.groq.com/openai/v1',keyEnv:'GROQ_API_KEY',baseUrlEnv:'GROQ_BASE_URL',modelEnv:'GROQ_MODEL',defaultModel:'llama-4-scout',capabilities:['chat','reasoning','code']},
  {id:'together',name:'Together AI',kind:'openai-compatible',endpoint:'',keyEnv:'TOGETHER_API_KEY',baseUrlEnv:'TOGETHER_BASE_URL',modelEnv:'TOGETHER_MODEL',capabilities:['chat','reasoning','code']},
  {id:'fireworks',name:'Fireworks AI',kind:'openai-compatible',endpoint:'',keyEnv:'FIREWORKS_API_KEY',baseUrlEnv:'FIREWORKS_BASE_URL',modelEnv:'FIREWORKS_MODEL',capabilities:['chat','reasoning','code']},
@@ -222,7 +222,40 @@ function reasonFor(
   }
   return redactProviderDiagnostic(body);
 }
-async function fetchJson(url:string,headers:Record<string,string>,init:RequestInit={}) { const response=await fetch(url,{...init,headers,signal:AbortSignal.timeout(5000)}); const text=await response.text(); let body:any=null; try{body=JSON.parse(text);}catch{} return {response,text,body}; }
+const MAX_PROVIDER_CATALOG_BYTES = 2 * 1024 * 1024;
+async function fetchJson(url: string, headers: Record<string, string>, init: RequestInit = {}) {
+ // Credentials are bound to the configured origin; don't follow an upstream redirect.
+ const response = await fetch(url, { ...init, headers, redirect: 'error', signal: AbortSignal.timeout(5000) });
+ if (response.redirected || (response.status >= 300 && response.status < 400)) {
+  await response.body?.cancel().catch(() => undefined);
+  throw new Error('provider_catalog_redirect_refused');
+ }
+ if (Number(response.headers.get('content-length') || 0) > MAX_PROVIDER_CATALOG_BYTES) {
+  await response.body?.cancel().catch(() => undefined);
+  throw new Error('provider_catalog_response_too_large');
+ }
+ const reader = response.body?.getReader();
+ const chunks: Uint8Array[] = [];
+ let size = 0;
+ if (reader) {
+  try {
+   for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_PROVIDER_CATALOG_BYTES) throw new Error('provider_catalog_response_too_large');
+    chunks.push(value);
+   }
+  } catch (error) {
+   await reader.cancel().catch(() => undefined);
+   throw error;
+  } finally { reader.releaseLock(); }
+ }
+ const text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size));
+ let body: any = null;
+ try { body = JSON.parse(text); } catch { /* unsupported response */ }
+ return { response, text, body };
+}
 async function probe(d:ProviderDefinition):Promise<DiscoveredProvider> {
  const requestEndpoint=endpointFor(d), endpoint=safeEndpointForDiagnostics(requestEndpoint), checked=new Date().toISOString();
  const credentialConfigured=Boolean(d.keyEnv ? env(d.keyEnv) : true);
