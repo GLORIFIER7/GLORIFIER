@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { recordConnectionEvent, registerConnection, registerConnectionWithEventAtomically, withdrawConnectionAuthorizationOutsideGeneration } from '../connection-registry.ts';
 import { redactUrlCredentials } from '../credential-redaction.ts';
 import { ollamaModelNames, ollamaServerUrl } from './ollama-endpoint.ts';
+import { servedModelEvidence } from './completion.ts';
 
 export type ProviderAvailability = 'available' | 'unconfigured' | 'quota_exhausted' | 'rate_limited' | 'auth_failure' | 'capability_mismatch' | 'unreachable' | 'error';
 export interface DiscoveredProvider { id:string; name:string; kind:'native'|'openai-compatible'|'router'|'self-hosted'; endpoint:string; configured:boolean; authenticated:boolean; availability:ProviderAvailability; capabilities:string[]; models:string[]; latencyMs:number|null; lastCheckedAt:string|null; cooldownUntil:string|null; reason:string|null; authorization:'configured'|'pending'|'not-configured'; inferenceVerifiedAt?:string|null; }
@@ -254,21 +255,21 @@ async function probe(d:ProviderDefinition):Promise<DiscoveredProvider> {
   return {id:d.id,name:d.name,kind:d.kind,endpoint,configured:true,authenticated:result.response.ok && hasSupportedModelList,availability,capabilities:d.capabilities,models,latencyMs:Date.now()-started,lastCheckedAt:checked,cooldownUntil:null,reason:diagnosticReason,authorization:process.env[(d.id==='huggingface'?'HF':d.id.toUpperCase())+'_AUTHORIZED']==='true'?'configured':'pending'};
  } catch(error) { return {id:d.id,name:d.name,kind:d.kind,endpoint,configured:true,authenticated:false,availability:'unreachable',capabilities:d.capabilities,models:[],latencyMs:Date.now()-started,lastCheckedAt:checked,cooldownUntil:null,reason:redactProviderDiagnostic(error instanceof Error?error.message:String(error)),authorization:'pending'}; }
 }
-export function captureProviderInferenceVerification(providerId: string): ((modelId?: string) => Promise<void>) | undefined {
+export function captureProviderInferenceVerification(providerId: string): ((requestedModel?: string, servedModel?: string) => Promise<void>) | undefined {
  if (providerId !== 'nvidia' || process.env.NVIDIA_AUTHORIZED !== 'true') return;
  const definition = definitions.find((candidate) => candidate.id === providerId);
  if (!definition || !env(definition.keyEnv) || !endpointFor(definition)) return;
  const fingerprint = providerConfigurationFingerprint(definition);
  const generation = observeConfigurationGeneration(definition);
  let used = false;
- return async (modelId) => {
+ return async (requestedModel, servedModel) => {
   if (used) return;
   used = true;
-  await recordProviderInferenceVerification(definition, fingerprint, generation, modelId);
+  await recordProviderInferenceVerification(definition, fingerprint, generation, requestedModel, servedModel);
  };
 }
 
-async function recordProviderInferenceVerification(definition: ProviderDefinition, fingerprint: string, generation: string, modelId?: string): Promise<void> {
+async function recordProviderInferenceVerification(definition: ProviderDefinition, fingerprint: string, generation: string, requestedModel?: string, servedModel?: string): Promise<void> {
  const providerId = definition.id;
  const isCurrent = () => process.env.NVIDIA_AUTHORIZED === 'true' &&
   observeConfigurationGeneration(definition) === generation;
@@ -293,7 +294,8 @@ async function recordProviderInferenceVerification(definition: ProviderDefinitio
  inferenceVerifiedAt.set(providerId, Date.parse(verifiedAt));
  inferenceVerifiedGeneration.set(providerId, generation);
  snapshotConfiguration.set(providerId, fingerprint);
- const normalizedModel = typeof modelId === 'string' ? modelId.trim() : '';
+ // A reported snapshot is evidence, not a newly discovered routing candidate.
+ const normalizedModel = typeof requestedModel === 'string' ? requestedModel.trim() : '';
  const models = normalizedModel
   ? [...new Set([...current.models, normalizedModel])]
   : current.models;
@@ -316,6 +318,7 @@ async function recordProviderInferenceVerification(definition: ProviderDefinitio
  // configuration is still current; otherwise neither is published.
  if (!process.env.DATABASE_URL) return;
  try {
+  const evidence = servedModelEvidence(normalizedModel, servedModel);
   const verificationExpiresAt = new Date(Date.parse(verifiedAt) + NVIDIA_INFERENCE_VERIFICATION_TTL_MS).toISOString();
   const committed = await registerConnectionWithEventAtomically({
    id: 'provider-nvidia',
@@ -335,7 +338,9 @@ async function recordProviderInferenceVerification(definition: ProviderDefinitio
     endpoint: safeEndpointForDiagnostics(endpointFor(definition)),
     availability: 'available',
     models,
-    lastInferenceModel: normalizedModel || null,
+    lastInferenceModel: evidence.servedModel,
+    lastInferenceRequestedModel: normalizedModel || null,
+    lastInferenceModelVerification: evidence.servedModelVerification,
     inferenceVerified: true,
     inferenceVerifiedAt: verifiedAt,
     inferenceVerificationExpiresAt: verificationExpiresAt,
@@ -346,7 +351,9 @@ async function recordProviderInferenceVerification(definition: ProviderDefinitio
    eventType: 'provider_inference_verified',
    actor: 'provider-registry',
    details: {
-    modelId: normalizedModel || null,
+    modelId: evidence.servedModel,
+    requestedModel: normalizedModel || null,
+    ...evidence,
     verifiedAt,
     verificationExpiresAt,
     evidence: 'successful inference response after explicit NVIDIA_AUTHORIZED=true configuration',
