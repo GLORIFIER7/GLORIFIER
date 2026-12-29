@@ -32,7 +32,7 @@ class ClientTests(unittest.TestCase):
         from offline_demo import run_demo
 
         output = io.StringIO()
-        with patch("glorifier_neural_client.build_opener", side_effect=AssertionError("unexpected network transport")):
+        with patch("glorifier_neural_client.urlopen", side_effect=AssertionError("unexpected network transport")):
             with redirect_stdout(output):
                 run_demo()
         self.assertEqual(output.getvalue().splitlines(), [

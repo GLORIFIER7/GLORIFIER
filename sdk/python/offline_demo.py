@@ -1,6 +1,7 @@
 """Five-minute, credential-free tour of the Neural SDK using synthetic responses."""
 import io
 import json
+from email.message import Message
 from urllib.error import HTTPError
 from unittest.mock import patch
 
@@ -12,7 +13,10 @@ _FIXTURE_TOKEN = "offline-demo-not-a-credential"
 
 class FixtureResponse(io.BytesIO):
     status = 200
-    headers = None
+
+    def __init__(self, body: bytes) -> None:
+        super().__init__(body)
+        self.headers = Message()
 
 
 def run_demo() -> None:
