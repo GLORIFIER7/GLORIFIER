@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "repository": "GLORIFIER7/GLORIFIER",
+  "proposal": 1625,
+  "base": "b3bc78417214042c6840cfb61936ee6d9cf31696",
+  "head": "c99769ddce697b36218c9dc4b79459bf61346d53",
+  "paths": [
+    "src/lib/ai/provider-discovery.test.ts",
+    "src/lib/ai/provider-discovery.ts",
+    "src/lib/ai/registry.ts"
+  ],
+  "digest": "8a3b30d5123feda88110c1b0804fcb454ba588a2a0bbd21d21f4f8f376e3707c"
+}
