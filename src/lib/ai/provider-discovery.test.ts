@@ -800,7 +800,7 @@ test('credential-bearing provider discovery refuses redirects and oversized cata
         targetCalls++;
         assert.equal(init?.redirect, 'error');
         assert.equal(new Headers(init?.headers).get('x-goog-api-key'), process.env.GEMINI_API_KEY);
-        if (fixture === 'redirect') return new Response(null, { status: 302, headers: { location: 'https://untrusted.example.invalid/' } });
+        if (fixture === 'redirect') throw new TypeError('fetch failed: redirect mode is error');
         if (fixture === 'declared-oversize') return new Response('ignored', { headers: { 'content-length': '2097153' } });
         return new Response(new ReadableStream({
           start(controller) { controller.enqueue(new Uint8Array(2097153)); },
