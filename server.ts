@@ -3090,7 +3090,7 @@ app.post('/api/autopilot/missions', requireOwnerOrInternalService, async (req: R
     return res.status(created ? 201 : 200).json({ ok: true, accepted: true, duplicate: !created, executionStarted: false, mission });
   } catch (error) {
     if (error instanceof AutopilotMissionIdempotencyConflictError) {
-      return res.status(409).json({ ok: false, error: error.message, missionId: error.existing.id });
+      return res.status(409).json({ ok: false, code: 'IDEMPOTENCY_KEY_REUSED', error: error.message, missionId: error.existing.id });
     }
     if (error instanceof AutopilotMissionAdmissionDeniedError) {
       return res.status(403).json({ ok: false, error: error.message, reasons: error.reasons });

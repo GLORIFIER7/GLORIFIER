@@ -9,7 +9,7 @@ starts, retries or approves execution.
 
 | Route | What it does |
 | --- | --- |
-| `POST /api/autopilot/missions` | Queues a mission. The policy decision that admitted it is stored as `admission`. The same key with the same objective returns the stored mission (`200`, `duplicate: true`). The same key with other work is refused (`409`). |
+| `POST /api/autopilot/missions` | Queues a mission. The policy decision that admitted it is stored as `admission`. The same key with the same objective returns the stored mission (`200`, `duplicate: true`). The same key with other work is refused (`409`, `code: IDEMPOTENCY_KEY_REUSED`), and the screen then takes a new key. |
 | `POST /api/autopilot/missions/:id/cancel` | Body `{ "reason": "..." }`. Stops the mission and takes the lease from its worker. |
 | `POST /api/autopilot/missions/:id/reconcile` | Body `{ "decisions": [{ "stepId", "outcome", "evidenceRef", "note"? }] }`. Settles every step whose effect is unknown. `outcome` is `effect-confirmed` or `effect-absent`. |
 | `GET /api/autopilot/missions/:id/report` | One report with a stage for each part of the chain, from the objective to the outcome. |

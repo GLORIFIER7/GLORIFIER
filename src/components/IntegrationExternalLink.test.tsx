@@ -10,7 +10,7 @@ import { createPolicyHolder, policyStore } from '../lib/policy-changes';
 import { approvalOutcome, filterAgents, isKnownEmpty, listReadProblem, readableAnalysis } from '../lib/screen-results';
 import { createSaveQueue } from '../lib/save-queue';
 import { requestSentinelPatch } from '../lib/sentinel-patch-request';
-import { missionVerdict, type MissionReport } from '../lib/mission-screen';
+import { missionVerdict, reusedKeyMessage, type MissionReport } from '../lib/mission-screen';
 import type { CodeSentinelError, DataFootprintSource, SentinelBotState } from '../types';
 import { AICeoControl } from './AICeoControl';
 import { AgentMinerDashboard } from './AgentMinerDashboard';
@@ -312,4 +312,9 @@ test('a mission report offers only the decisions its state allows, and is never 
   assert.equal(missionVerdict(closed), 'Completed. Still open: Independent review.');
   assert.equal(missionVerdict({ ...closed, outstanding: [], endToEndComplete: true }), 'Finished and confirmed at every stage.');
   assert.doesNotMatch(renderToStaticMarkup(createElement(MissionControl)), /No missions yet/, 'nothing was read at the first paint');
+});
+
+test('only a key that already belongs to a mission is replaced, so a lost answer never blocks or doubles a request', () => {
+  assert.match(String(reusedKeyMessage('IDEMPOTENCY_KEY_REUSED')), /did arrive/);
+  for (const code of [undefined, 'BACKEND_ORIGIN_NOT_CONFIGURED']) assert.equal(reusedKeyMessage(code), null);
 });

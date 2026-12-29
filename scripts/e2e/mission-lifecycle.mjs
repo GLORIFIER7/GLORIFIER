@@ -235,7 +235,8 @@ async function main() {
     assert.equal((await call('POST', '/api/autopilot/missions', { as: null, body })).status, 401);
     assert.equal((await call('POST', '/api/autopilot/missions', { as: 'e2e-stranger', body })).status, 403);
     assert.equal((await call('GET', `/api/autopilot/missions/${readOnly.id}/report`, { as: 'e2e-stranger' })).status, 403);
-    assert.equal((await call('POST', '/api/autopilot/missions', { body })).status, 409);
+    const reused = await call('POST', '/api/autopilot/missions', { body });
+    assert.deepEqual([reused.status, reused.body.code], [409, 'IDEMPOTENCY_KEY_REUSED']);
   });
   await check('persistent-storage', 'the missions are rows in PostgreSQL with the admission in their payload', async () => {
     const { rows } = await pool.query("SELECT id, status, payload->'admission'->>'decision' AS decision FROM glorifier_autopilot_missions ORDER BY created_at");
