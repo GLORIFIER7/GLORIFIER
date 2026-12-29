@@ -99,6 +99,57 @@ test('Linux host task lifecycle in PostgreSQL', async (t) => {
     await assert.rejects(createLinuxHostAgentTask(runtimeId, 'host.info', actor), /fresh heartbeat/);
     await recordLinuxHostAgentHeartbeat(runtimeId, host);
 
+    await t.test('a real interrupted enrollment keeps the write failure, discards its connection, and leaves no host', { timeout: 15_000 }, async sub => {
+      // The fixture database and role are already verified above. Terminate only the
+      // checked-out backend for this enrollment; the actor/diagnostic host is untouched.
+      const interrupter = new Client({ connectionString: url, connectionTimeoutMillis: 5_000 });
+      await interrupter.connect();
+      const connect = pool.connect.bind(pool);
+      const name = 'interrupted enrollment fixture';
+      let writeFailure: unknown;
+      let discarded = false;
+      let terminated = false;
+      let writes = 0;
+      const checkout = sub.mock.method(pool, 'connect', async () => {
+        const client = await connect();
+        const query = client.query.bind(client);
+        const release = client.release.bind(client);
+        sub.mock.method(client, 'query', async (sql: string, values?: unknown[]) => {
+          const credentialWrite = sql.includes('INSERT INTO linux_agent_credentials');
+          if (credentialWrite) {
+            writes += 1;
+            const pid = (await query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+            const { rows } = await interrupter.query('SELECT pg_terminate_backend($1) AS terminated', [pid]);
+            terminated = rows[0].terminated === true;
+            assert.equal(terminated, true);
+          }
+          try { return await query(sql, values); }
+          catch (error) {
+            if (credentialWrite) writeFailure = error;
+            throw error;
+          }
+        });
+        sub.mock.method(client, 'release', (discard?: boolean) => {
+          discarded = discard === true;
+          release(discard);
+        });
+        return client;
+      });
+      try {
+        await assert.rejects(enrollLinuxHostAgent({ displayName: name, architecture: host.architecture }, actor),
+          error => writeFailure !== undefined && error === writeFailure);
+        assert.equal(terminated, true);
+        assert.equal(discarded, true);
+        assert.equal(writes, 1, 'the interrupted write was not retried');
+      } finally {
+        checkout.mock.restore();
+        await interrupter.end();
+      }
+      const { rows } = await pool.query('SELECT count(*)::int AS count FROM linux_runtime_registry WHERE display_name = $1', [name]);
+      assert.equal(rows[0].count, 0, 'the interrupted enrollment left no committed host');
+      assert.equal((await pool.query('SELECT 1 AS alive')).rows[0].alive, 1, 'a fresh query does not reuse the failed transaction');
+    });
+
     await t.test('three genuine local agent diagnostics produce committed matching receipts and events', async () => {
       assert.ok(Object.keys(results).length === LINUX_HOST_AGENT_ACTIONS.length);
       const info = results['host.info'];

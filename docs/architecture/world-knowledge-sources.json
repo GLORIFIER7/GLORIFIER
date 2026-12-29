@@ -1,8 +1,8 @@
 {
   "schema": "glorifier.world-knowledge-source-catalog.v1",
-  "version": "2026-12-22.1",
+  "version": "2026-12-22.2",
   "referenceCheckedOn": "2026-12-22",
-  "notice": "Curated public entry points for selective research only. No comprehensive coverage, license clearance, authentication, collection, ingestion or runtime activation is claimed.",
+  "notice": "Curated public entry points for selective research only. No comprehensive coverage, license clearance, authentication, collection, ingestion or runtime activation is claimed. The baseline review date remains 2026-12-22; eight added public reference entry points were separately checked 2026-12-29.",
   "sources": [
     {"id":"google-developers","organization":"Google","name":"Google for Developers","entryPoint":"https://developers.google.com/products/","scope":"https://developers.google.com/","domains":["technology"]},
     {"id":"google-cloud","organization":"Google","name":"Google Cloud documentation","entryPoint":"https://docs.cloud.google.com/","scope":"https://docs.cloud.google.com/","domains":["technology"]},
@@ -37,6 +37,14 @@
     {"id":"sec-edgar","organization":"US Securities and Exchange Commission","name":"EDGAR filings search","entryPoint":"https://www.sec.gov/search-filings","scope":"https://www.sec.gov/","domains":["business","economics","law-policy","public-data"]},
     {"id":"wipo-patentscope","organization":"WIPO","name":"PATENTSCOPE reference","entryPoint":"https://www.wipo.int/en/web/patentscope","scope":"https://www.wipo.int/en/web/patentscope/","domains":["research","technology","law-policy"]},
     {"id":"nasa-earthdata","organization":"NASA","name":"Earthdata Search","entryPoint":"https://search.earthdata.nasa.gov/","scope":"https://search.earthdata.nasa.gov/","domains":["public-data","environment","research"]},
-    {"id":"noaa-climate","organization":"NOAA","name":"Climate Data Online","entryPoint":"https://www.ncei.noaa.gov/cdo-web/","scope":"https://www.ncei.noaa.gov/cdo-web/","domains":["public-data","environment","research"]}
+    {"id":"noaa-climate","organization":"NOAA","name":"Climate Data Online","entryPoint":"https://www.ncei.noaa.gov/cdo-web/","scope":"https://www.ncei.noaa.gov/cdo-web/","domains":["public-data","environment","research"]},
+    {"id":"openai-developers","organization":"OpenAI","name":"OpenAI Developers","entryPoint":"https://developers.openai.com/","scope":"https://developers.openai.com/","domains":["technology","research"]},
+    {"id":"anthropic-platform-docs","organization":"Anthropic","name":"Claude Platform Docs","entryPoint":"https://platform.claude.com/docs/en/home","scope":"https://platform.claude.com/docs/en/","domains":["technology"]},
+    {"id":"meta-ai-research","organization":"Meta","name":"Meta AI Research","entryPoint":"https://ai.meta.com/research/","scope":"https://ai.meta.com/research/","domains":["technology","research"]},
+    {"id":"ibm-quantum-qiskit","organization":"IBM","name":"IBM Quantum Qiskit documentation","entryPoint":"https://quantum.cloud.ibm.com/docs/en/qiskit","scope":"https://quantum.cloud.ibm.com/docs/en/","domains":["technology","research","education"]},
+    {"id":"google-quantum-cirq","organization":"Google","name":"Google Quantum AI Cirq documentation","entryPoint":"https://quantumai.google/cirq/","scope":"https://quantumai.google/cirq/","domains":["technology","research","education"]},
+    {"id":"aws-braket","organization":"Amazon","name":"Amazon Braket Developer Guide","entryPoint":"https://docs.aws.amazon.com/braket/latest/developerguide/what-is-braket.html","scope":"https://docs.aws.amazon.com/braket/","domains":["technology","research"]},
+    {"id":"azure-quantum","organization":"Microsoft","name":"Microsoft Azure Quantum documentation","entryPoint":"https://learn.microsoft.com/en-us/azure/quantum/overview-azure-quantum","scope":"https://learn.microsoft.com/en-us/azure/quantum/","domains":["technology","research"]},
+    {"id":"mit-opencourseware","organization":"Massachusetts Institute of Technology","name":"MIT OpenCourseWare","entryPoint":"https://ocw.mit.edu/","scope":"https://ocw.mit.edu/","domains":["education","research"]}
   ]
 }

@@ -17,28 +17,37 @@ const recordFieldCount = 10;
 const visibleToPython = /[^\t-\r\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/u;
 const loneSurrogate = /\p{Surrogate}/u;
 const jsonString = /"(?:[^"\\]|\\.)*"/gs;
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-/** Parse one line, with or without its line feed. Errors never repeat record text. */
-export function parsePortableMemoryLine(bytes: Uint8Array): MemoryRecord {
-  if (bytes.byteLength > maxPortableLineBytes) throw new Error('invalid memory line: exceeds 16 KiB');
-  let text: string;
-  let value: unknown;
+/** One complete JSON text in valid UTF-8. The error never repeats the text. */
+export function parseJsonBytes(bytes: Uint8Array): { text: string; value: unknown } {
   try {
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-    value = JSON.parse(text);
+    const text = utf8.decode(bytes);
+    return { text, value: JSON.parse(text) };
   } catch {
     throw new Error('invalid memory line: not one UTF-8 JSON value');
   }
-  const record = parsePortableMemoryRecord(value);
-  // Every value is a scalar by now, so each colon outside a string is one field.
-  if (text.replace(jsonString, '').split(':').length - 1 !== recordFieldCount) {
-    throw new Error('invalid memory line: repeated field');
-  }
+}
+
+/** The text rules that JSON.parse and trim() do not cover. */
+export function checkPortableText(record: MemoryRecord): void {
   for (const field of ['content', 'sourceRef'] as const) {
     if (loneSurrogate.test(record[field]) || !visibleToPython.test(record[field])) {
       throw new Error(`invalid memory line: ${field} is blank or not well-formed`);
     }
   }
+}
+
+/** Parse one line, with or without its line feed. Errors never repeat record text. */
+export function parsePortableMemoryLine(bytes: Uint8Array): MemoryRecord {
+  if (bytes.byteLength > maxPortableLineBytes) throw new Error('invalid memory line: exceeds 16 KiB');
+  const { text, value } = parseJsonBytes(bytes);
+  const record = parsePortableMemoryRecord(value);
+  // Every value is a scalar by now, so each colon outside a string is one field.
+  if (text.replace(jsonString, '').split(':').length - 1 !== recordFieldCount) {
+    throw new Error('invalid memory line: repeated field');
+  }
+  checkPortableText(record);
   return record;
 }
 
