@@ -2,6 +2,7 @@ import test from 'node:test';
 import {reconcileMergedMissions} from '../src/dispatcher-merge-reconciliation.mjs';
 import assert from 'node:assert/strict';
 import {MAX_SETTLEMENTS_PER_TICK,PUBLICATION_SETTLE_MS,readInterruption,recoverInterruptedMissions,runApprovedInterruptionRecovery} from '../src/dispatcher-interruption-recovery.mjs';
+import {readdirSync,readFileSync} from 'node:fs';
 
 const now=Date.parse('2026-12-28T10:00:00Z'),ago=ms=>new Date(now-ms).toISOString(),minutes=n=>n*60_000;
 const base='a'.repeat(40),head='b'.repeat(40),digest='c'.repeat(64),recipeId='dispatcher-receipt-limit';
@@ -189,4 +190,11 @@ test('new historical recovery is inert without exact source opt-in',async()=>{
   assert.equal(calls,0);
   assert.deepEqual(await runApprovedInterruptionRecovery({sourceSha,approvedSourceSha:sourceSha},recover),{status:'fixture'});
   assert.equal(calls,1);
+});
+
+test('every Digital Me entry that opens the ledger listens for a dropped connection',()=>{
+  const folder=new URL('../src/',import.meta.url);
+  const openers=readdirSync(folder).filter(name=>name.endsWith('.mjs')).map(name=>[name,readFileSync(new URL(name,folder),'utf8')]).filter(([,text])=>text.includes('new pg.Client('));
+  assert.ok(openers.length>=3);
+  for(const [name,text] of openers)assert.equal(text.split("client.on('error'").length,text.split('new pg.Client(').length,name);
 });
