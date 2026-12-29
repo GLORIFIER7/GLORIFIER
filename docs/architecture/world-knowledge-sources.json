@@ -1,8 +1,8 @@
 {
   "schema": "glorifier.world-knowledge-source-catalog.v1",
-  "version": "2026-12-22.2",
+  "version": "2026-12-22.3",
   "referenceCheckedOn": "2026-12-22",
-  "notice": "Curated public entry points for selective research only. No comprehensive coverage, license clearance, authentication, collection, ingestion or runtime activation is claimed. The baseline review date remains 2026-12-22; eight added public reference entry points were separately checked 2026-12-29.",
+  "notice": "Curated public entry points for selective research only. No comprehensive coverage, license clearance, authentication, collection, ingestion or runtime activation is claimed. The baseline review date remains 2026-12-22; eighteen added public reference entry points were separately checked 2026-12-29.",
   "sources": [
     {"id":"google-developers","organization":"Google","name":"Google for Developers","entryPoint":"https://developers.google.com/products/","scope":"https://developers.google.com/","domains":["technology"]},
     {"id":"google-cloud","organization":"Google","name":"Google Cloud documentation","entryPoint":"https://docs.cloud.google.com/","scope":"https://docs.cloud.google.com/","domains":["technology"]},
@@ -45,6 +45,16 @@
     {"id":"google-quantum-cirq","organization":"Google","name":"Google Quantum AI Cirq documentation","entryPoint":"https://quantumai.google/cirq/","scope":"https://quantumai.google/cirq/","domains":["technology","research","education"]},
     {"id":"aws-braket","organization":"Amazon","name":"Amazon Braket Developer Guide","entryPoint":"https://docs.aws.amazon.com/braket/latest/developerguide/what-is-braket.html","scope":"https://docs.aws.amazon.com/braket/","domains":["technology","research"]},
     {"id":"azure-quantum","organization":"Microsoft","name":"Microsoft Azure Quantum documentation","entryPoint":"https://learn.microsoft.com/en-us/azure/quantum/overview-azure-quantum","scope":"https://learn.microsoft.com/en-us/azure/quantum/","domains":["technology","research"]},
-    {"id":"mit-opencourseware","organization":"Massachusetts Institute of Technology","name":"MIT OpenCourseWare","entryPoint":"https://ocw.mit.edu/","scope":"https://ocw.mit.edu/","domains":["education","research"]}
+    {"id":"mit-opencourseware","organization":"Massachusetts Institute of Technology","name":"MIT OpenCourseWare","entryPoint":"https://ocw.mit.edu/","scope":"https://ocw.mit.edu/","domains":["education","research"]},
+    {"id":"crossref-metadata","organization":"Crossref","name":"Crossref REST API documentation","entryPoint":"https://www.crossref.org/documentation/retrieve-metadata/rest-api/","scope":"https://www.crossref.org/documentation/retrieve-metadata/rest-api/","domains":["research","public-data"]},
+    {"id":"deepseek-api-docs","organization":"DeepSeek","name":"DeepSeek API documentation","entryPoint":"https://api-docs.deepseek.com/api/deepseek-api/","scope":"https://api-docs.deepseek.com/","domains":["technology"]},
+    {"id":"sympy-docs","organization":"SymPy","name":"SymPy symbolic mathematics documentation","entryPoint":"https://docs.sympy.org/","scope":"https://docs.sympy.org/","domains":["research","education"]},
+    {"id":"scipy-docs","organization":"SciPy","name":"SciPy numerical computing documentation","entryPoint":"https://docs.scipy.org/doc/scipy/","scope":"https://docs.scipy.org/doc/scipy/","domains":["research","education"]},
+    {"id":"lean-reference","organization":"Lean","name":"Lean theorem prover reference","entryPoint":"https://lean-lang.org/doc/reference/latest","scope":"https://lean-lang.org/doc/reference/","domains":["technology","education"]},
+    {"id":"pennylane-docs","organization":"PennyLane","name":"PennyLane quantum computing documentation","entryPoint":"https://docs.pennylane.ai/en/stable/","scope":"https://docs.pennylane.ai/en/stable/","domains":["technology","research"]},
+    {"id":"rdkit-docs","organization":"RDKit","name":"RDKit molecular representation documentation","entryPoint":"https://www.rdkit.org/docs/","scope":"https://www.rdkit.org/docs/","domains":["research","education"]},
+    {"id":"ase-docs","organization":"Atomic Simulation Environment","name":"ASE materials computation documentation","entryPoint":"https://docs.ase-lib.org/","scope":"https://docs.ase-lib.org/","domains":["research","education"]},
+    {"id":"brian2-docs","organization":"Brian","name":"Brian 2 computational neuroscience documentation","entryPoint":"https://brian2.readthedocs.io/en/stable/introduction/install.html","scope":"https://brian2.readthedocs.io/en/stable/","domains":["research","education"]},
+    {"id":"onnx-runtime-docs","organization":"Microsoft","name":"ONNX Runtime documentation","entryPoint":"https://onnxruntime.ai/docs/","scope":"https://onnxruntime.ai/docs/","domains":["technology","research"]}
   ]
 }

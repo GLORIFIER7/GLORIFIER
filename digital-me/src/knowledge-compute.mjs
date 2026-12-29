@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { types } from 'node:util';
 
 export const KNOWLEDGE_COMPUTE_VERSION = '1.0.0';
 export const LIMITS = Object.freeze({
@@ -15,7 +16,7 @@ const fail = reason => { throw new Error(reason); };
 // Public APIs accept deserialized JSON records (plus source bytes for intake).
 // Reject extras and accessor properties instead of spreading untrusted fields.
 function exactRecord(input, keys) {
-  if (!input || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype) return false;
+  if (!input || typeof input !== 'object' || types.isProxy(input) || Object.getPrototypeOf(input) !== Object.prototype) return false;
   const descriptors = Object.getOwnPropertyDescriptors(input);
   return Reflect.ownKeys(descriptors).length === keys.length &&
     keys.every(key => Object.hasOwn(descriptors, key) && Object.hasOwn(descriptors[key], 'value'));
@@ -48,7 +49,7 @@ export function prepareInternetKnowledgeCandidate(input) {
   const url = checkedSourceUrl(sourceUrl);
   if (typeof observedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(observedAt) ||
       !Number.isFinite(Date.parse(observedAt)) || new Date(observedAt).toISOString() !== observedAt) fail('invalid observation time');
-  if (!Buffer.isBuffer(sourceBytes) || sourceBytes.byteLength < 1 || sourceBytes.byteLength > LIMITS.maxSourceBytes) fail('invalid source bytes');
+  if (types.isProxy(sourceBytes) || !Buffer.isBuffer(sourceBytes) || Object.getPrototypeOf(sourceBytes) !== Buffer.prototype || Object.hasOwn(sourceBytes, 'byteLength') || sourceBytes.byteLength < 1 || sourceBytes.byteLength > LIMITS.maxSourceBytes) fail('invalid source bytes');
   if (typeof note !== 'string' || note.length > LIMITS.maxNoteBytes || !note.trim() || Buffer.byteLength(note) > LIMITS.maxNoteBytes ||
       /[\u0000-\u0008\u000b-\u001f\u007f]|[\ud800-\udfff]/u.test(note)) fail('invalid research note');
 
@@ -78,7 +79,7 @@ function validateCircuit(input) {
   if (!exactRecord(input, ['qubits', 'gates'])) fail('invalid circuit');
   const { qubits, gates } = input;
   if (!Number.isInteger(qubits) || qubits < 1 || qubits > LIMITS.maxQubits) fail('qubit limit');
-  if (!Array.isArray(gates) || gates.length > LIMITS.maxGates) fail('gate limit');
+  if (types.isProxy(gates) || !Array.isArray(gates) || Object.getPrototypeOf(gates) !== Array.prototype || gates.length > LIMITS.maxGates || Reflect.ownKeys(gates).length !== gates.length + 1) fail('gate limit');
   const isQubit = index => Number.isInteger(index) && index >= 0 && index < qubits;
   const validated = [];
   for (let index = 0; index < gates.length; index++) {

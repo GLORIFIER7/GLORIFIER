@@ -2,6 +2,7 @@ import { getConnectedProviders, getProvider, isProviderReadyForInference, listPr
 import type { AIMessage, AIRequest, AIResponse, AIProviderId, AIProvider, ResponseEvaluation } from './types';
 import { averageLatencyMs, providerReliability, recordProviderFailure, recordProviderIncomplete, recordProviderSuccess, snapshotProviderMetrics } from './metrics';
 import { isIncompleteProviderResponseError } from './completion';
+import { evaluateAnswerAgreement } from './answer-evidence.mjs';
 import { registerOrObserveModel, getModelTrust, modelCanRun, recordModelSecurityEvent } from './model-trust';
 
 export interface OrchestratorRequest extends AIRequest {
@@ -196,9 +197,8 @@ export class AIOrchestrator {
     const providers = this.isExplicitProviderRequest(request) ? [getProvider(request.provider as AIProviderId)] : [];
     const results = await Promise.allSettled(providers.map((provider) => this.callProvider(provider, request)));
     const responses = results.filter((r): r is PromiseFulfilledResult<AIResponse> => r.status === 'fulfilled').map((r) => r.value);
-    const normalized = responses.map((r) => r.text.trim().replace(/\s+/g, ' '));
-    const agreementRatio = normalized.length < 2 ? 1 : new Set(normalized).size === 1 ? 1 : 1 / new Set(normalized).size;
-    return { responses, agreementRatio, providerCount: providers.length, successfulCount: responses.length, consensusRequiresHumanReview: agreementRatio < 1 };
+    const agreement = evaluateAnswerAgreement({ expectedProviderCount: providers.length, responses });
+    return { responses, providerCount: providers.length, successfulCount: responses.length, ...agreement };
   }
 
   registry() {

@@ -146,3 +146,16 @@ test('phase behavior distinguishes Y from X and control direction from target di
   close(sim(2, [gate('X', 0), cx(1, 0)]).probabilities, [0, 1, 0, 0]);
   close(sim(2, [gate('X', 0), cx(0, 1)]).probabilities, [0, 0, 0, 1]);
 });
+
+test('knowledge and circuit metadata refuse proxies without invoking their traps', () => {
+  let touched = false;
+  const trap = () => { touched = true; throw new Error('proxy trap'); };
+  const proxy = value => new Proxy(value, {get: trap, getPrototypeOf: trap, ownKeys: trap, getOwnPropertyDescriptor: trap});
+  for (const candidate of [proxy(observation()), observation({ sourceBytes: proxy(Buffer.from('fixture')) })]) {
+    assert.throws(() => prepareInternetKnowledgeCandidate(candidate));
+  }
+  for (const circuit of [proxy({qubits:1,gates:[]}), {qubits:1,gates:proxy([])}, {qubits:1,gates:[proxy(gate('H'))]}]) {
+    assert.throws(() => simulateQuantumCircuit(circuit));
+  }
+  assert.equal(touched,false);
+});

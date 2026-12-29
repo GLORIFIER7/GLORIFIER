@@ -1,0 +1,341 @@
+{
+  "schema": "glorifier.universal-intelligence-dashboard.v1",
+  "baselineSignedMain": "01d5a690e59fca5aeb0c4da854e138a63f5e8ae9",
+  "scope": "FIXED_LOCAL_REFERENCE_ONLY",
+  "referenceReportSha256": "caf2b766c32322a8946fa78c3df2f82ab45a08e1887a79e3af04cfb81f43b21f",
+  "coverage": {
+    "referenceCount": 52,
+    "organizations": 36,
+    "catalogCategories": 12,
+    "scope": "REFERENCE_ONLY",
+    "liveAcquired": 0
+  },
+  "referenceChecksPassed": 9,
+  "referenceChecksTotal": 9,
+  "domains": [
+    {
+      "id": "knowledge",
+      "priority": "P0",
+      "name": "Universal Knowledge Intelligence",
+      "methods": [
+        "digital-me/src/world-knowledge.mjs",
+        "digital-me/src/knowledge-claim-review.mjs"
+      ],
+      "remaining": "Permitted acquisition, source rights, semantic verification and durable admission",
+      "evidenceClassification": "OFFLINE_TEST_PASSED",
+      "inputSha256": "fd0fcca407f875c144d4b0a1d42bb0f01f866c2e26b022e8967e1c5f99ae54ab",
+      "outputSha256": "240ff5a83046f0b6df147ace979168b2fe3fff8d26075fbbb0bf9401386789ef",
+      "sourceRefs": [
+        "https://learn.microsoft.com/en-us/docs/",
+        "https://research.google/"
+      ],
+      "resourceConsumption": {
+        "observations": 2,
+        "referenceCount": 52
+      },
+      "executionAuthorized": false,
+      "liveVerified": false,
+      "independentlyVerified": false,
+      "externalSpendUsd": 0,
+      "focusedCrossReferencedTestCounts": {
+        "worldKnowledge": 12,
+        "claimReview": 7,
+        "freshness": 7
+      },
+      "testScope": "Counts overlap other domains and the suites below; not additive."
+    },
+    {
+      "id": "mathematics",
+      "priority": "P0",
+      "name": "Mathematical Intelligence",
+      "methods": [
+        "digital-me/src/physics-thermal-reference.mjs",
+        "digital-me/src/quantum-readout-noise.mjs"
+      ],
+      "remaining": "General symbolic algebra, formal proofs and independent solver corpus",
+      "evidenceClassification": "OFFLINE_TEST_PASSED",
+      "inputSha256": "43c08200136e1680f23a12c1885fc14847d2ab23b269b44b5074e71e71b9f358",
+      "outputSha256": "617fbfa0e7342bab21d2a535c143ed1f4b3e457eaf9393bc4f0a2f259c206748",
+      "sourceRefs": [
+        "fixture:analytical-reference"
+      ],
+      "resourceConsumption": {
+        "thermalSteps": 100,
+        "basisStates": 4
+      },
+      "executionAuthorized": false,
+      "liveVerified": false,
+      "independentlyVerified": false,
+      "externalSpendUsd": 0,
+      "focusedCrossReferencedTestCounts": {
+        "thermalReference": 7,
+        "readoutNoise": 7
+      },
+      "testScope": "Counts overlap other domains and the suites below; not additive."
+    },
+    {
+      "id": "science",
+      "priority": "P0",
+      "name": "Scientific Intelligence",
+      "methods": [
+        "digital-me/src/knowledge-claim-review.mjs",
+        "src/lib/research-experiment-rounds.ts"
+      ],
+      "remaining": "Authenticated independent review, reproducible external experiments and research lifecycle",
+      "evidenceClassification": "OFFLINE_TEST_PASSED",
+      "inputSha256": "01f325e8794e0c3c6dc31babcf2ce5c957db6cb39694e4e533a4420b1d334970",
+      "outputSha256": "31a3cdf3c44fc66b9f851341f32131bed9e7ae819adea5bec3f7cc75e7040482",
+      "sourceRefs": [
+        "https://learn.microsoft.com/en-us/docs/",
+        "https://research.google/"
+      ],
+      "resourceConsumption": {
+        "experiments": 1,
+        "labels": 2
+      },
+      "executionAuthorized": false,
+      "liveVerified": false,
+      "independentlyVerified": false,
+      "externalSpendUsd": 0,
+      "focusedCrossReferencedTestCounts": {
+        "claimReview": 7,
+        "researchRoundSelection": 11
+      },
+      "testScope": "Counts overlap other domains and the suites below; not additive."
+    },
+    {
+      "id": "quantum",
+      "priority": "P0",
+      "name": "Quantum Intelligence",
+      "methods": [
+        "digital-me/src/knowledge-compute.mjs",
+        "digital-me/src/quantum-measurement.mjs",
+        "digital-me/src/quantum-readout-noise.mjs"
+      ],
+      "remaining": "Independent ideal simulator, gate noise, OpenQASM and authorized physical QPU",
+      "evidenceClassification": "OFFLINE_TEST_PASSED",
+      "inputSha256": "a5c05de41745330872f52459bb636e121ba32e1385fa64c7c0e5f1f791c2585e",
+      "outputSha256": "c4b3445fe66e963972d42217fd9a738ad9b715b3e3fef9f90d61e3b3813c448e",
+      "sourceRefs": [
+        "fixture:bell-analytic"
+      ],
+      "resourceConsumption": {
+        "basisStates": 4,
+        "stateVectorBytes": 64,
+        "readoutTypedArrayBytes": 32,
+        "readoutPairUpdates": 4
+      },
+      "executionAuthorized": false,
+      "liveVerified": false,
+      "independentlyVerified": false,
+      "externalSpendUsd": 0,
+      "focusedCrossReferencedTestCounts": {
+        "readoutNoise": 7,
+        "measurement": 6
+      },
+      "testScope": "Counts overlap other domains and the suites below; not additive."
+    },
+    {
+      "id": "neural-ai",
+      "priority": "P0",
+      "name": "Neural and AI Intelligence",
+      "methods": [
+        "src/lib/ai/answer-evidence.mjs",
+        "src/lib/ai/orchestrator.ts",
+        "services/neural/app/runtime.py"
+      ],
+      "remaining": "16 account-specific zero-cost live inference checks, independent semantic evaluation, models and egress",
+      "evidenceClassification": "OFFLINE_TEST_PASSED",
+      "inputSha256": "972d5f94466e37c0a9f835a0c9273f81093f3109dabf7a5a30567577cb10886f",
+      "outputSha256": "1e9d7616b3656e9f2a241229f39d4af0a26de1c529b6c22e0b374e96935b9691",
+      "sourceRefs": [
+        "fixture:memory-citation"
+      ],
+      "resourceConsumption": {
+        "responseLabels": 2
+      },
+      "executionAuthorized": false,
+      "liveVerified": false,
+      "independentlyVerified": false,
+      "externalSpendUsd": 0,
+      "focusedCrossReferencedTestCounts": {
+        "answerEvidenceAndRouting": 32
+      },
+      "testScope": "Counts overlap other domains and the suites below; not additive."
+    },
+    {
+      "id": "materials",
+      "priority": "P1",
+      "name": "Molecular and Materials Intelligence",
+      "methods": [
+        "digital-me/src/materials-neuroscience.mjs"
+      ],
+      "remaining": "Benign molecule representation and general materials library integration",
+      "evidenceClassification": "OFFLINE_TEST_PASSED",
+      "inputSha256": "37de5e3d1e0c2363abddbc50ac8c4157359bdfe9ff15681b8d3a9952dab2709e",
+      "outputSha256": "84de958e76bc9c4553be5672cff38cec40fec3b6d0f5c3e49221ddf866d977af",
+      "sourceRefs": [
+        "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=958143#page=50",
+        "https://physics.nist.gov/PhysRefData/Handbook/Tables/silicontable1.htm",
+        "https://physics.nist.gov/cgi-bin/Star/compos.pl?matno=014&mode=text",
+        "https://www.nist.gov/pml/owm/si-units-amount-substance"
+      ],
+      "resourceConsumption": {
+        "unitCells": 1
+      },
+      "executionAuthorized": false,
+      "liveVerified": false,
+      "independentlyVerified": false,
+      "externalSpendUsd": 0,
+      "focusedCrossReferencedTestCounts": {
+        "materialsNeuroscienceCombined": 9
+      },
+      "testScope": "Counts overlap other domains and the suites below; not additive."
+    },
+    {
+      "id": "neuroscience",
+      "priority": "P1",
+      "name": "Neuroscience Intelligence",
+      "methods": [
+        "digital-me/src/materials-neuroscience.mjs"
+      ],
+      "remaining": "Independent abstract simulator and bounded network/learning experiments",
+      "evidenceClassification": "OFFLINE_TEST_PASSED",
+      "inputSha256": "80a75f3216234db9eaf142e033469c3cffb55868d9451778e92df931f47c0e85",
+      "outputSha256": "0235658ad7dc66a4fb98a90bb25de62d0fe1c589ab6efb7ab3f5d58f8aa45870",
+      "sourceRefs": [
+        "fixture:dimensionless-neuron"
+      ],
+      "resourceConsumption": {
+        "steps": 6,
+        "stateTraceValues": 12
+      },
+      "executionAuthorized": false,
+      "liveVerified": false,
+      "independentlyVerified": false,
+      "externalSpendUsd": 0,
+      "focusedCrossReferencedTestCounts": {
+        "materialsNeuroscienceCombined": 9
+      },
+      "testScope": "Counts overlap other domains and the suites below; not additive."
+    },
+    {
+      "id": "physics",
+      "priority": "P1",
+      "name": "Physical Intelligence",
+      "methods": [
+        "digital-me/src/physics-thermal-reference.mjs"
+      ],
+      "remaining": "Broader analytical and numerical benchmarks for benign systems",
+      "evidenceClassification": "OFFLINE_TEST_PASSED",
+      "inputSha256": "cdf2df0ee4042dd59c8fc17b99ffab6fd8c70a09f4b3eb0ec962b1b20c95ff6e",
+      "outputSha256": "093761c08223849b3df362541a9ab14e3a0d06affa6610ea06f799847c0c34ed",
+      "sourceRefs": [
+        "fixture:thermal-reference"
+      ],
+      "resourceConsumption": {
+        "steps": 100
+      },
+      "executionAuthorized": false,
+      "liveVerified": false,
+      "independentlyVerified": false,
+      "externalSpendUsd": 0,
+      "focusedCrossReferencedTestCounts": {
+        "thermalReference": 7
+      },
+      "testScope": "Counts overlap other domains and the suites below; not additive."
+    },
+    {
+      "id": "data",
+      "priority": "P1",
+      "name": "Data Intelligence",
+      "methods": [
+        "src/lib/memory/memory-record-v2.ts",
+        "src/lib/memory/memory-recall.ts",
+        "src/lib/memory/postgres-memory-history.ts"
+      ],
+      "remaining": "Scoped transactional persistence, verified backup/restore, cross-agent restart and capacity gates",
+      "evidenceClassification": "OFFLINE_TEST_PASSED",
+      "inputSha256": "5b78e62cfc105ae7b382aab9a1d75ee88dc2d7de3fe14dfb27606828dee49a6d",
+      "outputSha256": "e235d1db1c54faef1ebf8a1f444c451f9caf58bcc71f6483e690e136f7f67c67",
+      "sourceRefs": [
+        "fixture:thermal-reference"
+      ],
+      "resourceConsumption": {
+        "bundleBytes": 1173,
+        "recordRevisions": 2
+      },
+      "executionAuthorized": false,
+      "liveVerified": false,
+      "independentlyVerified": false,
+      "externalSpendUsd": 0,
+      "focusedCrossReferencedTestCounts": {
+        "routingMemoryResearchArchitectureCombined": 61
+      },
+      "testScope": "Counts overlap other domains and the suites below; not additive."
+    }
+  ],
+  "localValidation": {
+    "digitalMe": {
+      "passed": 692,
+      "failed": 0,
+      "skipped": 2,
+      "skipReason": "two existing protected recipe/fence fixtures skipped; not live evidence"
+    },
+    "routingMemoryResearchArchitecture": {
+      "passed": 61,
+      "failed": 0,
+      "skipped": 0
+    },
+    "independentNumerical": {
+      "status": "OFFLINE_TEST_PASSED",
+      "referenceReportSha256": "caf2b766c32322a8946fa78c3df2f82ab45a08e1887a79e3af04cfb81f43b21f",
+      "libraries": {
+        "numpy": "2.3.5",
+        "scipy": "1.17.0",
+        "sympy": "1.14.0"
+      },
+      "checksPassed": 3,
+      "quantumReadoutMaxAbsoluteError": 1.1102230246251565e-16,
+      "thermalAnalyticalErrorKelvin": 3.891443611792056e-09,
+      "syntheticSpikeIndices": [
+        1,
+        5
+      ],
+      "hardwareExecuted": false,
+      "liveVerified": false,
+      "independentlyReviewed": false,
+      "providerCalls": 0,
+      "externalSpendUsd": 0
+    },
+    "typeCheck": "PASS",
+    "productionBuild": "PASS",
+    "pythonMemory": {
+      "passed": 79,
+      "failed": 3,
+      "skipped": 3,
+      "failureDisposition": "Same three public-export guard failures reproduced on unchanged baseline: sandbox /tmp/.git marker triggers fail-closed no-export policy. Guard unchanged."
+    },
+    "nativeC": "BLOCKED: sqlite3.h missing",
+    "nativeRust": "BLOCKED: cargo/rustc unavailable",
+    "isolatedPostgreSQL": "BLOCKED: no local psql/postgres, no live database mutation permitted",
+    "localQiskitAerCirq": "BLOCKED: packages absent; no install attempted",
+    "governedAutopilotA2AMCPFixtures": {
+      "passed": 199,
+      "failed": 0,
+      "skipped": 0,
+      "scope": "local source/fixture tests, not live conformance"
+    }
+  },
+  "referenceProcessMeasurement": {
+    "elapsedMs": 924.46,
+    "peakChildRssKiB": 73940,
+    "scope": "single local process observation including Node startup; not a comparative benchmark"
+  },
+  "providerCalls": 0,
+  "externalSpendUsd": 0,
+  "liveVerified": false,
+  "independentlyApproved": false,
+  "deploymentAuthorized": false,
+  "publicationStatus": "pending exact signed publication and independent approval; see GitHub PR head and checks; this file is source evidence only"
+}

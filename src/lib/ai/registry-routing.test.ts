@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { after, before, test, type TestContext } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { AIOrchestrator } from './orchestrator.ts';
+import './answer-evidence.test.mjs';
 import { GeminiProvider } from './providers/gemini.ts';
 import { executeThroughProviderRegistry, getProviderCircuitStatus, planStandingGeminiMission } from './registry.ts';
 import { isStandingGeminiRequest, takeStandingGeminiSlot, type StandingGeminiMission } from './standing-gemini.ts';
@@ -691,4 +692,23 @@ test('a standing job is not sent when the model is gone, the count is unavailabl
   assert.equal(posts(), before, 'Meta is connected and authorized here, and is still not asked');
   assert.equal((await planStandingGeminiMission('gpt-coworking')).status, 'blocked', 'it waits after a refusal');
   assert.equal(refused.generate.mock.callCount(), 1, 'one request, and no second try');
+});
+
+test('consensus never claims agreement without independent completed provider responses', async (t) => {
+  const orchestrator = new AIOrchestrator();
+  const gateway = orchestrator as unknown as { callProvider: () => Promise<unknown> };
+  const dispatch = t.mock.method(gateway, 'callProvider', async () => ({
+    provider: 'meta', model: 'meta-default', text: 'synthetic response',
+    completion: { status: 'complete', reason: 'stop', providerReason: 'stop' },
+  }));
+  const unselected = await orchestrator.consensus({ messages });
+  assert.equal(unselected.agreementRatio, null);
+  assert.equal(unselected.consensusRequiresHumanReview, true);
+  assert.equal(unselected.successfulCount, 0);
+  assert.equal(dispatch.mock.callCount(), 0);
+  const single = await orchestrator.consensus({ provider: 'meta', messages });
+  assert.equal(single.agreementRatio, null);
+  assert.equal(single.consensusRequiresHumanReview, true);
+  assert.equal(single.successfulCount, 1);
+  assert.equal(dispatch.mock.callCount(), 1);
 });
