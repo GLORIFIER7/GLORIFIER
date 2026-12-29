@@ -1,7 +1,14 @@
+// Include scoped recall in the existing polyglot memory job.
+import './memory-recall.test.ts';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { LIMITS, prepareInternetKnowledgeCandidate } from '../../../digital-me/src/knowledge-compute.mjs';
 import { PostgresLongTermMemoryStore, type MemoryQuery, type MemoryRecord } from './long-term-memory.ts';
+// The hosted memory job runs only this file, so the other unit tests of this folder run with it.
+import './portable-memory-line.test.ts';
+import './memory-record-v2.test.ts';
+import './context-compaction.test.ts';
+import './portable-checkpoint.test.ts';
 
 const good = {
   tenantId: 'glorifier', subjectId: 'agent-1', memoryKey: 'governance.approval',
@@ -60,6 +67,42 @@ test('initialize creates isolated schema and indexes', async () => {
   await store.initialize();
   assert.ok(calls.some(v => v.sql.includes('PRIMARY KEY (tenant_id, subject_id, memory_key)')));
   assert.ok(calls.some(v => v.sql.includes('CREATE INDEX IF NOT EXISTS')));
+});
+
+// Keep the search-integrity regression in the hosted polyglot memory test entrypoint.
+test('v2 literal retrieval binds matched revision bytes to the scoped head', async () => {
+  const { PostgresMemoryHistoryStore } = await import('./postgres-memory-history.ts');
+  const { canonicalMemoryLine, checkMemoryRecordV2, memoryRevisionSha256, memoryV2Format } =
+    await import('./memory-record-v2.ts');
+  const scope = { tenantId: 'glorifier', subjectId: 'agent-1' };
+  const record = checkMemoryRecordV2({ ...good, classification: 'internal', status: 'NOT VERIFIED',
+    format: memoryV2Format, recordId: 'mem_' + 'a'.repeat(32), version: 1, supersedesSha256: null,
+    sourceRevision: null, sourceSha256: null, expiresAt: null,
+    createdAt: '2026-12-29T00:00:00.000Z', updatedAt: '2026-12-29T00:00:00.000Z' });
+  const sha = memoryRevisionSha256(record);
+  const row = { line: canonicalMemoryLine(record), place: 1, updatedAt: record.updatedAt, memoryKey: record.memoryKey,
+    version: record.version, headRecordId: record.recordId, headSha256: sha, revisionSha256: sha,
+    headExpiresAt: record.expiresAt, headContent: record.content, matches: true };
+  const queryFor = (overrides: Record<string, unknown> = {}): MemoryQuery => async sql => {
+    assert.match(sql, /WITH candidates AS MATERIALIZED/);
+    return { rows: [{ ...row, ...overrides }] };
+  };
+  const search = (overrides: Record<string, unknown> = {}) => new PostgresMemoryHistoryStore(
+    async work => work(queryFor(overrides)), () => new Date('2026-12-29T00:00:00.000Z')).search(scope, 'Require');
+  assert.deepEqual((await search()).records, [record]);
+  for (const changes of [
+    { tenantId: 'foreign' }, { subjectId: 'foreign' }, { memoryKey: 'another-key' },
+    { content: 'tampered' }, { expiresAt: record.updatedAt }, { recordId: 'mem_' + 'f'.repeat(32) },
+  ]) await assert.rejects(search({ line: canonicalMemoryLine({ ...record, ...changes }) }), /stored memory search integrity/);
+  for (const changes of [
+    { version: 2 }, { headRecordId: 'mem_' + 'f'.repeat(32) }, { headSha256: 'f'.repeat(64) },
+    { revisionSha256: 'f'.repeat(64) }, { memoryKey: 'another-key' }, { headContent: 'tampered' },
+    { updatedAt: '2026-12-29T01:00:00.000Z' }, { headExpiresAt: record.updatedAt }, { line: null },
+  ]) await assert.rejects(search(changes), /stored memory search integrity/);
+  const marker = await search({ matches: false, line: null, place: 500 });
+  assert.deepEqual(marker.records, []);
+  assert.equal(marker.scanned, 500);
+  assert.ok(marker.cursor);
 });
 
 test('create and read preserve provenance and tenant isolation', async () => {
@@ -193,4 +236,63 @@ test('reports malformed Unicode before UTF-8 size errors at each text limit', as
   }
   await assert.rejects(() => store.search(good.tenantId, good.subjectId, 'x'.repeat(255) + '\udc00'), /well-formed Unicode/);
   assert.equal(calls.length, 0);
+});
+
+// The history store must validate stored bytes before returning or revising a head.
+// These query fixtures are deterministic; the disposable PostgreSQL suite separately
+// exercises the real schema and transaction behavior.
+test('v2 current reads and revisions fail closed on corrupt head bindings', async () => {
+  const { PostgresMemoryHistoryStore } = await import('./postgres-memory-history.ts');
+  const { canonicalMemoryLine, memoryRevisionSha256, checkMemoryRecordV2, memoryV2Format } =
+    await import('./memory-record-v2.ts');
+  const scope = { tenantId: 'glorifier', subjectId: 'agent-1' };
+  const draft = { ...scope, memoryKey: 'knowledge.note', category: 'fact' as const,
+    content: 'fixture observation', sourceRef: 'docs/SECURITY.md', classification: 'internal' as const };
+  const record = checkMemoryRecordV2({
+    ...draft, status: 'NOT VERIFIED', format: memoryV2Format, recordId: 'mem_' + 'a'.repeat(32),
+    version: 1, supersedesSha256: null, sourceRevision: null, sourceSha256: null, expiresAt: null,
+    createdAt: '2026-12-29T00:00:00.000Z', updatedAt: '2026-12-29T00:00:00.000Z',
+  });
+  const digest = memoryRevisionSha256(record);
+  const head = { version: '1', headSha256: digest, headRecordId: record.recordId };
+  const row = { line: canonicalMemoryLine(record), revisionSha256: digest };
+  const foreign = { ...record, tenantId: 'other-tenant' };
+  const foreignDigest = memoryRevisionSha256(foreign);
+  const cases = [
+    { title: 'changed line', head, row: { ...row, line: canonicalMemoryLine({ ...record, content: 'changed' }) } },
+    { title: 'dangling head', head, row: undefined },
+    { title: 'head digest', head: { ...head, headSha256: 'b'.repeat(64) }, row },
+    { title: 'revision digest', head, row: { ...row, revisionSha256: 'c'.repeat(64) } },
+    { title: 'foreign scope with self-consistent digests', head: { ...head, headSha256: foreignDigest },
+      row: { line: canonicalMemoryLine(foreign), revisionSha256: foreignDigest } },
+  ];
+
+  const mock = (held: typeof head | undefined, revision: typeof row | undefined) => {
+    const calls: string[] = [];
+    const query: MemoryQuery = async (sql, values = []) => {
+      calls.push(sql);
+      assert.deepEqual(values.slice(0, 2), [scope.tenantId, scope.subjectId]);
+      assert.match(sql, /^SELECT /);
+      if (sql.includes('LEFT JOIN')) return { rows: held ? [{ ...held, ...revision }] : [] };
+      if (sql.includes('FROM glorifier_memory_heads')) return { rows: held ? [held] : [] };
+      if (sql.includes('FROM glorifier_memory_revisions')) return { rows: revision ? [revision] : [] };
+      throw new Error('unexpected query in read fixture');
+    };
+    return { calls, store: new PostgresMemoryHistoryStore(async work => work(query)) };
+  };
+
+  for (const item of cases) {
+    const subject = mock(item.head, item.row);
+    await assert.rejects(subject.store.get(scope, draft.memoryKey), /stored memory head integrity check failed/, item.title);
+    assert.equal(subject.calls.length, 1, item.title);
+    const writer = mock(item.head, item.row);
+    await assert.rejects(writer.store.revise({ ...draft, content: 'replacement' }, digest), /stored memory head integrity check failed/, item.title);
+    assert.equal(writer.calls.length, 2, item.title);
+    assert.match(writer.calls[0]!, /FOR UPDATE$/);
+  }
+
+  const valid = mock(head, row);
+  assert.deepEqual(await valid.store.get(scope, draft.memoryKey), record);
+  assert.equal(valid.calls.length, 1, 'head and revision read in one statement');
+  assert.equal(await mock(undefined, undefined).store.get(scope, draft.memoryKey), null);
 });
