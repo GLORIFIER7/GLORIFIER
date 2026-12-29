@@ -416,6 +416,8 @@ test('Mistral and Qwen promotional-credit attestations require a positive remain
     ['mistral', 'https://console.mistral.ai/billing/'],
     ['qwen', 'https://dashscope.console.aliyun.com/billing'],
   ]) {
+    const profile = getRepositoryFreeContributorPolicy({ env: {}, now: NOW }).providerProfiles.find((row) => row.providerId === providerId);
+    assert.deepEqual(profile.freeModes, ['promotional-credits']);
     const funded = attestation(providerId, 'promotional-credits', {
       evidenceUrl,
       planName: 'Promotional API credits',
@@ -423,6 +425,9 @@ test('Mistral and Qwen promotional-credit attestations require a positive remain
       remainingFreeCreditsUsd: 0.25,
     });
     assert.equal(evaluateRepositoryProviderAttestation(providerId, funded, NOW).eligible, true);
+    const legacy = evaluateRepositoryProviderAttestation(providerId, { ...funded, mode: 'vendor-free-tier' }, NOW);
+    assert.equal(legacy.eligible, false);
+    assert.ok(legacy.reasons.includes('unsupported-free-entitlement-mode'));
     for (const invalidGrant of [0, null, undefined, Number.NaN, -0.01]) {
       const result = evaluateRepositoryProviderAttestation(
         providerId,
@@ -611,4 +616,51 @@ test('normalizes endpoint path separators with a bounded scan', () => {
     normalizeRepositoryProviderEndpoint('gemini', repeatedSlashes),
     'https://generativelanguage.googleapis.com/v1',
   );
+});
+
+test('Qwen accepts only supported workspace hosts and the compatible API path alongside DashScope', () => {
+  const normalize = (url) => normalizeRepositoryProviderEndpoint('qwen', url);
+  for (const region of ['cn-beijing', 'ap-southeast-1', 'ap-northeast-1', 'eu-central-1', 'us-east-1', 'cn-hongkong']) {
+    const url = 'https://llm-123abc.' + region + '.maas.aliyuncs.com/compatible-mode/v1';
+    assert.equal(normalize(url + '/'), url);
+    assert.equal(normalizeRepositoryProviderEndpoint('deepseek', url), null);
+  }
+  assert.equal(normalize(PROVIDER_ENDPOINTS.qwen), PROVIDER_ENDPOINTS.qwen);
+  const valid = 'https://llm-123abc.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1';
+  for (const url of [
+    valid.replace('https:', 'http:'), valid.replace('123abc', ''), valid.replace('llm-', 'trial.'),
+    valid.replace('llm-123abc', 'trial'), valid.replace('llm-', 'extra.llm-'),
+    valid.replace('ap-southeast-1', 'unlisted'), valid.replace('.com/', '.com.example/'),
+    valid.replace('llm-', 'user@llm-'), valid.replace('.com/', '.com:8000/'),
+    valid.replace('compatible-mode', 'api'), valid + '/chat/completions', valid + '?x=1', valid + '#x',
+  ]) assert.equal(normalize(url), null, url);
+});
+
+test('Qwen advertises only the grant that its free-only evaluator accepts', () => {
+  const policy = getRepositoryFreeContributorPolicy({ env: {}, now: NOW });
+  const qwen = policy.providerProfiles.find((profile) => profile.providerId === 'qwen');
+  assert.deepEqual(qwen.freeModes, ['promotional-credits']);
+  const unapproved = attestation('qwen', 'vendor-free-tier', {
+    evidenceUrl: 'https://dashscope.console.aliyun.com/billing', billingEnabled: false,
+  });
+  assert.equal(evaluateRepositoryProviderAttestation('qwen', unapproved, NOW).eligible, false);
+});
+
+test('Qwen keeps shared API hosts separate from interactive plans and arbitrary subdomains', () => {
+  const normalize = (url) => normalizeRepositoryProviderEndpoint('qwen', url);
+  for (const host of ['dashscope.aliyuncs.com', 'dashscope-intl.aliyuncs.com',
+    'dashscope-us.aliyuncs.com', 'cn-hongkong.dashscope.aliyuncs.com']) {
+    const url = 'https://' + host + '/compatible-mode/v1';
+    assert.equal(normalize(url), url);
+    assert.equal(normalize('https://other.' + host + '/compatible-mode/v1'), null);
+    assert.equal(normalize('https://' + host + '/apps/anthropic'), null);
+  }
+  assert.equal(normalize('https://coding-intl.dashscope.aliyuncs.com/v1'), null);
+  assert.equal(normalize('https://coding-intl.dashscope.aliyuncs.com/compatible-mode/v1'), null);
+  const grant = attestation('qwen', 'promotional-credits', {
+    evidenceUrl: 'https://modelstudio.console.alibabacloud.com/',
+    billingEnabled: false, remainingFreeCreditsUsd: 0.1,
+  });
+  assert.equal(evaluateRepositoryProviderAttestation('qwen', grant, NOW).eligible, true);
+  assert.equal(evaluateRepositoryProviderAttestation('qwen', { ...grant, billingEnabled: true }, NOW).eligible, false);
 });

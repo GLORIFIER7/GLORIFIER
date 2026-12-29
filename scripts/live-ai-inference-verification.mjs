@@ -206,6 +206,20 @@ function responseText(config, payload) {
     : Array.isArray(content) ? content.map((part) => typeof part?.text === "string" ? part.text : "").join("") : "";
 }
 
+/** Preserve provider-reported token counters; never infer missing counts or retain arbitrary data. */
+function usageEvidence(config, payload) {
+  const counters = config.kind === "gemini" ? payload?.usageMetadata
+    : config.kind === "ollama" ? payload : payload?.usage;
+  if (!counters || typeof counters !== "object" || Array.isArray(counters)) return null;
+  const fields = config.kind === "gemini"
+    ? ["promptTokenCount", "candidatesTokenCount", "thoughtsTokenCount", "cachedContentTokenCount", "totalTokenCount", "toolUsePromptTokenCount"]
+    : config.kind === "ollama" ? ["prompt_eval_count", "eval_count"]
+    : ["input_tokens", "output_tokens", "total_tokens", "prompt_tokens", "completion_tokens"];
+  const entries = fields.filter((key) => Number.isSafeInteger(counters[key]) && counters[key] >= 0)
+    .map((key) => [key, counters[key]]);
+  return entries.length > 0 ? Object.fromEntries(entries) : null;
+}
+
 function failureReason(response) {
   if (response.status === 401 || response.status === 403) return "AUTHENTICATION_REJECTED";
   if (response.status === 402 || response.status === 429) return "QUOTA_OR_RATE_LIMIT";
@@ -304,21 +318,20 @@ export async function verifySelectedLiveAiProvider(providerId, env = process.env
       completionStatus: completion.status, completionReason: completion.reason };
   }
 
+  const identity = servedModelEvidence(model, config.kind === "gemini" ? inference.payload.modelVersion : inference.payload.model);
+  const exactModelVerified = identity.servedModelVerification === "matches";
   return {
-    status: "VERIFIED", providerId, providerName: config.name, observedAt,
+    status: exactModelVerified ? "VERIFIED" : "PARTIALLY_VERIFIED", providerId, providerName: config.name, observedAt,
+    ...(!exactModelVerified ? { reason: "exact-served-model-not-verified" } : {}),
     ...completionEvidence(completion),
     modelId: model,
-    ...servedModelEvidence(model, config.kind === "gemini" ? inference.payload.modelVersion : inference.payload.model),
+    ...identity,
     inferenceExecuted: true, expectedMarkerReturned: true,
     catalogHttpStatus: catalog.status, inferenceHttpStatus: inference.status,
     catalogLatencyMs, inferenceLatencyMs, maxOutputTokens: maxTokens,
     responseChars: answer.length,
     responseSha256: createHash("sha256").update(answer).digest("hex"),
-    usage: inference.payload?.usage && typeof inference.payload.usage === "object"
-      ? Object.fromEntries(["input_tokens", "output_tokens", "total_tokens", "prompt_tokens", "completion_tokens"]
-          .filter((key) => Number.isSafeInteger(inference.payload.usage[key]) && inference.payload.usage[key] >= 0)
-          .map((key) => [key, inference.payload.usage[key]]))
-      : null,
+    usage: usageEvidence(config, inference.payload),
     responseText: "[omitted]",
   };
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { AIProvider } from './types.ts';
-import { isProviderModelEligible, normalizeRequestedModel } from './registry.ts';
+import { getProvider, isProviderModelEligible, normalizeRequestedModel } from './registry.ts';
 import {
   normalizeSavedModelPreference,
   resolveExecutableModelPreference,
@@ -89,4 +89,19 @@ test('configured intent cannot expand a discovered model catalog', () => {
   assert.equal(isProviderModelEligible(configuredProvider, 'gpt-4o', ['gpt-4.1']), false);
   assert.equal(isProviderModelEligible(configuredProvider, 'gpt-4o', []), false);
   assert.equal(isProviderModelEligible(configuredProvider, 'gpt-4.1', ['gpt-4.1']), true);
+});
+
+test('DeepSeek never selects a model implicitly and honors an explicit model setting', () => {
+  const previous = process.env.DEEPSEEK_MODEL;
+  try {
+    const provider = getProvider('deepseek');
+    delete process.env.DEEPSEEK_MODEL;
+    assert.deepEqual(provider.models(), []);
+    process.env.DEEPSEEK_MODEL = 'deepseek-flash';
+    assert.deepEqual(provider.models(), ['deepseek-flash']);
+    assert.equal(isProviderModelEligible(provider, 'deepseek-flash', ['different-model']), false);
+  } finally {
+    if (previous === undefined) delete process.env.DEEPSEEK_MODEL;
+    else process.env.DEEPSEEK_MODEL = previous;
+  }
 });
