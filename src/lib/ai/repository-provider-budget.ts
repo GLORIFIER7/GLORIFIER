@@ -16,7 +16,7 @@ interface QueryResult {
 
 interface RepositoryProviderBudgetClient {
   query(text: string, values?: unknown[]): Promise<QueryResult>;
-  release(): void;
+  release(discard?: boolean): void;
 }
 
 interface RepositoryProviderBudgetPool {
@@ -90,6 +90,7 @@ export async function reserveRepositoryProviderRequest({
   }
   const client = await pool.connect();
   let inTransaction = false;
+  let discard = false;
   try {
     await client.query('BEGIN');
     inTransaction = true;
@@ -117,12 +118,18 @@ export async function reserveRepositoryProviderRequest({
     inTransaction = false;
     return { providerId, inputTokenUpperBound, maxOutputTokens: limits.maxOutputTokens, reservedTokens };
   } catch (error) {
+    // A rejected BEGIN may have reached the server. Unless rollback has been
+    // confirmed, discard the client instead of reissuing an uncertain session.
+    discard = true;
     if (inTransaction) {
-      try { await client.query('ROLLBACK'); } catch { /* retain the original reservation error */ }
+      try {
+        await client.query('ROLLBACK');
+        discard = false;
+      } catch { /* retain the original reservation error */ }
     }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
@@ -136,14 +143,18 @@ export async function isRepositoryProviderDayUsed(
   pool = getPostgresPool() as unknown as RepositoryProviderBudgetPool
 ): Promise<boolean> {
   const client = await pool.connect();
+  let discard = false;
   try {
     const result = await client.query(
       `SELECT 1 FROM glorifier_repository_provider_usage WHERE provider_id = $1 AND window_kind = 'day' AND window_started_at = date_trunc('day', CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND requests_used >= $2`,
       [providerId, requestsPerDay]
     );
     return (result.rowCount ?? result.rows?.length ?? 0) > 0;
+  } catch (error) {
+    discard = true;
+    throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 

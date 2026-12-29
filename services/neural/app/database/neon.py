@@ -11,7 +11,11 @@ WORKER_CONNECT_TIMEOUT_SECONDS = 15
 
 
 def neon_connection_options(timeout_seconds: int = 3) -> dict[str, int | str]:
-    """Return mandatory TLS server-authentication options for psycopg."""
+    """Return psycopg options: mandatory TLS server authentication and a bounded wait.
+
+    The connect timeout ends once the connection is open. The keepalive and TCP limits notice a
+    server that disappears afterwards, within about 15 seconds instead of two hours.
+    """
     if (
         isinstance(timeout_seconds, bool)
         or not isinstance(timeout_seconds, int)
@@ -23,6 +27,10 @@ def neon_connection_options(timeout_seconds: int = 3) -> dict[str, int | str]:
         "sslmode": "verify-full",
         "sslrootcert": "system",
         "channel_binding": "require",
+        "keepalives_idle": 5,
+        "keepalives_interval": 5,
+        "keepalives_count": 2,
+        "tcp_user_timeout": 15_000,
     }
 
 

@@ -8,7 +8,7 @@ This describes the owner lane of the governed mission scheduler (`.github/workfl
 |---|---|---|
 | Admission | Checks the comment, the issue and signed main | Founder comments `/glorifier fix` on #471 |
 | Grant | Reads it and checks mission, main SHA, repair, expiry and revocation | Schema owner runs the grant template in the database |
-| Finding the mission | Every scheduler run, hourly at most and on each push to main | |
+| Finding the mission | Every scheduler run. The schedule asks for one an hour, GitHub delivers one every 3 to 11 hours; a push to main also starts one | |
 | Proof | Failing test first, then the repair, twice, in clean checkouts without credentials | |
 | Publication | App-signed branch, commit and draft, each behind a fresh grant check | Reviewer clears `digital-me-publication-approval` |
 | Review and merge | | Both reviewers, then the Founder |
@@ -16,7 +16,11 @@ This describes the owner lane of the governed mission scheduler (`.github/workfl
 
 A mission and its grant belong to one main SHA. When main moves first, the mission is retired with a receipt and has to be admitted again.
 
+So hold merges to main from the admission until the draft is open. The 41 scheduled runs from 2026-12-19 to 2026-12-29 came 2.8 to 10.8 hours apart, 6 at the median. A two-hour grant would have met a scheduled run about one time in three, which is why the template now gives 24 hours. The Founder can also start a run with **Run workflow** on the scheduler's page.
+
 ## When a run is cut off
+
+**Switched off in production today.** Until the opt-in under "Activation boundary" is authorized, the scheduler reports `INTERRUPTION_RECOVERY_NOT_AUTHORIZED`, and a mission that is cut off stays in `reconciliation-required` for a person. Nothing is repeated, and a mission that is not cut off finishes as usual. What follows is what happens once it is authorized.
 
 The dispatcher records its publication intent in the ledger before its first outside write. The next scheduler run settles a stopped mission from that record and from what GitHub shows. It reads GitHub and never repeats a write whose effect is there.
 
@@ -27,6 +31,8 @@ The dispatcher records its publication intent in the ledger before its first out
 | After the draft was created and its CI started | Adopts that draft | `adopted` |
 | GitHub is unreachable, or shows anything that is not exactly this mission's work | Leaves the mission quarantined, unchanged | `unresolved` |
 | On the second attempt | Ends the mission as `RETRY_LIMIT_REACHED` | `exhausted` |
+
+A database connection that drops during a run ends that run with a classified failure and exit code 1; the next run starts from the ledger.
 
 At most ten missions are settled per run, starting at a different one each time; the rest are counted as `deferred`. Codex-scoped missions are not touched by this lane.
 
@@ -48,7 +54,7 @@ The scheduler does not find new defects by itself. Something, or someone, has to
 
 - **Why:** when the scheduler stops because main's protection changed, the public log says only `unexpected`. With the repair it names the check, for example `RULE_TYPE_REQUIRED_SIGNATURES`, and never prints upstream text.
 - **Touches:** `digital-me/src/dispatcher-failure-reason.mjs`, `digital-me/src/dispatcher-scheduler-runtime.mjs` and `digital-me/test/dispatcher-failure-reason.test.mjs`, through one branch, one signed commit and one draft pull request. No deployment, secret, migration, spending or merge.
-- **Grant template:** [DIGITAL-ME-REVIEWED-REPAIR-owner-grant.sql](DIGITAL-ME-REVIEWED-REPAIR-owner-grant.sql), one mission, two hours, revocable. Do not run it without the Founder's explicit approval of this mission.
+- **Grant template:** [DIGITAL-ME-REVIEWED-REPAIR-owner-grant.sql](DIGITAL-ME-REVIEWED-REPAIR-owner-grant.sql), one mission, 24 hours, revocable. Do not run it without the Founder's explicit approval of this mission.
 
 ## Evidence
 
