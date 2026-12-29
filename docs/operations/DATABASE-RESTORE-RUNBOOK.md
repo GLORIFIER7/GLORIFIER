@@ -48,6 +48,8 @@ Restore into a new, empty database. Never restore over the running one.
    psql "$RESTORED_URL" -v ON_ERROR_STOP=1 -f docs/operations/database-restore-hold.sql
    ```
 
+   The daemon may still repeat a held mission whose steps all only read GitHub, at most once. Everything else waits for a person.
+
    A Neon point-in-time restore or snapshot brings its roles and policies along, so steps 1 to 3 fall away. The hold does not.
 5. **Set the passwords** of the restored roles in the provider's console, and update the stored connection secrets.
 6. **Start one server with the daemon off** (`GLORIFIER_DAEMON_ENABLED=false`) and check `/api/health/ready`.

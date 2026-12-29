@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { Client } from 'pg';
 import type { AutopilotMission } from './autopilot-mission-control.ts';
+import { cancelAutopilotMission } from './autopilot-mission-closeout.ts';
 import { WorkerAutopilotMissionStore, type WorkerAutopilotPgClientFactory } from './autopilot-worker-store.ts';
 // CI runs only the database test files its workflow names, so this one brings its neighbour along.
 import './database-restore.postgres.integration.test.ts';
@@ -146,6 +147,42 @@ test('a Worker whose lease has ended can no longer write, and its mission waits 
   assert.equal(stored.status, 'reconciliation-required');
   assert.equal(stored.steps[0].status, 'reconciliation-required');
   assert.equal(stored.leaseOwner ?? null, null);
+});
+
+test('a cancellation and a Worker that claims or finishes at that moment never both succeed', { timeout: 30_000 }, async () => {
+  const binding = new URL(url);
+  binding.username = role;
+  const owner = new WorkerAutopilotMissionStore({ connectionString: binding.toString() }, { requester: 'owner', allowAll: true, source: 'owner' });
+  const cancel = (missionId: string) => cancelAutopilotMission(owner, { missionId, actorId: 'owner', reason: 'Stop.' });
+  const claim = (id: string) => workerStore().claimNext('worker-a', 60_000, '', [id]);
+  const finish = (held: AutopilotMission) => workerStore().save({ ...held, status: 'completed' }, held.version,
+    { owner: 'worker-a', expiresAt: held.leaseExpiresAt!, expectedStatus: 'executing' });
+  const status = async (id: string) => (await workerStore().get(id))?.status;
+  const outcomes = new Set<string>();
+
+  for (let round = 0; round < 30; round += 1) {
+    // What a write that already ran did is unknown, so stopping it is not the end of it.
+    const [effect, stopped] = round % 2 ? ['write', 'reconciliation-required'] : ['read-only', 'cancelled'];
+    const running = () => mission({
+      steps: [{ id: 'step-1', capability: 'research', objective: 'Read.', effect, status: 'running', attemptCount: 1 } as unknown as AutopilotMission['steps'][number]],
+    });
+
+    const queued = await workerStore().create(running());
+    const [claimed] = await Promise.all([claim(queued.id), cancel(queued.id)]);
+    assert.equal(await status(queued.id), stopped);
+    assert.equal(await claim(queued.id), null, 'nobody claims it afterwards');
+    if (claimed) assert.equal(await finish(claimed), null, 'a claim that came first can no longer finish');
+
+    const held = (await claim((await workerStore().create(running())).id))!;
+    const [finished, cancelled] = await Promise.all([finish(held), cancel(held.id).then(() => true, (error: Error) => {
+      assert.match(error.message, /completed mission cannot be cancelled/);
+      return false;
+    })]);
+    assert.equal(cancelled, !finished, 'only one of the two is told that it succeeded');
+    assert.equal(await status(held.id), finished ? 'completed' : stopped);
+    outcomes.add(`${claimed ? 'claim' : 'cancel'} first, ${finished ? 'finish' : 'cancel'} first`);
+  }
+  assert.ok([...outcomes].some(outcome => outcome.endsWith('finish first')), 'the race that could lose a result took place');
 });
 
 test('a commit whose answer is lost is found again and never applied twice', { timeout: 30_000 }, async () => {
