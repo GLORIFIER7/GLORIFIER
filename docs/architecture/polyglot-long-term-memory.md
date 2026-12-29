@@ -31,6 +31,8 @@ identical bytes, including seeded mutations, through all four.
 
 Records with stable IDs, history, classification and restore are described in
 [Portable memory records v2](portable-memory-records-v2.md). Version 1 stays supported.
+Compacting a context and handing a task to another agent are described in
+[Portable checkpoints](portable-checkpoints.md).
 
 The C/SQLite prototype stores records with its own column format. For a private
 snapshot, an authorized local operator can map **one** native scope to explicit
@@ -154,7 +156,7 @@ The crate reuses Serde and serde_json from the existing Rust SDK ecosystem
 without including the SDK's HTTP stack. Build tooling may need the approved
 Cargo registry or a pre-populated dependency cache; there is no inference
 or provider use at runtime. Capture the resolved dependency graph and review
-it before any release. Performance is not yet benchmarked.
+it before any release. Timings are in [rust-first-core.md](rust-first-core.md).
 
 ## Cross-agent synchronization
 
