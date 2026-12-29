@@ -453,3 +453,26 @@ test('December 28 operational readbacks preserve the unattended and live accepta
   assert.equal(row('mcp-2026-07-28').status, 'FAILED');
   assert.equal(row('a2a-1.0').status, 'FAILED');
 });
+
+test('Issue 471 ledger rows use the agreed status words, and local evidence alone never verifies a capability', async () => {
+  const ledger = JSON.parse(await readFile(verificationLedger, 'utf8'));
+  const words = ['FULLY VERIFIED', 'VERIFIED', 'PARTIALLY VERIFIED', 'IMPLEMENTED BUT NOT VERIFIED', 'FAILED', 'BLOCKED', 'NOT OBSERVABLE'];
+  const ids = ledger.capabilities.map((item) => item.id);
+  assert.equal(new Set(ids).size, ids.length, 'a capability is listed twice');
+  for (const item of ledger.capabilities) {
+    assert.ok(words.includes(item.status), `${item.id}: ${item.status}`);
+    const local = [item, item.local_acceptance].filter((read) => read?.origin === 'LOCAL_ISOLATED');
+    if (item.local_acceptance) assert.equal(item.local_acceptance.origin, 'LOCAL_ISOLATED', item.id);
+    for (const read of local) {
+      assert.match(read.commit_sha, /^[0-9a-f]{40}$/, item.id);
+      assert.ok(read.evidence.length > 0 && read.tests, item.id);
+    }
+    // An older reading stays in place; a newer one stands beside it with its own time and evidence.
+    if (item.current_observation) {
+      const older = item.later_observation ?? item;
+      assert.ok(Date.parse(item.current_observation.observation_time_utc) > Date.parse(older.observation_time_utc), item.id);
+      assert.ok(item.current_observation.evidence.length > 0, item.id);
+    }
+    if (item.origin === 'LOCAL_ISOLATED') assert.ok(!item.status.endsWith('VERIFIED') || /^(PARTIALLY|IMPLEMENTED)/.test(item.status), item.id);
+  }
+});

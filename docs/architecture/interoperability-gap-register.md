@@ -713,6 +713,24 @@ Agent Card signing (A2A section 8.4) is **IMPLEMENTED** and **TESTED** (`src/lib
 
 Full A2A conformance remains **NOT VERIFIED**. A corrected formal score needs a reviewed upstream TCK revision and an authorized staging rerun.
 
+## Repository-wide audit: what still cannot finish a real workflow — 2026-12-29
+
+Read on signed main `b3bc78417214042c6840cfb61936ee6d9cf31696`, with the application run offline on a private PostgreSQL and every read route opened as the owner. Statuses and evidence are in the [verification ledger](./issue-471-verification-ledger.json). Everything here is local evidence unless it says otherwise.
+
+| Gap | Why it cannot finish | Who can close it |
+|---|---|---|
+| Missions in production | No model route at $0 is authorized for missions, each mission ID is approved in the server's settings, and an independent review needs a second administrator | Owner decision |
+| Digital Me finding its own work | One reviewed repair waits. It needs the Founder's admission, grant and publication approval. [#1626](https://github.com/GLORIFIER7/GLORIFIER/pull/1626) applies the same repair by hand, so merging it would leave none | Owner decision |
+| A2A tasks that wait for approval | `POST /api/a2a/tasks` and protocol sends answer that approval is needed, but no route lets the owner approve or refuse the stored task | Source change |
+| Federated A2A v3 | `POST /api/federated-a2a/v3/tasks/:id/verify` always answers 503, because no evidence verifier is connected. Verified and settled can never be reached | Source change after a verifier is chosen |
+| Evidence graph | Its nodes live in memory and are empty after a restart. The provenance records stay | Source change |
+| Production Worker | Runs `afb4244` from 2026-12-11, 219 commits behind this main | Owner approval of a deploy |
+| Tests that no hosted job runs | `scripts/e2e/mission-lifecycle.mjs`, `digital-me/acceptance/lifecycle.acceptance.mjs` and `src/lib/memory/postgres-memory-history.postgres.integration.test.ts` | Owner-controlled workflow change |
+| Local model route | Works with a stand-in only; no Ollama server is available | A machine of the owner |
+| Red runs of the coding-intake workflow | A comment by some review bots starts a run that GitHub ends at start-up. No command of the owner is lost. GitHub's API gives no reason, so the cause is **NOT OBSERVABLE** from here | Owner view of the run page |
+
+Three patch files at the repository root (`471-*.patch`, added by #1549) are not used by any script or document.
+
 ## #471 acceptance boundary — 2026-12-12
 
 Digital Me is optional for interoperability. Its source, signer-transition patches,
