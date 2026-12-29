@@ -39,7 +39,7 @@ const maxEntries = 32;
 const checkpointFields = ['contextArchiveSha256', 'effects', 'format', 'goal', 'memoryBundleSha256', 'next', 'taskId'];
 const effectFields = ['action', 'claim', 'evidenceSha256', 'id', 'state', 'target'];
 // Every field name in canonical order, which is plain ASCII order.
-const allFields = [...checkpointFields, ...effectFields].sort();
+const allFields = [...checkpointFields, ...effectFields].sort((left, right) => (left < right ? -1 : 1));
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
 const digest = /^[0-9a-f]{64}$/;
 

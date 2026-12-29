@@ -63,12 +63,11 @@ def corpus(records: int) -> bytes:
 def run_once(command: list[str]) -> tuple[float, float]:
     """Wall and processor milliseconds of one program run."""
     start = time.perf_counter()
-    process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE)
     process.stdout.read()
     _, status, usage = os.wait4(process.pid, 0)
     wall = time.perf_counter() - start
     process.stdout.close()
-    process.stderr.close()
     if status != 0:
         raise SystemExit(f"benchmark program failed: {command[0]}")
     return wall * 1000, (usage.ru_utime + usage.ru_stime) * 1000
