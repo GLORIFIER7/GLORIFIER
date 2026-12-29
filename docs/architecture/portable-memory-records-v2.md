@@ -183,10 +183,22 @@ python3 -m unittest discover -s scripts/memory -p 'test_recall.py'
 ```
 
 Benchmark the actual local literal baseline and the audited ranked recall on the
-same synthetic fixture with `node --import tsx/esm scripts/memory/benchmark-recall.mjs`
-using an explicitly disposable loopback `glorifier_test` database owned by the
-fixture user `glrtest`. No production database is an authorized target. The
-benchmark distinguishes first-window coverage from exhaustive literal paging,
+same synthetic fixture. First start a fresh, isolated PostgreSQL instance bound
+only to `127.0.0.1`, with an empty `glorifier_test` database owned by the local
+fixture role `glrtest` and local fixture authentication configured. Use its
+actual port (55432 in this example); do not reuse an existing application
+instance or a production database. The benchmark seeds synthetic records and
+writes only to this disposable database. Do not put passwords in the command.
+
+```sh
+MEMORY_TEST_DATABASE_URL=postgresql://glrtest@127.0.0.1:55432/glorifier_test \
+  node --import tsx/esm scripts/memory/benchmark-recall.mjs
+```
+
+The URL must not equal `DATABASE_URL`; the script rejects non-loopback targets,
+other database or role names, passwords, query strings, fragments and missing
+ports. Stop and discard only the disposable instance after the benchmark.
+The benchmark distinguishes first-window coverage from exhaustive literal paging,
 rank-only from database-backed recall, and content+key lexical fusion from
 semantic embeddings. It is not a real-world accuracy or performance claim.
 
