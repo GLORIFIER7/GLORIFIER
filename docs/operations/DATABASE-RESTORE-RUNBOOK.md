@@ -2,7 +2,7 @@
 
 **Applies to:** the production PostgreSQL database on Neon ([provider record](../postgres-provider-migration.md)).
 **Authority:** taking a backup from production, restoring and switching the database are Founder-reserved ([succession procedure](./SUCCESSION-AND-CONTINUITY.md), section 4). An agent prepares and checks; it runs these steps only against a throwaway database.
-**Status:** PARTIALLY VERIFIED. The steps were rehearsed on 2026-12-29 on private PostgreSQL 16 servers with the full application schema. No production backup was taken or restored, and PostgreSQL 18, which Neon runs, was not rehearsed.
+**Status:** PARTIALLY VERIFIED. The steps were rehearsed on 2026-12-29 on private PostgreSQL 16 servers with the full application schema. On PostgreSQL 18, which Neon runs, CI repeats them with a small database. No production backup was taken or restored.
 
 ## What can be recovered today
 
@@ -28,7 +28,7 @@ Each backup sends the whole database over the network and counts toward the plan
 
 Restore into a new, empty database. Never restore over the running one.
 
-1. **Roles first.** Remove Neon's and PostgreSQL's own roles from `roles.sql`, keep `glorifier_worker_app_rw`, `digital_me_dispatcher`, `digital_me_admission` and `glorifier_dispatcher_grant_reader`, and run it. Roles are not part of a dump. Without them every table and row comes back, so the restore looks complete, but the row-level security policies and grants that name them are missing, and `read_digital_me_dispatcher_grant` can be called by everyone.
+1. **Roles first.** Remove Neon's and PostgreSQL's own roles from `roles.sql`, keep the application's (`glorifier_worker_app_rw`, `digital_me_dispatcher`, `digital_me_admission`, `glorifier_dispatcher_grant_reader` and any login that belongs to one of them), and run it. Roles are not part of a dump. Without them every table and row comes back, so the restore looks complete, but the row-level security policies and grants that name them are missing, and `read_digital_me_dispatcher_grant` can be called by everyone.
 2. **All or nothing.** Without `--single-transaction`, a restore that is cut off leaves some of the tables.
 
    ```bash
