@@ -17,7 +17,7 @@ test('Bell and GHZ terminal measurements restrict support to correlated outcomes
   const ghz = sample(3, [h(0), cx(0,1), cx(1,2)], MAX_MEASUREMENT_SHOTS);
   for (const result of [bell, ghz]) {
     assert.equal(result.counts.reduce((sum,n) => sum+n, 0), MAX_MEASUREMENT_SHOTS);
-    assert.ok(result.counts.slice(1,-1).every(n => n === 0));
+    assert.ok(result.counts.slice(1, result.counts.length - 1).every(n => n === 0));
     assert.ok(Math.abs(result.counts[0]/result.shots-0.5) < 0.04);
   }
 });
