@@ -59,9 +59,10 @@ const fingerprint = (database: string) => {
 };
 
 before(async () => {
-  const connectionString = process.env.AGENT_STATE_TEST_DATABASE_URL;
+  // Two suites bring this file along, so that it runs on both PostgreSQL versions of the CI job.
+  const connectionString = process.env.AGENT_STATE_TEST_DATABASE_URL || process.env.BRAND_MONITOR_TEST_DATABASE_URL;
   if (!connectionString || connectionString === process.env.DATABASE_URL) {
-    throw new Error('AGENT_STATE_TEST_DATABASE_URL is required and must be separate from DATABASE_URL.');
+    throw new Error('AGENT_STATE_TEST_DATABASE_URL or BRAND_MONITOR_TEST_DATABASE_URL is required and must be separate from DATABASE_URL.');
   }
   url = new URL(connectionString);
   if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.pathname !== '/glorifier_test' || url.search) {

@@ -14,7 +14,7 @@ const OWN = `n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'`;
 const notFromExtension = (catalog, oid) =>
   `NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.classid = '${catalog}'::regclass AND e.objid = ${oid} AND e.deptype = 'e')`;
 // Owners keep every right on what they own, and a restore may use another owner, so only the
-// rights of others are listed.
+// rights of others are listed. By default others have rights on functions, and none on tables.
 const grants = (kind, name) => `
   SELECT 'grant ${kind} ' || ${name} || ' to ' || coalesce(r.rolname, 'PUBLIC'),
     string_agg(a.privilege_type || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END, ', ' ORDER BY a.privilege_type)`;
@@ -80,6 +80,8 @@ const OBJECTS = `
     WHERE a.grantee <> n.nspowner AND ${OWN}
     GROUP BY n.nspname, r.rolname)`;
 
+const byName = (a, b) => (a < b ? -1 : Number(a > b));
+
 export async function fingerprint(client) {
   // One snapshot, so that a table read last belongs with the table read first. With row security
   // off, PostgreSQL refuses to read a table whose policies would hide rows from this role.
@@ -104,14 +106,14 @@ export async function fingerprint(client) {
       found['rows ' + name] = rows;
       found['content ' + name] = content;
     }
-    return Object.fromEntries(Object.entries(found).sort(([a], [b]) => (a < b ? -1 : 1)));
+    return Object.fromEntries(Object.entries(found).sort(([a], [b]) => byName(a, b)));
   } finally {
     await client.query('ROLLBACK').catch(() => undefined);
   }
 }
 
 export function differences(before, after) {
-  return [...new Set([...Object.keys(before), ...Object.keys(after)])].sort().flatMap(name =>
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].sort(byName).flatMap(name =>
     !(name in after) ? [`missing: ${name}`]
       : !(name in before) ? [`added: ${name}`]
         : before[name] !== after[name] ? [`changed: ${name}: ${before[name]} -> ${after[name]}`] : []);
