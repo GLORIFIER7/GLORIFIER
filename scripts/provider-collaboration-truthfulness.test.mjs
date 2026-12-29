@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { normalizeBrokerPolicyContext } from '../src/lib/ai/broker-policy-context.mjs';
 import * as completion from '../src/lib/ai/completion.ts';
+import { connectionRequiresHumanApproval, isConnectionAuthorizationCurrent, matchesAgentTaskApprovalScope } from '../src/lib/connection-approval.ts';
 import { isIndependentComputeFallbackAllowed, normalizeSavedModelPreference } from '../src/lib/ai/model-selection.ts';
 import { readPublicRepairList } from '../src/lib/ai/public-repair-list.ts';
 import { extractGreedyBracedText } from '../src/lib/linear-string.ts';
@@ -67,6 +68,9 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
   const errors = [];
   runInNewContext(stripTypeScriptTypes(source), {
     ...completion,
+    connectionRequiresHumanApproval,
+    isConnectionAuthorizationCurrent,
+    matchesAgentTaskApprovalScope,
     app: { get: register, post: register },
     console: { error: (...entry) => errors.push(entry), warn() {} },
     process: { env: {} },
@@ -250,14 +254,15 @@ test('only a claimed approval can use the original customer quota, never the app
     capability: 'synthesis', objective: 'fixture', connectionId: 'high',
     requester: 'human-owner', approvalQuota: { kind: 'owner' }, input: { approvalQuota: { kind: 'owner' } },
   };
-  for (const scenario of ['exhausted', 'unavailable', 'accepted', 'rejected', 'legacy', 'mismatch', 'stale', 'owner', 'internal']) {
+  for (const scenario of ['exhausted', 'unavailable', 'accepted', 'rejected', 'legacy', 'mismatch', 'stale', 'owner', 'internal', 'wrong-scope', 'revoked-before-decision', 'expired-before-decision', 'revoked-after-reserve']) {
     const events = [];
     let task, approval;
+    let connection = { status: 'authorized', risk: 'high', expiresAt: null, requiresHumanApproval: true };
     const patch = async (_id, changes) => (task = { ...task, ...changes });
     const call = aiRoutes({ openai: { text: 'ok', model: 'fixture' } }, async () => {
       throw new Error('must not reserve against the approver or at intake');
     }, () => events.push('dispatch'), { approvals: {
-      getConnection: async () => ({ status: 'authorized', risk: 'high' }),
+      getConnection: async () => connection,
       createAgentTask: async input => (task = { id: 'task', status: 'queued', ...input }),
       getAgentTask: async () => task,
       requireAgentTaskUpdate: patch,
@@ -274,6 +279,7 @@ test('only a claimed approval can use the original customer quota, never the app
       reserveCustomerAiRequest: async uid => {
         assert.equal(task.status, 'running');
         events.push('reserve:' + uid);
+        if (scenario === 'revoked-after-reserve') connection = { ...connection, status: 'revoked' };
         if (scenario === 'exhausted' || scenario === 'unavailable') {
           return { ok: false, status: scenario === 'exhausted' ? 402 : 503, error: scenario };
         }
@@ -285,6 +291,9 @@ test('only a claimed approval can use the original customer quota, never the app
     assert.deepEqual(events, []);
     if (scenario === 'legacy') delete task.approvalQuota;
     if (scenario === 'mismatch') task.approvalQuota = { kind: 'customer', uid: 'other' };
+    if (scenario === 'wrong-scope') approval.scope = ['different-capability'];
+    if (scenario === 'revoked-before-decision') connection = { ...connection, status: 'revoked' };
+    if (scenario === 'expired-before-decision') connection = { ...connection, expiresAt: '2000-01-01T00:00:00.000Z' };
     const decide = () => call(path, { decision: scenario === 'rejected' ? 'rejected' : 'approved' }, false, owner);
     if (scenario === 'accepted') {
       const both = await Promise.all([decide(), decide()]);
@@ -295,6 +304,11 @@ test('only a claimed approval can use the original customer quota, never the app
       if (scenario === 'unavailable' || scenario === 'exhausted') {
         assert.equal(result.status, scenario === 'exhausted' ? 402 : 503);
         assert.equal(task.status, 'failed');
+        assert.deepEqual(events, ['reserve:customer']);
+      } else if (scenario === 'revoked-after-reserve') {
+        assert.equal(result.status, 409);
+        assert.equal(task.status, 'failed');
+        assert.equal(result.body.executionStarted, false);
         assert.deepEqual(events, ['reserve:customer']);
       } else if (scenario === 'owner' || scenario === 'internal') {
         assert.equal(result.status, 200);
