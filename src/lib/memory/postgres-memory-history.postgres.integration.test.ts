@@ -50,6 +50,25 @@ beforeEach(async () => {
 });
 after(() => pool.end());
 
+test('get and revise refuse a corrupted current line without altering storage', async () => {
+  const first = await stored(draft('note'));
+  await pool.query(`UPDATE glorifier_memory_revisions SET line = replace(line, 'Text of', 'Text off')`);
+  const corrupt = await everything();
+  await assert.rejects(store.get(mine, 'note'), /stored memory head integrity check failed/);
+  await assert.rejects(store.revise(draft('note', { content: 'replacement' }), digest(first)), /stored memory head integrity check failed/);
+  assert.deepEqual(await everything(), corrupt);
+});
+
+test('get and revise refuse a dangling memory head', async () => {
+  const first = await stored(draft('note'));
+  await pool.query('DELETE FROM glorifier_memory_revisions');
+  const corrupt = await everything();
+  await assert.rejects(store.get(mine, 'note'), /stored memory head integrity check failed/);
+  await assert.rejects(store.revise(draft('note', { content: 'replacement' }), digest(first)), /stored memory head integrity check failed/);
+  assert.deepEqual(await everything(), corrupt);
+  assert.equal(await store.get(mine, 'absent'), null);
+});
+
 test('create never overwrites, and a repeated create after a lost reply is harmless', async () => {
   const first = await stored(draft('note'));
   now = new Date('2026-12-28T00:01:00.000Z');
