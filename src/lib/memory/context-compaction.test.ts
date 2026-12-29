@@ -66,6 +66,8 @@ test('the newest items stay, and repeated compaction still leads back to the fir
   assert.equal(once.items[0]!.kind, 'omission');
   const longer = [...once.items, ...Array.from({ length: 8 }, (_, index) => message(`n${index}`))];
   const twice = compactContext(longer, 1_500);
+  assert.ok(twice.items.includes(once.items[0]!), 'the earlier archive marker is retained');
+  assert.ok(size(twice.items) <= 1_500);
   assert.deepEqual(restoreContext(restoreContext(twice.items, twice.archive!), once.archive!), [...items, ...longer.slice(once.items.length)]);
 });
 

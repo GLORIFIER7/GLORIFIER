@@ -9,11 +9,14 @@ agent uses either part yet. Neither one calls a model, a provider or the network
 whole earlier items until the rest fits. It writes no summary, so it cannot invent one.
 
 - **Always kept, word for word:** instructions, pinned items such as approvals and
-  limits, and tool calls that have no result yet. If these alone do not fit, it refuses.
+  limits, omission markers for previously stored archives, and tool calls that have
+  no result yet. If these alone do not fit, it refuses.
 - **Kept or left out together:** a tool call and its result.
 - **Kept while they fit:** the newest items, without holes.
 - **Left out:** returned as an archive. One marker with the archive's SHA-256 stands
   in its place, and `restoreContext` puts the same items back. Store the archive first.
+  For repeated compaction, restore archives newest to oldest: each archive records
+  positions relative to the input of that compaction.
 
 The budget is in UTF-8 bytes unless the caller passes a provider's own token counter.
 The caller decides what to pin. An unpinned approval can be left out like any message.

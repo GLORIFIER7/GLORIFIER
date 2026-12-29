@@ -28,6 +28,17 @@ class PortableCheckpointTests(unittest.TestCase):
                 else:
                     self.assertRaises(ValueError, pc.parse_checkpoint, item["content"])
 
+    def test_checkpoint_text_refuses_unpaired_surrogates(self):
+        planned = json.loads(step("start")["from"])
+        for char in ("\ud800", "\udfff"):
+            for changed in ({**planned, "goal": char}, {**planned, "next": [char]},
+                            {**planned, "effects": [{**planned["effects"][0], "action": char}]}):
+                with self.assertRaisesRegex(ValueError, "^invalid checkpoint$"):
+                    pc.parse_checkpoint(json.dumps(changed, sort_keys=True, separators=(",", ":")))
+        valid = {**planned, "goal": "\U0001f9ea"}
+        self.assertEqual(pc.parse_checkpoint(json.dumps(valid, ensure_ascii=False, sort_keys=True,
+                                                       separators=(",", ":"))), valid)
+
     def test_shared_steps(self):
         for item in FIXTURES["steps"]:
             with self.subTest(item["name"]):

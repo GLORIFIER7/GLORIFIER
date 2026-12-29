@@ -43,7 +43,7 @@ function groupItems(items: readonly ContextItem[]): Array<{ places: number[]; re
       throw new Error(`invalid context item at ${place}`);
     }
     ids.add(item.id);
-    const required = item.kind === 'instruction' || item.pinned === true;
+    const required = item.kind === 'instruction' || item.kind === 'omission' || item.pinned === true;
     if (item.kind === 'tool-result') {
       const call = calls.get(item.callId!);
       if (call?.places.length !== 1) throw new Error(`tool result at ${place} does not answer one earlier call`);

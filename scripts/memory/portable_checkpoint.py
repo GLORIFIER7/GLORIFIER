@@ -27,7 +27,9 @@ NEXT = {"planned": {"planned", "started"}, "started": {"started", "done", "not-a
 
 
 def _text(value: Any) -> bool:
-    return isinstance(value, str) and value != "" and "\0" not in value and len(value.encode("utf-8")) <= 1_024
+    return (isinstance(value, str) and value != "" and "\0" not in value
+            and not any(0xD800 <= ord(char) <= 0xDFFF for char in value)
+            and len(value.encode("utf-8")) <= 1_024)
 
 
 def _matches(value: Any, pattern: re.Pattern[str]) -> bool:

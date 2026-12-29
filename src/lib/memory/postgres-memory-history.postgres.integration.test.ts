@@ -452,6 +452,8 @@ test('of two workers one starts the action, and after a crash another language r
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
 // AgentMemory ranked retrieval must not consume canonical but corrupt search rows.
 test('search rejects wrong embedded scope, tampering and inconsistent head metadata', async () => {
   const record = await stored(draft('search-integrity'));

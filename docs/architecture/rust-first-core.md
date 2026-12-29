@@ -52,29 +52,42 @@ Source inventory: 1,529 tracked paths; 356 TS, 60 TSX, 273 MJS, 110 Python, 29 S
 reader. Median of 15 runs after warm-up, x86_64 at 2.1 GHz, Rust 1.100.1 release build,
 Node 22.24.0, Python 3.13.18. The 10,000-record file has SHA-256 `17ec0d2e6f343269f5d182998528ee464dd7fcde956d97d7d91055c8ce436fa4`.
 
-| Records | Size | Inside Node (TypeScript) | Rust, started from Node | Rust program | C program | Python program |
+| Records | Size | Inside Node (TypeScript) | Rust count-only, started from Node | Rust count-only program | C program | Python program |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 10 | 9 KiB | 0.5 ms | 3.4 ms | 1.9 ms | 2.1 ms | 43.3 ms |
 | 200 | 175 KiB | 6.0 ms | 4.7 ms | 3.2 ms | 4.6 ms | 59.4 ms |
 | 1,000 | 896 KiB | 26.8 ms | 9.7 ms | 7.6 ms | 15.0 ms | 112.5 ms |
 | 10,000 | 8,975 KiB | 262.7 ms | 61.2 ms | 58.8 ms | 136.8 ms | 712.8 ms |
 
-The work is not quite equal. TypeScript and Python also check the SHA-256 links, which
-takes 17.5 ms of the 10,000-record row. TypeScript returns the records, while Rust only counts them.
-C also looks each record up in SQLite.
+Separately measured operation (not a reader timing):
+
+| Records | Operation | Median |
+| ---: | --- | ---: |
+| 10,000 | Python SHA-256 of each split line (`digestsAloneMs`) | 17.5 ms |
+
+The 10,000-record fixture uses distinct version-1 memory keys. The standalone
+line-hashing measurement does not measure revision-link verification, and cannot
+be included in or subtracted from any reader timing. TypeScript returns the
+records, Python verifies the bundle, Rust only counts records, and C also looks
+each record up in SQLite. These are not equivalent workloads.
 
 **Decision: nothing moves to Rust now.**
 
-- Inside the app, starting a Rust program is slower for small bundles and only wins from
-  about 200 records. Nothing in the app reads bundles yet, so there is no time to save.
-- The TypeScript reader parsed every line twice. Removing that took the largest row from
-  about 395 ms to 260 ms, with no new language.
-- For checking large files by hand, the Rust reader is about 12 times faster than Python. It
-  stays available as an extra check. It cannot replace the Python `verify` command until it
-  checks digests, which needs the `sha2` crate and an approved manifest and lockfile change.
+- The reader timings measure different work and include different process
+  startup costs; they do not establish a cross-language speedup on equivalent
+  verification. There is also no application bundle-read path yet.
+- Removing duplicate line parsing in the TypeScript reader was a reported
+  same-path optimization (about 395 ms to 260 ms for the largest row); this is
+  separate from the cross-reader timings.
+- Keep the Rust count-only reader available as an extra check. It cannot
+  replace the Python `verify` command until it checks digests, which needs the
+  `sha2` crate and an approved manifest and lockfile change.
 
-Look again when the app reads bundles of more than a few hundred records on a request, or
-when `sha2` is approved.
+Revisit migration when an application bundle-read workload exists and the
+candidate readers have equivalent verification, result and process-boundary
+contracts. Benchmark them on the same input, including fixtures with revision
+chains, and independently compare their outputs before using the timings to
+justify replacement.
 
 **Next candidate: process supervision (lanes 3 and 5).** The application code under
 `src/` starts no programs. Digital Me does, and its time limit stops only the first one:
