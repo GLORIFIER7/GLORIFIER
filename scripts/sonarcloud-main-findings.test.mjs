@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { evaluateAnswerAgreement } from '../src/lib/ai/answer-evidence.mjs';
 
 const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
@@ -20,12 +21,16 @@ test('Gmail governance marks its effect fetch as intentionally detached', () => 
   assert.ok(source.includes('void fetchEmails();'));
 });
 
-test('known whitespace-normalization and credential-redaction expressions use real whitespace classes', () => {
+test('answer comparison keeps exact text and credential redaction uses real whitespace classes', () => {
   // Guard only the specific application expressions repaired here. A repository-wide text
   // scanner cannot generally distinguish intentional literal backslashes, templates and comments.
   const orchestrator = read('src/lib/ai/orchestrator.ts');
   const redaction = read('src/lib/credential-redaction.ts');
-  assert.ok(orchestrator.includes(String.raw`replace(/\s+/g, ' ')`));
+  // Exact evidence comparison must not erase whitespace differences.
+  assert.ok(orchestrator.includes('evaluateAnswerAgreement({ expectedProviderCount: providers.length, responses })'));
+  const responses = ['a b', 'a  b'].map((text, index) => ({provider:['openai','meta'][index],text,completion:{status:'complete',reason:'stop'}}));
+  assert.equal(evaluateAnswerAgreement({expectedProviderCount:2,responses}).agreementStatus, 'DISAGREEMENT');
+  assert.equal(evaluateAnswerAgreement({expectedProviderCount:2,responses}).agreementRatio, 0);
   assert.ok(redaction.includes(String.raw`(Bearer|Basic)\s+`));
   assert.ok(!orchestrator.includes(String.raw`replace(/\\s+/g`));
   assert.ok(!redaction.includes(String.raw`Bearer\\s+`));
