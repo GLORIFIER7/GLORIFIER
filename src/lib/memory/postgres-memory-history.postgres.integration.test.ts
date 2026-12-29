@@ -418,3 +418,32 @@ test('a reviewed bundle keeps an offline C store and PostgreSQL in step, in both
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+// AgentMemory ranked retrieval must not consume canonical but corrupt search rows.
+test('search rejects wrong embedded scope, tampering and inconsistent head metadata', async () => {
+  const record = await stored(draft('search-integrity'));
+  const canonicalLine = formatMemoryBundle([record]).toString('utf8').slice(0, -1);
+  assert.deepEqual((await store.search(mine, 'search-integrity')).records, [record]);
+  for (const corrupted of [
+    { ...record, tenantId: theirs.tenantId },
+    { ...record, subjectId: 'different-subject' },
+    { ...record, memoryKey: 'changed-key' },
+    { ...record, recordId: 'mem_' + 'f'.repeat(32) },
+    { ...record, content: 'changed content' },
+    { ...record, expiresAt: now.toISOString() },
+  ]) {
+    await pool.query('UPDATE glorifier_memory_revisions SET line=$1', [formatMemoryBundle([corrupted]).toString('utf8').slice(0, -1)]);
+    const beforeSearch = await everything();
+    await assert.rejects(store.search(mine, 'search-integrity'), /stored memory search integrity/);
+    assert.deepEqual(await everything(), beforeSearch, 'refusal must not change storage');
+    await pool.query('UPDATE glorifier_memory_revisions SET line=$1', [canonicalLine]);
+  }
+  await pool.query("UPDATE glorifier_memory_heads SET content='changed head content'");
+  await assert.rejects(store.search(mine, 'search-integrity'), /stored memory search integrity/);
+  await pool.query('UPDATE glorifier_memory_heads SET content=$1', [record.content]);
+  assert.deepEqual((await store.search(mine, 'search-integrity')).records, [record]);
+  await pool.query('DELETE FROM glorifier_memory_revisions');
+  const dangling = await everything();
+  await assert.rejects(store.search(mine, 'search-integrity'), /stored memory search integrity/);
+  assert.deepEqual(await everything(), dangling);
+});

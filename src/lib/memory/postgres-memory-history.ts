@@ -233,7 +233,7 @@ export class PostgresMemoryHistoryStore {
     const [updatedAt = '~', memoryKey = ''] = cursor?.split(cursorSeparator) ?? [];
     return this.transaction(async query => {
       // Mixed sort directions, so the position is spelled out instead of a row comparison.
-      const window = `SELECT memory_key, version, updated_at, expires_at, content,
+      const window = `SELECT memory_key, version, updated_at, expires_at, content, record_id, revision_sha256,
           row_number() OVER (ORDER BY updated_at DESC, memory_key) AS place
         FROM glorifier_memory_heads WHERE ${scopeFilter}
           AND (updated_at < $3 OR (updated_at = $3 AND memory_key > $4))
@@ -245,6 +245,8 @@ export class PostgresMemoryHistoryStore {
           stop AS (SELECT CASE WHEN (SELECT count(*) FROM matched) = $7 THEN (SELECT max(place) FROM matched)
             ELSE (SELECT count(*) FROM candidates) END AS place)
         SELECT revision.line, candidate.place::int AS place, candidate.updated_at AS "updatedAt", candidate.memory_key AS "memoryKey",
+          matched.version AS version, matched.record_id AS "headRecordId", matched.revision_sha256 AS "headSha256",
+          revision.revision_sha256 AS "revisionSha256", matched.expires_at AS "headExpiresAt", matched.content AS "headContent",
           matched.place IS NOT NULL AS matches
         FROM stop JOIN candidates candidate ON candidate.place <= stop.place
           LEFT JOIN matched ON matched.place = candidate.place
@@ -252,7 +254,18 @@ export class PostgresMemoryHistoryStore {
             AND revision.subject_id = $2 AND revision.memory_key = matched.memory_key AND revision.version = matched.version
         WHERE matched.place IS NOT NULL OR candidate.place = stop.place ORDER BY candidate.place`,
       [scope.tenantId, scope.subjectId, updatedAt, memoryKey, text, this.clock().toISOString(), bounded]);
-      const records = rows.filter(row => row.matches).map(row => parseRow(row)!);
+      const records = rows.filter(row => row.matches).map(row => {
+        if (typeof row.line !== 'string') throw new Error('stored memory search integrity check failed');
+        const record = parseRow(row)!;
+        const digest = memoryRevisionSha256(record);
+        if (record.tenantId !== scope.tenantId || record.subjectId !== scope.subjectId ||
+            record.memoryKey !== row.memoryKey || String(record.version) !== String(row.version) ||
+            record.recordId !== row.headRecordId || digest !== row.headSha256 || digest !== row.revisionSha256 ||
+            record.updatedAt !== row.updatedAt || record.expiresAt !== row.headExpiresAt || record.content !== row.headContent) {
+          throw new Error('stored memory search integrity check failed');
+        }
+        return record;
+      });
       const last = rows.at(-1);
       const scanned = last ? Number(last.place) : 0;
       const more = records.length === bounded || scanned === searchCandidates;
