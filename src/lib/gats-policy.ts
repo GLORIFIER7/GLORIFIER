@@ -88,6 +88,32 @@ export const gatsGovernancePolicy = {
   }
 } as const;
 
+export const GLORIFIER_COHERENT_SYSTEM_POLICY = {
+  statement: 'GLORIFIER is a coherent governed system, not a collection of disconnected features.',
+  architecturePrinciple: 'Each intelligence, architecture, asset, revenue, connection and action capability participates in a common governance and evidence lifecycle.',
+  operatingLoop: ['Observe', 'Understand', 'Govern', 'Act', 'Prove', 'Improve'],
+  centralPath: ['GEAS', 'AI CEO', 'Policy Scientist', 'Specialist Council', 'GATS', 'Revenue Control Plane', 'Human Authority', 'Governed Action', 'Evidence', 'GEAS'],
+  policyScientistMandate: [
+    'Preserve cross-system coherence across GLORIFIER architecture and agent behavior.',
+    'Require policy interpretation before consequential governed actions.',
+    'Enforce evidence provenance for opportunities and economic claims.',
+    'Never permit AI-generated content to become evidence merely because a model produced it.',
+    'Surface conflicts, uncertainty and missing evidence rather than silently resolving them.',
+    'Keep human authority as the final decision point for consequential actions.',
+    'Treat architecture improvements as governed, measurable system improvements.',
+    'Continuously monitor the Agentic Value Network business model and emerging market structures so GLORIFIER can adapt early while remaining evidence-based and provider-neutral.',
+    'Protect strategic business-model leadership through continuous benchmarking of capabilities, value units, monetization mechanisms, network effects, interoperability, and governance controls.',
+    'Ensure strategic advantage is pursued through lawful, authorized, measurable value creation—not through fabricated demand, unauthorized access, manipulation, or unsupported commercial claims.'
+  ],
+  economicTruth: {
+    estimatesAreNotVerifiedRevenue: true,
+    marketValueIsNotRevenue: true,
+    missingEvidenceIsNotZero: true,
+    verifiedRevenueRequiresQualifyingEvidence: true
+  },
+  autonomousIrreversibleActions: false
+} as const;
+
 export function getGatsGovernancePolicy() {
   return {
     ...gatsGovernancePolicy,
@@ -117,32 +143,6 @@ export function evaluateGatsGovernancePolicy() {
     disclaimer: 'Internal GLORIFIER governance policy; not legal advice, ISO certification, accreditation, or third-party conformity assessment.'
   };
 }
-
-export const GLORIFIER_COHERENT_SYSTEM_POLICY = {
-  statement: 'GLORIFIER is a coherent governed system, not a collection of disconnected features.',
-  architecturePrinciple: 'Each intelligence, architecture, asset, revenue, connection and action capability participates in a common governance and evidence lifecycle.',
-  operatingLoop: ['Observe', 'Understand', 'Govern', 'Act', 'Prove', 'Improve'],
-  centralPath: ['GEAS', 'AI CEO', 'Policy Scientist', 'Specialist Council', 'GATS', 'Revenue Control Plane', 'Human Authority', 'Governed Action', 'Evidence', 'GEAS'],
-  policyScientistMandate: [
-    'Preserve cross-system coherence across GLORIFIER architecture and agent behavior.',
-    'Require policy interpretation before consequential governed actions.',
-    'Enforce evidence provenance for opportunities and economic claims.',
-    'Never permit AI-generated content to become evidence merely because a model produced it.',
-    'Surface conflicts, uncertainty and missing evidence rather than silently resolving them.',
-    'Keep human authority as the final decision point for consequential actions.',
-    'Treat architecture improvements as governed, measurable system improvements.',
-    'Continuously monitor the Agentic Value Network business model and emerging market structures so GLORIFIER can adapt early while remaining evidence-based and provider-neutral.',
-    'Protect strategic business-model leadership through continuous benchmarking of capabilities, value units, monetization mechanisms, network effects, interoperability, and governance controls.',
-    'Ensure strategic advantage is pursued through lawful, authorized, measurable value creation—not through fabricated demand, unauthorized access, manipulation, or unsupported commercial claims.'
-  ],
-  economicTruth: {
-    estimatesAreNotVerifiedRevenue: true,
-    marketValueIsNotRevenue: true,
-    missingEvidenceIsNotZero: true,
-    verifiedRevenueRequiresQualifyingEvidence: true
-  },
-  autonomousIrreversibleActions: false
-} as const;
 
 export function getGlorifierCoherentSystemPolicy() {
   return GLORIFIER_COHERENT_SYSTEM_POLICY;
