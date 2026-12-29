@@ -256,16 +256,18 @@ describe('Digital Me governed mission lifecycle',{concurrency:4,skip,timeout:240
 
   test('a ledger that goes away under a waiting query gives a classified failure, not a crash',granted(async(world,id)=>{
     const blocker = await world.admin.connect();blocker.on('error',()=>{});
-    await blocker.query('BEGIN');await blocker.query('LOCK TABLE public.glorifier_autopilot_missions IN ACCESS EXCLUSIVE MODE');
-    const worker = world.startWorker('routine');
-    for (let wait = 0;wait < 100;wait++) {
-      const {rows} = await blocker.query("SELECT 1 FROM pg_stat_activity WHERE usename='digital_me_dispatcher_login' AND wait_event_type='Lock'");
-      if (rows.length) break;
-      await new Promise(done=>setTimeout(done,200));
-    }
-    world.crashLedger();blocker.release(true);
-    const {code,log} = await worker.done;
-    assert.equal(code,1);assert.match(log,/"status":"DISPATCHER_RUNTIME_DENIED"/);assert.doesNotMatch(log,/Unhandled/);
+    let ended;
+    try {
+      await blocker.query('BEGIN');await blocker.query('LOCK TABLE public.glorifier_autopilot_missions IN ACCESS EXCLUSIVE MODE');
+      const worker = world.startWorker('routine');
+      // Asked on another connection: inside one transaction PostgreSQL keeps showing the first list of sessions.
+      const waiting = async () => (await world.admin.query("SELECT 1 FROM pg_stat_activity WHERE usename='digital_me_dispatcher_login' AND wait_event_type='Lock'")).rows.length===1;
+      let seen = false;
+      for (let wait = 0;wait < 100 && !(seen = await waiting());wait++) await new Promise(done=>setTimeout(done,100));
+      assert.equal(seen,true,'the scheduler never waited on the ledger');
+      world.crashLedger();ended = await worker.done;
+    } finally {blocker.release(true);}
+    assert.equal(ended.code,1);assert.match(ended.log,/"status":"DISPATCHER_RUNTIME_DENIED"/);assert.doesNotMatch(ended.log,/Unhandled/);
     world.restartLedger();
     assert.equal((await world.mission(id)).version,1);assert.equal((await world.tick()).publish.report.outcome.status,'PUBLISHED');
   }));
