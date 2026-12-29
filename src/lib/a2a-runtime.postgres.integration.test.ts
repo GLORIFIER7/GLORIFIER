@@ -9,6 +9,8 @@ import {
 import { decideA2ATask, listWaitingA2ATasks } from './a2a-owner-decision.ts';
 import { AmbiguousProviderExecutionError } from './ai/completion.ts';
 import { getPostgresPool } from './db/postgres.ts';
+import { getEvidenceGraph, hasEvidenceNodes, linkEvidence, recordEvidenceNode } from './governance/evidence-graph.ts';
+import { appendProvenanceEvent } from './governance/provenance.ts';
 import {
   A2AIdempotencyConflictError,
   createA2ATask,
@@ -838,3 +840,16 @@ test('the owner decides once on a waiting request, and an approval that was cut 
   assert.deepEqual(rows.map(row => row.payload.decision), ['rejected', 'approved']);
   assert.equal(JSON.stringify(rows).includes('"approve"'), false, 'the ledger keeps a digest of the request, not its text');
 }));
+
+test('a short read of the evidence graph never shows a repeated id in place of its first record', async () => {
+  const record = (type: 'observation' | 'evidence', payload: Record<string, unknown>) => recordEvidenceNode({ type, payload }, 'fixture');
+  const { node: first } = await record('observation', { seen: 1 });
+  const { node: second } = await record('evidence', { seen: 2 });
+  await appendProvenanceEvent('evidence', 'fixture', { evidenceNodeId: first.id, payload: { seen: 'rewritten' } });
+  await linkEvidence({ from: first.id, to: second.id, relation: 'supports' }, 'fixture');
+  assert.equal(await hasEvidenceNodes(first.id, second.id), true);
+  assert.equal(await hasEvidenceNodes(first.id, 'missing'), false);
+  assert.deepEqual(await getEvidenceGraph(), { nodes: [first, second], edges: [{ from: first.id, to: second.id, relation: 'supports' }], truncated: false });
+  // The first node is older than this read reaches, so its link has no start to show either.
+  assert.deepEqual(await getEvidenceGraph(2), { nodes: [second], edges: [], truncated: true });
+});

@@ -48,8 +48,11 @@ async function readLedger(sql: string, values: unknown[]): Promise<Array<Record<
 
 export async function getEvidenceGraph(limit = READ_LIMIT): Promise<EvidenceGraph> {
   const rows = await readLedger(
-    `SELECT event_type, source_ref, payload, created_at FROM glorifier_provenance_events
-     WHERE payload->>'evidenceNodeId' IS NOT NULL OR payload->'evidenceEdge' IS NOT NULL
+    // A repeated id is left out here too: its first record may be older than this read reaches.
+    `SELECT event_type, source_ref, payload, created_at FROM glorifier_provenance_events entry
+     WHERE payload->'evidenceEdge' IS NOT NULL OR (payload->>'evidenceNodeId' IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM glorifier_provenance_events earlier
+       WHERE earlier.payload->>'evidenceNodeId' = entry.payload->>'evidenceNodeId' AND earlier.sequence < entry.sequence))
      ORDER BY sequence DESC LIMIT $1`, [limit + 1]);
   const records = rows.slice(0, limit).reverse().map(row => ({
     type: row.event_type, payload: row.payload, sourceRef: row.source_ref ?? undefined,

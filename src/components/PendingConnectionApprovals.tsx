@@ -45,6 +45,7 @@ export const PendingApprovalList: React.FC<ListProps> = ({ approvals, busy, onDe
   <ul className="grid gap-3">
     {approvals.map((approval) => {
       const name = approval.connectionName || approval.connectionId;
+      const subject = approval.action === 'a2a-task' ? `the request from ${approval.requestedBy}` : `the request for ${name}`;
       const approveLabel = approval.relatedTaskId ? 'Approve and run' : 'Approve';
       return (
         <li key={approval.id} className="rounded-sm border border-amber-500/30 bg-slate-900/50 p-4">
@@ -53,12 +54,12 @@ export const PendingApprovalList: React.FC<ListProps> = ({ approvals, busy, onDe
             {approval.requestedBy} asks for: {approval.scope.join(', ') || approval.action}.{' '}
             {approval.relatedTaskId ? 'Approving runs the waiting task once.' : 'Approving records your decision and runs nothing.'}
           </p>
-          {approval.request && <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-slate-800 p-2 text-xs">{approval.request}</pre>}
+          {approval.request && <pre tabIndex={0} role="region" aria-label={`Text of ${subject}`} className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-slate-800 p-2 text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-300">{approval.request}</pre>}
           <div className="mt-3 flex gap-2">
-            <button type="button" disabled={busy === approval.id} onClick={() => onDecide(approval, 'approved')} aria-label={`${approveLabel} the request for ${name}`} className="min-h-11 rounded-sm border border-emerald-500/30 px-3 text-xs text-emerald-300 disabled:opacity-50">
+            <button type="button" disabled={busy === approval.id} onClick={() => onDecide(approval, 'approved')} aria-label={`${approveLabel} ${subject}`} className="min-h-11 rounded-sm border border-emerald-500/30 px-3 text-xs text-emerald-300 disabled:opacity-50">
               {approveLabel}
             </button>
-            <button type="button" disabled={busy === approval.id} onClick={() => onDecide(approval, 'rejected')} aria-label={`Reject the request for ${name}`} className="min-h-11 rounded-sm border border-slate-700 px-3 text-xs text-slate-300 disabled:opacity-50">
+            <button type="button" disabled={busy === approval.id} onClick={() => onDecide(approval, 'rejected')} aria-label={`Reject ${subject}`} className="min-h-11 rounded-sm border border-slate-700 px-3 text-xs text-slate-300 disabled:opacity-50">
               Reject
             </button>
           </div>

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { cancelA2ATaskForRequesterProtocol, getA2ATaskForProtocol, initializeA2ARuntime, listA2ATasks, type A2ATask } from './a2a-runtime';
+import { cancelA2ATaskForRequesterProtocol, getA2ATaskForProtocol, initializeA2ARuntime, type A2ATask } from './a2a-runtime';
 import { getPostgresPool } from './db/postgres';
 import { appendProvenanceEventOnce, canonicalize } from './governance/provenance';
 
@@ -13,13 +13,8 @@ export type A2ADecisionResult =
 
 const isWaiting = (task: A2ATask): boolean => task.status === 'queued' && task.attempts === 0;
 
-/** Newest first, and read from the database, so a restart does not hide a request. */
+/** Newest first, and read from the database, so a restart does not hide a request. Without one no decision could be recorded. */
 export async function listWaitingA2ATasks(limit = 50): Promise<WaitingA2ATask[]> {
-  if (!process.env.DATABASE_URL) {
-    return listA2ATasks(100, undefined, true).filter(isWaiting).slice(0, limit)
-      .map(({ id, requesterAgentId, targetAgentId, capability, objective, input, createdAt }) =>
-        ({ id, requesterAgentId, targetAgentId, capability, objective, input, createdAt }));
-  }
   await initializeA2ARuntime();
   const { rows } = await getPostgresPool().query(
     `SELECT id, requester_agent_id, target_agent_id, capability, objective, input, created_at FROM a2a_tasks

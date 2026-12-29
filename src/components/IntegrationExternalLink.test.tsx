@@ -266,6 +266,7 @@ test('an approval request says what a tap does, and its outcome is never better 
   assert.match(markup(null), /runs nothing/);
   assert.doesNotMatch(markup(null), /Approve and run/);
   assert.equal(approvalOutcome('rejected', true, {}), 'Rejected. Nothing was run.');
+  assert.equal(approvalOutcome('rejected', false, { error: 'Not saved', task: { status: 'blocked' } }), 'Not saved', 'a refusal is never called an approval');
   assert.match(approvalOutcome('approved', true, { task: { status: 'completed' } }), /ran and finished/);
   assert.match(approvalOutcome('approved', false, { task: { status: 'failed', error: 'no provider' } }), /failed: no provider/);
   assert.match(approvalOutcome('approved', false, { task: { status: 'blocked', error: 'connection lost' } }), /not known whether the task finished/);
@@ -278,7 +279,9 @@ test('a request from another agent shows all of its text, as text, and goes to i
   const markup = renderToStaticMarkup(createElement(PendingApprovalList, { approvals: [approval], busy: null, onDecide: () => {} }));
   assert.match(markup, /&lt;b&gt;Compare&lt;\/b&gt; two sources/);
   assert.match(markup, /&quot;depth&quot;: 2/);
-  assert.match(markup, /aria-label="Approve and run the request for Request from peer-7"/);
+  assert.match(markup, /aria-label="Approve and run the request from peer-7"/);
+  // A long text scrolls inside its box, so the box itself must take the keyboard focus.
+  assert.match(markup, /<pre tabindex="0" role="region" aria-label="Text of the request from peer-7"/i);
   assert.equal(decisionRoute(approval), '/api/a2a/tasks/a2a%2F1/decision');
   assert.equal(decisionRoute({ ...approval, action: 'agent-task' }), '/api/connections/approvals/a2a%2F1/decision');
 });
