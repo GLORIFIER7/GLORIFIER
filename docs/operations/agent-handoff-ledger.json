@@ -226,6 +226,98 @@
       "blockers": [],
       "next_action": "Founder review and merge of the governance pull request; Founder publishes the protected instruction-file patch; Founder creates Dot's GitHub App.",
       "supersedes": null
+    },
+    {
+      "handoff_id": "HO-20261228-001",
+      "created_at": "2026-12-28T05:56:24Z",
+      "from": "founder",
+      "to": [
+        {
+          "agent": "claude",
+          "acknowledgement": "ACKNOWLEDGED",
+          "acknowledged_at": "2026-12-28T09:33:00Z",
+          "acknowledgement_reference": "https://github.com/GLORIFIER7/GLORIFIER/pull/1615",
+          "acknowledged_by_identity": "Claude <noreply@anthropic.com>, co-author of the commits in that pull request (GitHub-verified signatures)",
+          "delivery_attempts": []
+        },
+        {
+          "agent": "claude-code",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
+        },
+        {
+          "agent": "dot",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
+        },
+        {
+          "agent": "digital-me",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
+        },
+        {
+          "agent": "codex",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
+        },
+        {
+          "agent": "chatgpt",
+          "acknowledgement": "PENDING",
+          "acknowledged_at": null,
+          "acknowledgement_reference": null,
+          "acknowledged_by_identity": null,
+          "delivery_attempts": []
+        }
+      ],
+      "subject": "Founder directive GLR-DUET-ENGINEERING-COMPLETION-001: audit, repair and verify the repository at no extra cost",
+      "kind": "ENGINEERING_TASK",
+      "authorization_reference": "Founder directive GLR-DUET-ENGINEERING-COMPLETION-001, given to Claude directly on 2026-12-28. Its text is not published here. It authorizes engineering work and names no merge, deployment, live run or credential change",
+      "source_reference": "#471, #1034, #1468; docs/architecture/issue-471-verification-ledger.json; docs/architecture/interoperability-gap-register.md",
+      "acceptance_criteria": [
+        "Audit and end-to-end chain (claimed by claude): each capability has a truthful status in the verification ledger, and one objective passes every stage in a repeatable test.",
+        "Digital Me (claimed by claude): a scheduler-found, authorized mission completes its governed lifecycle, and an interrupted one recovers without repeating an outside effect.",
+        "Database and failure recovery (claimed by claude): crashes, duplicates, ended leases, lost connections and restore are proved on real PostgreSQL.",
+        "Rust core and shared memory, #1468 (claimed by claude): one record format holds across C, TypeScript, Python, Rust and PostgreSQL.",
+        "A2A, MCP and COORD/1 (claimed by claude): every remaining conformance failure has its cause.",
+        "Additional expenditure stays at USD 0, and no agent verifies its own work as independent."
+      ],
+      "lifecycle_state": null,
+      "conditions": [
+        "PENDING",
+        "BLOCKED"
+      ],
+      "revision": null,
+      "independent_verifier": null,
+      "evidence_references": [
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1614",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1615",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1616",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1617",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1618",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1619",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1620",
+        "https://github.com/GLORIFIER7/GLORIFIER/commit/b3bc78417214042c6840cfb61936ee6d9cf31696"
+      ],
+      "blockers": [
+        "Digital Me: the Founder's admission, grant and publication approval for the waiting repair.",
+        "Production missions: a model route at no cost, approval of the exact mission and a second administrator for the review.",
+        "Production Worker: the owner's approval of a deployment.",
+        "Linux host, owned domain and mail address, and the owner's statement on the second Ethereum contract (#471)."
+      ],
+      "next_action": "Independent review of #1617. The Founder decides on the waiting repair before #1626 is merged.",
+      "supersedes": null
     }
   ]
 }

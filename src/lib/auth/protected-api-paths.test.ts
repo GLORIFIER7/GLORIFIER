@@ -188,8 +188,8 @@ void test('the brand scan needs the owner unless the caller has the scan secret,
 });
 
 /** A name is enough: a model function handed to a helper can start inference as well as a direct call. */
-// runAgentTask is the shared run of an accepted agent task; its callers reserve or hold the owner's word.
-const startsInference = /\b(?:runAgentTask|runModelExecution|runIntelligenceModel|refreshIntelligenceReport|executeThroughProviderRegistry|executeComputeTask|runSpecialistCouncil|aiOrchestrator\.(?:generate|collaborate|resilientGenerate|consensus))\b/;
+// runAgentTask and runOwnerApprovedA2ATask are shared runs of an accepted task; their callers reserve or hold the owner's word.
+const startsInference = /\b(?:runAgentTask|runOwnerApprovedA2ATask|runModelExecution|runIntelligenceModel|refreshIntelligenceReport|executeThroughProviderRegistry|executeComputeTask|runSpecialistCouncil|aiOrchestrator\.(?:generate|collaborate|resilientGenerate|consensus))\b/;
 
 void test('only customer dispatches reserve quota, exactly once before inference', () => {
   assert.doesNotMatch(server, /^app\.use\(.*(?:countAiRequest|reserveAiRequest)/m, 'prefixes include controls and unknown routes');

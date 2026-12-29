@@ -6,8 +6,11 @@ import { Pool } from 'pg';
 import {
   A2A_MAX_MACHINE_CLIENTS, createPostgresA2AMachineClientStore, type A2AMachineClientRecord,
 } from './a2a-machine-auth.ts';
+import { decideA2ATask, listWaitingA2ATasks } from './a2a-owner-decision.ts';
 import { AmbiguousProviderExecutionError } from './ai/completion.ts';
 import { getPostgresPool } from './db/postgres.ts';
+import { getEvidenceGraph, hasEvidenceNodes, linkEvidence, recordEvidenceNode } from './governance/evidence-graph.ts';
+import { appendProvenanceEvent } from './governance/provenance.ts';
 import {
   A2AIdempotencyConflictError,
   createA2ATask,
@@ -18,6 +21,7 @@ import {
   getA2ATaskForIdempotencyKeyForProtocol,
   initializeA2ARuntime,
   listA2ATaskPageForProtocol,
+  type A2ATask,
   type A2ATaskStatusFilter,
 } from './a2a-runtime.ts';
 import { initializeAIWebNetwork, synchronizeAIWebNetwork } from './ai-web-network.ts';
@@ -799,4 +803,53 @@ test('PostgreSQL gives the last machine-client slot to one of several connection
     assert.equal(await stores[2].admit(machineClient('after-rollback', now)), true);
     assert.equal(await stores[3].admit(machineClient('one-too-many', now)), false);
   });
+});
+
+test('the owner decides once on a waiting request, and an approval that was cut off can be sent again', () => withFixtureSigning(async () => {
+  const requester = newOwner();
+  const ask = (objective: string) => createA2ATaskForProtocol({ requesterAgentId: requester, capability: 'research', objective });
+  const waiting = async () => (await listWaitingA2ATasks()).filter(task => task.requesterAgentId === requester).map(task => task.objective);
+  let runs = 0;
+  const isOpen = () => true;
+  const model = { isOpen, run: (task: A2ATask) => executeA2ATask(task, async () => { runs += 1; return { text: 'done', provider: 'fixture', model: 'fixture' }; }) };
+
+  const refused = await ask('refuse');
+  const approved = await ask('approve');
+  assert.deepEqual((await waiting()).sort((a, b) => a.localeCompare(b, 'en')), ['approve', 'refuse']);
+  assert.equal((await decideA2ATask(refused.id, 'rejected', 'owner', model)).outcome, 'refused');
+  assert.equal((await getA2ATaskForRequesterProtocol(refused.id, requester))?.status, 'canceled');
+  assert.equal((await decideA2ATask(refused.id, 'approved', 'owner', model)).outcome, 'not-waiting');
+
+  // Without a model the approval is not used up, and the owner may still decide either way.
+  assert.equal((await decideA2ATask(approved.id, 'approved', 'owner', { ...model, isOpen: () => false })).outcome, 'no-model');
+  assert.deepEqual(await waiting(), ['approve']);
+
+  // The process ends after the decision is stored and before the task is claimed.
+  await assert.rejects(decideA2ATask(approved.id, 'approved', 'owner', { isOpen, run: async () => { throw new Error('process ended'); } }), /process ended/);
+  assert.equal((await decideA2ATask(approved.id, 'rejected', 'owner', model)).outcome, 'already-decided');
+  assert.equal(runs, 0);
+  const results = await Promise.all([1, 2, 3].map(() => decideA2ATask(approved.id, 'approved', 'owner', model)));
+  assert.equal(runs, 1);
+  assert.deepEqual(results.map(result => result.outcome).sort((a, b) => a.localeCompare(b, 'en')), ['executed', 'not-waiting', 'not-waiting']);
+  assert.equal((await getA2ATaskForRequesterProtocol(approved.id, requester))?.status, 'completed');
+  assert.deepEqual(await waiting(), []);
+  assert.equal((await decideA2ATask('missing', 'approved', 'owner', model)).outcome, 'not-found');
+  const { rows } = await getPostgresPool().query(
+    "SELECT payload FROM glorifier_provenance_events WHERE external_ref = ANY($1) ORDER BY sequence",
+    [[refused, approved].map(task => `a2a-task:${task.id}:owner-decision`)]);
+  assert.deepEqual(rows.map(row => row.payload.decision), ['rejected', 'approved']);
+  assert.equal(JSON.stringify(rows).includes('"approve"'), false, 'the ledger keeps a digest of the request, not its text');
+}));
+
+test('a short read of the evidence graph never shows a repeated id in place of its first record', async () => {
+  const record = (type: 'observation' | 'evidence', payload: Record<string, unknown>) => recordEvidenceNode({ type, payload }, 'fixture');
+  const { node: first } = await record('observation', { seen: 1 });
+  const { node: second } = await record('evidence', { seen: 2 });
+  await appendProvenanceEvent('evidence', 'fixture', { evidenceNodeId: first.id, payload: { seen: 'rewritten' } });
+  await linkEvidence({ from: first.id, to: second.id, relation: 'supports' }, 'fixture');
+  assert.equal(await hasEvidenceNodes(first.id, second.id), true);
+  assert.equal(await hasEvidenceNodes(first.id, 'missing'), false);
+  assert.deepEqual(await getEvidenceGraph(), { nodes: [first, second], edges: [{ from: first.id, to: second.id, relation: 'supports' }], truncated: false });
+  // The first node is older than this read reaches, so its link has no start to show either.
+  assert.deepEqual(await getEvidenceGraph(2), { nodes: [second], edges: [], truncated: true });
 });
