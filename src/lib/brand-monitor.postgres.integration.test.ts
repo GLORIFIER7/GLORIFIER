@@ -7,6 +7,7 @@ import { classifyBrandMatch, initializeBrandMonitorTables, recordBrandObservatio
 // CI runs this suite on PostgreSQL 18, the version of the production database. The restore tests
 // come along because its runner has a matching pg_dump for this version only.
 import './database-restore.postgres.integration.test.ts';
+import './integration-control-plane.postgres.integration.test.ts';
 
 const schema = 'brand_test_' + randomUUID().replaceAll('-', '');
 let admin: Pool | undefined;
