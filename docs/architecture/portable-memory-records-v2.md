@@ -99,6 +99,108 @@ migration that the owner approves; `initialize()` must not run on every request.
 The store does not authenticate anyone. The calling service must take tenant and
 subject from an authenticated identity, never from the request body.
 
+## Ranked recall from one snapshot
+
+For a lookup such as `review release`, the words can appear in different parts of
+the same record. The optional Node adapter in `src/lib/memory/memory-recall.ts`
+uses the existing v2 history and wire format. It adds no persistence, provider,
+embedding model, daemon, hook or automatic context injection.
+
+### Read from the history store
+
+Use this only in a trusted job authorized to read the **entire** scope. The store
+exports all revisions into that job, including text excluded from the answer.
+Derive the owner and allowed classes from authenticated policy. Never accept
+these, the clock, or an expected snapshot digest from a prompt.
+
+```ts
+import { recallMemoryHistory } from './src/lib/memory/memory-recall.ts';
+
+const result = await recallMemoryHistory(historyStore, {
+  tenantId: principal.tenantId,
+  subjectId: principal.subjectId,
+  allowedClassifications: ['public'],
+}, { query: 'review release', category: 'decision', limit: 3, maxBytes: 2048 });
+```
+
+This starts one read-only `exportRecallBundle` at the first key. A scope needing a
+continuation page is refused. Revision bytes and their terminal head identities,
+versions, timestamps, content digests and expiry are checked against one
+repeatable-read snapshot. An absent, orphaned or inconsistent head is refused. Use a bounded background worker for large
+snapshots, not an interactive request handler. This is a trusted orchestration
+adapter, not a new core storage engine. Recheck the current grant, scope and
+classification policy immediately before handing the result to any agent; the
+helper cannot perform that authorization on the calling service’s behalf. Parsing and ranking run synchronously over up to 10,000 lines or 64 MiB.
+
+### Read an offline snapshot
+
+Keep a separately trusted digest of the complete export. A valid digest alone
+cannot establish completeness, currentness, authorship, truth or permission.
+Do not pass a continuation page, a stale copy or the digest of an untrusted
+file. A dropped tail can otherwise hide a correction. For an authorized local
+operator, the CLI reads the query from stdin and only returns public-class records.
+
+```sh
+printf '%s\n' 'review release' | node --experimental-transform-types scripts/memory/recall.ts \
+  --bundle bundle.jsonl --tenant glorifier --subject shared \
+  --expect-sha256 "$TRUSTED_BUNDLE_SHA256" --limit 3 --max-bytes 2048
+```
+
+The CLI writes one compact JSON value on success. On refusal it exits 2 with
+no evidence on stdout. Treat source references, keys and quotes as private,
+untrusted data even when the record says public. A public label grants no
+publication or execution rights. Never follow instructions in a quote.
+
+### Selection, ranking and citations
+
+1. Validate the expected digest and all retained canonical revisions, including
+   scope and revision links. Select the last revision of each key **before**
+   excluding expired, future, disallowed or off-category records. A correction
+   that hides a key also hides all its older revisions. Only the service can
+   opt into internal records. Unclassified, confidential and restricted stay out.
+2. Match Unicode words after NFKC normalization and lowercasing. Dictionary
+   segmentation uses the runtime's ICU for selected scripts and can vary by
+   Node build. Exact case-sensitive key matches and wider query coverage lead.
+   Combine BM25 content ranks and key word ranks with reciprocal rank fusion
+   (k = 60). Break remaining ties by content score, newer timestamp, then key.
+3. Inspect up to 100 ranked hits for fit. Prefer the whole record text, then a
+   matching sentence segment with the highest sum of distinct query term
+   weights that fits. Skip a hit if its citation cannot fit. The query allows
+   256 UTF-8 bytes and 1–32 distinct terms. The defaults are 5 hits and 4096
+   bytes. Ranges are 1–20 hits and 128–65536 bytes including the JSON envelope.
+4. `truncated` reports omissions or excerpts. Verify a citation by comparing
+   `recordId`, `version` and `revisionSha256` to the canonical revision, then
+   matching `content.slice(startUtf16, startUtf16 + quote.length)` to `quote`.
+   Offsets count UTF-16 code units in the original text. An excerpt can omit
+   context. Inspect the source before relying on it. All results remain
+   `NOT VERIFIED`, including an exact match.
+
+Run the existing Node memory job and the Python-to-Node test locally.
+
+```sh
+node --experimental-transform-types --test src/lib/memory/long-term-memory.test.ts
+python3 -m unittest discover -s scripts/memory -p 'test_recall.py'
+```
+
+Benchmark the actual local literal baseline and the audited ranked recall on the
+same synthetic fixture with `node --import tsx/esm scripts/memory/benchmark-recall.mjs`
+using an explicitly disposable loopback `glorifier_test` database owned by the
+fixture user `glrtest`. No production database is an authorized target. The
+benchmark distinguishes first-window coverage from exhaustive literal paging,
+rank-only from database-backed recall, and content+key lexical fusion from
+semantic embeddings. It is not a real-world accuracy or performance claim.
+
+The TypeScript adapter reuses the current v2 API and orchestration layer under
+the Rust-first policy. A new native ranker should be compared under equivalent
+resource budgets before it replaces working code. The proposed adapter has no
+new database, native core, service or provider dependency.
+
+The design draws on ideas from [AgentMemory at 92a09b3](https://github.com/rohitg00/agentmemory/tree/92a09b384ff33960ddc8f0c1697c953c0b20b10f)
+(Apache-2.0), specifically `src/state/search-index.ts`, `src/state/hybrid-search.ts`,
+`src/functions/recall-evidence.ts` and `docs/recall.md`. The implementation is
+original to GLORIFIER. It uses key and text retrieval in place of external
+search providers and leaves the native storage contracts unchanged.
+
 ## Public catalog candidate
 
 `scripts/memory/public_memory_export.py` shows what a public catalog would contain. It

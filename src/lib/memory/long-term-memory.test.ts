@@ -1,3 +1,5 @@
+// Include scoped recall in the existing polyglot memory job.
+import './memory-recall.test.ts';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { LIMITS, prepareInternetKnowledgeCandidate } from '../../../digital-me/src/knowledge-compute.mjs';

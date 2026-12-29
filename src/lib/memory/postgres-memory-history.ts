@@ -290,7 +290,16 @@ export class PostgresMemoryHistoryStore {
    * bundle continues after nextAfterKey; a key's history is never split.
    */
   async exportBundle(scope: MemoryScope, afterKey = ''): Promise<{ bundle: Buffer; sha256: string; nextAfterKey: string | null }> {
-    const { rows, deferredKey } = await this.transaction(async query => {
+    return this.exportBundleInternal(scope, afterKey, false);
+  }
+
+  /** Ranked recall needs a complete scope snapshot with terminal revisions bound to their heads. */
+  async exportRecallBundle(scope: MemoryScope): Promise<{ bundle: Buffer; sha256: string; nextAfterKey: string | null }> {
+    return this.exportBundleInternal(scope, '', true);
+  }
+
+  private async exportBundleInternal(scope: MemoryScope, afterKey: string, auditHeads: boolean) {
+    const { rows, deferredKey, heads } = await this.transaction(async query => {
       await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
       const collected: Array<Record<string, unknown>> = [];
       let bytes = 0;
@@ -302,14 +311,23 @@ export class PostgresMemoryHistoryStore {
         for (const row of page.rows) {
           bytes += Buffer.byteLength(String(row.line)) + 1;
           if (collected.length === maxBundleLines || bytes > maxBundleBytes) {
-            return { rows: collected, deferredKey: String(row.memoryKey) };
+            if (auditHeads) throw new Error('expected one bounded memory snapshot');
+            return { rows: collected, deferredKey: String(row.memoryKey), heads: null };
           }
           collected.push(row);
         }
         const last = page.rows.at(-1);
-        if (!last || page.rows.length < exportPage) return { rows: collected, deferredKey: null };
+        if (!last || page.rows.length < exportPage) break;
         position = [String(last.memoryKey), Number(last.version)];
       }
+      // Take the head metadata in the SAME repeatable-read snapshot as the
+      // revisions. Hash content in PostgreSQL to avoid sending it a second time.
+      const heads = auditHeads ? (await query(`SELECT tenant_id AS "tenantId", subject_id AS "subjectId",
+          memory_key AS "memoryKey", record_id AS "recordId", version, revision_sha256 AS "revisionSha256",
+          updated_at AS "updatedAt", expires_at AS "expiresAt", encode(sha256(convert_to(content, 'UTF8')), 'hex') AS "contentSha256"
+        FROM glorifier_memory_heads WHERE ${scopeFilter} ORDER BY memory_key LIMIT $3`,
+      [scope.tenantId, scope.subjectId, maxBundleLines + 1])).rows : null;
+      return { rows: collected, deferredKey: null, heads };
     });
     // Only the first excluded key can have an incomplete history in this bundle.
     const kept = deferredKey === null ? rows : rows.filter(row => row.memoryKey !== deferredKey);
@@ -325,6 +343,21 @@ export class PostgresMemoryHistoryStore {
           memoryRevisionSha256(record) !== row.revisionSha256) {
         throw new Error('stored memory revision integrity check failed');
       }
+    }
+    if (heads !== null) {
+      const terminal = new Map(records.map(record => [record.memoryKey, record]));
+      if (heads.length !== terminal.size) throw new Error('stored memory recall head integrity check failed');
+      for (const head of heads) {
+        const record = terminal.get(String(head.memoryKey));
+        if (!record || head.tenantId !== scope.tenantId || head.subjectId !== scope.subjectId ||
+            String(head.version) !== String(record.version) || head.recordId !== record.recordId ||
+            head.revisionSha256 !== memoryRevisionSha256(record) || head.updatedAt !== record.updatedAt ||
+            head.expiresAt !== record.expiresAt || head.contentSha256 !== sha256(record.content)) {
+          throw new Error('stored memory recall head integrity check failed');
+        }
+        terminal.delete(record.memoryKey);
+      }
+      if (terminal.size) throw new Error('stored memory recall head integrity check failed');
     }
     return { bundle, sha256: sha256(bundle), nextAfterKey: deferredKey === null ? null : String(kept.at(-1)!.memoryKey) };
   }

@@ -447,3 +447,34 @@ test('search rejects wrong embedded scope, tampering and inconsistent head metad
   await assert.rejects(store.search(mine, 'search-integrity'), /stored memory search integrity/);
   assert.deepEqual(await everything(), dangling);
 });
+
+// Real database recall must not resurrect an old public revision or leak other owners.
+test('ranked recall uses an audited complete snapshot and refuses dangling or inconsistent heads', async () => {
+  const { recallMemoryHistory } = await import('./memory-recall');
+  const policy = { ...mine, allowedClassifications: ['public'] as const };
+  const old = await stored(draft('ranked-note', { classification: 'public', content: 'review release' }));
+  const revised = (await store.revise(draft('ranked-note', { classification: 'public', content: 'release requires review' }), digest(old))).record!;
+  const query = { query: 'review release', limit: 10 };
+  const intact = await recallMemoryHistory(store, policy, query);
+  assert.equal(intact.evidence[0].revisionSha256, digest(revised));
+  assert.equal(intact.evidence[0].version, 2);
+  await stored(draft('foreign', { ...theirs, classification: 'public', content: 'review release '.repeat(20) }));
+  await stored(draft('other-subject', { subjectId: 'other-agent', classification: 'public', content: 'review release '.repeat(20) }));
+  await stored(draft('restricted', { classification: 'restricted', content: 'review release '.repeat(20) }));
+  await stored(draft('expired', { classification: 'public', expiresAt: now.toISOString(), content: 'review release '.repeat(15) }));
+  assert.deepEqual(await recallMemoryHistory(store, policy, query), intact);
+  const before = await everything();
+  const refuse = async () => { const corrupted = await everything();
+    await assert.rejects(recallMemoryHistory(store, policy, query), /recall head integrity/);
+    assert.deepEqual(await everything(), corrupted);
+  };
+  const where = [mine.tenantId, mine.subjectId, 'ranked-note'];
+  await pool.query('UPDATE glorifier_memory_heads SET revision_sha256=$4 WHERE tenant_id=$1 AND subject_id=$2 AND memory_key=$3', [...where, 'f'.repeat(64)]);
+  await refuse();
+  await pool.query('UPDATE glorifier_memory_heads SET revision_sha256=$4 WHERE tenant_id=$1 AND subject_id=$2 AND memory_key=$3', [...where, digest(revised)]);
+  assert.deepEqual(await everything(), before);
+  await pool.query('DELETE FROM glorifier_memory_revisions WHERE tenant_id=$1 AND subject_id=$2 AND memory_key=$3 AND version=2', where);
+  await refuse();
+  await pool.query('DELETE FROM glorifier_memory_heads WHERE tenant_id=$1 AND subject_id=$2 AND memory_key=$3', where);
+  await refuse();
+});
