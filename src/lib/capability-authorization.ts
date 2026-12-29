@@ -63,12 +63,13 @@ const POLICIES: Record<string, CapabilityPolicy> = {
   'wallet.broadcast': { id: 'wallet.broadcast', risk: 'critical', requiresHumanApproval: true, reversible: false }
 };
 
-export function getCapabilityPolicy(capability: string): CapabilityPolicy | null {
+export function getCapabilityPolicy(capability: unknown): CapabilityPolicy | null {
+  if (typeof capability !== 'string') return null;
   const key = capability.trim().toLowerCase();
-  return Object.prototype.hasOwnProperty.call(POLICIES, key) ? POLICIES[key] : null;
+  return Object.prototype.hasOwnProperty.call(POLICIES, key) ? { ...POLICIES[key] } : null;
 }
 
-export function authorizeCapability(input: { capability: string; requestedBy?: string; humanApproved?: boolean }) {
+export function authorizeCapability(input: { capability: unknown; requestedBy?: string; humanApproved?: boolean }) {
   const policy = getCapabilityPolicy(input.capability);
   if (!policy) return { allowed: false, reason: 'unknown_capability', requiresHumanApproval: true };
   if (policy.requiresHumanApproval && input.humanApproved !== true) {
@@ -77,4 +78,4 @@ export function authorizeCapability(input: { capability: string; requestedBy?: s
   return { allowed: true, reason: 'policy_allowed', requiresHumanApproval: policy.requiresHumanApproval, policy };
 }
 
-export function listCapabilityPolicies() { return Object.values(POLICIES); }
+export function listCapabilityPolicies() { return Object.values(POLICIES).map((policy) => ({ ...policy })); }

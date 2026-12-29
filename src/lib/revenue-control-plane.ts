@@ -133,7 +133,8 @@ export async function governRevenueAction(input: RevenueGovernanceRequest) {
     evidenceStatus === 'recorded';
 
   const blocked = cycle.stage === 'blocked' || (consequential && !autonomousPayoutRequest && evidenceStatus !== 'recorded');
-  const status = blocked ? 'blocked' : (autonomousPayoutRequest ? 'autonomous-approved' : 'approval-required');
+  // A routine proposal never constitutes approval or permission to move funds.
+  const status = blocked ? 'blocked' : 'approval-required';
   const id = `rgev-${crypto.randomUUID()}`;
   await getPostgresPool().query(
     `INSERT INTO glorifier_revenue_governance_events
@@ -154,7 +155,7 @@ export async function governRevenueAction(input: RevenueGovernanceRequest) {
     evidenceStatus,
     estimatedValueLabel: 'NOT VERIFIED',
     verifiedRevenue: false,
-    humanApprovalRequired: !autonomousPayoutRequest,
+    humanApprovalRequired: true,
     executionEnabled: false,
     autonomousRoutine: autonomousPayoutRequest,
     consequentialAction: consequential,

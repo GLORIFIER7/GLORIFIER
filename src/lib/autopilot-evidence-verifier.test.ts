@@ -106,3 +106,49 @@ test('GitHub source-readback verifier confirms a draft PR targets main and uses 
   );
   assert.equal(result.verified, true);
 });
+
+
+test('matching malformed readback cannot prove repository, PR or workflow evidence', async () => {
+  const wrong = { id: 2, full_name: 'other/repo', default_branch: 'main' };
+  const malformed: Array<[string, unknown]> = [
+    ['github_get_repository', {}],
+    ['github_get_repository', wrong],
+    ['github_list_open_pull_requests', [{}]],
+    ['github_list_workflow_runs', { workflow_runs: [{}] }],
+  ];
+  for (const [name, payload] of malformed) {
+    await assert.rejects(verifyGithubToolResult(name, {}, payload, async () => Response.json(payload)));
+  }
+});
+
+test('file evidence rejects wrong path, noncanonical Base64 and invalid UTF-8', async () => {
+  const cases: Array<[string, string, string]> = [
+    ['other.md', 'c2FmZQ==', 'safe'],
+    ['README.md', '%%%%', ''],
+    ['README.md', '/w==', '\uFFFD'],
+  ];
+  for (const [path, content, executorText] of cases) {
+    await assert.rejects(verifyGithubToolResult('github_read_file', { path: 'README.md', ref: 'main' },
+      { path: 'README.md', ref: 'main', content: executorText },
+      async () => Response.json({ path, content, encoding: 'base64' })));
+  }
+});
+
+test('valid empty collections, queued runs and exact UTF-8 file contents still verify', async () => {
+  const queued = { workflow_runs: [{ id: 1, name: 'CI', head_sha: 'a'.repeat(40),
+    status: 'queued', conclusion: null, updated_at: '2026-01-01T00:00:00Z' }] };
+  const pr = [{ number: 9, title: 'fixture', state: 'open', updated_at: '2026-01-01T00:00:00Z',
+    head: { sha: 'a'.repeat(40) }, base: { sha: 'b'.repeat(40) } }];
+  const valid: Array<[string, unknown]> = [['github_list_open_pull_requests', []],
+    ['github_list_open_pull_requests', pr], ['github_list_workflow_runs', { workflow_runs: [] }],
+    ['github_list_workflow_runs', queued]];
+  for (const [name, payload] of valid) {
+    assert.equal((await verifyGithubToolResult(name, {}, payload, async () => Response.json(payload))).verified, true);
+  }
+  for (const content of ['', '\uFEFFsafe']) {
+    const result = await verifyGithubToolResult('github_read_file', { path: 'README.md', ref: 'main' },
+      { path: 'README.md', ref: 'main', content }, async () => Response.json({ path: 'README.md',
+        encoding: 'base64', content: Buffer.from(content).toString('base64') }));
+    assert.equal(result.verified, true);
+  }
+});

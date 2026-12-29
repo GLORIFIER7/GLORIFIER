@@ -36,3 +36,25 @@ test("Capability authorization policy regression cases", () => {
   }
   console.log('Capability authorization regression tests: PASS');
 });
+
+test('capability policy observations cannot weaken the central approval requirement', () => {
+  const capability = 'deploy.production';
+  const observed = getCapabilityPolicy(capability)!;
+  observed.requiresHumanApproval = false;
+  observed.risk = 'low';
+  const listed = listCapabilityPolicies().find((policy) => policy.id === capability)!;
+  listed.requiresHumanApproval = false;
+  listed.risk = 'low';
+  assert.equal(authorizeCapability({ capability }).allowed, false);
+  assert.equal(getCapabilityPolicy(capability)?.risk, 'critical');
+});
+
+test('malformed capability inputs default to deny without string coercion', () => {
+  const trap = { toString() { throw new Error('untrusted object coerced'); } };
+  for (const capability of [undefined, null, false, 1, [], trap]) {
+    assert.equal(getCapabilityPolicy(capability), null);
+    assert.deepEqual(authorizeCapability({ capability }), {
+      allowed: false, reason: 'unknown_capability', requiresHumanApproval: true,
+    });
+  }
+});

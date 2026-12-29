@@ -1,6 +1,6 @@
 import { getGlorifierAiTrustStandard } from './ai/trust-standard';
 
-export const GATS_GOVERNANCE_POLICY_VERSION = 'GATS-POLICY-0.3';
+export const GATS_GOVERNANCE_POLICY_VERSION = 'GATS-POLICY-0.4';
 
 export const gatsGovernancePolicy = {
   id: 'GATS-GOVERNANCE',
@@ -107,11 +107,12 @@ export function evaluateGatsGovernancePolicy() {
     ['model-governance', p.modelGovernance.modelIdentityRequired && p.modelGovernance.capabilityBoundariesRequired && p.modelGovernance.rogueModelDefenseEnabled],
     ['connection-governance', p.connectionGovernance.explicitAuthorizationRequired && p.connectionGovernance.authorizationDoesNotImplyActionPermission]
   ] as const;
-  const results = checks.map(([id, passed]) => ({ id, status: passed ? 'implemented' : 'gap' }));
+  const results = checks.map(([id, passed]) => ({ id, status: passed ? 'declared-consistent' : 'declaration-gap' }));
   return {
     policyId: p.id,
     version: p.version,
-    status: results.every(r => r.status === 'implemented') ? 'active-conformant-internal-policy' : 'gaps-found',
+    status: results.every(r => r.status === 'declared-consistent') ? 'declarations-consistent' : 'declaration-gaps',
+    runtimeConformanceVerified: false,
     controls: results,
     disclaimer: 'Internal GLORIFIER governance policy; not legal advice, ISO certification, accreditation, or third-party conformity assessment.'
   };

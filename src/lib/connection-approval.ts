@@ -63,6 +63,31 @@ export async function persistConnectionApprovalAtomically(
   return result.rows[0];
 }
 
+/** Authorization of a registered connection is independent of a task's approval. */
+export function isConnectionAuthorizationCurrent(
+  connection: { status: unknown; expiresAt?: unknown } | null | undefined,
+  now = Date.now(),
+): boolean {
+  if (!connection || connection.status !== 'authorized' || !Number.isFinite(now)) return false;
+  if (connection.expiresAt === null) return true; // Explicit non-expiring registry authorization.
+  if (typeof connection.expiresAt !== 'string' || !connection.expiresAt.trim()) return false;
+  const expiry = Date.parse(connection.expiresAt);
+  return Number.isFinite(expiry) && expiry > now;
+}
+
+/** Unrecognized risk values and missing approval flags fail closed. */
+export function connectionRequiresHumanApproval(
+  connection: { requiresHumanApproval?: unknown; risk?: unknown },
+): boolean {
+  return connection.requiresHumanApproval !== false || (connection.risk !== 'low' && connection.risk !== 'medium');
+}
+
+/** The approval request created for a task contains exactly that task's capability. */
+export function matchesAgentTaskApprovalScope(scope: unknown, capability: unknown): boolean {
+  return typeof capability === 'string' && capability.trim().length > 0
+    && Array.isArray(scope) && scope.length === 1 && scope[0] === capability;
+}
+
 export type ConnectionApprovalDecision = 'approved' | 'rejected';
 
 /**
@@ -81,6 +106,7 @@ export async function decideConnectionApprovalAtomically(
        WHERE id = $1
          AND (status = 'pending'
               OR ($5::boolean AND $2 = 'approved' AND status = 'approved'
+                  AND decided_by = $3 AND action = 'agent-task' AND related_task_id IS NOT NULL
                   AND decided_at < NOW() - INTERVAL '1 minute'))
        RETURNING *
      ), inserted_event AS (

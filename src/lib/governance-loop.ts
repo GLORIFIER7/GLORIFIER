@@ -135,14 +135,17 @@ export async function runGovernanceCycle(input: {
     const roleSelection = selectGovernanceCouncilRoles(route.specialists, collaborationRoles, (roleId) => councilRoleIds.has(roleId));
     const routing = { ...route, nonCouncilAgents: roleSelection.nonCouncilAgents };
     const selectedRoles = input.roles?.length ? input.roles : roleSelection.roles;
-    const council = await runSpecialistCouncil({ objective, roles: selectedRoles, standingMission: false });
-
-    // 6. GATS trust gate evaluates the governance state before any action proposal.
+    // A failed local invariant must block even advisory external work in this path.
+    // Partial local observations still do not authorize a consequential action.
     const trust = evaluateGlorifierAiTrustConformance();
-    const trustGatePassed = trust.status === 'conformant-self-attestation' && trust.controls.every((c) => c.status === 'implemented');
+    const localChecksPassed = trust.status !== 'checks-failed';
+    const council = localChecksPassed
+      ? await runSpecialistCouncil({ objective, roles: selectedRoles, standingMission: false })
+      : { status: 'blocked', reason: 'GATS local assurance failed' };
+    const trustGatePassed = trust.executionAuthorized === true;
 
     // 7. Evidence is explicit. References are recorded, never inferred. Windsor observations are source evidence only.
-    const windsorCollection = windsorEnabled && windsor?.configured ? await collectWindsorEvidence() : null;
+    const windsorCollection = localChecksPassed && windsorEnabled && windsor?.configured ? await collectWindsorEvidence() : null;
     const windsorEvidence = windsorCollection?.evidence ?? null;
     const references = [...evidenceRefs, ...(windsorCollection?.references ?? [])];
     const evidenceId = `gev-${crypto.randomUUID()}`;
@@ -154,7 +157,10 @@ export async function runGovernanceCycle(input: {
     };
 
     // 6. Governed action is a proposal only. No irreversible execution is performed here.
-    const actionStatus = trustGatePassed && evidence.references.length ? 'approval-required' as const : 'blocked' as const;
+    // A proposal or an unverified evidence record is not execution. Retain the
+    // human review workflow when local checks pass, while the actual execution
+    // gate remains closed until authoritative conformance evidence exists.
+    const actionStatus = localChecksPassed && evidence.references.length ? 'approval-required' as const : 'blocked' as const;
     const action = {
       status: actionStatus,
       reversible,
@@ -176,7 +182,7 @@ export async function runGovernanceCycle(input: {
       trust: {
         ...trust,
         gatePassed: trustGatePassed,
-        rule: 'GATS trust controls gate consequential actions.'
+        rule: 'GATS trust controls gate consequential execution; a proposal is not authorization.'
       },
       compliance,
       assets,

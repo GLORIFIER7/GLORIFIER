@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { DatabaseSync } from 'node:sqlite';
-import { decideConnectionApprovalAtomically, persistConnectionApprovalAtomically, createMemoizedAsyncInitializer } from './connection-approval.ts';
+import { decideConnectionApprovalAtomically, persistConnectionApprovalAtomically, createMemoizedAsyncInitializer, isConnectionAuthorizationCurrent, connectionRequiresHumanApproval, matchesAgentTaskApprovalScope } from './connection-approval.ts';
 import { test } from 'node:test';
 
 test('persists connection approvals atomically and memoizes initialization safely', async () => {
@@ -106,4 +106,41 @@ test('retry can finish an interrupted rejection without rewriting the decision o
   assert.equal(await decideConnectionApprovalAtomically(query, input), null);
   db.exec("UPDATE connection_approvals SET status='rejected', related_task_id=NULL");
   assert.equal(await decideConnectionApprovalAtomically(query, input), null);
+});
+
+test('registered connection status and expiry are revalidated independently of approval', () => {
+  const now = Date.parse('2026-11-18T12:00:00Z');
+  for (const expiresAt of [null, '2026-11-18T12:00:01Z']) {
+    assert.equal(isConnectionAuthorizationCurrent({ status: 'authorized', expiresAt }, now), true);
+  }
+  for (const expiresAt of ['2026-11-18T12:00:00Z', '2026-11-18T11:59:59Z', 'invalid', '', 0, undefined]) {
+    assert.equal(isConnectionAuthorizationCurrent({ status: 'authorized', expiresAt }, now), false);
+  }
+  for (const status of ['revoked', 'expired', 'degraded', 'pending_authorization', 'disabled', 'unknown']) {
+    assert.equal(isConnectionAuthorizationCurrent({ status, expiresAt: null }, now), false);
+  }
+  assert.equal(isConnectionAuthorizationCurrent(null, now), false);
+  assert.equal(isConnectionAuthorizationCurrent({ status: 'authorized', expiresAt: null }, NaN), false);
+});
+test('agent connection policy and approval scope reject implicit capability expansion', () => {
+  assert.equal(connectionRequiresHumanApproval({ requiresHumanApproval: false, risk: 'low' }), false);
+  assert.equal(connectionRequiresHumanApproval({ requiresHumanApproval: false, risk: 'medium' }), false);
+  for (const risk of ['high', 'critical', 'unknown', undefined]) {
+    assert.equal(connectionRequiresHumanApproval({ requiresHumanApproval: false, risk }), true);
+  }
+  assert.equal(connectionRequiresHumanApproval({ risk: 'low' }), true);
+  assert.equal(connectionRequiresHumanApproval({ requiresHumanApproval: true, risk: 'low' }), true);
+  assert.equal(matchesAgentTaskApprovalScope(['research'], 'research'), true);
+  for (const scope of [undefined, 'research', [], ['*'], ['Research'], ['research', 'deploy'], [null]]) {
+    assert.equal(matchesAgentTaskApprovalScope(scope, 'research'), false);
+  }
+  assert.equal(matchesAgentTaskApprovalScope([''], ''), false);
+});
+test('approved recovery SQL cannot replace the prior owner or reclaim unrelated approvals', async () => {
+  const queries: string[] = [];
+  await decideConnectionApprovalAtomically(async (sql) => { queries.push(sql); return { rows: [] }; }, {
+    approvalId: 'approval-1', eventId: 'event-2', decision: 'approved', decidedBy: 'owner-2', resume: true,
+  });
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /status = 'approved'\s+AND decided_by = \$3 AND action = 'agent-task' AND related_task_id IS NOT NULL/);
 });
