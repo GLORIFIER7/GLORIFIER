@@ -27,6 +27,23 @@ class Response:
 
 
 class ClientTests(unittest.TestCase):
+    def test_offline_demo_runs_without_real_transport(self):
+        from contextlib import redirect_stdout
+        from offline_demo import run_demo
+
+        output = io.StringIO()
+        with patch("glorifier_neural_client.build_opener", side_effect=AssertionError("unexpected network transport")):
+            with redirect_stdout(output):
+                run_demo()
+        self.assertEqual(output.getvalue().splitlines(), [
+            "[SIMULATION] All responses below are local fixtures; no live execution.",
+            "Health fixture: ok",
+            "Readiness fixture: HTTP 503 correctly reported",
+            "Missing token: task refused locally",
+            "Simulated task: NOT VERIFIED - Fixture: approval required",
+            "Offline demo complete. No inference, deployment or live authorization occurred.",
+        ])
+
     def test_rejects_non_https_or_non_origin_urls(self):
         for url in (
             "http://example.com",
