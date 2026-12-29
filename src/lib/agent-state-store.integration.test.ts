@@ -561,13 +561,17 @@ test('asset seeds commit atomically across fresh processes and refuse a conflict
   url.username ||= (await adminPool!.query('SELECT current_user AS name')).rows[0].name;
   url.pathname = '/' + database;
   await adminPool!.query(`CREATE DATABASE ${database}`);
-  const db = new Pool({ connectionString: url.toString() });
+  // The assertions use serial queries. Client.end waits for the actual connection
+  // close; Pool.end can resolve before an idle client closes, allowing the
+  // fixture's forced drop to interrupt that socket and emit a late pool error.
+  const db = new Client({ connectionString: url.toString() });
   const children: ReturnType<typeof spawn>[] = [];
   t.after(async () => {
     for (const child of children) if (child.exitCode === null) child.kill('SIGKILL');
     await db.end();
     await adminPool!.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
   });
+  await db.connect();
   const program = `
     import { initializeConnectionRegistry } from './src/lib/connection-registry.ts';
     import { initializeAssetRegistry } from './src/lib/asset-registry.ts';
