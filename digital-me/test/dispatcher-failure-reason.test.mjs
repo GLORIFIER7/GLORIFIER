@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { dispatcherFailureReason } from '../src/dispatcher-failure-reason.mjs';
+import { checkSchedulerStartup } from '../src/dispatcher-scheduler-runtime.mjs';
+import { createGithubEvidence } from '../src/dispatcher-github-evidence.mjs';
 
 test('policy refusals keep their own label', () => {
   assert.deepEqual(dispatcherFailureReason(new Error('DISPATCHER_RUNTIME_DENIED')), { reason: 'policy_check' });
@@ -48,4 +50,25 @@ test('connection failures keep their own error so the log can tell them from pol
   const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
   assert.deepEqual(dispatcherFailureReason(refused), { reason: 'network', code: 'ECONNREFUSED' });
   assert.deepEqual(dispatcherFailureReason(Object.assign(new Error('x'), { code: '28P01' })), { reason: 'database', sqlstate: '28P01' });
+});
+
+test('a ruleset without required signatures is named, and the start stays refused', async () => {
+  const ruleset = {
+    id: 28293483, enforcement: 'active', target: 'branch', bypass_actors: [],
+    conditions: { ref_name: { include: ['refs/heads/main'], exclude: [] } },
+    rules: [{ type: 'deletion' }, { type: 'non_fast_forward' }],
+  };
+  const { readMain } = createGithubEvidence({ api: async () => ruleset, resolveManifest: async () => null });
+  const error = await checkSchedulerStartup({ sourceSha: 'a'.repeat(40), readMain }).then(() => null, (e) => e);
+  assert.equal(error?.message, 'SCHEDULER_SOURCE_DENIED');
+  assert.deepEqual(dispatcherFailureReason(error), { reason: 'source_check', check: 'RULE_TYPE_REQUIRED_SIGNATURES' });
+});
+
+test('a source refusal never prints upstream text or unknown codes', () => {
+  const upstream = 'text that must never reach the public log';
+  const causes = [undefined, new Error(upstream), Object.assign(new Error(upstream), { code: 'RULESET_SCOPE' }),
+    Object.assign(new Error('DISPATCHER_GITHUB_EVIDENCE_DENIED'), { code: upstream })];
+  for (const cause of causes) {
+    assert.deepEqual(dispatcherFailureReason(new Error('SCHEDULER_SOURCE_DENIED', { cause })), { reason: 'source_check' });
+  }
 });
