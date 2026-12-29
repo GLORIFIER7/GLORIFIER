@@ -226,10 +226,6 @@ const MAX_PROVIDER_CATALOG_BYTES = 2 * 1024 * 1024;
 async function fetchJson(url: string, headers: Record<string, string>, init: RequestInit = {}) {
  // Credentials are bound to the configured origin; don't follow an upstream redirect.
  const response = await fetch(url, { ...init, headers, redirect: 'error', signal: AbortSignal.timeout(5000) });
- if (response.redirected || (response.status >= 300 && response.status < 400)) {
-  await response.body?.cancel().catch(() => undefined);
-  throw new Error('provider_catalog_redirect_refused');
- }
  if (Number(response.headers.get('content-length') || 0) > MAX_PROVIDER_CATALOG_BYTES) {
   await response.body?.cancel().catch(() => undefined);
   throw new Error('provider_catalog_response_too_large');
@@ -251,7 +247,14 @@ async function fetchJson(url: string, headers: Record<string, string>, init: Req
    throw error;
   } finally { reader.releaseLock(); }
  }
- const text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size));
+ let text: string;
+ try {
+  text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size));
+ } catch {
+  // Malformed bytes cannot prove a model catalog or provide diagnostic text.
+  // Keep the HTTP status so authentication and quota failures remain visible.
+  return { response, text: '', body: null };
+ }
  let body: any = null;
  try { body = JSON.parse(text); } catch { /* unsupported response */ }
  return { response, text, body };

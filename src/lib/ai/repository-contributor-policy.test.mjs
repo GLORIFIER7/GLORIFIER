@@ -425,6 +425,9 @@ test('Mistral and Qwen promotional-credit attestations require a positive remain
       remainingFreeCreditsUsd: 0.25,
     });
     assert.equal(evaluateRepositoryProviderAttestation(providerId, funded, NOW).eligible, true);
+    const legacy = evaluateRepositoryProviderAttestation(providerId, { ...funded, mode: 'vendor-free-tier' }, NOW);
+    assert.equal(legacy.eligible, false);
+    assert.ok(legacy.reasons.includes('unsupported-free-entitlement-mode'));
     for (const invalidGrant of [0, null, undefined, Number.NaN, -0.01]) {
       const result = evaluateRepositoryProviderAttestation(
         providerId,

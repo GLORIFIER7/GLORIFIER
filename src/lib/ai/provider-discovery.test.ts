@@ -800,7 +800,7 @@ test('credential-bearing provider discovery refuses redirects and oversized cata
         targetCalls++;
         assert.equal(init?.redirect, 'error');
         assert.equal(new Headers(init?.headers).get('x-goog-api-key'), process.env.GEMINI_API_KEY);
-        if (fixture === 'redirect') return new Response(null, { status: 302, headers: { location: 'https://untrusted.example.invalid/' } });
+        if (fixture === 'redirect') throw new TypeError('fetch failed: redirect mode is error');
         if (fixture === 'declared-oversize') return new Response('ignored', { headers: { 'content-length': '2097153' } });
         return new Response(new ReadableStream({
           start(controller) { controller.enqueue(new Uint8Array(2097153)); },
@@ -814,6 +814,31 @@ test('credential-bearing provider discovery refuses redirects and oversized cata
       assert.equal(gemini?.availability, 'unreachable');
       assert.deepEqual(gemini?.models, []);
       if (fixture === 'streamed-oversize') assert.equal(cancelled, true);
+    }
+  } finally { globalThis.fetch = original; }
+});
+
+test('invalid UTF-8 catalog bodies preserve HTTP failure classification and cannot authenticate', async () => {
+  const original = globalThis.fetch;
+  try {
+    for (const [status, availability, reason] of [
+      [401, 'auth_failure', 'invalid_or_expired_api_key'],
+      [403, 'auth_failure', 'api_key_forbidden_or_access_denied'],
+      [402, 'quota_exhausted', 'quota_or_billing_limit'],
+      [429, 'rate_limited', 'rate_limited'],
+      [503, 'unreachable', 'provider_service_error'],
+      [200, 'error', 'invalid_model_list_response'],
+    ] as const) {
+      globalThis.fetch = (async (input, init) => {
+        if (new URL(String(input)).hostname !== 'generativelanguage.googleapis.com') return original(input, init);
+        return new Response(new Uint8Array([0xff, 0xfe, 0x61]), { status });
+      }) as typeof fetch;
+      const result = await discoverGlobalProviders('invalid-utf8-catalog-fixture', { persistConnections: false });
+      const gemini = result.find((provider) => provider.id === 'gemini');
+      assert.equal(gemini?.availability, availability, String(status));
+      assert.equal(gemini?.reason, reason, String(status));
+      assert.equal(gemini?.authenticated, false);
+      assert.deepEqual(gemini?.models, []);
     }
   } finally { globalThis.fetch = original; }
 });
