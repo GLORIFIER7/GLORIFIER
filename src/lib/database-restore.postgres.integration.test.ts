@@ -20,7 +20,6 @@ const workerRole = 'glorifier_worker_app_rw';
 const codingMission = 'mission-coding-' + 'a'.repeat(64);
 const baseSha = 'b'.repeat(40);
 const copies: string[] = [];
-const createdRoles: string[] = [];
 let admin: Client;
 let url: URL;
 let folder: string;
@@ -72,11 +71,9 @@ before(async () => {
   admin = new Client({ connectionString });
   await admin.connect();
   url.username ||= (await admin.query('SELECT current_user AS name')).rows[0].name;
-  for (const [role, login] of [[workerRole, 'LOGIN'], ['glorifier_dispatcher_grant_reader', 'NOLOGIN']]) {
-    if ((await admin.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [role])).rowCount) continue;
-    await admin.query(`CREATE ROLE ${role} ${login}`);
-    createdRoles.push(role);
-  }
+  // Another test file of this run may create the role at the same moment, and may still use it at
+  // the end, so it stays. The server is thrown away with the run.
+  await admin.query(`DO $$ BEGIN CREATE ROLE ${workerRole} LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$`);
   await admin.query(`CREATE DATABASE ${source}`);
   await within(source, async client => {
     for (const migration of [
@@ -111,8 +108,6 @@ before(async () => {
 
 after(async () => {
   for (const name of [...copies, source]) await admin?.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
-  // Another test file of this run may still use a role; the server is thrown away with the run.
-  for (const role of createdRoles) await admin?.query(`DROP ROLE ${role}`).catch(() => undefined);
   await admin?.end();
   if (folder) rmSync(folder, { recursive: true, force: true });
 });

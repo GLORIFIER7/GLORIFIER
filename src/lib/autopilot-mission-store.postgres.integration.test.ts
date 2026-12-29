@@ -19,7 +19,6 @@ const requester = 'glorifier-internal-service';
 let admin: Client;
 let fixture: Client;
 let url: URL;
-let createdRole = false;
 
 before(async () => {
   const connectionString = process.env.AGENT_STATE_TEST_DATABASE_URL;
@@ -33,10 +32,9 @@ before(async () => {
   admin = new Client({ connectionString });
   await admin.connect();
   url.username ||= (await admin.query('SELECT current_user AS name')).rows[0].name;
-  if (!(await admin.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [role])).rowCount) {
-    await admin.query(`CREATE ROLE ${role} LOGIN`);
-    createdRole = true;
-  }
+  // Another test file of this run may create the role at the same moment, and may still use it at
+  // the end, so it stays. The server is thrown away with the run.
+  await admin.query(`DO $$ BEGIN CREATE ROLE ${role} LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$`);
   await admin.query(`CREATE DATABASE ${database}`);
   url.pathname = '/' + database;
   fixture = new Client({ connectionString: url.toString() });
@@ -47,7 +45,6 @@ before(async () => {
 after(async () => {
   await fixture?.end();
   await admin?.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
-  if (createdRole) await admin?.query(`DROP ROLE ${role}`);
   await admin?.end();
 });
 
