@@ -40,6 +40,8 @@ function config(value){
 }
 function clientFactory(options){
   const client=new pg.Client(options);
+  // Without a listener, a dropped connection ends the process before its failure is classified.
+  client.on('error',()=>{});
   return {async connect(){try{await client.connect();const stream=client.connection.stream;requireThat(stream.encrypted===true&&stream.authorized===true&&['TLSv1.2','TLSv1.3'].includes(stream.getProtocol()));const {rows:[r]}=await client.query('SELECT current_user AS role, session_user AS session_role, current_database() AS db');requireThat(r?.role===role&&r.session_role===role&&r.db==='glorifier');}catch(error){await client.end().catch(()=>{});throw error instanceof Error?error:Error('DISPATCHER_RUNTIME_DENIED');}},query:(sql,values)=>client.query(sql,values),end:()=>client.end()};
 }
 function scopedRead(factory){return async(sql,values)=>{
