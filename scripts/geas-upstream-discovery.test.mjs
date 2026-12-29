@@ -177,3 +177,19 @@ test('Blood is a pinned design reference and provides no runtime authority', () 
   assert.equal(row.upstream_observation.security_review, 'NOT_VERIFIED');
   assert.equal(evaluateAdoptionGate(row).approved, false);
 });
+
+test('DeepSeek and Qwen source pins remain review-only', () => {
+  for (const [repository, revision, digest] of [
+    ['deepseek-ai/deepseek-harness', 'c66d0951286d8351e85186dc50d660ae2703ba4c', 'ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be'],
+    ['QwenLM/qwen-code', 'fc03a26a981804b78ee78ddcb12071f3290e30f2', '55367b61ccd2a016a0159ad886bd66a3ee6cb5e873d0c75c803c897dd245b075'],
+    ['QwenLM/Qwen-Agent', '31a4d36d123688581a9e9744427272b33ce940e0', 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'],
+  ]) {
+    const entry = config.candidates.find((candidate) => candidate.repository === repository);
+    assert.ok(entry);
+    assert.equal(entry.upstream_observation.revision, revision);
+    assert.equal(entry.upstream_observation.license_sha256, digest);
+    assert.equal(entry.runtime_verified, false);
+    assert.equal(entry.source_code_imported, false);
+    assert.equal(evaluateAdoptionGate(entry).approved, false);
+  }
+});
