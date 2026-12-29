@@ -36,7 +36,7 @@ The policy recognises the provider profiles below. Runtime adapter availability 
 | OpenRouter | Exact :free model ID or openrouter/free; Free account request ceilings enforced | Not eligible until attested |
 | Hugging Face | Free-user monthly inference grant only, currently capped by policy at USD 0.10; no pay-as-you-go | Not eligible until attested |
 | Ollama | Existing local runtime only; no rented GPU or paid inference endpoint | Not eligible until attested |
-| Mistral, Qwen, DeepSeek, Together, Fireworks, LLMsRelay | Current documented free plan or explicit promotional grant, verified for the account | Not eligible until attested |
+| Mistral, Qwen, DeepSeek, Together, Fireworks, LLMsRelay | Positive promotional API credit balance with all paid options disabled | Not eligible until attested |
 | Cloudflare Workers AI (disabled policy profile only) | No runtime inference adapter; requires future authoritative Workers Free plan read, exact model eligibility, and account-wide hard quota cap | Permanently excluded until those controls exist |
 
 A provider adapter, model catalog entry, API key, HTTP 200 model-list response, or a developer-console screenshot alone does not prove that a particular inference is free. Each provider requires a fresh owner attestation. The policy deliberately records this as owner-attested-not-vendor-verified, not as independent vendor verification.
@@ -50,6 +50,12 @@ Provider-specific rules are intentionally conservative:
 - NVIDIA Developer Program NIM is limited to eligible prototype/development use under its terms; it is not production NIM authorization.
 - OpenRouter participation is restricted to :free models or openrouter/free and is further capped at 20 requests per minute and 50 per day.
 - Hugging Face participation is limited to the documented Free-user monthly credit grant, not purchased credits or pay-as-you-go.
+
+### DeepSeek and Alibaba Qwen
+
+Select the exact model from the account's authenticated catalog. DeepSeek has [retired its legacy model names](https://api-docs.deepseek.com/news/news260424/). Review any existing `DEEPSEEK_MODEL` setting against the [current models](https://api-docs.deepseek.com/api/list-models/). The adapter has no implicit model and leaves explicit settings unchanged.
+
+For Qwen, use the same exact base URL in `QWEN_BASE_URL` and the owner attestation. The repository policy requires the `/compatible-mode/v1` path. It accepts four shared DashScope hosts (Beijing, Singapore, Virginia and Hong Kong) and [dedicated Model Studio URLs](https://www.alibabacloud.com/help/en/model-studio/base-url) with an `llm-` workspace ID followed by lowercase letters or digits, and a supported region. Supported workspace regions are Beijing, Singapore, Tokyo, Frankfurt, Virginia and Hong Kong. Trial and interactive plan hosts are excluded. The authenticated catalog must include the model before any probe can proceed. Changing workspaces requires fresh matching evidence.
 
 ## Owner-controlled GitHub App writing identity
 
