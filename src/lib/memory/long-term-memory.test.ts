@@ -1,3 +1,5 @@
+// Include scoped recall in the existing polyglot memory job.
+import './memory-recall.test.ts';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { LIMITS, prepareInternetKnowledgeCandidate } from '../../../digital-me/src/knowledge-compute.mjs';
@@ -65,6 +67,42 @@ test('initialize creates isolated schema and indexes', async () => {
   await store.initialize();
   assert.ok(calls.some(v => v.sql.includes('PRIMARY KEY (tenant_id, subject_id, memory_key)')));
   assert.ok(calls.some(v => v.sql.includes('CREATE INDEX IF NOT EXISTS')));
+});
+
+// Keep the search-integrity regression in the hosted polyglot memory test entrypoint.
+test('v2 literal retrieval binds matched revision bytes to the scoped head', async () => {
+  const { PostgresMemoryHistoryStore } = await import('./postgres-memory-history.ts');
+  const { canonicalMemoryLine, checkMemoryRecordV2, memoryRevisionSha256, memoryV2Format } =
+    await import('./memory-record-v2.ts');
+  const scope = { tenantId: 'glorifier', subjectId: 'agent-1' };
+  const record = checkMemoryRecordV2({ ...good, classification: 'internal', status: 'NOT VERIFIED',
+    format: memoryV2Format, recordId: 'mem_' + 'a'.repeat(32), version: 1, supersedesSha256: null,
+    sourceRevision: null, sourceSha256: null, expiresAt: null,
+    createdAt: '2026-12-29T00:00:00.000Z', updatedAt: '2026-12-29T00:00:00.000Z' });
+  const sha = memoryRevisionSha256(record);
+  const row = { line: canonicalMemoryLine(record), place: 1, updatedAt: record.updatedAt, memoryKey: record.memoryKey,
+    version: record.version, headRecordId: record.recordId, headSha256: sha, revisionSha256: sha,
+    headExpiresAt: record.expiresAt, headContent: record.content, matches: true };
+  const queryFor = (overrides: Record<string, unknown> = {}): MemoryQuery => async sql => {
+    assert.match(sql, /WITH candidates AS MATERIALIZED/);
+    return { rows: [{ ...row, ...overrides }] };
+  };
+  const search = (overrides: Record<string, unknown> = {}) => new PostgresMemoryHistoryStore(
+    async work => work(queryFor(overrides)), () => new Date('2026-12-29T00:00:00.000Z')).search(scope, 'Require');
+  assert.deepEqual((await search()).records, [record]);
+  for (const changes of [
+    { tenantId: 'foreign' }, { subjectId: 'foreign' }, { memoryKey: 'another-key' },
+    { content: 'tampered' }, { expiresAt: record.updatedAt }, { recordId: 'mem_' + 'f'.repeat(32) },
+  ]) await assert.rejects(search({ line: canonicalMemoryLine({ ...record, ...changes }) }), /stored memory search integrity/);
+  for (const changes of [
+    { version: 2 }, { headRecordId: 'mem_' + 'f'.repeat(32) }, { headSha256: 'f'.repeat(64) },
+    { revisionSha256: 'f'.repeat(64) }, { memoryKey: 'another-key' }, { headContent: 'tampered' },
+    { updatedAt: '2026-12-29T01:00:00.000Z' }, { headExpiresAt: record.updatedAt }, { line: null },
+  ]) await assert.rejects(search(changes), /stored memory search integrity/);
+  const marker = await search({ matches: false, line: null, place: 500 });
+  assert.deepEqual(marker.records, []);
+  assert.equal(marker.scanned, 500);
+  assert.ok(marker.cursor);
 });
 
 test('create and read preserve provenance and tenant isolation', async () => {

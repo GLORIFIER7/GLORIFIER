@@ -738,3 +738,22 @@ database role checks; those checks are not on its MCP or A2A request path.
 Keep [#471](https://github.com/GLORIFIER7/GLORIFIER/issues/471) open until these
 runtime gates pass. Do not repeat unchanged runs or substitute offline diagnostics
 for independent live acceptance.
+
+## A2A application route under the official suite — 2026-12-28
+
+The earlier A2A scores came from the isolated staging handler, which corrects errors in its own layer. The application's own route (`src/lib/a2a-v1-express.ts` with the durable runtime and PostgreSQL) had never been run against the suite. Pinned TCK `5e6f37c2d38eb3d7684686243c34d365c83df49b`, unmodified, **local loopback only**:
+
+| Target | Source | Passed | Failed |
+|---|---|---|---|
+| Application route | `1dc7ee15253ef5e22b21f19c9573d1bdf0be5f6a` | 35 | 16 |
+| Application route | `a2b35479eb1c703adece896ac83879b4d3596120` | 46 | 6 |
+| Application route, client that asks for an immediate task (diagnostic) | `a2b35479eb1c703adece896ac83879b4d3596120` | 52 | 10, the same ones as the staging handler |
+| Staging handler | both | 52 | 10 |
+
+- **Fixed.** An unsupported or missing version answers `-32009`, a wrong media type `-32005`, undeclared push operations `-32003`, and undeclared streaming, subscription and extended-card operations `-32004`. Errors from the application route carry the request id and typed details. The application route can sign the Agent Card like the edge Worker does, and both send caching headers that the suite accepts.
+- **The six that remain.** All of them send a message and wait for the answer, which is the A2A default. The route refuses waiting sends on purpose, because a task needs the owner's approval first. A2A also allows answering such a send with a task in `TASK_STATE_AUTH_REQUIRED`. That would change the public contract, so it is an owner decision.
+- **The staging handler's ten.** Five are suite fixture defects with open upstream fixes (a2a-tck pull requests 268, 203 and 277). Five expect a test agent that reacts to message id prefixes, which the owner decided not to add.
+- **Outside clients on loopback.** The official JavaScript SDK 1.0.1 and Python SDK 1.4.1 submitted, replayed, read, listed and canceled tasks. A second principal could not see, cancel or continue them.
+- **Machine sign-in.** Registration, token, use, isolation and revocation worked end to end on loopback with the switch turned on only there. In `server.ts` it stays off, as [#1081](https://github.com/GLORIFIER7/GLORIFIER/issues/1081) asks. Status: **IMPLEMENTED BUT NOT VERIFIED** outside loopback.
+
+The author of the change ran these checks, so they are not an independent verification, and nothing was sent to staging or production. Full A2A conformance remains **NOT VERIFIED**.
