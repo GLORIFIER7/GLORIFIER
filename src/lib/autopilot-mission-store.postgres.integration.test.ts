@@ -7,6 +7,8 @@ import { after, before, test } from 'node:test';
 import { Client } from 'pg';
 import type { AutopilotMission } from './autopilot-mission-control.ts';
 import { WorkerAutopilotMissionStore, type WorkerAutopilotPgClientFactory } from './autopilot-worker-store.ts';
+// CI runs only the database test files its workflow names, so this one brings its neighbour along.
+import './database-restore.postgres.integration.test.ts';
 
 // Both mission stores against real PostgreSQL. The Cloudflare Worker's store runs on the reviewed
 // migration, signed in as the role that migration grants, so its row-level security applies too.
