@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
+import { types } from 'node:util';
 import { simulateQuantumCircuit } from './knowledge-compute.mjs';
 
 export const QUANTUM_MEASUREMENT_VERSION = '1.0.0';
 export const MAX_MEASUREMENT_SHOTS = 4096;
 
 function exactRecord(value, keys) {
-  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  if (!value || typeof value !== 'object' || types.isProxy(value) || Object.getPrototypeOf(value) !== Object.prototype) return false;
   const descriptors = Object.getOwnPropertyDescriptors(value);
   return Reflect.ownKeys(descriptors).length === keys.length &&
     keys.every(key => Object.hasOwn(descriptors, key) && Object.hasOwn(descriptors[key], 'value'));
