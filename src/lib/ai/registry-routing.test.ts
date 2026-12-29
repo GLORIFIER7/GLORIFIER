@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { AIOrchestrator } from './orchestrator.ts';
 import './answer-evidence.test.mjs';
 import { GeminiProvider } from './providers/gemini.ts';
-import { executeThroughProviderRegistry, getProviderCircuitStatus, planStandingGeminiMission } from './registry.ts';
+import { executeThroughProviderRegistry, getProvider, getProviderCircuitStatus, planStandingGeminiMission } from './registry.ts';
 import { isStandingGeminiRequest, takeStandingGeminiSlot, type StandingGeminiMission } from './standing-gemini.ts';
 import type { AIRequest } from './types.ts';
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './provider-discovery.ts';
@@ -29,6 +29,7 @@ let metaModelListStatus = 200;
 let metaModelCatalog = ['meta-default', 'qwen-dynamic'];
 let inferenceFailure: number | Error | 'interrupted' | undefined;
 let inferenceFinishReason: string | undefined;
+let inferenceServedModel: string | undefined;
 let onInference: (() => void) | undefined;
 const messages = [{ role: 'user' as const, content: 'test request' }];
 
@@ -60,6 +61,7 @@ before(() => {
       }
       return new Response(JSON.stringify({
         id: 'mock-response',
+        ...(inferenceServedModel ? { model: inferenceServedModel } : {}),
         choices: [{ message: { content: 'mocked provider response' }, ...(inferenceFinishReason ? { finish_reason: inferenceFinishReason } : {}) }],
         usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -360,8 +362,9 @@ test('orchestrator surfaces a truncated response as an incomplete error with its
   const later = Date.now() + 6 * 60 * 60_000;
   t.mock.method(Date, 'now', () => later);
   await discoverGlobalProviders('incomplete-orchestrator-test', { persistConnections: false });
-  t.after(() => { inferenceFinishReason = undefined; });
+  t.after(() => { inferenceFinishReason = undefined; inferenceServedModel = undefined; });
   inferenceFinishReason = 'length';
+  inferenceServedModel = 'meta-default';
   const orchestrator = new AIOrchestrator();
   const offset = providerRequests.length;
   const error = await orchestrator.generate({ provider: 'meta', model: 'meta-default', messages }).then(
@@ -855,5 +858,101 @@ test('GATS unknown, degraded, corrupt or threshold-exceeded trust is denied, and
   for (const violationCount of [3, -1, Number.NaN, 1.5]) assert.equal(modelCanRun({ ...record, violationCount }), false);
   for (const status of ['trusted', 'probation', 'unknown'] as const) {
     await assert.rejects(setModelTrustStatus('meta', 'meta-default', status, 'human-owner'), /separate verified human authorization/);
+  }
+});
+
+test('GATS accepts only the Gemini resource prefix without treating other provider aliases as identical', async t => {
+  installProbationTrust(t);
+  const later = Date.now() + 6 * 60 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  const originalFetch = globalThis.fetch;
+  const keys = ['GEMINI_API_KEY', 'GEMINI_MODEL', 'GEMINI_AUTHORIZED', 'META_AUTHORIZED'] as const;
+  const old = keys.map(key => [key, process.env[key]] as const);
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of old) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  process.env.GEMINI_API_KEY = 'fixture-gemini-key';
+  process.env.GEMINI_MODEL = 'gemini-2.5-flash';
+  process.env.GEMINI_AUTHORIZED = 'true';
+  process.env.META_AUTHORIZED = 'true';
+  globalThis.fetch = (async (input, init) => String(input) === 'https://generativelanguage.googleapis.com/v1beta/models'
+    ? Response.json({ models: [{ name: 'models/gemini-2.5-flash' }] })
+    : originalFetch(input, init)) as typeof fetch;
+  await discoverGlobalProviders('gats-prefix-fixture', { persistConnections: false });
+  let served = 'models/gemini-2.5-flash';
+  const generated = t.mock.method(getProvider('gemini'), 'generate', async (request: AIRequest) => ({
+    provider: 'gemini' as const, model: String(request.model), servedModel: served,
+    text: 'fixture response with an explicit served identity',
+  }));
+  const run = () => new AIOrchestrator().generate({ provider: 'gemini', model: 'gemini-2.5-flash', messages });
+  assert.equal((await run()).servedModel, 'models/gemini-2.5-flash');
+  served = 'models/gemini-2.5-flash-preview';
+  await assert.rejects(run());
+  assert.equal(generated.mock.callCount(), 2);
+  const meta = t.mock.method(getProvider('meta'), 'generate', async () => ({
+    provider: 'meta' as const, model: 'meta-default', servedModel: 'models/meta-default',
+    text: 'fixture response with a substituted identity',
+  }));
+  await assert.rejects(new AIOrchestrator().generate({ provider: 'meta', model: 'meta-default', messages }));
+  assert.equal(meta.mock.callCount(), 1);
+});
+
+test('GATS withholds incomplete output on revoked trust, store failure, cancellation, and identity mismatch without losing evidence', async t => {
+  const keys = ['DATABASE_URL', 'META_AUTHORIZED'] as const;
+  const old = keys.map(key => [key, process.env[key]] as const);
+  process.env.DATABASE_URL = 'postgresql://fixture:fixture@127.0.0.1:1/gats_fixture';
+  process.env.META_AUTHORIZED = 'true';
+  t.after(() => {
+    for (const [key, value] of old) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  const later = Date.now() + 6 * 60 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  let scenario = 'normal';
+  let dispatched = false;
+  let controller = new AbortController();
+  t.mock.method(Pool.prototype, 'query', async (sql: string) => {
+    if (sql.includes('CREATE TABLE IF NOT EXISTS ai_model_trust_registry')) return { rows: [] };
+    assert.match(sql, /ai_model_trust_registry/);
+    if (dispatched && scenario === 'store-failure') throw new Error('fixture trust read failed');
+    return { rows: [{ id: 'model-fixture', provider: 'meta', model: 'meta-default',
+      status: dispatched && scenario === 'quarantined' ? 'quarantined' : 'probation',
+      risk_score: 0, capability_score: 50, violation_count: 0, last_seen_at: new Date(), metadata: {} }] };
+  });
+  await discoverGlobalProviders('gats-incomplete-withholding-fixture', { persistConnections: false });
+  const generated = t.mock.method(getProvider('meta'), 'generate', async () => {
+    dispatched = true;
+    if (scenario === 'revoked') process.env.META_AUTHORIZED = 'false';
+    if (scenario === 'cancelled') controller.abort();
+    throw new IncompleteProviderResponseError({
+      provider: 'meta', model: 'meta-default',
+      servedModel: scenario === 'unreported' ? undefined : scenario === 'substituted' ? 'different-model' : 'meta-default',
+      completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' },
+      partialText: 'private fixture partial output', requestId: 'fixture-id',
+      usage: { totalTokens: 17 },
+    });
+  });
+  for (const current of ['normal', 'quarantined', 'store-failure', 'revoked', 'cancelled', 'substituted', 'unreported']) {
+    scenario = current;
+    dispatched = false;
+    controller = new AbortController();
+    process.env.META_AUTHORIZED = 'true';
+    const orchestrator = new AIOrchestrator();
+    const before = generated.mock.callCount();
+    const error = await orchestrator.generate({ provider: 'meta', model: 'meta-default', messages, signal: controller.signal })
+      .then(() => assert.fail('incomplete output must not resolve'), (reason: unknown) => reason);
+    assert.ok(error instanceof IncompleteProviderResponseError, current);
+    assert.deepEqual(error.completion, { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' }, current);
+    assert.equal(error.requestId, 'fixture-id', current);
+    assert.deepEqual(error.usage, { totalTokens: 17 }, current);
+    assert.equal(error.partialText, current === 'normal' ? 'private fixture partial output' : '', current);
+    assert.equal(error.partialTextWithheld, current !== 'normal', current);
+    assert.equal(JSON.stringify(error).includes('private fixture partial output'), false, current);
+    assert.equal(generated.mock.callCount(), before + 1, current);
+    assert.equal(orchestrator.metrics().cooldowns.length, 0, current);
   }
 });

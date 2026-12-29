@@ -231,12 +231,12 @@ export class IncompleteProviderResponseError extends Error {
   readonly servedModel?: string;
   readonly completion: AICompletion;
   /**
-   * Partial output; empty when withheld because a content filter stopped generation.
+   * Partial output; empty when a content filter or a governance recheck prevents release.
    * Non-enumerable, so logging or serializing the error never prints provider output;
    * callers that deliberately preserve it read this property by name.
    */
   declare readonly partialText: string;
-  /** True when filtered text was withheld instead of being released as partial output. */
+  /** True when filtered or governance-denied output is withheld instead of released. */
   readonly partialTextWithheld: boolean;
   readonly requestId?: string;
   readonly usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
@@ -250,19 +250,21 @@ export class IncompleteProviderResponseError extends Error {
     requestId?: string;
     usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
     use?: string;
+    withholdPartialText?: boolean;
   }) {
     const subject = input.completion.status === 'incomplete' ? 'an incomplete response' : 'a response not proven complete';
+    const withheld = input.withholdPartialText === true
+      || (input.completion.reason === 'content_filter' && input.partialText.length > 0);
     super(`${input.provider} returned ${subject} (${describeCompletion(input.completion)})`
-      + `${input.use ? `; rejected for ${input.use}` : ''}; partial output was preserved and not treated as complete.`);
+      + `${input.use ? `; rejected for ${input.use}` : ''}; partial output was ${withheld ? 'withheld' : 'preserved'} and not treated as complete.`);
     this.name = 'IncompleteProviderResponseError';
     this.provider = input.provider;
     this.model = input.model;
     this.completion = input.completion;
-    // Text produced alongside a content-filter stop has had no release decision, so it is
-    // never exposed or stored as partial output; only the status and reason are kept.
-    this.partialTextWithheld = input.completion.reason === 'content_filter' && input.partialText.length > 0;
+    // Filtered or governance-denied text never becomes released partial output.
+    this.partialTextWithheld = withheld;
     Object.defineProperty(this, 'partialText', {
-      value: input.completion.reason === 'content_filter' ? '' : input.partialText,
+      value: withheld || input.completion.reason === 'content_filter' ? '' : input.partialText,
       enumerable: false,
       writable: false,
       configurable: false,
