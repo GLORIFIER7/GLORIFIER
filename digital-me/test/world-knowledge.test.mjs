@@ -188,3 +188,19 @@ test('batches fail closed on unknown sources, unsafe arrays and aggregate limits
   assert.throws(() => prepareRegisteredKnowledgeBatch(new Proxy([observation()], {get() {invoked = true; throw Error('unexpected trap');}})), {name: 'Error', message: 'invalid observation batch'});
   assert.equal(invoked, false);
 });
+
+test('new multidisciplinary references are non-executing scoped candidates', () => {
+  const ids = ['crossref-metadata','deepseek-api-docs','sympy-docs','scipy-docs','lean-reference',
+    'pennylane-docs','rdkit-docs','ase-docs','brian2-docs','onnx-runtime-docs'];
+  assert.equal(new Set(ids).size, 10);
+  const sources = listWorldKnowledgeSources();
+  for (const id of ids) {
+    const source = sources.find(item => item.id === id);
+    assert.ok(source,id);
+    const result = prepareRegisteredKnowledgeCandidate(observation({sourceId:id,sourceUrl:source.entryPoint}));
+    assert.equal(result.catalogReference.acquisitionAuthorized,false);
+    assert.equal(result.persistenceAuthorized,false);
+    assert.equal(result.catalogReference.disposition,'REFERENCE_ONLY');
+    assert.throws(() => prepareRegisteredKnowledgeCandidate(observation({sourceId:id,sourceUrl:'https://unrelated.example.org/'})));
+  }
+});
