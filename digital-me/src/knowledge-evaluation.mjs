@@ -25,11 +25,19 @@ export function evaluateKnowledgeFreshness(observations, asOf, maxAgeMs) {
     throw new Error('invalid evaluation age limit');
   }
   const batch = prepareRegisteredKnowledgeBatch(observations);
+  // Retain the shared intake limits, and defend the evaluation boundary if
+  // the batch contract changes: neither an empty nor unbounded timestamp
+  // list may trigger an uncontrolled Date or argument-count error.
+  if (batch.inputCount === 0) throw new Error('invalid observation batch: empty');
   const sources = new Set();
   const candidates = batch.candidates.map(({candidate, observationTimes}) => {
-    const observed = observationTimes.map(canonicalTime);
-    if (observed.some(timestamp => timestamp > now)) throw new Error('future observation time');
-    const latest = Math.max(...observed);
+    if (observationTimes.length === 0) throw new Error('candidate has no observation times');
+    let latest = -Infinity;
+    for (const observedAt of observationTimes) {
+      const timestamp = canonicalTime(observedAt);
+      if (timestamp > now) throw new Error('future observation time');
+      if (timestamp > latest) latest = timestamp;
+    }
     const ageMs = now - latest;
     const sourceId = candidate.catalogReference.sourceId;
     sources.add(sourceId);
