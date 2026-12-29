@@ -353,7 +353,8 @@ async function recordProviderInferenceVerification(definition: ProviderDefinitio
    details: {
     modelId: evidence.servedModel,
     requestedModel: normalizedModel || null,
-    ...evidence,
+    servedModel: evidence.servedModel,
+    servedModelVerification: evidence.servedModelVerification,
     verifiedAt,
     verificationExpiresAt,
     evidence: 'successful inference response after explicit NVIDIA_AUTHORIZED=true configuration',
