@@ -62,12 +62,12 @@ const OBJECTS = `
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE c.relkind IN ('v', 'm') AND ${OWN} AND ${notFromExtension('pg_class', 'c.oid')}
   UNION ALL (${grants('table', `n.nspname || '.' || c.relname`)}
-    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL aclexplode(c.relacl) a LEFT JOIN pg_roles r ON r.oid = a.grantee
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a LEFT JOIN pg_roles r ON r.oid = a.grantee
     WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S') AND a.grantee <> c.relowner AND ${OWN} AND ${notFromExtension('pg_class', 'c.oid')}
     GROUP BY n.nspname, c.relname, r.rolname)
   UNION ALL (${grants('column', `n.nspname || '.' || c.relname || '.' || t.attname`)}
     FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-    CROSS JOIN LATERAL aclexplode(t.attacl) a LEFT JOIN pg_roles r ON r.oid = a.grantee
+    CROSS JOIN LATERAL aclexplode(coalesce(t.attacl, acldefault('c', c.relowner))) a LEFT JOIN pg_roles r ON r.oid = a.grantee
     WHERE a.grantee <> c.relowner AND NOT t.attisdropped AND ${OWN}
     GROUP BY n.nspname, c.relname, t.attname, r.rolname)
   UNION ALL (${grants('function', 'p.oid::regprocedure::text')}
