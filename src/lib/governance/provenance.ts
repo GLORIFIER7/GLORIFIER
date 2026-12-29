@@ -48,9 +48,9 @@ function parseEvent(row: ProvenanceRow): ProvenanceEvent {
     sequence: Number(row.sequence),
     type: row.event_type as ProvenanceEventType,
     actorId: row.actor_id,
-    payload: row.payload || {},
-    sourceRef: row.source_ref || undefined,
-    externalRef: row.external_ref || undefined,
+    payload: row.payload,
+    sourceRef: row.source_ref ?? undefined,
+    externalRef: row.external_ref ?? undefined,
     // Preserve a malformed empty persisted reference for integrity verification.
     previousHash: row.previous_hash ?? null,
     eventHash: row.event_hash,

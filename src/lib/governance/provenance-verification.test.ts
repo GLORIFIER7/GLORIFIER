@@ -145,6 +145,15 @@ test('bounded verification reports its actual window, not an independent attesta
     }
   });
 
+  await t.test('persisted falsy payloads and empty references are not normalized into valid records', async () => {
+    for (const alteration of [{ payload: false }, { payload: 0 }, { payload: null }, { payload: '' }, { source_ref: '' }, { external_ref: '' }]) {
+      rows = [{ ...first, ...alteration }] as typeof rows;
+      const changed = await verifyProvenanceChain();
+      assert.equal(changed.ok, false);
+      assert.deepEqual(changed.failures.map(failure => failure.reason), ['event_hash_mismatch']);
+    }
+  });
+
   await t.test('existing content and link mismatch checks remain enforced', async () => {
     rows = [{ ...second, previous_hash: 'f'.repeat(64) }, first];
     const result = await verifyProvenanceChain();
