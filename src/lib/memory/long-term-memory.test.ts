@@ -2,6 +2,11 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { LIMITS, prepareInternetKnowledgeCandidate } from '../../../digital-me/src/knowledge-compute.mjs';
 import { PostgresLongTermMemoryStore, type MemoryQuery, type MemoryRecord } from './long-term-memory.ts';
+// The hosted memory job runs only this file, so the other unit tests of this folder run with it.
+import './portable-memory-line.test.ts';
+import './memory-record-v2.test.ts';
+import './context-compaction.test.ts';
+import './portable-checkpoint.test.ts';
 
 const good = {
   tenantId: 'glorifier', subjectId: 'agent-1', memoryKey: 'governance.approval',
