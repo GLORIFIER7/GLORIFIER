@@ -12,6 +12,7 @@ from pathlib import Path
 import random
 import subprocess
 import sys
+import tempfile
 from time import perf_counter
 from importlib.metadata import version
 
@@ -77,16 +78,19 @@ const results=fixtures.map(circuit => {
 });
 console.log(JSON.stringify(results));
 """
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": "/tmp"}
-    output = subprocess.run(
-        ["node", "--input-type=module", "-e", driver], cwd=ROOT,
-        input=json.dumps(fixtures), text=True, capture_output=True,
-        timeout=30, check=True, env=env,
-    )
-    return json.loads(output.stdout), subprocess.run(
-        ["node", "--version"], check=True, capture_output=True,
-        text=True, timeout=5, env=env,
-    ).stdout.strip()
+    # Both subprocesses use a fresh private HOME; never trust shared scratch
+    # files as user configuration. The context cleans up on every exit path.
+    with tempfile.TemporaryDirectory(prefix="glorifier-quantum-home-") as home:
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": home}
+        output = subprocess.run(
+            ["node", "--input-type=module", "-e", driver], cwd=ROOT,
+            input=json.dumps(fixtures), text=True, capture_output=True,
+            timeout=30, check=True, env=env,
+        )
+        return json.loads(output.stdout), subprocess.run(
+            ["node", "--version"], check=True, capture_output=True,
+            text=True, timeout=5, env=env,
+        ).stdout.strip()
 
 
 def cirq_probabilities(fixture: dict, simulator: cirq.Simulator) -> np.ndarray:
