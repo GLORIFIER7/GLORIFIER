@@ -2935,6 +2935,7 @@ app.get('/api/a2a/manifest', (_req: Request, res: Response) => {
 app.use(createA2AExpressRouter({
   getPublicBaseUrl: () => String(process.env.GLORIFIER_PUBLIC_URL || ''),
   getAgentVersion: () => process.env.GLORIFIER_AGENT_VERSION || '0.2.1',
+  getAgentCardSigningKey: () => process.env.A2A_AGENT_CARD_SIGNING_JWK,
   isPersistenceConfigured: () => Boolean(process.env.DATABASE_URL),
   initializePersistence: initializeA2ARuntime,
   createTask: createA2ATaskForProtocol,
