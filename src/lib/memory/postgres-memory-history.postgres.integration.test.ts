@@ -7,6 +7,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import { Pool } from 'pg';
 import { formatMemoryBundle, maxBundleLines, memoryRevisionSha256, parseMemoryBundle, type MemoryRecordV2 } from './memory-record-v2';
 import { createPostgresMemoryTransaction } from './postgres-memory-adapter';
+import { CheckpointHistory, checkpointFormat, resumeCheckpoint, type Checkpoint } from './portable-checkpoint';
 import { PostgresMemoryHistoryStore, type MemoryDraft, type MemoryTransaction } from './postgres-memory-history';
 
 // Refuse anything but the disposable local fixture before a pool exists.
@@ -414,6 +415,40 @@ test('a reviewed bundle keeps an offline C store and PostgreSQL in step, in both
     assert.throws(() => pull(fork), /conflict/i);
     assert.deepEqual(offline(), before);
     assert.equal((await store.planImport(mine, fork)).conflicts.length, 1);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('of two workers one starts the action, and after a crash another language refuses to repeat it', async () => {
+  const history = new CheckpointHistory(store, mine);
+  const at = (state: 'planned' | 'started' | 'done', claim: string | null = null): Checkpoint => ({
+    format: checkpointFormat, taskId: 'task-7', goal: 'Open the draft', next: ['Report'],
+    effects: [{ id: 'push', action: 'open draft', target: 'repository', state, claim, evidenceSha256: state === 'done' ? 'a1'.repeat(32) : null }],
+    contextArchiveSha256: null, memoryBundleSha256: null,
+  });
+  const { record: planned } = await history.begin(at('planned'));
+  // Eight workers read the same plan and all try to start it.
+  const claims = await Promise.all(Array.from({ length: 8 }, (_, worker) => history.advance(planned!, at('started', `worker-${worker}`))));
+  assert.deepEqual(claims.map(claim => claim.outcome).sort(), [...Array(7).fill('conflict'), 'stored']);
+  const winner = claims.find(claim => claim.outcome === 'stored')!.record!;
+  const claim = `worker-${claims.findIndex(({ outcome }) => outcome === 'stored')}`;
+  // The winner may repeat its own write after a lost reply, and nobody else can.
+  assert.equal((await history.advance(planned!, at('started', claim))).outcome, 'unchanged');
+
+  const folder = mkdtempSync(path.join(tmpdir(), 'memory-checkpoint-'));
+  try {
+    const elsewhere = async () => {
+      writeFileSync(path.join(folder, 'bundle.jsonl'), (await store.exportBundle(mine)).bundle);
+      const { run, reconcile, settled } = JSON.parse(execFileSync('python3', ['scripts/memory/portable_checkpoint.py',
+        path.join(folder, 'bundle.jsonl'), '--tenant', mine.tenantId, '--subject', mine.subjectId, '--task', 'task-7'], { encoding: 'utf8' }));
+      return { run, reconcile, settled };
+    };
+    assert.deepEqual(await elsewhere(), { run: [], reconcile: ['push'], settled: [] });
+    assert.throws(() => history.advance(winner, at('planned')), /invalid checkpoint step/);
+    assert.equal((await history.advance(winner, at('done', claim))).outcome, 'stored');
+    assert.deepEqual(await elsewhere(), { run: [], reconcile: [], settled: ['push'] });
+    assert.deepEqual(resumeCheckpoint((await history.read('task-7'))!.checkpoint), await elsewhere());
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
