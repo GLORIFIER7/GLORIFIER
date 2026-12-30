@@ -77,11 +77,17 @@ function executiveProfile(providers: AIProvider[]) {
 export function assertAIProviderResponseAttribution(
   provider: Pick<AIProvider, 'id' | 'models'>,
   response: Pick<AIResponse, 'provider' | 'model'>,
+  admittedModel?: string,
 ): void {
   if (response.provider !== provider.id) {
     throw new Error(`${provider.id} returned mismatched provider attribution.`);
   }
-  if (!provider.models().includes(response.model)) {
+  // A dispatch validates its exact selected model against the current catalog
+  // before and after inference. Static configured defaults are descriptive, not
+  // the model catalog. Preserve the static check for standalone attribution.
+  if (admittedModel !== undefined) {
+    if (response.model !== admittedModel) throw new Error('The provider did not return the selected model.');
+  } else if (!provider.models().includes(response.model)) {
     throw new Error(`${provider.id} returned unregistered model attribution.`);
   }
 }
@@ -147,8 +153,7 @@ export class AIOrchestrator {
       if (!response || typeof response !== 'object' || typeof response.provider !== 'string' || typeof response.model !== 'string') {
         throw new Error(`${provider.id} returned an invalid/empty AI response.`);
       }
-      assertAIProviderResponseAttribution(provider, response);
-      if (response.model !== model) throw new Error('The provider did not return the selected model.');
+      assertAIProviderResponseAttribution(provider, response, model);
       const latencyMs = Date.now() - started;
       response.latencyMs = latencyMs;
       response.evaluation = evaluateResponse(response);

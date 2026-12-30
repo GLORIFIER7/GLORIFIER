@@ -956,3 +956,51 @@ test('GATS withholds incomplete output on revoked trust, store failure, cancella
     assert.equal(orchestrator.metrics().cooldowns.length, 0, current);
   }
 });
+
+test('registry refuses a non-Gemini prefixed alias not actually advertised before adapter entry', async (t) => {
+  t.mock.method(Date, 'now', () => new Date().getTime() + 6 * 60 * 60_000);
+  const previousAuthorization = process.env.META_AUTHORIZED;
+  process.env.META_AUTHORIZED = 'true';
+  t.after(() => {
+    if (previousAuthorization === undefined) delete process.env.META_AUTHORIZED;
+    else process.env.META_AUTHORIZED = previousAuthorization;
+  });
+  await discoverGlobalProviders('strict-catalog-prefix-fixture', { persistConnections: false });
+  const offset = providerRequests.length;
+  const receipt = await executeThroughProviderRegistry({
+    requiredProvider: 'meta', model: 'models/meta-default', messages, policy: { refreshDiscoveryBeforeExhaustion: true },
+  });
+  assert.equal(receipt.executionOutcome, 'not-dispatched');
+  assert.equal(providerRequests.slice(offset).filter(request => request.method === 'POST').length, 0);
+});
+
+test('orchestrator accepts an exact currently discovered model even when it is not the static adapter default', async (t) => {
+  installProbationTrust(t);
+  const previous = process.env.META_AUTHORIZED;
+  const oldServed = inferenceServedModel;
+  const oldFinish = inferenceFinishReason;
+  process.env.META_AUTHORIZED = 'true';
+  inferenceServedModel = 'qwen-dynamic';
+  inferenceFinishReason = 'stop';
+  t.after(() => {
+    if (previous === undefined) delete process.env.META_AUTHORIZED;
+    else process.env.META_AUTHORIZED = previous;
+    inferenceServedModel = oldServed;
+    inferenceFinishReason = oldFinish;
+  });
+  await discoverGlobalProviders('dynamic-catalog-attribution-fixture', { persistConnections: false });
+  const offset = providerRequests.length;
+  const response = await new AIOrchestrator().generate({ provider: 'meta', model: 'qwen-dynamic', messages });
+  assert.equal(response.model, 'qwen-dynamic');
+  assert.equal(response.servedModel, 'qwen-dynamic');
+  assert.deepEqual(providerRequests.slice(offset).filter(request => request.method === 'POST').map(request => request.body?.model), ['qwen-dynamic']);
+
+  // A static configured default cannot substitute for this admitted exact ID.
+  const adapter = t.mock.method(getProvider('meta'), 'generate', async () => ({
+    provider: 'meta', model: 'meta-default', servedModel: 'meta-default',
+    text: 'fixture response with the wrong requested identity',
+    completion: { status: 'complete', reason: 'stop', providerReason: 'stop' },
+  }));
+  await assert.rejects(new AIOrchestrator().generate({ provider: 'meta', model: 'qwen-dynamic', messages }));
+  assert.equal(adapter.mock.callCount(), 1);
+});

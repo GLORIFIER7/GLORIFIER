@@ -101,20 +101,68 @@ export function normalizeLinuxHostHeartbeat(input: unknown): LinuxHostHeartbeat 
   return normalized as LinuxHostHeartbeat;
 }
 
-export function normalizeLinuxHostTaskResult(input: unknown): LinuxHostTaskResult {
+// A lease authorizes a particular diagnostic, not arbitrary JSON. Validate the
+// exact result schema before storing a success receipt, and reject extra fields
+// rather than persisting opaque data from a compromised or broken agent.
+function exactFields(value: Record<string, unknown>, fields: readonly string[]): boolean {
+  return Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field));
+}
+
+function nonnegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function rejectUnhandledDiagnostic(_action: never): never {
+  throw new Error('Unhandled Linux host diagnostic action');
+}
+
+function normalizeLinuxHostDiagnosticResult(action: LinuxHostAgentAction, result: Record<string, unknown>): Record<string, unknown> {
+  const invalid = () => new Error(`Invalid ${action} diagnostic result`);
+  switch (action) {
+    case 'host.info': {
+      const fields = ['agentVersion', 'hostname', 'distribution', 'kernelRelease', 'architecture', 'pythonVersion'] as const;
+      if (!exactFields(result, fields)) throw invalid();
+      // Don't silently change the values before hashing; valid agent output is
+      // already canonical at this boundary and must match the heartbeat schema.
+      let host: LinuxHostHeartbeat;
+      try { host = normalizeLinuxHostHeartbeat(result); } catch { throw invalid(); }
+      if (!fields.every(field => host[field] === result[field])) throw invalid();
+      return host;
+    }
+    case 'memory.info': {
+      if (!exactFields(result, ['totalKb', 'availableKb', 'usedKb'])) throw invalid();
+      const { totalKb, availableKb, usedKb } = result;
+      if (!nonnegativeInteger(totalKb) || totalKb === 0 || !nonnegativeInteger(availableKb)
+        || !nonnegativeInteger(usedKb) || availableKb > totalKb || usedKb !== totalKb - availableKb) throw invalid();
+      return { totalKb, availableKb, usedKb };
+    }
+    case 'disk.info': {
+      if (!exactFields(result, ['mount', 'totalBytes', 'usedBytes', 'freeBytes'])) throw invalid();
+      const { mount, totalBytes, usedBytes, freeBytes } = result;
+      // Free space available to an unprivileged user can omit reserved blocks.
+      if (mount !== '/' || !nonnegativeInteger(totalBytes) || totalBytes === 0 || !nonnegativeInteger(usedBytes)
+        || !nonnegativeInteger(freeBytes) || freeBytes > totalBytes || usedBytes > totalBytes - freeBytes) throw invalid();
+      return { mount, totalBytes, usedBytes, freeBytes };
+    }
+  }
+  // Adding an action to the union without a schema must fail compilation;
+  // runtime drift must also fail closed rather than hash undefined as {}.
+  return rejectUnhandledDiagnostic(action);
+}
+
+export function normalizeLinuxHostTaskResult(action: LinuxHostAgentAction, input: unknown): LinuxHostTaskResult {
+  if (!isLinuxHostAgentAction(action)) throw new Error('Unsupported Linux host-agent action');
   if (!isRecord(input)) throw new Error('Task result must be a JSON object');
   if (input.status !== 'succeeded' && input.status !== 'failed') {
     throw new Error('Task status must be succeeded or failed');
   }
   if (input.status === 'succeeded') {
     if (!isRecord(input.result)) throw new Error('Successful task result must be a JSON object');
-    const encoded = JSON.stringify(input.result);
-    if (encoded === undefined || Buffer.byteLength(encoded, 'utf8') > 16_384) throw new Error('Task result exceeds 16 KiB');
-    return { status: 'succeeded', result: input.result };
+    return { status: 'succeeded', result: normalizeLinuxHostDiagnosticResult(action, input.result) };
   }
   const errorCode = input.errorCode;
-  if (errorCode !== 'unsupported_action' && errorCode !== 'probe_failed') {
-    throw new Error('Failed task result has an unsupported errorCode');
+  if (Object.hasOwn(input, 'result') || (errorCode !== 'unsupported_action' && errorCode !== 'probe_failed')) {
+    throw new Error('Failed task result has an unsupported errorCode or result payload');
   }
   return { status: 'failed', errorCode };
 }

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
-import { enrollLinuxHostAgent, revokeLinuxHostAgent } from './linux-host-agent';
+import { completeLinuxHostAgentTask, enrollLinuxHostAgent, revokeLinuxHostAgent } from './linux-host-agent';
 import {
   LINUX_HOST_AGENT_ACTIONS,
   canonicalizeLinuxHostAgentJson,
@@ -24,6 +24,19 @@ test('Linux host-agent contract rejects arbitrary commands and unsupported actio
   assert.equal(isLinuxHostAgentAction('shell.exec'), false);
   assert.equal(isLinuxHostAgentAction('sudo rm -rf /'), false);
   assert.equal(isLinuxHostAgentAction('*'), false);
+});
+
+test('a future allowlisted action without a diagnostic schema fails closed', () => {
+  // Simulate allowlist/schema drift in this isolated synchronous test; restore
+  // the original allowlist even if the assertion fails.
+  const actions = LINUX_HOST_AGENT_ACTIONS as unknown as string[];
+  actions.push('fixture.future');
+  try {
+    assert.equal(isLinuxHostAgentAction('fixture.future'), true);
+    assert.throws(() => normalizeLinuxHostTaskResult('fixture.future' as (typeof LINUX_HOST_AGENT_ACTIONS)[number], {
+      status: 'succeeded', result: {},
+    }), /Unhandled Linux host diagnostic action/);
+  } finally { actions.pop(); }
 });
 
 test('Linux host-agent contract accepts only generated runtime and task identifiers', () => {
@@ -101,15 +114,23 @@ sys.path.insert(0, sys.argv[1])
 import agent
 client = agent.LinuxHostAgentClient("https://glorifier.invalid", "linux-123e4567-e89b-42d3-a456-426614174000", "a" * 43)
 client._post = lambda path, payload: payload
-print(json.dumps({
+out = {
     "heartbeat": client.heartbeat(),
     "results": {action: {"status": "succeeded", "result": agent.execute_action(action)} for action in agent.ALLOWED_ACTIONS},
-}))
+}
+agent.read_os_release = lambda: "A" * 79 + " Linux"
+out["truncatedHeartbeat"] = client.heartbeat()
+out["truncatedHost"] = {"status": "succeeded", "result": agent.execute_action("host.info")}
+print(json.dumps(out))
 `, agentDirectory], { encoding: 'utf8' }));
   assert.deepEqual(normalizeLinuxHostHeartbeat(sent.heartbeat), sent.heartbeat);
+  assert.deepEqual(normalizeLinuxHostHeartbeat(sent.truncatedHeartbeat), sent.truncatedHeartbeat);
+  assert.deepEqual(normalizeLinuxHostTaskResult('host.info', sent.truncatedHost), sent.truncatedHost);
+  assert.equal(sent.truncatedHost.result.distribution, 'A'.repeat(79));
+  assert.deepEqual(sent.truncatedHost.result, sent.truncatedHeartbeat);
   assert.deepEqual(Object.keys(sent.results).sort(), [...LINUX_HOST_AGENT_ACTIONS].sort());
   for (const [action, result] of Object.entries<{ result: Record<string, unknown> }>(sent.results)) {
-    assert.deepEqual(normalizeLinuxHostTaskResult(result), result, action);
+    assert.deepEqual(normalizeLinuxHostTaskResult(action as (typeof LINUX_HOST_AGENT_ACTIONS)[number], result), result, action);
     assert.ok(canonicalizeLinuxHostAgentJson(result.result).length > 2, action);
   }
 });
@@ -123,23 +144,32 @@ test('Linux host-agent canonical JSON digest input ignores object key insertion 
   assert.throws(() => canonicalizeLinuxHostAgentJson({ measurement: Number.MAX_SAFE_INTEGER + 1 }), /safe integers/);
 });
 
-test('Linux host-agent task results enforce bounded structured output', () => {
-  assert.deepEqual(normalizeLinuxHostTaskResult({ status: 'succeeded', result: { ok: true } }), {
-    status: 'succeeded',
-    result: { ok: true },
-  });
-  assert.deepEqual(normalizeLinuxHostTaskResult({ status: 'failed', errorCode: 'probe_failed' }), {
-    status: 'failed',
-    errorCode: 'probe_failed',
-  });
-  assert.throws(() => normalizeLinuxHostTaskResult({ status: 'succeeded', result: 'not-an-object' }));
-  assert.throws(() => normalizeLinuxHostTaskResult({ status: 'failed', errorCode: 'leaked-secret' }));
-  assert.throws(() => normalizeLinuxHostTaskResult({
-    status: 'succeeded',
-    result: { payload: 'x'.repeat(16_385) },
-  }));
+test('Linux host-agent task results enforce exact diagnostic schemas and arithmetic bounds', () => {
+  const memory = { totalKb: 100, availableKb: 35, usedKb: 65 };
+  const disk = { mount: '/', totalBytes: 100, usedBytes: 20, freeBytes: 75 };
+  const host = { agentVersion: '1.0.0', hostname: 'worker-01', distribution: 'Debian GNU/Linux 12 (bookworm)',
+    kernelRelease: '6.8.0-45-generic', architecture: 'x86_64', pythonVersion: '3.12.3' };
+  for (const [action, result] of [['host.info', host], ['memory.info', memory], ['disk.info', disk]] as const) {
+    assert.deepEqual(normalizeLinuxHostTaskResult(action, { status: 'succeeded', result }), { status: 'succeeded', result });
+    assert.deepEqual(normalizeLinuxHostTaskResult(action, { status: 'failed', errorCode: 'probe_failed' }), { status: 'failed', errorCode: 'probe_failed' });
+    assert.throws(() => normalizeLinuxHostTaskResult(action, { status: 'succeeded', result: { ...result, opaque: 'fixture' } }), /diagnostic result/);
+    assert.throws(() => normalizeLinuxHostTaskResult(action, { status: 'succeeded', result: { ok: true } }), /diagnostic result/);
+    assert.throws(() => normalizeLinuxHostTaskResult(action, { status: 'failed', errorCode: 'probe_failed', result }), /result payload/);
+    assert.throws(() => normalizeLinuxHostTaskResult(action, { status: 'failed', errorCode: 'leaked-secret' }));
+  }
+  for (const result of [{ ...memory, totalKb: 0 }, { ...memory, availableKb: -1 }, { ...memory, usedKb: 66 },
+    { ...memory, totalKb: Number.MAX_SAFE_INTEGER + 1 }, { ...memory, availableKb: 35.5 }, { ...memory, availableKb: '35' }, disk]) {
+    assert.throws(() => normalizeLinuxHostTaskResult('memory.info', { status: 'succeeded', result }), /memory.info/);
+  }
+  for (const result of [{ ...disk, mount: '/etc' }, { ...disk, freeBytes: 81 }, { ...disk, usedBytes: -1 },
+    { ...disk, totalBytes: 0 }, { ...disk, freeBytes: 1.25 }, memory]) {
+    assert.throws(() => normalizeLinuxHostTaskResult('disk.info', { status: 'succeeded', result }), /disk.info/);
+  }
+  for (const result of [{ ...host, hostname: ' worker-01 ' }, { ...host, distribution: 'x'.repeat(81) }, { ...host, hostname: 'bad\nname' }, memory]) {
+    assert.throws(() => normalizeLinuxHostTaskResult('host.info', { status: 'succeeded', result }), /host.info/);
+  }
+  assert.throws(() => normalizeLinuxHostTaskResult('host.info', { status: 'succeeded', result: 'not-an-object' }));
 });
-
 
 test('Linux enrollment retains the original transaction failure and discards a client when rollback fails', async t => {
   const oldUrl = process.env.DATABASE_URL;
@@ -249,4 +279,47 @@ print(json.dumps(results))
     env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LANG: 'C.UTF-8' },
   }));
   assert.deepEqual(output, cases.map(action => isLinuxHostAgentAction(action)));
+});
+
+// Do not let a valid claim token turn an unrelated JSON object into a successful
+// diagnostic receipt. The fixture operates only on the mocked transaction boundary.
+test('successful Linux receipt is bound to the claimed task action before any write', async t => {
+  const oldUrl = process.env.DATABASE_URL;
+  const oldEnv = process.env.NODE_ENV;
+  process.env.DATABASE_URL = 'postgresql://fixture@127.0.0.1:1/fixture';
+  process.env.NODE_ENV = 'test';
+  t.after(() => {
+    if (oldUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = oldUrl;
+    if (oldEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = oldEnv;
+  });
+  t.mock.method(Pool.prototype, 'query', async () => ({ rows: [] }));
+  const calls: string[] = [];
+  let completed: unknown[] | undefined;
+  const taskId = 'linux-task-123e4567-e89b-42d3-a456-426614174000';
+  t.mock.method(Pool.prototype, 'connect', async () => ({
+    async query(sql: string, values?: unknown[]) {
+      calls.push(sql);
+      if (sql.includes('SELECT status FROM linux_runtime_registry')) return { rows: [{ status: 'online' }] };
+      if (sql.includes('SELECT action FROM linux_agent_tasks')) return { rows: [{ action: 'memory.info' }] };
+      if (sql.includes('UPDATE linux_agent_tasks')) {
+        completed = values;
+        return { rows: [{ id: taskId, status: 'succeeded' }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  }));
+  const submit = (result: Record<string, unknown>) => completeLinuxHostAgentTask(
+    'linux-123e4567-e89b-42d3-a456-426614174000', taskId, 'a'.repeat(43), { status: 'succeeded', result });
+  await assert.rejects(submit({ mount: '/', totalBytes: 100, usedBytes: 20, freeBytes: 80 }), /memory.info/);
+  assert.equal(completed, undefined);
+  assert.ok(!calls.some(sql => sql.includes('INSERT INTO linux_runtime_events')));
+  await assert.rejects(submit({ totalKb: 100, availableKb: 35, usedKb: 65, opaque: 'fixture-data' }), /memory.info/);
+  assert.equal(completed, undefined);
+  assert.ok(!calls.some(sql => sql.includes('INSERT INTO linux_runtime_events')));
+  assert.deepEqual(await submit({ totalKb: 100, availableKb: 35, usedKb: 65 }), { taskId, status: 'succeeded' });
+  assert.equal(completed?.[3], '{"availableKb":35,"totalKb":100,"usedKb":65}');
+  assert.equal(calls.filter(sql => sql.includes('INSERT INTO linux_runtime_events')).length, 1);
 });
