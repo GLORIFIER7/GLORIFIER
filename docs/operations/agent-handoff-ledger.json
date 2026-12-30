@@ -308,15 +308,19 @@
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1618",
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1619",
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1620",
-        "https://github.com/GLORIFIER7/GLORIFIER/commit/b3bc78417214042c6840cfb61936ee6d9cf31696"
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1630",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1631",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1632",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1633",
+        "https://github.com/GLORIFIER7/GLORIFIER/commit/cc15da47c3746899b88e1faf7dc78ea7ff264e34"
       ],
       "blockers": [
-        "Digital Me: the Founder's admission, grant and publication approval for the waiting repair.",
+        "Digital Me: a new entry on the reviewed repair list, then the Founder's admission, grant and publication approval.",
         "Production missions: a model route at no cost, approval of the exact mission and a second administrator for the review.",
         "Production Worker: the owner's approval of a deployment.",
         "Linux host, owned domain and mail address, and the owner's statement on the second Ethereum contract (#471)."
       ],
-      "next_action": "Independent review of #1617. The Founder decides on the waiting repair before #1626 is merged.",
+      "next_action": "Independent review of the change that adds the next repair to the Digital Me list. The Founder then decides on its live mission.",
       "supersedes": null
     }
   ]
