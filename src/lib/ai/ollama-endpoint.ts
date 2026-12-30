@@ -17,5 +17,15 @@ export const ollamaOpenAIUrl = (baseUrl: string): string => `${ollamaServerUrl(b
 
 /** Ollama lists `qwen3` as `qwen3:latest` and accepts either name, so both count as available. */
 export function ollamaModelNames(listed: readonly string[]): string[] {
-  return [...new Set(listed.flatMap(name => name.endsWith(':latest') ? [name, name.slice(0, -':latest'.length)] : [name]))];
+  return [...new Set(listed.flatMap(name => {
+    const bare = name.endsWith(':latest') ? name.slice(0, -':latest'.length) : '';
+    // A registry host may contain a port; only the final model segment owns a tag.
+    const lastSegment = bare.slice(bare.lastIndexOf('/') + 1);
+    return lastSegment && !lastSegment.includes(':') ? [name, bare] : [name];
+  }))];
+}
+
+/** Only Ollama's documented implicit `:latest` alias is equivalent; never equate different tags. */
+export function ollamaModelMatches(requested: string, served: string): boolean {
+  return ollamaModelNames([requested]).includes(served) || ollamaModelNames([served]).includes(requested);
 }

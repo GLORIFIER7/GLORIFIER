@@ -1,15 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Bot, Code2, GitBranch, Globe2, LockKeyhole, RefreshCw, ShieldCheck, Terminal } from 'lucide-react';
 import {
   ENGINEERING_WORKSPACE_LINKS,
   parseGitHubPullRequests,
   parseGitHubRepository,
+  parseGitHubMainRevision,
+  type GitHubMainRevision,
   type GitHubRepositoryObservation,
 } from '../lib/engineering-workspace';
 
 type Observation = {
   repository: GitHubRepositoryObservation | null;
   openPullRequests: number | null;
+  mainRevision: GitHubMainRevision | null;
   checkedAt: string | null;
   error: string | null;
 };
@@ -32,14 +35,19 @@ const ExternalTool: React.FC<{
 
 export const EngineeringWorkspace: React.FC<WorkspaceProps> = ({ onNavigateToTab }) => {
   const [observation, setObservation] = useState<Observation>({
-    repository: null, openPullRequests: null, checkedAt: null, error: null,
+    repository: null, openPullRequests: null, mainRevision: null, checkedAt: null, error: null,
   });
   const [loading, setLoading] = useState(false);
+  const currentRequest = useRef<AbortController | null>(null);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async () => {
+    currentRequest.current?.abort();
+    const controller = new AbortController();
+    currentRequest.current = controller;
+    const { signal } = controller;
     setLoading(true);
     try {
-      const [repoResult, pullsResult] = await Promise.allSettled([
+      const [repoResult, pullsResult, revisionResult] = await Promise.allSettled([
         fetch('https://api.github.com/repos/GLORIFIER7/GLORIFIER', {
           signal, headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store',
         }).then(async response => {
@@ -52,32 +60,39 @@ export const EngineeringWorkspace: React.FC<WorkspaceProps> = ({ onNavigateToTab
           if (!response.ok) throw new Error('Pull request API unavailable');
           return parseGitHubPullRequests(await response.json());
         }),
+        fetch('https://api.github.com/repos/GLORIFIER7/GLORIFIER/commits/main', {
+          signal, headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store', redirect: 'error',
+        }).then(async response => {
+          if (!response.ok) throw new Error('Main revision API unavailable');
+          return parseGitHubMainRevision(await response.json());
+        }),
       ]);
-      if (signal?.aborted) return;
+      if (signal.aborted || currentRequest.current !== controller) return;
       const repository = repoResult.status === 'fulfilled' ? repoResult.value : null;
       const openPullRequests = pullsResult.status === 'fulfilled' ? pullsResult.value : null;
+      const mainRevision = revisionResult.status === 'fulfilled' ? revisionResult.value : null;
       setObservation({
         repository,
+        mainRevision,
         openPullRequests,
         checkedAt: new Date().toISOString(),
-        error: repository === null || openPullRequests === null
+        error: repository === null || openPullRequests === null || mainRevision === null
           ? 'Some public GitHub observations were unavailable or invalid. They remain NOT VERIFIED.'
           : null,
       });
     } catch {
-      if (!signal?.aborted) setObservation({
-        repository: null, openPullRequests: null, checkedAt: new Date().toISOString(),
+      if (!signal.aborted && currentRequest.current === controller) setObservation({
+        repository: null, openPullRequests: null, mainRevision: null, checkedAt: new Date().toISOString(),
         error: 'Live public GitHub observations are NOT VERIFIED.',
       });
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal.aborted && currentRequest.current === controller) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
+    void load();
+    return () => currentRequest.current?.abort();
   }, [load]);
 
   return (
@@ -115,9 +130,21 @@ export const EngineeringWorkspace: React.FC<WorkspaceProps> = ({ onNavigateToTab
               {observation.openPullRequests === null ? 'NOT VERIFIED' : observation.openPullRequests === 100 ? '100+' : observation.openPullRequests}
             </div></div>
         </div>
+        <div className="mt-4 border-t border-slate-800 pt-3">
+          <div className="text-[11px] text-slate-500">Observed main revision</div>
+          {observation.mainRevision ? (
+            <>
+              <a className="font-mono text-xs break-all text-emerald-300" href={`${ENGINEERING_WORKSPACE_LINKS.repository}/commit/${observation.mainRevision.sha}`}
+                target="_blank" rel="noopener noreferrer">{observation.mainRevision.sha}</a>
+              <p className="mt-1 text-xs text-slate-300">GitHub-reported signature: {observation.mainRevision.signature === 'verified' ? 'Verified' : 'NOT VERIFIED'}</p>
+              <p className="mt-1 font-mono text-[11px] text-slate-500 break-all">Tree: {observation.mainRevision.tree}</p>
+            </>
+          ) : <p className="text-xs text-amber-200">NOT VERIFIED</p>}
+          <p className="mt-1 text-[11px] text-slate-500">Source revision only; this does not prove CI, deployment or runtime execution.</p>
+        </div>
         {observation.error && <p className="mt-3 text-xs text-amber-200">{observation.error}</p>}
         <p className="mt-3 text-[11px] text-slate-500">
-          {observation.checkedAt ? 'Observed ' + new Date(observation.checkedAt).toLocaleString() + '; CI, review and signing status NOT VERIFIED here.' : 'No live observation yet.'}
+          {observation.checkedAt ? 'Observed ' + new Date(observation.checkedAt).toLocaleString() + '; CI and independent review status NOT VERIFIED here.' : 'No live observation yet.'}
         </p>
       </div>
 

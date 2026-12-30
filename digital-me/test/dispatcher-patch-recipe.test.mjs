@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {cpSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {cpSync,linkSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -138,6 +138,56 @@ test('a test that does not fail without the repair, or a repair that does not pa
   });
   // The committed diff must be the one the recipe was built from.
   await inRepository(example({patch:wrong}),async(dir,sha)=>assert.rejects(()=>createPatchRecipe(definition,patch).verifyCandidate(dir,sha),/SOURCE_FILE_CHANGED/));
+});
+
+test('red-phase edits outside the repair journal are not overwritten by rollback',()=>inRepository(example({
+  proof:before[1].toString()+`import {appendFileSync,readFileSync} from 'node:fs';
+test('simulated concurrent edit before source repair',()=>{
+  if(readFileSync(import.meta.filename,'utf8').includes('only the '+'newest four are kept'))
+    appendFileSync(new URL('../src/example.mjs',import.meta.url),'// external red-phase edit\\n');
+});\n`,
+}),async(dir,sha)=>{
+  await assert.rejects(()=>createPatchRecipe(definition,patch).verifyCandidate(dir,sha),/CANDIDATE_BYTES_CHANGED|REPAIR_RESTORE_CONFLICT/);
+  assert.equal(readFileSync(join(dir,source),'utf8'),before[0].toString()+'// external red-phase edit\n');
+  assert.equal(git(dir,'diff','--name-only'),source,'only the foreign change remains');
+}));
+
+test('green-phase edits to a journaled file are preserved while other owned edits roll back',()=>inRepository(example({
+  proof:before[1].toString()+`import {appendFileSync} from 'node:fs';
+test('simulated concurrent edit after source repair',()=>{
+  if(limit([1,2,3,4,5]).length===4)
+    appendFileSync(import.meta.filename,'// external green-phase edit\\n');
+});\n`,
+}),async(dir,sha)=>{
+  await assert.rejects(()=>createPatchRecipe(definition,patch).verifyCandidate(dir,sha),/REPAIR_RESTORE_CONFLICT/);
+  assert.equal(readFileSync(join(dir,source),'utf8'),before[0].toString());
+  const contents=readFileSync(join(dir,proof),'utf8');
+  assert.ok(contents.endsWith('// external green-phase edit\n'));
+  assert.ok(contents.includes('only the newest four are kept'),'do not guess at selective restoration within externally modified bytes');
+  assert.equal(git(dir,'diff','--name-only'),proof);
+}));
+
+test('dirty files, hard links and redirected directories are refused before writing',async()=>{
+  const recipe=createPatchRecipe(definition,patch);
+  await inRepository(example(),async(dir,sha)=>{
+    const dirty=before[0].toString()+'// pre-existing owner work\n';
+    writeFileSync(join(dir,source),dirty);
+    await assert.rejects(()=>recipe.verifyCandidate(dir,sha),/SOURCE_FILE_CHANGED/);
+    assert.equal(readFileSync(join(dir,source),'utf8'),dirty);
+  });
+  await inRepository(example(),async(dir,sha)=>{
+    const outside=join(dir,'owner-file.mjs');
+    linkSync(join(dir,source),outside);
+    await assert.rejects(()=>recipe.verifyCandidate(dir,sha),/SOURCE_FILE_CHANGED/);
+    assert.equal(readFileSync(outside,'utf8'),before[0].toString());
+  });
+  if(process.platform!=='win32')await inRepository(example(),async(dir,sha)=>{
+    const outside=join(dir,'owner-dir');
+    renameSync(join(dir,'digital-me','src'),outside);
+    symlinkSync(outside,join(dir,'digital-me','src'),'dir');
+    await assert.rejects(()=>recipe.verifyCandidate(dir,sha),/SOURCE_FILE_CHANGED/);
+    assert.equal(readFileSync(join(outside,'example.mjs'),'utf8'),before[0].toString());
+  });
 });
 
 for(const repair of reviewedRepairs)test('reviewed repair '+repair.recipeId+' proves itself on this source',async t=>{

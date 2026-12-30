@@ -23,8 +23,13 @@ export interface ComputeTask {
 export interface ComputeTaskResult {
   taskId: string;
   resourceId: string;
+  /** Exact requested model when one was selected. */
   model?: string;
+  /** Runtime-reported identity, never synthesized from the request. */
+  servedModel?: string;
   status: 'completed' | 'failed' | 'queued';
+  /** Failed after dispatch does not prove that the worker did not execute. */
+  dispatchOutcome?: 'not-dispatched' | 'unconfirmed' | 'completed';
   text?: string;
   latencyMs?: number;
   error?: string;

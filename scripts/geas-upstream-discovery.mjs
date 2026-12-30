@@ -73,6 +73,9 @@ export async function discoverOrganization(owner, {
 } = {}) {
   const selected = findRegisteredOwner(owner);
   if (!selected) throw new Error('Unknown or unapproved upstream GitHub owner');
+  if (selected.source !== 'github_org' || selected.allow_read_only_discovery !== true) {
+    throw new Error('Owner not authorized for organization discovery');
+  }
   if (!Number.isSafeInteger(perPage) || perPage < 1 || perPage > 100 ||
       !Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 100) {
     throw new Error('Invalid pagination bounds');
@@ -207,7 +210,7 @@ async function main() {
     throw new Error('Use --list, --pin-delta < prior-registry.json, --org <registered-owner>, or --all');
   }
   const selected = args[0] === '--all'
-    ? SOURCE_ORGANIZATIONS
+    ? SOURCE_ORGANIZATIONS.filter(source => source.source === 'github_org' && source.allow_read_only_discovery === true)
     : [findRegisteredOwner(args[1])].filter(Boolean);
   if (!selected.length) throw new Error('Owner not in GEAS approved read-only source registry');
   const organizations = [];

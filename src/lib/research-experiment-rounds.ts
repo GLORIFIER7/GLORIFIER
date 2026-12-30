@@ -54,6 +54,10 @@ function nonemptyRef(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 512;
 }
 
+function canonicalIdentity(value: unknown): value is string {
+  return nonemptyRef(value) && value === value.trim();
+}
+
 function rejectionReason(
   candidate: ResearchExperimentResult,
   authenticateReview: ResearchRoundOptions['authenticateReview'],
@@ -69,9 +73,9 @@ function rejectionReason(
     return 'insufficient-provenance';
   }
 
-  if (!candidate.review || !nonemptyRef(candidate.review.reviewerId) ||
+  if (!candidate.review || !canonicalIdentity(candidate.review.reviewerId) ||
       !nonemptyRef(candidate.review.evidenceRef) ||
-      !nonemptyRef(candidate.producerId) || candidate.producerId === candidate.review.reviewerId) {
+      !canonicalIdentity(candidate.producerId) || candidate.producerId === candidate.review.reviewerId) {
     return 'review-not-independent';
   }
   if (!SHA256.test(candidate.review.outputSha256) ||
@@ -118,9 +122,19 @@ export function selectNextResearchRound(
   const eligible: ResearchExperimentResult[] = [];
   const notSelected: ResearchRoundSelection['notSelected'] = [];
   for (const candidate of candidates) {
-    const reason = rejectionReason(candidate, options.authenticateReview);
-    if (reason) notSelected.push({ id: candidate.id, reason });
-    else eligible.push(candidate);
+    // The verifier must authenticate the exact snapshot whose score and constraints
+    // were checked. Do not let it mutate a reviewed result or its nested evidence.
+    const snapshot: ResearchExperimentResult = {
+      ...candidate,
+      sourceRefs: Array.isArray(candidate.sourceRefs) && candidate.sourceRefs.length <= 20 ? [...candidate.sourceRefs] : [],
+      review: candidate.review ? { ...candidate.review } : undefined,
+    };
+    Object.freeze(snapshot.sourceRefs);
+    if (snapshot.review) Object.freeze(snapshot.review);
+    Object.freeze(snapshot);
+    const reason = rejectionReason(snapshot, options.authenticateReview);
+    if (reason) notSelected.push({ id: snapshot.id, reason });
+    else eligible.push(snapshot);
   }
 
   eligible.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

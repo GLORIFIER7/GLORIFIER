@@ -106,19 +106,29 @@ test('generic merge proof denies wrong recipe, wrong digest, changed source and 
 
 // Main moved while the draft waited, so its branch was updated and that head was merged.
 function updatedMergeFixture(change={}){
- const moved='9'.repeat(40),mergedHead='8'.repeat(40),mergedTree='7'.repeat(40),ok={verified:true,reason:'valid',verified_at:'2026-11-28T16:13:44Z'};
+ const moved='9'.repeat(40),mergedHead='8'.repeat(40),mergedTree='7'.repeat(40),foreignParent='6'.repeat(40),priorMain='5'.repeat(40),priorUpdate='4'.repeat(40),ok={verified:true,reason:'valid',verified_at:'2026-11-28T16:13:44Z'};
  const state={update:{sha:mergedHead,parents:[{sha:head},{sha:moved}],commit:{tree:{sha:mergedTree},committer:{date:'2026-11-28T16:13:43Z'},verification:ok}},
-  merged:{sha:merge,parents:[{sha:moved}],files,commit:{tree:{sha:mergedTree},verification:ok}},reviewed:mergedHead,checked:mergedHead,reviewAt,checkAt:reviewAt,moved:{status:'ahead',behind_by:0,base_commit:{sha:base},merge_base_commit:{sha:base}},...change};
+  merged:{sha:merge,parents:[{sha:moved}],files,commit:{tree:{sha:mergedTree},verification:ok}},mainParent:{sha:moved,commit:{verification:ok}},foreignParent:{sha:foreignParent,commit:{verification:ok}},
+  earlier:{sha:priorUpdate,parents:[{sha:head},{sha:priorMain}],commit:{verification:ok}},earlierMain:{sha:priorMain,commit:{verification:ok}},reviewed:mergedHead,checked:mergedHead,reviewAt,checkAt:reviewAt,moved:{status:'ahead',behind_by:0,base_commit:{sha:base},merge_base_commit:{sha:base}},...change};
  const pull={...draft,state:'closed',draft:false,merged:true,merge_commit_sha:merge,merged_at:mergedAt,base:{...draft.base,sha:moved},head:{...draft.head,sha:mergedHead}};
  const read=mergeFixture({routes:p=>{
   if(p===root+'/pulls/'+pr)return pull;
   if(p===root+'/commits/'+mergedHead)return state.update;
+  if(p===root+'/commits/'+moved)return state.mainParent;
+  if(p===root+'/commits/'+foreignParent)return state.foreignParent;
+  if(p===root+'/commits/'+priorUpdate)return state.earlier;
+  if(p===root+'/commits/'+priorMain)return state.earlierMain;
+  if(p===root+'/compare/'+priorMain+'...'+moved+'?per_page=1')return {status:'ahead',behind_by:0,base_commit:{sha:priorMain},merge_base_commit:{sha:priorMain}};
+  if(p===root+'/compare/'+base+'...'+priorMain+'?per_page=1')return {status:'ahead',behind_by:0,base_commit:{sha:base},merge_base_commit:{sha:base}};
+  if(p===root+'/compare/'+foreignParent+'...'+priorMain+'?per_page=1')return {status:'diverged',behind_by:1,base_commit:{sha:foreignParent},merge_base_commit:{sha:base}};
+  if(p===root+'/compare/'+moved+'...'+priorMain+'?per_page=1')return {status:'behind',behind_by:1,base_commit:{sha:moved},merge_base_commit:{sha:priorMain}};
+  if(p===root+'/compare/'+foreignParent+'...'+moved+'?per_page=1')return {status:'diverged',behind_by:1,base_commit:{sha:foreignParent},merge_base_commit:{sha:base}};
   if(p===root+'/commits/'+merge)return state.merged;
   if(p===root+'/compare/'+base+'...'+moved+'?per_page=1')return state.moved;
   if(p===root+'/pulls/'+pr+'/reviews?per_page=100')return [{id:1,state:'APPROVED',user:{id:32674233,login:'GLORIFIER7'},commit_id:state.reviewed,submitted_at:state.reviewAt}];
   if(p===root+'/commits/'+mergedHead+'/check-runs?per_page=100')return {total_count:6,check_runs:checks.map((name,i)=>({name,id:i+1,app:{id:15368},head_sha:state.checked,status:'completed',conclusion:'success',completed_at:state.checkAt}))};
  }});
- return {read,mergedHead,state};
+ return {read,mergedHead,state,foreignParent,priorMain,priorUpdate};
 }
 test('a draft merged after a signed update from main is certified on the head that was merged',async()=>{
  const f=updatedMergeFixture(),result=await f.read();
@@ -128,6 +138,26 @@ test('a draft merged after a signed update from main is certified on the head th
   {update:{...good.update,parents:[{sha:head}]}},{update:{...good.update,commit:{...good.update.commit,verification:{verified:false,reason:'unsigned'}}}},
   {moved:{...good.moved,status:'diverged'}}])
   await assert.rejects(()=>updatedMergeFixture(change).read(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/,JSON.stringify(Object.keys(change)));
+});
+
+test('a signed branch merge of unrelated history is not verified as an update from main',async()=>{
+ const {state,foreignParent}=updatedMergeFixture();
+ state.update.parents[1].sha=foreignParent;
+ // Both the update commit and the unrelated second parent have valid signatures;
+ // this is nevertheless not a branch update from the protected main history.
+ await assert.rejects(()=>updatedMergeFixture({update:state.update}).read(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+});
+
+test('every signed main parent in a chain of branch updates must be proven in order',async()=>{
+ const {state,foreignParent,priorUpdate}=updatedMergeFixture();
+ state.update.parents[0].sha=priorUpdate;
+ assert.equal((await updatedMergeFixture({update:state.update}).read()).status,'MERGED');
+ await assert.rejects(()=>updatedMergeFixture({update:state.update,
+  earlierMain:{...state.earlierMain,commit:{verification:{verified:false,reason:'unsigned'}}}}).read(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ await assert.rejects(()=>updatedMergeFixture({update:{...state.update,parents:[{sha:priorUpdate},{sha:state.earlierMain.sha}]},
+  earlier:{...state.earlier,parents:[{sha:head},{sha:state.mainParent.sha}]}}).read(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ await assert.rejects(()=>updatedMergeFixture({update:state.update,
+  earlier:{...state.earlier,parents:[{sha:head},{sha:foreignParent}]}}).read(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
 });
 
 // One GitHub that remembers. `lose` drops the answer after the effect, as a killed runner does.
@@ -151,6 +181,8 @@ function rememberingGithub({tip=null,pull=null,commits={[head]:commit},lose=null
   if(path===root+'/pulls/'+pr)return state.pull;
   if(path===root+'/pulls/'+pr+'/commits?per_page=100')return Object.values(state.commits);
   if(path.startsWith(root+'/commits/'))return state.commits[path.split('/').at(-1)];
+  if(path===root+'/compare/'+base+'...'+current+'?per_page=1')return {status:'ahead',behind_by:0,base_commit:{sha:base},merge_base_commit:{sha:base}};
+  if(path===root+'/compare/'+tree+'...'+current+'?per_page=1')return {status:'diverged',behind_by:1,base_commit:{sha:tree},merge_base_commit:{sha:base}};
   if(path.startsWith(root+'/actions/runs?'))return {total_count:1,workflow_runs:[run]};
   if(path===root+'/check-suites/14')return suite;
   if(path===root+'/actions/runs/12/attempts/1/jobs?per_page=100'){
@@ -194,10 +226,11 @@ test('a draft counts as published only once its CI started, and may carry signed
  const idle=rememberingGithub({tip:head,pull:draft});idle.suite.app.id=1;
  await assert.rejects(()=>idle.look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
  const update=(over={})=>({sha:merge,parents:[{sha:head},{sha:current}],author:{login:'GLORIFIER7',id:32674233},commit:{verification:{verified:true,reason:'valid'}},...over});
- const updated=over=>rememberingGithub({tip:merge,pull:{...draft,base:{...draft.base,sha:current},head:{...draft.head,sha:merge}},commits:{[head]:commit,[merge]:update(over)}});
+ const updated=over=>rememberingGithub({tip:merge,pull:{...draft,base:{...draft.base,sha:current},head:{...draft.head,sha:merge}},commits:{[head]:commit,[merge]:update(over),[current]:{sha:current,commit:{verification:{verified:true,reason:'valid'}}},[tree]:{sha:tree,commit:{verification:{verified:true,reason:'valid'}}}}});
  assert.deepEqual(await updated().look(),{status:'DRAFT',pr,head,signatureVerified:true,ciJobsCreated:true});
  for(const over of [{parents:[{sha:head}]},{commit:{verification:{verified:false,reason:'unsigned'}}},{parents:[{sha:current},{sha:head}]}])
   await assert.rejects(()=>updated(over).look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
+ await assert.rejects(()=>updated({parents:[{sha:head},{sha:tree}]}).look(),/DISPATCHER_GITHUB_EVIDENCE_DENIED/);
 });
 
 test('interrupted publication requires the build for the actual pull and its current head',async()=>{

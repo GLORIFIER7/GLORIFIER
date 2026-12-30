@@ -204,16 +204,32 @@ export function createGithubEvidence({api,resolveManifest}={}){
   requireThat(appSigned(commit,head)&&commit.parents?.length===1&&commit.parents[0]?.sha===base&&filesMatch(commit,expected));
   return commit;
  }
+ // Read GitHub's immutable commit ancestry, not an arbitrary second parent merely
+ // labeled as a branch update. Same-revision comparisons need no network request.
+ async function requireAncestor(ancestor,descendant){
+  requireThat(sha(ancestor)&&sha(descendant));
+  if(ancestor===descendant)return;
+  const comparison=await api(ROOT+'/compare/'+ancestor+'...'+descendant+'?per_page=1');
+  requireThat(comparison?.status==='ahead'&&comparison.behind_by===0&&comparison.base_commit?.sha===ancestor&&comparison.merge_base_commit?.sha===ancestor);
+ }
  // Main often moves while a draft waits. "Update branch" then adds signed merges of main on
- // top of the App's commit. Follow first parents only, back to that commit.
- async function followBranchUpdates(from,head){
-  let cursor=from,updates=0;
+ // top of the App's commit. Follow first parents back to that commit, and independently
+ // prove every second parent is signed and on the advancing protected main ancestry.
+ async function followBranchUpdates(from,head,base,protectedBase){
+  requireThat(sha(from)&&sha(head)&&sha(base)&&sha(protectedBase));
+  let cursor=from,updates=0,latestMain=protectedBase;
   while(cursor!==head){
    requireThat(sha(cursor)&&updates++<20);
    const update=await api(ROOT+'/commits/'+cursor);
    requireThat(signed(update,cursor)&&update.parents?.length===2);
-   cursor=update.parents[0]?.sha;
+   const [branchParent,mainParent]=update.parents.map(parent=>parent?.sha);
+   requireThat(sha(branchParent)&&sha(mainParent)&&branchParent!==mainParent&&mainParent!==base&&mainParent!==head);
+   requireThat(signed(await api(ROOT+'/commits/'+mainParent),mainParent));
+   await requireAncestor(mainParent,latestMain);
+   latestMain=mainParent;
+   cursor=branchParent;
   }
+  if(updates)await requireAncestor(base,latestMain);
  }
  // Read-only look at what an interrupted publication left behind. The branch name is derived
  // from the mission, its base and its digest, so no other place can hold this mission's work.
@@ -250,7 +266,7 @@ export function createGithubEvidence({api,resolveManifest}={}){
   requireThat(own.length===1&&sha(own[0].sha));
   const head=own[0].sha;
   await readAppCommit(head,base,expected);
-  await followBranchUpdates(pull.head.sha,head);
+  await followBranchUpdates(pull.head.sha,head,base,pull.base?.sha);
   // A branch name can be reused. The build must belong to this PR's current revision,
   // including after an update from main. The receipt still names the App's own commit.
   requireThat(sha(pull.base.sha));
@@ -325,8 +341,11 @@ export function createGithubEvidence({api,resolveManifest}={}){
   // Reviews, checks and the merged tree belong to the head that was actually merged.
   const mergedHead=pull.head.sha,updated=mergedHead!==head;
   requireThat(updated||pull.base.sha===base);
-  if(updated)await followBranchUpdates(mergedHead,head);
-  if(pull.merged!==true){requireThat(pull.merged===false&&pull.state==='open');return {status:'PENDING'};}
+  if(pull.merged!==true){
+   requireThat(pull.merged===false&&pull.state==='open');
+   if(updated)await followBranchUpdates(mergedHead,head,base,pull.base.sha);
+   return {status:'PENDING'};
+  }
   const mergeSha=pull.merge_commit_sha,mergedAt=pull.merged_at,stamp=Date.parse(mergedAt);
   requireThat(pull.state==='closed'&&pull.draft===false&&sha(mergeSha)&&mergeSha!==base&&mergeSha!==head&&mergeSha!==mergedHead&&Number.isFinite(stamp));
   // Exact protected history only; amended changes are not certified. The merge itself must
@@ -345,7 +364,10 @@ export function createGithubEvidence({api,resolveManifest}={}){
   const finalHeadLowerBound=Math.max(committedStamp,verifiedStamp);
   requireThat(finalHeadLowerBound<stamp);
   const mergedOn=merged.parents[0]?.sha;
-  if(updated){requireThat(sha(mergedOn));const moved=await api(ROOT+'/compare/'+base+'...'+mergedOn+'?per_page=1');requireThat(moved?.status==='ahead'&&moved.behind_by===0&&moved.base_commit?.sha===base&&moved.merge_base_commit?.sha===base);}
+  if(updated){
+   requireThat(sha(mergedOn)&&mergedOn!==base);
+   await followBranchUpdates(mergedHead,head,base,mergedOn);
+  }
   else requireThat(mergedOn===base);
   if(mergeSha!==sourceSha){const ancestry=await api(ROOT+'/compare/'+mergeSha+'...'+sourceSha+'?per_page=1');requireThat(ancestry?.status==='ahead'&&ancestry.behind_by===0&&ancestry.base_commit?.sha===mergeSha&&ancestry.merge_base_commit?.sha===mergeSha);}
   const reviews=await api(ROOT+'/pulls/'+pr+'/reviews?per_page=100');

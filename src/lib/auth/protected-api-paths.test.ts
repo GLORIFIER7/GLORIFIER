@@ -422,7 +422,7 @@ void test('only the owner and the internal service see the account behind a conn
 
 void test('a failed compute worker is named without exposing private response text in the answer or logs', async (t) => {
   const environment = process.env;
-  process.env = { OLLAMA_BASE_URL: 'http://localhost:11434', OLLAMA_AUTH_TOKEN: 'fixture', OLLAMA_MODELS: 'fixture' };
+  process.env = { OLLAMA_BASE_URL: 'http://localhost:11434', OLLAMA_AUTH_TOKEN: 'fixture', OLLAMA_AUTHORIZED: 'true', OLLAMA_MODELS: 'fixture' };
   t.after(() => { process.env = environment; });
   t.mock.method(globalThis, 'fetch', async () => new Response('no runner at 10.0.0.5:9000', { status: 500 }));
   const log = t.mock.method(console, 'warn', () => {});
@@ -433,6 +433,219 @@ void test('a failed compute worker is named without exposing private response te
   assert.doesNotMatch(String(error), /10\.0\.0\.5/);
   assert.match(String(log.mock.calls[0]?.arguments), /request failed/);
   assert.doesNotMatch(String(log.mock.calls[0]?.arguments), /10\.0\.0\.5/);
+});
+
+void test('native Ollama compute requires an authorized endpoint and a configured exact model', async (t) => {
+  const environment = process.env;
+  process.env = { OLLAMA_BASE_URL: 'http://localhost:11434', OLLAMA_AUTH_TOKEN: 'fixture', OLLAMA_MODELS: 'fixture:latest' };
+  t.after(() => { process.env = environment; });
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    model: 'fixture:latest', done: true, done_reason: 'stop', response: 'answer',
+  }));
+  const task = { id: 'task-1', objective: 'a task', taskType: 'inference' as const };
+  const unauthorized = await executeComputeTask(task);
+  assert.equal(unauthorized.status, 'failed', 'token presence is not authorization');
+  assert.equal(unauthorized.dispatchOutcome, 'not-dispatched');
+  process.env.OLLAMA_AUTHORIZED = 'true';
+  assert.equal((await executeComputeTask({ ...task, preferredModel: 'not-configured' })).status, 'failed');
+  for (const endpoint of ['ftp://localhost:11434', 'http://user:secret@localhost:11434', 'http://localhost:11434/?token=secret', 'http://localhost:11434/#fragment']) {
+    process.env.OLLAMA_BASE_URL = endpoint;
+    assert.equal((await executeComputeTask(task)).status, 'failed', 'invalid endpoint must fail before dispatch');
+  }
+  assert.equal(request.mock.callCount(), 0);
+});
+
+void test('native Ollama compute rejects unproven terminal output and does not dispatch another worker', async (t) => {
+  const environment = process.env;
+  process.env = {
+    OLLAMA_BASE_URL: 'http://localhost:11434', OLLAMA_AUTH_TOKEN: 'fixture', OLLAMA_AUTHORIZED: 'true', OLLAMA_MODELS: 'fixture',
+    GLORIFIER_COMPUTE_WORKER_URL: 'https://worker.example.invalid', GLORIFIER_COMPUTE_WORKER_TOKEN: 'fixture', GLORIFIER_WORKER_MODELS: 'fixture',
+  };
+  t.after(() => { process.env = environment; });
+  t.mock.method(console, 'warn', () => {});
+  const valid = { model: 'fixture:latest', done: true, done_reason: 'stop', response: 'answer' };
+  const task = { id: 'task-1', objective: 'a task', taskType: 'inference' as const, preferredModel: 'fixture' };
+  const variants = [
+    { ...valid, done: false }, { ...valid, done: 'true' }, { ...valid, done_reason: undefined },
+    { ...valid, done_reason: 'length' }, { ...valid, done_reason: 'unexpected' },
+    { ...valid, model: undefined }, { ...valid, model: 'a-different-model' }, { ...valid, model: 'fixture:latest:latest' },
+    { ...valid, response: 123 }, { ...valid, response: '  ' },
+  ];
+  let payload: Record<string, unknown> = valid;
+  let shouldThrow = false;
+  const calls: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, redirect: init?.redirect });
+    // A successful alternate response would conceal the first unconfirmed dispatch.
+    if (!url.startsWith('http://localhost:11434/')) return Response.json({ model: 'fixture', text: 'alternate answer' });
+    if (shouldThrow) throw new TypeError('connection closed after dispatch');
+    return Response.json(payload);
+  });
+  for (const variant of variants) {
+    payload = variant;
+    calls.length = 0;
+    const failed = await executeComputeTask(task);
+    assert.equal(failed.status, 'failed', JSON.stringify(variant));
+    assert.equal(failed.dispatchOutcome, 'unconfirmed');
+    assert.equal(failed.text, undefined);
+    assert.deepEqual(calls, [{ url: 'http://localhost:11434/api/generate', redirect: 'error' }]);
+  }
+  shouldThrow = true;
+  calls.length = 0;
+  assert.equal((await executeComputeTask(task)).status, 'failed');
+  assert.equal(calls.length, 1, 'ambiguous dispatch never triggers fallback');
+  shouldThrow = false;
+  payload = valid;
+  calls.length = 0;
+  const result = await executeComputeTask(task);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.dispatchOutcome, 'completed');
+  assert.equal(result.model, 'fixture', 'requested identity remains distinct');
+  assert.equal(result.servedModel, 'fixture:latest', 'actual served tag is preserved');
+  assert.equal(result.text, 'answer');
+  assert.equal(calls.length, 1);
+});
+
+void test('in-flight local compute output is withheld after endpoint or authorization drift', async (t) => {
+  const environment = process.env;
+  const configured = { OLLAMA_BASE_URL: 'http://localhost:11434', OLLAMA_AUTH_TOKEN: 'fixture', OLLAMA_AUTHORIZED: 'true', OLLAMA_MODELS: 'fixture' };
+  process.env = { ...configured };
+  t.after(() => { process.env = environment; });
+  t.mock.method(console, 'warn', () => {});
+  let change: Partial<NodeJS.ProcessEnv> = {};
+  const request = t.mock.method(globalThis, 'fetch', async () => {
+    Object.assign(process.env, change);
+    return Response.json({ model: 'fixture', done: true, done_reason: 'stop', response: 'withheld output' });
+  });
+  const task = { id: 'task-1', objective: 'a task', taskType: 'inference' as const };
+  for (const drift of [
+    { OLLAMA_AUTHORIZED: 'false' }, { OLLAMA_AUTH_TOKEN: 'rotated-fixture' },
+    { OLLAMA_BASE_URL: 'http://localhost:1234' }, { OLLAMA_MODELS: 'different-model' },
+  ]) {
+    process.env = { ...configured };
+    change = drift;
+    const result = await executeComputeTask(task);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.text, undefined);
+    assert.doesNotMatch(JSON.stringify(result), /withheld output|rotated-fixture/);
+  }
+  assert.equal(request.mock.callCount(), 4);
+});
+
+void test('compute pins one requested identity and releases only the currently authorized served identity', async (t) => {
+  const environment = process.env;
+  const configured = {
+    OLLAMA_BASE_URL: 'http://localhost:11434', OLLAMA_AUTH_TOKEN: 'fixture', OLLAMA_AUTHORIZED: 'true', OLLAMA_MODELS: 'fixture',
+    GLORIFIER_COMPUTE_WORKER_URL: 'https://worker.example.invalid', GLORIFIER_COMPUTE_WORKER_TOKEN: 'fixture', GLORIFIER_WORKER_MODELS: 'fixture',
+  };
+  process.env = { ...configured };
+  t.after(() => { process.env = environment; });
+  t.mock.method(console, 'warn', () => {});
+  let currentModels = 'fixture:latest';
+  let servedModel = 'fixture:latest';
+  const dispatched: string[] = [];
+  const request = t.mock.method(globalThis, 'fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
+    dispatched.push(JSON.parse(String(init?.body)).model);
+    process.env.OLLAMA_MODELS = currentModels;
+    return Response.json({ model: servedModel, done: true, done_reason: 'stop', response: 'answer' });
+  });
+  // A caller-supplied model must not be re-read between selection and dispatch.
+  let reads = 0;
+  const task = { id: 'task-pinned', objective: 'a task', taskType: 'inference' as const,
+    get preferredModel() { return ++reads === 1 ? 'fixture' : 'not-authorized'; } };
+  const result = await executeComputeTask(task);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.model, 'fixture');
+  assert.equal(result.servedModel, 'fixture:latest');
+  assert.equal(reads, 1);
+
+  for (const [catalog, actual] of [['fixture:other', 'fixture:latest'], ['fixture:latest', 'fixture:other']]) {
+    process.env = { ...configured };
+    currentModels = catalog;
+    servedModel = actual;
+    const refused = await executeComputeTask({ id: 'task-pinned', objective: 'a task', taskType: 'inference', preferredModel: 'fixture' });
+    assert.equal(refused.status, 'failed');
+    assert.equal(refused.dispatchOutcome, 'unconfirmed');
+    assert.equal(refused.text, undefined);
+  }
+  assert.deepEqual(dispatched, ['fixture', 'fixture', 'fixture']);
+  assert.equal(request.mock.callCount(), 3, 'never redispatch after refused release');
+});
+
+void test('independent worker results must bind the task ID, completion and actual served model', async (t) => {
+  const environment = process.env;
+  process.env = {
+    GLORIFIER_COMPUTE_WORKER_URL: 'https://worker.example.invalid', GLORIFIER_COMPUTE_WORKER_TOKEN: 'fixture', GLORIFIER_WORKER_MODELS: 'fixture',
+  };
+  t.after(() => { process.env = environment; });
+  t.mock.method(console, 'warn', () => {});
+  const task = { id: 'task-1', objective: 'a task', taskType: 'inference' as const };
+  const valid = { taskId: task.id, status: 'completed', model: 'fixture', servedModel: 'fixture', text: 'answer' };
+  let payload: Record<string, unknown> = valid;
+  const request = t.mock.method(globalThis, 'fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(init?.redirect, 'error');
+    assert.equal(JSON.parse(String(init?.body)).task.preferredModel, 'fixture', 'default model is pinned before dispatch');
+    return Response.json(payload);
+  });
+  for (const variant of [
+    { ...valid, taskId: 'different-task' }, { ...valid, status: 'failed' }, { ...valid, status: undefined },
+    { ...valid, servedModel: undefined }, { ...valid, servedModel: 'different-model' },
+    { ...valid, model: 'different-model' }, { ...valid, text: '' },
+  ]) {
+    payload = variant;
+    const result = await executeComputeTask(task);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.text, undefined);
+  }
+  payload = valid;
+  const result = await executeComputeTask(task);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.model, 'fixture');
+  assert.equal(result.servedModel, 'fixture');
+  assert.equal(request.mock.callCount(), 8);
+});
+
+void test('compute timeout remains armed through response-body consumption', async (t) => {
+  const environment = process.env;
+  process.env = { OLLAMA_BASE_URL: 'http://localhost:11434', OLLAMA_AUTH_TOKEN: 'fixture', OLLAMA_AUTHORIZED: 'true', OLLAMA_MODELS: 'fixture' };
+  t.after(() => { process.env = environment; });
+  t.mock.method(console, 'warn', () => {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let signal: AbortSignal | undefined;
+  let closeBody: (() => void) | undefined;
+  t.mock.method(globalThis, 'fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
+    signal = init?.signal ?? undefined;
+    return new Response(new ReadableStream({
+      start(controller) {
+        closeBody = () => controller.close();
+        signal?.addEventListener('abort', () => controller.error(new Error('fixture aborted')), { once: true });
+      },
+    }));
+  });
+  const task = executeComputeTask({ id: 'task-1', objective: 'a task', taskType: 'inference' });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(2 ** 31 - 1);
+  const aborted = signal?.aborted === true;
+  if (!aborted) closeBody?.(); // Do not leave a hanging test on the defective baseline.
+  const result = await task;
+  assert.equal(aborted, true, 'timeout must cover body consumption');
+  assert.equal(result.status, 'failed');
+});
+
+void test('compute rejects oversized responses before reporting a completed task', async (t) => {
+  const environment = process.env;
+  process.env = { OLLAMA_BASE_URL: 'http://localhost:11434', OLLAMA_AUTH_TOKEN: 'fixture', OLLAMA_AUTHORIZED: 'true', OLLAMA_MODELS: 'fixture' };
+  t.after(() => { process.env = environment; });
+  t.mock.method(console, 'warn', () => {});
+  const payload = JSON.stringify({ model: 'fixture', done: true, done_reason: 'stop', response: 'x'.repeat(2 * 1024 * 1024) });
+  let body = new Response(payload, { headers: { 'Content-Length': String(payload.length) } });
+  const request = t.mock.method(globalThis, 'fetch', async () => body);
+  const task = { id: 'task-1', objective: 'a task', taskType: 'inference' as const };
+  assert.equal((await executeComputeTask(task)).status, 'failed', 'known oversized length');
+  body = new Response(payload);
+  assert.equal((await executeComputeTask(task)).status, 'failed', 'unknown length still bounded');
+  assert.equal(request.mock.callCount(), 2);
 });
 
 void test('public status snapshots pass through the view that withholds error text and server addresses', () => {

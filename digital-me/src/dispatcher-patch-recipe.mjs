@@ -4,8 +4,8 @@
 // and adding one is a reviewed data change. Deterministic: no model, network or free command.
 import {createHash} from 'node:crypto';
 import {execFile,execFileSync} from 'node:child_process';
-import {lstatSync,readFileSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {chmodSync,closeSync,constants,fstatSync,lstatSync,mkdtempSync,openSync,readFileSync,readSync,realpathSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
 
 const MAX_PATCH=65_536,MAX_FILES=6;
 const compareNames=(left,right)=>left===right?0:left<right?-1:1;
@@ -17,6 +17,67 @@ const sha256=value=>createHash('sha256').update(value).digest('hex');
 const sourcePath=/^digital-me\/src\/[a-z0-9][a-z0-9-]*\.mjs$/,testPath=/^digital-me\/test\/[a-z0-9][a-z0-9-]*\.test\.mjs$/;
 const invalid=()=>{throw Error('REVIEWED_PATCH_INVALID');};
 const requireThat=value=>{if(!value)invalid();};
+
+// A recipe operates on an isolated checkout, not a shared working directory. Capture the
+// actual regular file and its identity; matching Git bytes alone cannot establish ownership.
+const sameStat=(a,b)=>['dev','ino','mode','nlink','size','mtimeNs','ctimeNs'].every(key=>a[key]===b[key]);
+function captureFile(cwd,path){
+  const root=realpathSync(cwd);
+  const target=join(root,path);
+  const changed=()=>{throw Error('SOURCE_FILE_CHANGED');};
+  if(realpathSync(dirname(target))!==dirname(target))changed();
+  const before=lstatSync(target,{bigint:true});
+  if(!before.isFile()||before.nlink!==1n||(before.mode&0o7111n)!==0n)changed();
+  // O_NOFOLLOW protects the final component on supported platforms; stat checks also
+  // refuse a replacement observed between the first path check and the descriptor read.
+  const fd=openSync(target,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
+  try{
+    const opened=fstatSync(fd,{bigint:true});
+    if(!sameStat(before,opened)||opened.size>1_048_576n)changed();
+    // Read at most the observed size plus one byte. A concurrent growth must
+    // be refused without consuming an unbounded file into memory.
+    const buffer=Buffer.alloc(Number(opened.size)+1);
+    let length=0;
+    while(length<buffer.length){
+      const count=readSync(fd,buffer,length,buffer.length-length,null);
+      if(count===0)break;
+      length+=count;
+    }
+    if(length!==Number(opened.size))changed();
+    const bytes=buffer.subarray(0,length);
+    if(!sameStat(opened,fstatSync(fd,{bigint:true}))||
+      !sameStat(opened,lstatSync(target,{bigint:true}))||
+      realpathSync(dirname(target))!==dirname(target))changed();
+    return {bytes,stat:opened};
+  }finally{closeSync(fd);}
+}
+const sameFile=(a,b)=>sameStat(a.stat,b.stat)&&a.bytes.equals(b.bytes);
+function assertFile(cwd,path,expected){
+  if(!sameFile(captureFile(cwd,path),expected))throw Error('CANDIDATE_BYTES_CHANGED');
+}
+
+// Write a complete replacement, never truncate a checkpointed file in place. A foreign
+// edit detected before rename or readback is not owned by us and must not be rolled back.
+// This is a conflict detector for the disposable worktree, not an OS-level atomic CAS
+// against hostile simultaneous writers; exclusive worktree ownership remains required.
+function replaceFile(cwd,path,expected,bytes){
+  assertFile(cwd,path,expected);
+  const target=join(realpathSync(cwd),path);
+  const temporary=mkdtempSync(join(dirname(target),'.dm-repair-'));
+  try{
+    const replacement=join(temporary,'replacement');
+    const mode=Number(expected.stat.mode&0o777n);
+    writeFileSync(replacement,bytes,{flag:'wx',mode});
+    chmodSync(replacement,mode);
+    const prepared=lstatSync(replacement,{bigint:true});
+    assertFile(cwd,path,expected);
+    renameSync(replacement,target);
+    const written=captureFile(cwd,path);
+    if(written.stat.dev!==prepared.dev||written.stat.ino!==prepared.ino||
+      written.stat.mode!==prepared.mode||!written.bytes.equals(bytes))throw Error('CANDIDATE_BYTES_CHANGED');
+    return written;
+  }finally{rmSync(temporary,{recursive:true,force:true});}
+}
 
 /** Only edits to existing files, with every hunk complete. Anything else is refused. */
 export function parseReviewedPatch(text){
@@ -101,9 +162,9 @@ export function createPatchRecipe(definition,patch){
     return {changes,digest:sha256(JSON.stringify(changes))};
   }
   function readCommitted(cwd,sourceSha,path){
-    const entry=/^100644 blob ([a-f0-9]{40})\t/.exec(git(cwd,['ls-tree',sourceSha,'--',path]).toString('utf8')),file=join(cwd,path);
-    if(!entry||!lstatSync(file).isFile())throw Error('SOURCE_FILE_CHANGED');
-    const bytes=readFileSync(file);
+    const entry=/^100644 blob ([a-f0-9]{40})\t/.exec(git(cwd,['ls-tree',sourceSha,'--',path]).toString('utf8'));
+    if(!entry)throw Error('SOURCE_FILE_CHANGED');
+    const {bytes}=captureFile(cwd,path);
     if(!bytes.equals(git(cwd,['cat-file','blob',entry[1]])))throw Error('SOURCE_FILE_CHANGED');
     return bytes;
   }
@@ -125,17 +186,27 @@ export function createPatchRecipe(definition,patch){
     }));
   async function verifyCandidate(cwd,sourceSha){
     const sources=readRepairFiles(cwd,sourceSha),state=repairStatus(sources);
+    const originals=recipePaths.map(path=>captureFile(cwd,path));
+    if(!originals.every((entry,index)=>entry.bytes.equals(sources[index])))throw Error('SOURCE_FILE_CHANGED');
+    const owned=new Map();
+    const assertExpected=()=>recipePaths.forEach((path,index)=>assertFile(cwd,path,owned.get(index)??originals[index]));
     if((await runTests(cwd,focused)).status!==0)throw Error('BASELINE_TESTS_FAILED');
-    readRepairFiles(cwd,sourceSha);
+    assertProofInputs(cwd,sourceSha);
+    assertExpected();
     if(state==='already-applied')return {outcome:'already-applied'};
     const manifest=deriveRepair(sources);
-    const write=(index,bytes)=>writeFileSync(join(cwd,recipePaths[index]),bytes);
-    const apply=wanted=>manifest.changes.forEach((change,index)=>{if(tests[index]===wanted)write(index,Buffer.from(change.contents,'base64'));});
+    const apply=wanted=>manifest.changes.forEach((change,index)=>{
+      if(tests[index]===wanted){
+        const written=replaceFile(cwd,recipePaths[index],originals[index],Buffer.from(change.contents,'base64'));
+        owned.set(index,written);
+      }
+    });
     try{
       // The new tests must fail for want of the repair: exactly the named ones, nothing else.
       apply(true);
       const red=await runTests(cwd,[test]);
       assertProofInputs(cwd,sourceSha);
+      assertExpected();
       const failed=[...red.stdout.matchAll(/^not ok \d+ - (.*)$/gm)].map(match=>match[1]).sort(compareNames);
       if(red.status!==1||JSON.stringify(failed)!==JSON.stringify([...regressions].sort(compareNames)))throw Error('EXPECTED_REGRESSION_NOT_REPRODUCED');
       apply(false);
@@ -143,9 +214,19 @@ export function createPatchRecipe(definition,patch){
       assertProofInputs(cwd,sourceSha);
       if(green.status!==0)throw Error('REPAIRED_TESTS_FAILED');
       git(cwd,['diff','--check','--',...recipePaths]);
-      if(!manifest.changes.every((change,index)=>readFileSync(join(cwd,recipePaths[index])).equals(Buffer.from(change.contents,'base64'))))throw Error('CANDIDATE_BYTES_CHANGED');
+      assertExpected();
       return {outcome:'candidate-created',candidateDigest:manifest.digest};
-    }finally{sources.forEach((bytes,index)=>write(index,bytes));}
+    }finally{
+      // Restore only changes we actually wrote and whose exact committed identity still
+      // matches our write. A conflict must not erase unknown bytes or stop safe rollback
+      // of other files. The caller must treat the whole candidate as unproven.
+      let conflict=false;
+      for(const [index,written] of owned){
+        try{replaceFile(cwd,recipePaths[index],written,originals[index].bytes);}
+        catch{conflict=true;}
+      }
+      if(conflict)throw Error('REPAIR_RESTORE_CONFLICT');
+    }
   }
   return Object.freeze({recipeId,title,recipePaths,repairStatus,deriveRepair,readRepairFiles,verifyCandidate});
 }

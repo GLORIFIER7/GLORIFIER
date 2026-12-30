@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 from worker_transport import dispatch, parse_endpoint, TransportDenied, run_worker_once
+from test_execution import static_receipt
 
 class TransportTests(unittest.TestCase):
     def test_endpoint_requires_https_origin(self):
@@ -19,6 +20,38 @@ class TransportTests(unittest.TestCase):
         with patch('worker_transport.call',return_value={'claim':claim}), patch('worker_transport.execute_plan') as execute:
             with self.assertRaises(TransportDenied): run_worker_once('https://worker.example.com','c'*32,'d'*43,allowed_hosts={'www.example.com'})
             execute.assert_not_called()
+
+    def test_worker_refuses_invalid_or_expired_lease_before_inspection(self):
+        now=1000
+        plan={'url':'https://www.example.com/','hosts':['www.example.com']}
+        for index,expiry in enumerate((True,'never',float('nan'),float('inf'),float('-inf'),10**500,-10**500,now-1,now+1000)):
+            with self.subTest(index=index):
+                claim={'id':'a'*32,'lease':'b'*43,'expires':expiry,'plan':plan}
+                with patch('time.time',return_value=now), patch('worker_transport.call',return_value={'claim':claim}) as transport, patch('worker_transport.execute_plan') as execute:
+                    with self.assertRaisesRegex(TransportDenied,'CLAIM_DENIED'):
+                        run_worker_once('https://worker.example.com','c'*32,'d'*43,allowed_hosts={'www.example.com'})
+                    execute.assert_not_called()
+                    self.assertEqual(transport.call_count,1)
+
+    def test_worker_finishes_a_valid_fresh_lease(self):
+        plan={'url':'https://www.example.com/','hosts':['www.example.com']}
+        claim={'id':'a'*32,'lease':'b'*43,'expires':1020,'plan':plan}
+        result={'status':'failed','reason':'INSPECTION_FAILED'}
+        with patch('time.time',side_effect=[1000,1005]), patch('worker_transport.call',side_effect=[{'claim':claim},{'ok':True}]) as transport, patch('worker_transport.execute_plan',return_value=result) as execute:
+            self.assertEqual(run_worker_once('https://worker.example.com','c'*32,'d'*43,allowed_hosts={'www.example.com'}),'failed')
+            execute.assert_called_once_with(plan)
+            self.assertEqual(transport.call_count,2)
+            self.assertEqual(transport.call_args.args[1],'/finish')
+            self.assertEqual(transport.call_args.args[2]['result'],result)
+
+    def test_worker_refuses_result_if_lease_expires_during_inspection(self):
+        plan={'url':'https://www.example.com/','hosts':['www.example.com']}
+        claim={'id':'a'*32,'lease':'b'*43,'expires':1020,'plan':plan}
+        with patch('time.time',side_effect=[1000,1020]), patch('worker_transport.call',return_value={'claim':claim}) as transport, patch('worker_transport.execute_plan',return_value={'status':'failed','reason':'INSPECTION_FAILED'}) as execute:
+            with self.assertRaisesRegex(TransportDenied,'CLAIM_DENIED'):
+                run_worker_once('https://worker.example.com','c'*32,'d'*43,allowed_hosts={'www.example.com'})
+            execute.assert_called_once_with(plan)
+            self.assertEqual(transport.call_count,1)
 
     def test_stalled_handshake_does_not_block_valid_worker(self):
         import socket, ssl, subprocess, tempfile, threading, time
@@ -44,7 +77,11 @@ class TransportTests(unittest.TestCase):
                         origin=f'https://localhost:{server.server_port}'
                         claim=call(origin,'/claim',{'worker':worker},token,context=client)['claim']
                         self.assertEqual(claim['id'],job)
-                        result={'status':'succeeded','receipt':{'classification':'PUBLIC_STATIC_READ_ONLY','url':plan['url'],'bodySha256':'a'*64,'status':200,'title':'😀'*256,'text':'😀'*32768,'links':['https://www.example.com/'+str(i)+'/'+('x'*2000) for i in range(32)]}}
+                        result={'status':'succeeded','receipt':dict(static_receipt(plan['url']),bodyBytes=200000,title='😀'*256,text='😀'*32768,links=['https://www.example.com/'+str(i)+'/'+('x'*2000) for i in range(32)])}
+                        malformed={'status':'succeeded','receipt':dict(result['receipt'],opaque='SYNTHETIC_UNSCOPED_DATA')}
+                        with self.assertRaisesRegex(TransportDenied,'REMOTE_DENIED'):
+                            call(origin,'/finish',{'worker':worker,'id':job,'lease':claim['lease'],'result':malformed},token,context=client)
+                        self.assertIsNone(ledger.status(job)['result'])
                         response=call(origin,'/finish',{'worker':worker,'id':job,'lease':claim['lease'],'result':result},token,context=client)
                         self.assertEqual(response,{'ok':True})
                         from execution import receipt_digest
