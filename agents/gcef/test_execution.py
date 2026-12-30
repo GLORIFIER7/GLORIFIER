@@ -4,6 +4,12 @@ from pathlib import Path
 from unittest.mock import patch
 from execution import Ledger, Denied, approve_plan, execute_plan, receipt_digest
 
+def static_receipt(url):
+    return {'classification':'PUBLIC_STATIC_READ_ONLY','url':url,'bodySha256':'a'*64,'status':200,
+            'observedAt':'2026-12-30T00:00:00+00:00','contentType':'text/html','bodyBytes':18,
+            'title':'Fixture','text':'Synthetic evidence','links':[],
+            'titleTruncated':False,'textTruncated':False,'linksTruncated':False}
+
 class ExecutionTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
@@ -41,11 +47,51 @@ class ExecutionTests(unittest.TestCase):
 
     def test_completed_receipt_is_bound_to_target_and_immutable(self):
         job=self.ledger.submit(self.plan); claim=self.ledger.claim(self.worker,self.token)
-        result={'status':'succeeded','receipt':{'classification':'PUBLIC_STATIC_READ_ONLY','url':self.plan['url'],'bodySha256':'a'*64,'status':200}}
+        result={'status':'succeeded','receipt':static_receipt(self.plan['url'])}
         with self.assertRaises(Denied): self.ledger.finish(self.worker,self.token,job,claim['lease'],dict(result,receipt=dict(result['receipt'],url='https://other.com/')))
         self.ledger.finish(self.worker,self.token,job,claim['lease'],result)
         self.assertEqual(self.ledger.status(job)['digest'],receipt_digest(result))
         with self.assertRaises(Denied): self.ledger.finish(self.worker,self.token,job,claim['lease'],result)
+
+    def test_success_receipt_rejects_unknown_or_out_of_scope_evidence(self):
+        valid=static_receipt(self.plan['url'])
+        variants=[
+            dict(valid, extra='SYNTHETIC_UNSCOPED_DATA'),
+            {key:value for key,value in valid.items() if key!='observedAt'},
+            dict(valid,status=200.0),
+            dict(valid,bodyBytes=True),
+            dict(valid,bodyBytes=1048577),
+            dict(valid,contentType='application/json'),
+            dict(valid,contentType='text/plain'),
+            dict(valid,contentType='text/plain',title='',links=['https://www.example.com/']),
+            dict(valid,contentType='text/plain',title='',titleTruncated=True),
+            dict(valid,contentType='text/plain',title='',linksTruncated=True),
+            dict(valid,observedAt='not-a-timestamp'),
+            dict(valid,observedAt='2026-12-30T00:00:00'),
+            dict(valid,title='x'*257),
+            dict(valid,text='x'*32769),
+            dict(valid,text='\ud800'),
+            dict(valid,links={'url':'https://www.example.com/'}),
+            dict(valid,links=['https://other.com/']),
+            dict(valid,links=['https://www.example.com/?secret=fixture']),
+            dict(valid,links=['https://www.example.com/']*2),
+            dict(valid,links=['https://www.example.com/'+str(i) for i in range(33)]),
+            dict(valid,linksTruncated=1),
+        ]
+        for index,invalid in enumerate(variants):
+            with self.subTest(index=index):
+                job=self.ledger.submit(self.plan)
+                claim=self.ledger.claim(self.worker,self.token)
+                self.assertEqual(claim['id'],job)
+                with self.assertRaisesRegex(Denied,'RESULT_DENIED'):
+                    self.ledger.finish(self.worker,self.token,job,claim['lease'],
+                                       {'status':'succeeded','receipt':invalid})
+                state=self.ledger.status(job)
+                self.assertEqual(state['state'],'claimed')
+                self.assertIsNone(state['result'])
+                self.assertIsNone(state['digest'])
+                self.ledger.finish(self.worker,self.token,job,claim['lease'],
+                                   {'status':'failed','reason':'INSPECTION_FAILED'})
 
     def test_durable_across_connections_and_expiry(self):
         job=self.ledger.submit(self.plan)

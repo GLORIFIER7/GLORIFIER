@@ -2,6 +2,8 @@
 import argparse
 import http.client
 import json
+import math
+import time
 import os
 import re
 import signal
@@ -13,7 +15,7 @@ from socketserver import ThreadingMixIn
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
-from execution import Ledger, Denied, ID_RE, TOKEN_RE, MAX_RESULT, execute_plan, private_file, approve_plan, canonical
+from execution import Ledger, Denied, ID_RE, TOKEN_RE, MAX_RESULT, LEASE_SECONDS, execute_plan, private_file, approve_plan, canonical
 from gcef import tls_context, public_host
 
 MAX_REQUEST=MAX_RESULT+4096
@@ -131,6 +133,17 @@ def call(origin,path,payload,token,*,context=None):
             return json.loads(body)
     finally: connection.close()
 
+def validate_lease_expiry(expires):
+    # Refuse to inspect a target after authorization is already stale. The
+    # controller remains authoritative for acceptance and revocation; the
+    # worker's local clock provides an additional fail-closed admission check.
+    now=time.time()
+    if (type(expires) not in (int,float)
+            or not now<expires<=now+LEASE_SECONDS
+            or not math.isfinite(expires)):
+        raise TransportDenied('CLAIM_DENIED')
+
+
 def run_worker_once(origin,worker,token,*,allowed_hosts,context=None):
     if not allowed_hosts or any(not public_host(host) for host in allowed_hosts): raise TransportDenied('WORKER_SCOPE_DENIED')
     claim=call(origin,'/claim',{'worker':worker},token,context=context)['claim']
@@ -138,7 +151,9 @@ def run_worker_once(origin,worker,token,*,allowed_hosts,context=None):
     if not isinstance(claim,dict) or set(claim)!={'id','plan','lease','expires'} or not isinstance(claim['id'],str) or not ID_RE.fullmatch(claim['id']) or not isinstance(claim['lease'],str) or not TOKEN_RE.fullmatch(claim['lease']): raise TransportDenied('CLAIM_DENIED')
     plan=approve_plan(claim['plan'])
     if not set(plan['hosts']).issubset(allowed_hosts): raise TransportDenied('WORKER_SCOPE_DENIED')
+    validate_lease_expiry(claim['expires'])
     result=execute_plan(plan)
+    validate_lease_expiry(claim['expires'])
     response=call(origin,'/finish',{'worker':worker,'id':claim['id'],'lease':claim['lease'],'result':result},token,context=context)
     if response!={'ok':True}: raise TransportDenied('RESULT_UNCONFIRMED')
     return result['status']

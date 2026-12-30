@@ -9,7 +9,8 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from gcef import inspect_page, validate_target, public_host, PolicyError, MAX_RECEIPT_BYTES
+from datetime import datetime, timedelta
+from gcef import inspect_page, validate_target, public_host, PolicyError, MAX_RECEIPT_BYTES, MAX_BODY, MAX_TEXT
 
 LEASE_SECONDS=45
 TTL_SECONDS=120
@@ -42,6 +43,55 @@ def approve_plan(plan):
     try: validate_target(plan['url'],set(hosts))
     except PolicyError: raise Denied('PLAN_DENIED') from None
     return {'url':plan['url'],'hosts':list(hosts)}
+
+# The worker is an authenticated but untrusted evidence producer. Accept only
+# fields emitted by the bounded static inspector; never persist arbitrary data
+# merely because the receipt's URL and digest-shaped string are valid.
+RECEIPT_FIELDS = frozenset({
+    'classification', 'url', 'observedAt', 'status', 'contentType',
+    'bodyBytes', 'bodySha256', 'links', 'title', 'text',
+    'linksTruncated', 'textTruncated', 'titleTruncated',
+})
+
+def validate_receipt(receipt,plan):
+    if (type(receipt) is not dict or set(receipt)!=RECEIPT_FIELDS
+            or receipt['url']!=plan['url']
+            or receipt['classification']!='PUBLIC_STATIC_READ_ONLY'
+            or type(receipt['status']) is not int or receipt['status']!=200
+            or receipt['contentType'] not in ('text/html','text/plain')
+            or type(receipt['bodyBytes']) is not int or not 0<=receipt['bodyBytes']<=MAX_BODY
+            or type(receipt['bodySha256']) is not str
+            or not re.fullmatch('[0-9a-f]{64}',receipt['bodySha256'])
+            or any(type(receipt[key]) is not bool for key in ('linksTruncated','textTruncated','titleTruncated'))):
+        raise Denied('RESULT_DENIED')
+    for key,limit in (('title',256),('text',MAX_TEXT)):
+        value=receipt[key]
+        if type(value) is not str or len(value)>limit:
+            raise Denied('RESULT_DENIED')
+        try: value.encode('utf-8','strict')
+        except UnicodeError: raise Denied('RESULT_DENIED') from None
+    # A timestamp is claimed evidence, not an independently trusted clock.
+    stamp=receipt['observedAt']
+    if type(stamp) is not str or len(stamp)>32:
+        raise Denied('RESULT_DENIED')
+    try:
+        observed=datetime.fromisoformat(stamp)
+        if observed.utcoffset()!=timedelta(0) or observed.isoformat()!=stamp:
+            raise ValueError()
+    except ValueError: raise Denied('RESULT_DENIED') from None
+    links=receipt['links']
+    if type(links) is not list or len(links)>32 or any(type(link) is not str for link in links) or len(set(links))!=len(links):
+        raise Denied('RESULT_DENIED')
+    if receipt['contentType']=='text/plain' and (receipt['title'] or links
+            or receipt['titleTruncated'] or receipt['linksTruncated']):
+        raise Denied('RESULT_DENIED')
+    try:
+        allowed_hosts=set(plan['hosts'])
+        for link in links:
+            if validate_target(link,allowed_hosts).geturl()!=link:
+                raise PolicyError('TARGET_DENIED')
+    except PolicyError: raise Denied('RESULT_DENIED') from None
+
 
 def token_hash(token):
     if not isinstance(token,str) or not TOKEN_RE.fullmatch(token): raise Denied('AUTH_DENIED')
@@ -125,8 +175,7 @@ class Ledger:
             if not isinstance(result,dict): raise Denied('RESULT_DENIED')
             if result=={'status':'failed','reason':'INSPECTION_FAILED'}: pass
             elif set(result)=={'status','receipt'} and result['status']=='succeeded' and isinstance(result['receipt'],dict):
-                receipt=result['receipt']
-                if receipt.get('url')!=json.loads(row['plan'])['url'] or receipt.get('classification')!='PUBLIC_STATIC_READ_ONLY' or receipt.get('status')!=200 or not isinstance(receipt.get('bodySha256'),str) or not re.fullmatch('[0-9a-f]{64}',receipt['bodySha256']): raise Denied('RESULT_DENIED')
+                validate_receipt(result['receipt'],json.loads(row['plan']))
             else: raise Denied('RESULT_DENIED')
             try: encoded=canonical(result)
             except (ValueError,TypeError,RecursionError): raise Denied('RESULT_DENIED') from None
