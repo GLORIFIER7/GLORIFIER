@@ -281,7 +281,8 @@ export function summarizeRuntime(payload: unknown): RuntimeSummary {
 
   return {
     worker: worker.ok === true ? 'RESPONDING' : 'NOT VERIFIED',
-    database: database.ok === true && (database.source === 'neon-hyperdrive' || database.source === 'neon-postgresql')
+    database: database.ok === true && (database.source === 'neon-hyperdrive' || database.source === 'neon-postgresql'
+      || database.source === 'postgresql-via-database-url')
       ? 'READ-ONLY PROBE PASSED'
       : 'NOT VERIFIED',
     neural: neural.ok === true

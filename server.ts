@@ -1182,7 +1182,10 @@ app.get('/api/runtime-verification', requireAuthenticationForAiProbe, async (req
       const pool = getPostgresPool();
       const dbStarted = Date.now();
       await pool.query('SELECT 1');
-      checks.database = { ok: true, latencyMs: Date.now() - dbStarted, source: 'neon-postgresql' };
+      checks.database = {
+        ok: true, latencyMs: Date.now() - dbStarted, source: 'postgresql-via-database-url',
+        scope: 'select-1-connectivity-only', providerIdentityVerified: false,
+      };
     } catch (error) {
       checks.database = failedCheck('Database probe', error);
     }
@@ -1206,12 +1209,14 @@ app.get('/api/runtime-verification', requireAuthenticationForAiProbe, async (req
     checks.persistence = {
       ok: true,
       userReferenceAccepted: false,
-      note: 'User-scoped persistence is intentionally excluded from this public verification endpoint.'
+      scope: 'schema-initialization-only',
+      durabilityVerified: false,
+      note: 'User-scoped persistence is intentionally excluded from this public verification endpoint. No committed write/readback or durability is verified.'
     };
   } else {
     checks.appState = { ok: false, skipped: true, reason: 'Database dependency unavailable' };
     checks.evidence = { ok: false, skipped: true, reason: 'Database dependency unavailable' };
-    checks.persistence = { ok: false, skipped: true, reason: 'Database dependency unavailable' };
+    checks.persistence = { ok: false, skipped: true, durabilityVerified: false, reason: 'Database dependency unavailable' };
   }
 
   if (probeAi) {
@@ -1251,7 +1256,8 @@ app.get('/api/runtime-verification', requireAuthenticationForAiProbe, async (req
     ok: overallVerified,
     status,
     runtime: 'railway-backend',
-    persistence: 'neon-postgresql',
+    // Configured transport only, not a claim about the provider or stored data.
+    persistence: process.env.DATABASE_URL ? 'postgresql-via-database-url' : 'unconfigured',
     consequentialExecution: 'requires-authorized-integration-and-human-approval',
     checks,
     responseTimeMs: Date.now() - startedAt,
