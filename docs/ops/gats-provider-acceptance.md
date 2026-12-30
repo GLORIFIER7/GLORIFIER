@@ -60,3 +60,48 @@ runs injected transport fixtures, including identity mismatch, local authority
 expiry/revocation, cancellation, withheld output and redaction. The existing
 orchestrator tests exercise degraded/quarantined state and policy rechecks.
 These tests require no credentials, billed inference or network access.
+
+## Proposed isolated exact-revision acceptance sequence (not authorized to run)
+
+The protected main-only standalone probe cannot establish the governed runtime
+under review. Do not weaken that workflow or dispatch it as a substitute.
+A release candidate must be built from an immutable signed revision and tested
+in a separately approved isolated lab; no suitable deployed lab or provider
+account entitlement is established by this plan.
+
+1. Record the signed source SHA, reproducible runtime artifact digest, actual
+   deployment identity, isolated test principal, and a disposable PostgreSQL
+   instance with no production credentials or data. Independently confirm
+   account-specific no-paid-overage limits and explicit approval for one
+   provider/model/endpoint before permitting any real inference. If any
+   prerequisite is unavailable, stop with a named blocker.
+2. In the lab, register only a synthetic tenant, mission and exact scoped
+   authorization. Record admitted state and event IDs by independent SQL
+   readback, then use the actual governed orchestrator (not the standalone
+   script) for a bounded harmless task. Separate an injected transport
+   fixture from an authorized real invocation and reconcile the provider's
+   independently obtained request and usage evidence against account billing.
+3. At deterministic barriers before dispatch and before result release,
+   revoke the scoped grant, expire its authority, degrade or quarantine the
+   model, and cancel a disposable in-flight request. For each scenario prove
+   no additional provider dispatch or fallback, refusal of stale/unauthorized
+   results, withholding of partial output where required, and durable state
+   and audit receipts. Do not replay uncertain execution. Run negative
+   cases with injected transport first; real-provider controls require
+   separate explicit consent and the same enforceable zero-cost boundary.
+4. Restart the disposable runtime and verify the independent reader sees
+   the committed containment and original receipt without duplication.
+   Reconcile provider request IDs, exact reported model/termination, usage,
+   and any charge independently. Never copy credentials, raw output or
+   private prompts into test artifacts.
+5. Tear down the fixture and record remaining schema/credential cleanup,
+   rollback, measured cost and all failed/skipped/unobserved gates. For
+   each of the 16 routes retain an explicit status; one real provider receipt
+   cannot verify all routes. Have an eligible independent reviewer assess
+   the exact immutable revision, artifacts and receipt scopes.
+
+The conformance API does not yet admit trusted independent receipts. Passing
+this external acceptance sequence would create evidence for review, not
+automatically change the API's full-control counters. No deployment, provider
+call, protected dispatch, credential transfer, admission or cost is approved
+by this checklist.
