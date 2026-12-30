@@ -144,13 +144,10 @@ await withServer(baseDependencies(), async (origin) => {
   const body = await response.json() as { id: string; result?: { task: { id: string; status: { state: string } } } };
   assert.equal(body.id, 'express-send-1');
   assert.equal(body.result?.task.id, 'express-a2a-task');
-  assert.equal(body.result?.task.status.state, 'TASK_STATE_SUBMITTED');
+  assert.equal(body.result?.task.status.state, 'TASK_STATE_AUTH_REQUIRED');
 });
 
-await withServer({
-  ...baseDependencies(),
-  createTask: async () => assert.fail('blocking request must not create a task'),
-}, async (origin) => {
+await withServer(baseDependencies(), async (origin) => {
   for (const configuration of [undefined, { returnImmediately: false }]) {
     const response = await fetch(`${origin}/api/a2a/v1`, {
       method: 'POST',
@@ -161,10 +158,10 @@ await withServer({
       }),
     });
     assert.equal(response.status, 200);
-    const body = await response.json() as { id: string; error?: { code: number }; result?: unknown };
+    const body = await response.json() as { id: string; error?: unknown; result?: { task: { status: { state: string } } } };
     assert.equal(body.id, 'blocking-intake');
-    assert.equal(body.error?.code, -32004);
-    assert.equal(body.result, undefined);
+    assert.equal(body.error, undefined);
+    assert.equal(body.result?.task.status.state, 'TASK_STATE_AUTH_REQUIRED', 'a sender that waits is told what it waits for');
   }
 });
 

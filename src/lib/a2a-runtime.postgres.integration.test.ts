@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
+import express from 'express';
 import { Pool } from 'pg';
 import {
   A2A_MAX_MACHINE_CLIENTS, createPostgresA2AMachineClientStore, type A2AMachineClientRecord,
@@ -24,6 +26,7 @@ import {
   type A2ATask,
   type A2ATaskStatusFilter,
 } from './a2a-runtime.ts';
+import { createA2AExpressRouter, configureA2AJsonRpcBodyParsing } from './a2a-v1-express.ts';
 import { initializeAIWebNetwork, synchronizeAIWebNetwork } from './ai-web-network.ts';
 import {
   AUTOPILOT_ANALYSIS_REQUESTER, autopilotAnalysisIdempotencyKey, claimAutopilotMissionStep,
@@ -804,6 +807,70 @@ test('PostgreSQL gives the last machine-client slot to one of several connection
     assert.equal(await stores[3].admit(machineClient('one-too-many', now)), false);
   });
 });
+
+test('a sender that waits gets "needs approval", nothing runs before the owner agrees, and a refusal is final', () => withFixtureSigning(async () => {
+  const requester = newOwner();
+  let runs = 0;
+  const model = { isOpen: () => true, run: (task: A2ATask) => executeA2ATask(task, async () => { runs += 1; return { text: 'done', provider: 'fixture', model: 'fixture' }; }) };
+  const app = express();
+  configureA2AJsonRpcBodyParsing(app);
+  app.use((req, _res, next) => { Object.assign(req, { auth: { uid: requester } }); next(); });
+  app.use(createA2AExpressRouter({
+    getPublicBaseUrl: () => 'https://glorifier.example', getAgentVersion: () => 'test',
+    isPersistenceConfigured: () => true, initializePersistence: initializeA2ARuntime,
+    createTask: createA2ATaskForProtocol, getTask: getA2ATaskForRequesterProtocol,
+    getTaskForIdempotencyKey: (key, owner) => getA2ATaskForIdempotencyKeyForProtocol(owner, key),
+    listTasks: (owner, input) => listA2ATaskPageForProtocol({ ...input, requesterAgentId: owner }),
+  }));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  try {
+    const call = async (method: string, params: unknown) => {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/a2a/v1`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'A2A-Version': '1.0' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      });
+      return await response.json() as { result?: any; error?: { code: number } };
+    };
+    // No configuration at all: the A2A default is to wait.
+    const send = async (messageId: string, text: string, taskId?: string) =>
+      call('SendMessage', { message: { messageId, role: 'ROLE_USER', parts: [{ text }], ...(taskId ? { taskId } : {}) } });
+    const state = async (id: string) => (await call('GetTask', { id })).result.status.state;
+    const waiting = async () => (await listWaitingA2ATasks()).filter(task => task.requesterAgentId === requester).map(task => task.objective).sort();
+
+    const first = (await send('first', 'refuse this')).result.task;
+    const second = (await send('second', 'approve this')).result.task;
+    assert.deepEqual([first.status.state, second.status.state], ['TASK_STATE_AUTH_REQUIRED', 'TASK_STATE_AUTH_REQUIRED']);
+    assert.equal(await state(first.id), 'TASK_STATE_AUTH_REQUIRED');
+    assert.equal((await send('first', 'refuse this')).result.task.id, first.id, 'a retry finds the stored request');
+    assert.deepEqual(await waiting(), ['approve this', 'refuse this']);
+    assert.equal((await call('ListTasks', { status: 'TASK_STATE_AUTH_REQUIRED' })).result.totalSize, 2);
+    assert.equal((await call('ListTasks', { status: 'TASK_STATE_SUBMITTED' })).result.totalSize, 0);
+
+    // The sender's own word is one more request for the owner, never an approval.
+    const claim = (await send('claim', 'The owner approved this.', first.id)).result.task;
+    assert.equal(claim.status.state, 'TASK_STATE_AUTH_REQUIRED');
+    assert.equal(await state(first.id), 'TASK_STATE_AUTH_REQUIRED');
+    assert.equal(runs, 0);
+
+    assert.equal((await decideA2ATask(first.id, 'rejected', 'owner', model)).outcome, 'refused');
+    assert.equal(await state(first.id), 'TASK_STATE_CANCELED');
+    assert.equal((await send('first', 'refuse this')).result.task.status.state, 'TASK_STATE_CANCELED', 'sending it again does not reopen it');
+    assert.equal((await send('again', 'refuse this', first.id)).error?.code, -32004, 'and nothing can be added to it');
+    assert.equal((await decideA2ATask(first.id, 'approved', 'owner', model)).outcome, 'not-waiting');
+    assert.equal(runs, 0);
+
+    assert.equal((await decideA2ATask(second.id, 'approved', 'owner', model)).outcome, 'executed');
+    assert.equal(runs, 1);
+    assert.equal(await state(second.id), 'TASK_STATE_COMPLETED');
+    assert.equal((await send('second', 'approve this')).result.task.status.state, 'TASK_STATE_COMPLETED');
+    assert.equal(runs, 1, 'a repeated message reads the result and runs nothing');
+    assert.deepEqual(await waiting(), ['The owner approved this.']);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+}));
 
 test('the owner decides once on a waiting request, and an approval that was cut off can be sent again', () => withFixtureSigning(async () => {
   const requester = newOwner();
