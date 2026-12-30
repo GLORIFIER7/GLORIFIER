@@ -139,7 +139,7 @@ def validate_lease_expiry(expires):
     # worker's local clock provides an additional fail-closed admission check.
     now=time.time()
     if (type(expires) not in (int,float)
-            or not math.isfinite(expires)
+            or (type(expires) is float and not math.isfinite(expires))
             or not now<expires<=now+LEASE_SECONDS):
         raise TransportDenied('CLAIM_DENIED')
 

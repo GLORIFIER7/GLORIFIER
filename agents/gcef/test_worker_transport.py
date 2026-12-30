@@ -24,7 +24,7 @@ class TransportTests(unittest.TestCase):
     def test_worker_refuses_invalid_or_expired_lease_before_inspection(self):
         now=1000
         plan={'url':'https://www.example.com/','hosts':['www.example.com']}
-        for index,expiry in enumerate((True,'never',float('nan'),float('inf'),10**500,now-1,now+1000)):
+        for index,expiry in enumerate((True,'never',float('nan'),float('inf'),float('-inf'),10**500,-10**500,now-1,now+1000)):
             with self.subTest(index=index):
                 claim={'id':'a'*32,'lease':'b'*43,'expires':expiry,'plan':plan}
                 with patch('time.time',return_value=now), patch('worker_transport.call',return_value={'claim':claim}) as transport, patch('worker_transport.execute_plan') as execute:
