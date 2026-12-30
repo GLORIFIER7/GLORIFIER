@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 
 Status = Literal[
@@ -24,7 +24,7 @@ class TaskRequest(BaseModel):
 
     task: str = Field(min_length=1, max_length=20_000)
     purpose: str = Field(default="general", min_length=1, max_length=100)
-    require_approval: bool = True
+    require_approval: StrictBool = True
     action_class: str = Field(default="read_only", min_length=1, max_length=64)
 
     @field_validator("task", "purpose", "action_class")
