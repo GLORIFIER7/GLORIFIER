@@ -184,6 +184,26 @@ def test_action_class_input_is_bounded(monkeypatch):
     )
     assert response.status_code == 422
 
+@pytest.mark.parametrize("flag", [0, 1, "false", "true", "off", "on", None, [], {}])
+def test_nonboolean_approval_cannot_reach_task_execution(monkeypatch, flag):
+    monkeypatch.setenv("GLORIFIER_API_TOKEN", "test-secret")
+
+    calls = []
+
+    async def observe_execution(*_args, **_kwargs):
+        calls.append(True)
+        return TaskResponse(status="NOT VERIFIED", message="synthetic execution boundary")
+
+    monkeypatch.setattr("app.api._execute_governed_task", observe_execution)
+    response = client.post(
+        "/v1/tasks",
+        headers={"Authorization": "Bearer test-secret"},
+        json={"task": "bounded policy fixture", "require_approval": flag},
+    )
+    assert not calls, "Malformed authority flag reached governed execution"
+    assert response.status_code == 422
+
+
 def test_task_input_bounds_are_enforced(monkeypatch):
     monkeypatch.setenv("GLORIFIER_API_TOKEN", "test-secret")
     headers = {"Authorization": "Bearer test-secret"}

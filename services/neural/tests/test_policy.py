@@ -21,3 +21,12 @@ def test_unknown_actions_are_denied():
 def test_approval_is_preserved():
     decision = evaluate_task(require_approval=True)
     assert decision.allowed and decision.requires_human_approval
+
+
+def test_malformed_authority_flags_and_action_classes_are_denied():
+    for flag in (None, 0, 1, "false", "true", [], {}):
+        decision = evaluate_task(require_approval=flag, action_class="read_only")
+        assert not decision.allowed and decision.requires_human_approval
+    for action in (None, 0, [], {}):
+        decision = evaluate_task(require_approval=False, action_class=action)
+        assert not decision.allowed and decision.requires_human_approval

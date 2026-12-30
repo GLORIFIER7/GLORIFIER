@@ -109,14 +109,14 @@ async def _await_js(value: Any) -> Any:
     return await value
 
 
-def _consume_task_result(task: asyncio.Task[Any]) -> None:
+def _consume_task_result(task: asyncio.Future[Any]) -> None:
     """Retrieve detached task failures so timeout cleanup stays quiet."""
     if task.done() and not task.cancelled():
         with suppress(BaseException):
             task.exception()
 
 
-async def _await_task_until(task: asyncio.Task[Any], *, deadline: float) -> Any:
+async def _await_task_until(task: asyncio.Future[Any], *, deadline: float) -> Any:
     """Wait until a deadline without waiting for cancellation-resistant work."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -206,10 +206,19 @@ async def _cancel_target(target: Any, *, deadline: float) -> None:
     """Request cancellation with a small, bounded cleanup budget."""
     cancel = getattr(target, "cancel", None)
     cleanup_deadline = min(deadline, time.monotonic() + CANCELLATION_CLEANUP_BUDGET_SECONDS)
-    if not callable(cancel) or cleanup_deadline <= time.monotonic():
+    if not callable(cancel):
         return
     with suppress(Exception):  # best-effort cleanup must not mask the primary failure
-        task = asyncio.create_task(_await_js(cancel()))
+        # A Fetch stream starts cancellation when cancel() is invoked, not when
+        # its returned Promise settles. Even if a delayed event-loop turn has
+        # exhausted our deadline, request cancellation without awaiting it.
+        task = asyncio.ensure_future(cancel())
+        if cleanup_deadline <= time.monotonic():
+            task.add_done_callback(_consume_task_result)
+            # Let coroutine-style adapters start cancellation on the next turn,
+            # then withdraw the wait; do not extend the caller's deadline.
+            asyncio.get_running_loop().call_soon(task.cancel)
+            return
         await _await_task_until(task, deadline=cleanup_deadline)
 
 

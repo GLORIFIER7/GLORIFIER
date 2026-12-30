@@ -220,3 +220,33 @@ test('no-op Linux revocation releases on confirmed rollback and discards after o
   assert.equal(calls.filter(sql => sql.includes('UPDATE linux_runtime_registry')).length, 1);
   assert.ok(!calls.includes('COMMIT'));
 });
+
+// The server allowlist and the actual native worker's claim boundary agree on
+// typed JSON. Unsupported and malformed actions must be bounded refusals, not
+// exceptions that terminate the polling process. No diagnostic or HTTP call.
+test('Linux host policy refuses malformed action shapes at both native and server boundaries', { skip: process.platform !== 'linux' }, () => {
+  const cases = [...LINUX_HOST_AGENT_ACTIONS, 'shell.exec', '', null, 0, true, [], {}];
+  const agentDirectory = fileURLToPath(new URL('../../agents/linux-host-agent', import.meta.url));
+  const output = JSON.parse(execFileSync('python3', ['-I', '-S', '-B', '-c', `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import agent
+client = agent.LinuxHostAgentClient.__new__(agent.LinuxHostAgentClient)
+client.runtime_path = "fixture"
+results = []
+for action in json.load(sys.stdin):
+    client._post = lambda *_: {"task": {
+        "taskId": "linux-task-123e4567-e89b-42d3-a456-426614174000",
+        "action": action, "leaseToken": "a" * 43}}
+    try:
+        client.claim_task()
+        results.append(True)
+    except agent.AgentError:
+        results.append(False)
+print(json.dumps(results))
+`, agentDirectory], {
+    encoding: 'utf8', input: JSON.stringify(cases), timeout: 10_000,
+    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LANG: 'C.UTF-8' },
+  }));
+  assert.deepEqual(output, cases.map(action => isLinuxHostAgentAction(action)));
+});
