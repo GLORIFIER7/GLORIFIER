@@ -6,6 +6,10 @@ on:
       - 'src/lib/memory/**'
       - 'native/memory/**'
       - 'native/core/**'
+      - 'digital-me/src/assurance-*.mjs'
+      - 'digital-me/src/runtime-assurance.mjs'
+      - 'digital-me/test/assurance-*.test.mjs'
+      - 'src/lib/governance/outcome-evidence-gates.ts'
       - 'native/Cargo.toml'
       - 'native/**/Cargo.toml'
       - 'native/.cargo/config'
@@ -26,6 +30,10 @@ on:
       - 'src/lib/memory/**'
       - 'native/memory/**'
       - 'native/core/**'
+      - 'digital-me/src/assurance-*.mjs'
+      - 'digital-me/src/runtime-assurance.mjs'
+      - 'digital-me/test/assurance-*.test.mjs'
+      - 'src/lib/governance/outcome-evidence-gates.ts'
       - 'native/Cargo.toml'
       - 'native/**/Cargo.toml'
       - 'native/.cargo/config'
@@ -111,5 +119,8 @@ jobs:
           cargo clippy --workspace --locked --all-targets -- -D warnings
           cargo test --workspace --locked --all-targets
           cargo build --locked -p glorifier-memory --bin glorifier-memory-reader
+          cargo build --locked --release -p glorifier-assurance
       - name: Python native export to Rust reader parity
         run: python3 scripts/memory/check_rust_memory_reader.py native/target/debug/glorifier-memory-reader
+      - name: Synthetic Rust and Digital Me assurance contract
+        run: node --test digital-me/test/assurance-*.test.mjs native/core/assurance/runtime-assurance.test.mjs
