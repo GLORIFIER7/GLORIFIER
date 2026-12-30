@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { executeComputeTask, getComputeSnapshot } from '../compute/index.ts';
-import { ollamaModelNames, ollamaOpenAIUrl, ollamaServerUrl } from './ollama-endpoint.ts';
+import { ollamaModelMatches, ollamaModelNames, ollamaOpenAIUrl, ollamaServerUrl } from './ollama-endpoint.ts';
 import { discoverGlobalProviders } from './provider-discovery.ts';
 import { executeThroughProviderRegistry, getProvider, isProviderReadyForInference } from './registry.ts';
 
@@ -12,6 +12,9 @@ test('both documented forms of the address lead to the same two interfaces', () 
   }
   assert.equal(ollamaServerUrl('http://host.test/ollama/v1'), 'http://host.test/ollama');
   assert.deepEqual(ollamaModelNames(['qwen3:latest', 'llama3:8b']), ['qwen3:latest', 'qwen3', 'llama3:8b']);
+  assert.equal(ollamaModelMatches('host.test:5000/company/model', 'host.test:5000/company/model:latest'), true);
+  assert.equal(ollamaModelMatches('qwen3:latest', 'qwen3:latest:latest'), false);
+  assert.equal(ollamaModelMatches('qwen3:8b', 'qwen3:latest'), false);
 });
 
 // The stand-in answers exactly the paths a real Ollama server has, and 404 for everything else.
@@ -35,7 +38,7 @@ test('a local Ollama server set up as .env.example shows can be found and used',
     seen.push(`${init?.method ?? 'GET'} ${url.pathname}`);
     const answers: Record<string, unknown> = {
       '/api/tags': { models: [{ name: 'qwen3:latest', model: 'qwen3:latest' }] },
-      '/api/generate': { model: 'qwen3', response: 'A local answer from the generate interface.', done: true },
+      '/api/generate': { model: 'qwen3', response: 'A local answer from the generate interface.', done: true, done_reason: 'stop' },
       '/v1/chat/completions': {
         id: 'chatcmpl-1', model: 'qwen3',
         choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'A local answer from the chat interface.' } }],
