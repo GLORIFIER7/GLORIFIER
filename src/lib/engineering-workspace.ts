@@ -37,11 +37,36 @@ export const parseGitHubRepository = (value: unknown): GitHubRepositoryObservati
   };
 };
 
+export type GitHubMainRevision = {
+  sha: string;
+  tree: string;
+  /** GitHub's reported signature validation, not independent cryptographic verification. */
+  signature: 'verified' | 'not-verified';
+};
+
+const GIT_OID = /^[a-f0-9]{40}$/;
+
+/** Bind the observed SHA and tree to the canonical repository commit response. */
+export const parseGitHubMainRevision = (value: unknown): GitHubMainRevision | null => {
+  if (!isRecord(value) || typeof value.sha !== 'string' || !GIT_OID.test(value.sha) ||
+    value.url !== `https://api.github.com/repos/GLORIFIER7/GLORIFIER/commits/${value.sha}` ||
+    !isRecord(value.commit) || !isRecord(value.commit.tree) ||
+    typeof value.commit.tree.sha !== 'string' || !GIT_OID.test(value.commit.tree.sha)) return null;
+  const verification = value.commit.verification;
+  return {
+    sha: value.sha,
+    tree: value.commit.tree.sha,
+    signature: isRecord(verification) && verification.verified === true && verification.reason === 'valid'
+      ? 'verified' : 'not-verified',
+  };
+};
+
 /** Returns null for malformed or rate-limited responses, never a false zero. */
 export const parseGitHubPullRequests = (value: unknown): number | null => {
-  if (!Array.isArray(value) || value.some(item =>
+  if (!Array.isArray(value) || value.length > 100 || value.some(item =>
     !isRecord(item) || typeof item.number !== 'number' || !Number.isSafeInteger(item.number) || item.number < 1)) {
     return null;
   }
+  if (new Set(value.map(item => item.number)).size !== value.length) return null;
   return value.length;
 };

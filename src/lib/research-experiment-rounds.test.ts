@@ -161,3 +161,27 @@ test('consumes rejected verifier promises while rejecting asynchronous review', 
   // Node's test runner fails this test when the rejected promise becomes unhandled.
   await new Promise<void>((resolve) => setImmediate(resolve));
 });
+
+test('rejects a reviewer identity padded to disguise the producer', () => {
+  const candidate = observation('self-padded');
+  candidate.review!.reviewerId = ' ' + candidate.producerId;
+  const results = selectNextResearchRound([candidate], { authenticateReview: trustedVerifier });
+  assert.equal(results.selected.length, 0);
+  assert.equal(results.notSelected[0].reason, 'review-not-independent');
+});
+
+test('an authentication callback cannot modify a candidate after its eligibility was checked', () => {
+  const candidate = observation('changed-after-check');
+  const results = selectNextResearchRound([candidate], {
+    authenticateReview: checked => {
+      // Nested fields were not immutable in the previous contract.
+      checked.review!.outputSha256 = SHA_C;
+      checked.sourceRefs.push('unreviewed-source');
+      return true;
+    },
+  });
+  assert.equal(results.selected.length, 0);
+  assert.equal(results.notSelected[0].reason, 'review-not-authenticated');
+  assert.equal(candidate.review!.outputSha256, SHA_B);
+  assert.equal(candidate.sourceRefs.length, 1);
+});
