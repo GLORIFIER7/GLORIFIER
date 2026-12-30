@@ -59,7 +59,7 @@ entitlement, production acceptance, or direct GitHub writing is established.
 
 ## Evidence labels
 
-- `VERIFIED`: a live authenticated inference or live protocol operation returned a valid response.
+- `VERIFIED`: a scoped authenticated inference returned nonempty, normally completed text from the exact requested model, or a scoped live protocol operation returned a valid response. This is not full GATS or independent operational verification.
 - `AUTHENTICATED_API_ACCESS`: the authenticated model catalogue succeeded; inference was not run.
 - `CATALOG_REACHABLE_AUTH_UNVERIFIED`: NVIDIA catalogue reachable, but the anonymous control did not establish that the credential was required.
 - `NOT_CONFIGURED`: a required secret or bearer was absent.
@@ -68,11 +68,11 @@ entitlement, production acceptance, or direct GitHub writing is established.
 - `DEGRADED_OR_NOT_CONFIGURED`: the Neural health/readiness endpoint returned a fail-closed 503.
 - `NOT_VERIFIED`: no qualifying live evidence was collected.
 
-An inference result names two models. `modelId` is the model the probe asked for, and `servedModel` is the one the provider says answered. `servedModelVerification` compares them: `matches`, `differs` (a provider may resolve an alias to a dated version, or send the request to another model), or `unreported`, in which case it is not verified which model ran.
+An inference result identifies the requested `modelId`. Only an exact matching provider-reported ID is retained as `servedModel`, ignoring the Gemini resource prefix only for Gemini. `servedModelVerification` distinguishes `matches`, `differs` (a provider may resolve an alias to a dated version, or send the request to another model), and `unreported`. On a mismatch the raw provider-controlled identifier is withheld (`servedModelWithheld: true`), since an upstream field can contain an echoed credential. Mismatch or missing identity produces `PARTIALLY_VERIFIED`; missing or abnormal completion is `FAILED`. No response digest is released in those cases.
 
 ## Safety and scope
 
-Provider keys, bearer tokens, prompts, raw completions, and upstream error bodies are never written to the evidence file. Inference output is represented only by its character count and SHA-256 digest. Responses are capped at 1 MB and requests time out after 15 seconds.
+Provider keys, bearer tokens, prompts, raw completions, and upstream error bodies are never written to the evidence file. Normally completed, exact-identity inference output is represented only by its character count and SHA-256 digest. Responses are capped at 1 MB and requests time out after 15 seconds.
 
 A2A checks only the Agent Card and authenticated read-only `ListTasks`; they do not create tasks. MCP probes only discovery, tool listing, and the repository read tool. These checks do not establish full A2A or MCP TCK conformance, streaming, cancellation, external multi-agent execution, or business authority.
 
