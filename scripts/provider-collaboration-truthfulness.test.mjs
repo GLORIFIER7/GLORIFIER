@@ -73,12 +73,13 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
     matchesAgentTaskApprovalScope,
     app: { get: register, post: register },
     console: { error: (...entry) => errors.push(entry), warn() {} },
-    process: { env: {} },
+    process: { env: standing.runtime?.env ?? {} },
     extractGreedyBracedText,
     isIndependentComputeFallbackAllowed,
     normalizeBrokerPolicyContext,
     normalizeSavedModelPreference,
-    requestsAiProbe: () => true,
+    requestsAiProbe: () => standing.runtime?.probeAi ?? true,
+    ...standing.runtime?.dependencies,
     requireAuthenticationForAiProbe: null,
     reserveAiRequest,
     requireOwner: null,
@@ -450,6 +451,45 @@ test('AI answers report the requested model and the model the provider says answ
     const { ai } = (await aiRoutes({ openai: { model: 'asked', servedModel, text: 'probe' } })('/api/runtime-verification')).body.checks;
     assert.equal(ai.model, 'asked');
     assert.deepEqual([ai.provider, ai.servedModel, ai.servedModelVerification], expected);
+  }
+});
+
+test('the application runtime probe reports configured PostgreSQL connectivity, not a provider or durability claim', async () => {
+  const run = async (configured, reachable) => {
+    const calls = [];
+    const call = aiRoutes({}, undefined, () => assert.fail('AI probing was not requested'), {
+      runtime: {
+        env: configured ? { DATABASE_URL: 'postgresql://fixture.invalid/glorifier_test' } : {},
+        probeAi: false,
+        dependencies: {
+          getPostgresPool: () => ({ async query(sql) {
+            calls.push(sql);
+            if (!reachable) throw new Error('fixture connection refused');
+          } }),
+          initializeAppState: async () => { calls.push('initializeAppState'); },
+          initializeVerifiedOutcomes: async () => { calls.push('initializeVerifiedOutcomes'); },
+        },
+      },
+    });
+    return { ...await call('/api/runtime-verification'), calls };
+  };
+  const connected = await run(true, true);
+  assert.equal(connected.status, 200);
+  assert.equal(connected.body.persistence, 'postgresql-via-database-url');
+  assert.equal(connected.body.checks.database.source, 'postgresql-via-database-url');
+  assert.equal(connected.body.checks.database.scope, 'select-1-connectivity-only');
+  assert.equal(connected.body.checks.database.providerIdentityVerified, false);
+  assert.equal(connected.body.checks.persistence.durabilityVerified, false);
+  assert.equal(connected.body.checks.persistence.scope, 'schema-initialization-only');
+  assert.deepEqual(connected.calls, ['SELECT 1', 'initializeAppState', 'initializeVerifiedOutcomes']);
+  for (const [configured, reachable] of [[true, false], [false, false]]) {
+    const refused = await run(configured, reachable);
+    assert.equal(refused.status, 503);
+    assert.equal(refused.body.persistence, configured ? 'postgresql-via-database-url' : 'unconfigured');
+    assert.equal(refused.body.checks.database.ok, false);
+    assert.equal(refused.body.checks.persistence.durabilityVerified, false);
+    assert.equal(refused.body.checks.persistence.skipped, true);
+    assert.deepEqual(refused.calls, configured ? ['SELECT 1'] : []);
   }
 });
 
