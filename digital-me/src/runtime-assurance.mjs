@@ -122,13 +122,13 @@ export function createRuntimeAssessment({ expected, monitorKey, independentKey, 
         authenticateBundle(readAssuranceEvidence(directory, scope.prior), monitorKey, independentKey);
       reason = 'NATIVE_CHECK_REFUSED';
       const result = compare(scope, current, baseline, nativeSha256);
-      reason = 'ARCHIVE_UNAVAILABLE_OR_CONFLICT';
-      const receipt = storeRuntimeObservation(directory, scope.challenge, current.monitorDigest,
-        current.independent !== null, copy);
       reason = 'GATE_REFUSED';
       const now = Date.now();
       requireValid(now >= (current.independent ?? current.monitor).observedAtMs &&
         now - current.monitor.observedAtMs <= 900_000);
+      reason = 'ARCHIVE_UNAVAILABLE_OR_CONFLICT';
+      const receipt = storeRuntimeObservation(directory, scope.challenge, current.monitorDigest,
+        current.independent !== null, copy);
       return project(current, result, receipt);
     } catch {
       return { ...boundary, status: 'REJECTED', reason, gate: { status: 'NOT VERIFIED' } };
