@@ -26,6 +26,7 @@ const modules = {
   './autonomous-auth-verification': 'runAutonomousAuthenticationVerification getAutonomousAuthenticationVerificationSnapshot',
   './ai-factory-operations': 'getAIFactoryOperationsSnapshot getAIFactoryOperationsPolicy',
   './agent-miner': 'runAgentMinerCycle',
+  './a2a-runtime': 'recoverInterruptedA2ATasks',
   './agent-runtime': 'recoverInterruptedAgentTasks',
   './internet-discovery-fabric': 'runInternetDiscoveryFabricCycle',
   './model-network': 'runModelNetworkDiscovery',
@@ -259,7 +260,7 @@ test('while the fabric timer runs, daemon cycles reuse a fresh fabric pass but a
 
 test('automatic cycles re-index registries at most once per discovery interval; governed stages still run', async () => {
   const discoveryStages = ['runAgentMinerCycle', 'runInternetDiscoveryFabricCycle', 'runModelNetworkDiscovery', 'synchronizeAIWebNetwork', 'importGumroadSales'];
-  const governedStages = ['recoverInterruptedAgentTasks', 'recoverAutopilotMissionsIfAvailable', 'processNextAutopilotMission'];
+  const governedStages = ['recoverInterruptedAgentTasks', 'recoverInterruptedA2ATasks', 'recoverAutopilotMissionsIfAvailable', 'processNextAutopilotMission'];
   const count = names => names.map(name => calls.filter(call => call === name).length);
   const previous = process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS;
   try {
@@ -269,14 +270,14 @@ test('automatic cycles re-index registries at most once per discovery interval; 
     calls.length = 0;
     const skipped = await runGlorifierDaemonCycle('scheduled');
     assert.deepEqual(count(discoveryStages), [0, 0, 0, 0, 0]);
-    assert.deepEqual(count(governedStages), [1, 1, 1]);
+    assert.deepEqual(count(governedStages), [1, 1, 1, 1]);
     assert.equal(skipped.discoveryCadenceMs, 30 * 60 * 1000);
     assert.ok(skipped.lastDiscoveryRunAt);
 
     calls.length = 0;
     await runGlorifierDaemonCycle('authorized-request');
     assert.deepEqual(count(discoveryStages), [1, 1, 1, 1, 1], 'explicit requests always re-index');
-    assert.deepEqual(count(governedStages), [1, 1, 1]);
+    assert.deepEqual(count(governedStages), [1, 1, 1, 1]);
 
     process.env.GLORIFIER_DAEMON_DISCOVERY_INTERVAL_MS = 'not-a-number';
     calls.length = 0;

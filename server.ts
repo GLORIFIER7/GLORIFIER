@@ -3150,7 +3150,8 @@ app.post('/api/autopilot/missions', requireOwnerOrInternalService, async (req: R
     if (error instanceof AutopilotMissionAdmissionDeniedError) {
       return res.status(403).json({ ok: false, error: error.message, reasons: error.reasons });
     }
-    return apiError(res, error instanceof AutopilotMissionValidationError ? 400 : 503, 'Autopilot mission could not be accepted', error);
+    if (error instanceof AutopilotMissionValidationError) return apiError(res, 400, 'Autopilot mission could not be accepted', error);
+    return unexpectedError(res, 503, 'Autopilot mission could not be accepted', error);
   }
 });
 
@@ -3166,7 +3167,7 @@ app.get('/api/autopilot/missions', requireOwnerOrInternalService, async (req: Re
     const missions = await listAutopilotMissions(store, requester || undefined, 50, mayReadAll);
     return res.json({ ok: true, missions, control: getAutopilotMissionControlStatus() });
   } catch (error) {
-    return apiError(res, 503, 'Autopilot mission listing unavailable', error);
+    return unexpectedError(res, 503, 'Autopilot mission listing unavailable', error);
   }
 });
 
@@ -3183,7 +3184,7 @@ app.get('/api/autopilot/missions/:id', requireOwnerOrInternalService, async (req
     if (!mission) return res.status(404).json({ ok: false, error: 'Mission not found' });
     return res.json({ ok: true, mission });
   } catch (error) {
-    return apiError(res, 503, 'Autopilot mission lookup unavailable', error);
+    return unexpectedError(res, 503, 'Autopilot mission lookup unavailable', error);
   }
 });
 
