@@ -114,12 +114,20 @@ sys.path.insert(0, sys.argv[1])
 import agent
 client = agent.LinuxHostAgentClient("https://glorifier.invalid", "linux-123e4567-e89b-42d3-a456-426614174000", "a" * 43)
 client._post = lambda path, payload: payload
-print(json.dumps({
+out = {
     "heartbeat": client.heartbeat(),
     "results": {action: {"status": "succeeded", "result": agent.execute_action(action)} for action in agent.ALLOWED_ACTIONS},
-}))
+}
+agent.read_os_release = lambda: "A" * 79 + " Linux"
+out["truncatedHeartbeat"] = client.heartbeat()
+out["truncatedHost"] = {"status": "succeeded", "result": agent.execute_action("host.info")}
+print(json.dumps(out))
 `, agentDirectory], { encoding: 'utf8' }));
   assert.deepEqual(normalizeLinuxHostHeartbeat(sent.heartbeat), sent.heartbeat);
+  assert.deepEqual(normalizeLinuxHostHeartbeat(sent.truncatedHeartbeat), sent.truncatedHeartbeat);
+  assert.deepEqual(normalizeLinuxHostTaskResult('host.info', sent.truncatedHost), sent.truncatedHost);
+  assert.equal(sent.truncatedHost.result.distribution, 'A'.repeat(79));
+  assert.deepEqual(sent.truncatedHost.result, sent.truncatedHeartbeat);
   assert.deepEqual(Object.keys(sent.results).sort(), [...LINUX_HOST_AGENT_ACTIONS].sort());
   for (const [action, result] of Object.entries<{ result: Record<string, unknown> }>(sent.results)) {
     assert.deepEqual(normalizeLinuxHostTaskResult(action as (typeof LINUX_HOST_AGENT_ACTIONS)[number], result), result, action);
