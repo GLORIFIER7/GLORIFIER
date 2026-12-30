@@ -210,6 +210,14 @@
       "source": "github_org",
       "allow_read_only_discovery": true,
       "authorization_to_import": false
+    },
+    {
+      "owner": "KiidxAtlas",
+      "ecosystem": "Dial",
+      "scope": "Pinned public coding-agent repository only; no personal account enumeration",
+      "source": "github_repository",
+      "allow_read_only_discovery": false,
+      "authorization_to_import": false
     }
   ],
   "candidates": [
@@ -779,6 +787,28 @@
         "license_path": "LICENSE",
         "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "license_note": "Root license observed at exact revision; per-file rights and dependencies remain unverified. No upstream code imported.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED"
+      }
+    },
+    {
+      "repository": "KiidxAtlas/dial",
+      "capability": "evidence-driven-engineering",
+      "priority": "P0",
+      "glorifier_target": "Digital Me governed execution, rollback, GCEF and operator evidence",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "2d45d2c0d7092a0ce99f85581820c1986af4c0fd",
+        "commit_at": "2026-12-29T12:11:39Z",
+        "observed_on": "2026-12-30",
+        "archived": false,
+        "reported_spdx": "MIT",
+        "license_path": "LICENSE",
+        "license_sha256": "dfdc5ff4d8440806b348a34fe66851f3baef544b476f75677f77f7e11aacaccd",
+        "license_note": "Root MIT notice (Copyright (c) 2025 KiidxAtlas) observed. No upstream code, bundles, assets or dependencies imported; file-specific and dependency review required before any reuse.",
         "dependency_review": "NOT_VERIFIED",
         "security_review": "NOT_VERIFIED"
       }
