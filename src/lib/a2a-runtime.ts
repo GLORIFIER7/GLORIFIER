@@ -1166,6 +1166,29 @@ export const executeA2ATask = async (task: A2ATask, executor: A2AExecutor): Prom
   }
 };
 
+/** Far above a model call of seconds to minutes; every new attempt starts it again. A slower call loses its answer, but nothing runs twice. */
+const INTERRUPTED_AFTER_MINUTES = 60;
+
+/**
+ * Give a task an end when the server process that worked on it is gone; nothing else ever would.
+ * Cut off during a provider call, it may have run, so its outcome is recorded as unknown. Cut off
+ * between two attempts, it keeps the known error of the last one. Neither is run again, and a
+ * process that was only slow loses the transition fence, so its late answer changes nothing.
+ */
+export async function recoverInterruptedA2ATasks(): Promise<number> {
+  if (!process.env.DATABASE_URL) return 0;
+  await initializeA2ARuntime();
+  const { rowCount } = await getPostgresPool().query(
+    `UPDATE a2a_tasks
+        SET status = CASE status WHEN 'running' THEN 'blocked' ELSE 'failed' END,
+            error = CASE status WHEN 'running' THEN $1 ELSE error END, updated_at = NOW()
+      WHERE status IN ('running', 'degraded') AND updated_at < NOW() - $2::int * INTERVAL '1 minute'`,
+    [A2A_UNKNOWN_OUTCOME_ERROR, INTERRUPTED_AFTER_MINUTES],
+  );
+  if (rowCount) console.warn(`[A2A] ${rowCount} interrupted task(s) closed; none of them is run again.`);
+  return rowCount ?? 0;
+}
+
 const readExecutionResult = (result: unknown): { agentId?: string; handoffId?: string } => {
   if (!result || typeof result !== 'object') return {};
   const fields = result as Record<string, unknown>;

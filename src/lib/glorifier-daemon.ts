@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { runGlobalVerificationFabricNow } from './global-verification-fabric';
 import { runAgentMinerCycle } from './agent-miner';
+import { recoverInterruptedA2ATasks } from './a2a-runtime';
 import { recoverInterruptedAgentTasks } from './agent-runtime';
 import { runInternetDiscoveryFabricCycle } from './internet-discovery-fabric';
 import { runModelNetworkDiscovery } from './model-network';
@@ -123,6 +124,7 @@ export async function runGlorifierDaemonCycle(reason = 'scheduled') {
         return runAutonomousGrowthCycle();
       }],
       ['agent-task-recovery', () => recoverInterruptedAgentTasks()],
+      ['a2a-task-recovery', () => recoverInterruptedA2ATasks()],
       ['autopilot-mission-recovery', async () => ({
         persistence: getAutopilotMissionControlStatus(),
         recovered: await recoverAutopilotMissionsIfAvailable(),

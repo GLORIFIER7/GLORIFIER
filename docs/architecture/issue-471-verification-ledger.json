@@ -1250,8 +1250,8 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "No Founder admission and grant for the waiting repair, and no publication approval for it. #1626 applies the same repair by hand; merging it would leave no waiting repair. The independent reviewer has not accepted or rejected the recomputed manual receipt.",
-      "next_executable_action": "Keep #1626 unmerged until the Founder decides whether the scheduler should do this repair. If so: admit it on #471, run the two-hour grant and clear the publication approval on one unchanged main SHA. Do not duplicate the request for the receipt decision.",
+      "remaining_blocker": "No reviewed repair waits, so the scheduler has nothing to do. A live unattended mission needs a new entry on the reviewed list, then the Founder's admission, grant and publication approval, and an independent review. The independent reviewer has not accepted or rejected the recomputed manual receipt.",
+      "next_executable_action": "Review and merge a new entry for the repair list, and leave its diff to the scheduler instead of applying it by hand. Do not duplicate the request for the receipt decision.",
       "scope": "one owner-authorized mission; not unattended lifecycle verification",
       "later_observation": {
         "observation_time_utc": "2026-12-28T06:01:37Z",
@@ -1271,36 +1271,35 @@
         }
       },
       "current_observation": {
-        "observation_time_utc": "2026-12-29T04:43:05Z",
-        "origin": "SCHEDULED_WORKFLOW_READBACK",
-        "observation": "The scheduled run on exact main found one reviewed repair waiting (scheduler-refusal-reason: repair-required) and three already applied. It had no mission to run: NO_CURRENT_MISSION, zero eligible missions, execution and publication not authorized, IDLE, fullyVerified=false; four publication jobs skipped. The receipt decision on #1452, requested on 2026-12-28, had no answer on the issue. This does not establish unattended execution or a new receipt.",
-        "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
+        "observation_time_utc": "2026-12-30T07:26:33Z",
+        "origin": "PUSH_WORKFLOW_READBACK",
+        "observation": "The scheduler run on exact main reported all four reviewed repairs as already applied, because #1626 merged the last waiting one by hand on 2026-12-29. No mission was found, and the four publication jobs were skipped. The receipt decision on #1452, requested on 2026-12-28, is still open. This does not establish unattended execution or a new receipt.",
+        "commit_sha": "cc15da47c3746899b88e1faf7dc78ea7ff264e34",
         "evidence": [
-          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52450758867",
-          "https://github.com/GLORIFIER7/GLORIFIER/issues/1034#issuecomment-8135042881",
-          "https://github.com/GLORIFIER7/GLORIFIER/pull/1619"
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52702825233",
+          "https://github.com/GLORIFIER7/GLORIFIER/pull/1626",
+          "https://github.com/GLORIFIER7/GLORIFIER/issues/1034#issuecomment-8135042881"
         ],
         "tests": {
-          "repairs_waiting": 1,
-          "eligible_missions": 0,
-          "execution_authorized": false,
-          "publication_authorized": false,
-          "fully_verified": false,
+          "repairs_waiting": 0,
+          "repairs_already_applied": 4,
           "publication_jobs_skipped": 4
         }
       },
       "local_acceptance": {
-        "observation_time_utc": "2026-12-29T09:26:29Z",
+        "observation_time_utc": "2026-12-30T09:30:35Z",
         "origin": "LOCAL_ISOLATED",
-        "observation": "The unmodified scheduler entry found, claimed, proved, published and reconciled a granted mission against a private PostgreSQL 16 ledger, and was killed around every ledger write and outside write without repeating an effect. GitHub, its signatures and checks, the App key and the reviewers are stand-ins. The interruption recovery it exercises is switched off in the production workflows.",
-        "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
+        "observation": "The unmodified scheduler entry found, claimed, proved, published and reconciled a granted mission against a private PostgreSQL 16 ledger, and was killed around every ledger write and outside write without repeating an effect. GitHub, its signatures and checks, the App key and the reviewers are stand-ins. The interruption recovery it exercises is switched off in the production workflows. Since #1633 a dropped ledger connection ends in a classified failure and a grant lasts 24 hours, long enough to meet a scheduled run.",
+        "commit_sha": "cc15da47c3746899b88e1faf7dc78ea7ff264e34",
         "evidence": [
           "https://github.com/GLORIFIER7/GLORIFIER/pull/1619",
-          "https://github.com/GLORIFIER7/GLORIFIER/blob/b3bc78417214042c6840cfb61936ee6d9cf31696/digital-me/acceptance/lifecycle.acceptance.mjs"
+          "https://github.com/GLORIFIER7/GLORIFIER/pull/1633",
+          "https://github.com/GLORIFIER7/GLORIFIER/pull/1651",
+          "https://github.com/GLORIFIER7/GLORIFIER/blob/cc15da47c3746899b88e1faf7dc78ea7ff264e34/digital-me/acceptance/lifecycle.acceptance.mjs"
         ],
         "tests": {
-          "acceptance_passed": 30,
-          "unit_passed": 637,
+          "acceptance_passed": 35,
+          "unit_passed": 700,
           "unit_skipped": 2,
           "failed": 0
         }
@@ -1454,12 +1453,12 @@
         }
       },
       "current_observation": {
-        "observation_time_utc": "2026-12-28T18:57:24Z",
+        "observation_time_utc": "2026-12-30T07:30:15Z",
         "origin": "PRODUCTION_WORKFLOW",
-        "observation": "The exact-main workflow ran the dedicated-account production Playwright suite: three passed in 37.3 seconds, no skips. This is observed production frontend behavior, not proof of the running Worker source revision.",
-        "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
+        "observation": "The exact-main workflow ran the dedicated-account production Playwright suite: three passed in 36.7 seconds, no skips. This is observed production frontend behavior, not proof of the running Worker source revision.",
+        "commit_sha": "cc15da47c3746899b88e1faf7dc78ea7ff264e34",
         "evidence": [
-          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52363308458"
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52703293383"
         ],
         "tests": {
           "passed": 3,
@@ -1503,12 +1502,12 @@
         }
       },
       "current_observation": {
-        "observation_time_utc": "2026-12-28T18:57:24Z",
+        "observation_time_utc": "2026-12-30T07:30:15Z",
         "origin": "PRODUCTION_WORKFLOW",
         "observation": "The same production suite exercised authenticated session, app-state read, database connectivity, reload persistence and anonymous/sign-out boundaries. Scope remains the three existing Playwright tests.",
-        "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
+        "commit_sha": "cc15da47c3746899b88e1faf7dc78ea7ff264e34",
         "evidence": [
-          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52363308458"
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52703293383"
         ],
         "tests": {
           "passed": 3,
@@ -1623,16 +1622,16 @@
         ]
       },
       "current_observation": {
-        "observation_time_utc": "2026-12-29T09:24:00Z",
+        "observation_time_utc": "2026-12-30T09:28:00Z",
         "origin": "MIXED_PRODUCTION_AND_DEPLOYMENT_STATUS",
-        "observation": "The production Worker still reports source afb4244 (version c75e7b6f, deployed 2026-12-11), 219 commits behind main b3bc784. Railway's own commit statuses report the application server and the permanent orchestrator deployed from b3bc784 on 2026-12-28. Neither reading proves backend-dependent routes, capacity or rollback.",
-        "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
+        "observation": "The production Worker still reports source afb4244 (version c75e7b6f, deployed 2026-12-11), 248 commits behind main cc15da4. Railway's own deployment status reports the application server running cc15da4 since 2026-12-30 07:26 UTC. Neither reading proves backend-dependent routes, capacity or rollback.",
+        "commit_sha": "cc15da47c3746899b88e1faf7dc78ea7ff264e34",
         "evidence": [
           "https://glorifier.pages.dev/api/build-info",
-          "https://github.com/GLORIFIER7/GLORIFIER/commit/b3bc78417214042c6840cfb61936ee6d9cf31696"
+          "https://github.com/GLORIFIER7/GLORIFIER/commit/cc15da47c3746899b88e1faf7dc78ea7ff264e34"
         ],
         "tests": {
-          "worker_commits_behind": 219
+          "worker_commits_behind": 248
         }
       }
     },
@@ -1755,17 +1754,18 @@
       "id": "governed-mission-lifecycle",
       "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "One owner objective passes policy evaluation, admission, durable storage, orchestration, authorized tool execution, verification, receipt, independent review, reconciliation and the final report, in an authorized environment",
-      "observation_time_utc": "2026-12-29T09:21:46Z",
+      "observation_time_utc": "2026-12-30T09:23:11Z",
       "origin": "LOCAL_ISOLATED",
-      "observation": "The real server on a private PostgreSQL 16.16 took four missions through every stage, including a kill between an outside write and its answer. Before #1615 a mission could not be cancelled, settled, receipted, reviewed or reported, and no screen used the mission routes. The model, sign-in check and GitHub are stand-ins, and outside hosts are refused.",
-      "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
+      "observation": "The real server on a private PostgreSQL 16 took four missions through every stage, including a kill between an outside write and its answer. A request from another agent waits for the owner and survives restarts, and the evidence graph reads the same after one (#1632). The model, sign-in check and GitHub are stand-ins, and outside hosts are refused.",
+      "commit_sha": "cc15da47c3746899b88e1faf7dc78ea7ff264e34",
       "evidence": [
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1615",
-        "https://github.com/GLORIFIER7/GLORIFIER/blob/b3bc78417214042c6840cfb61936ee6d9cf31696/scripts/e2e/mission-lifecycle.mjs",
-        "https://github.com/GLORIFIER7/GLORIFIER/blob/b3bc78417214042c6840cfb61936ee6d9cf31696/docs/operations/mission-lifecycle-e2e.md"
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1632",
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/cc15da47c3746899b88e1faf7dc78ea7ff264e34/scripts/e2e/mission-lifecycle.mjs",
+        "https://github.com/GLORIFIER7/GLORIFIER/blob/cc15da47c3746899b88e1faf7dc78ea7ff264e34/docs/operations/mission-lifecycle-e2e.md"
       ],
       "tests": {
-        "checks_passed": 14,
+        "checks_passed": 17,
         "failed": 0
       },
       "runtime": null,
@@ -1784,20 +1784,21 @@
       "id": "database-and-task-recovery",
       "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "Concurrent claims, duplicates, interrupted transactions, worker crashes, ended leases, cancellation, lost connections, backup and restore behave safely on real PostgreSQL and in the production environment",
-      "observation_time_utc": "2026-12-29T09:23:50Z",
+      "observation_time_utc": "2026-12-30T09:23:15Z",
       "origin": "LOCAL_ISOLATED",
-      "observation": "All eleven PostgreSQL suites passed, each on its own new PostgreSQL 16 server without a network. They cover competing claims, duplicate submissions, lost commits and connections, ended leases, refused stale writes, payment replay and a memory backup with restore. A database restart no longer stops the server (#1614), first requests no longer collide while tables are set up (#1616), and a task cut off by a crash ends without a restart (#1620).",
-      "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
+      "observation": "Every PostgreSQL suite passed, each on its own new PostgreSQL 16 server without a network. They cover competing claims, duplicate submissions, lost commits and connections, ended leases, refused stale writes, payment replay, and a full-schema backup with a restore that starts no old work again (#1631). Uncertain provenance, Linux, credit and quota transactions now drop their connection (#1622, #1623). The hosted database job, which runs the restore tests on PostgreSQL 18, passed on the same commit.",
+      "commit_sha": "cc15da47c3746899b88e1faf7dc78ea7ff264e34",
       "evidence": [
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1614",
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1616",
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1620",
-        "https://github.com/GLORIFIER7/GLORIFIER/pull/1621",
-        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52362782962"
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1622",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1623",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1631",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52702825207"
       ],
       "tests": {
-        "suites": 11,
-        "passed": 80,
+        "distinct_tests_passed": 105,
         "skipped": 0,
         "failed": 0
       },
@@ -1809,28 +1810,31 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "Backup and restore of the production database were not exercised. Hosted CI runs ten of the eleven suites; the memory history suite is not named in its workflow.",
-      "next_executable_action": "Add the memory history suite to CI through the owner-controlled workflow path. A production restore drill needs the owner's approval and confirmed free capacity.",
-      "scope": "isolated PostgreSQL 16; hosted CI covers a subset on PostgreSQL 16 and 18"
+      "remaining_blocker": "Backup and restore of the production database were not exercised. The database cannot be rebuilt from the repository alone, because three roles and one row policy of the Digital Me ledger are created by no migration.",
+      "next_executable_action": "The owner takes one manual snapshot and approves a restore drill with confirmed free capacity. A reviewed baseline migration, read from production, closes the missing roles and policy.",
+      "scope": "isolated PostgreSQL 16; hosted CI on PostgreSQL 16 and 18"
     },
     {
       "id": "polyglot-durable-memory",
       "status": "PARTIALLY VERIFIED",
       "acceptance_criterion": "The same memory record survives C, TypeScript, Python, Rust and PostgreSQL byte for byte, with history, provenance, refusal of conflicts and a reviewed public subset, and the application uses it (#1468)",
-      "observation_time_utc": "2026-12-29T09:27:23Z",
+      "observation_time_utc": "2026-12-30T09:30:00Z",
       "origin": "LOCAL_ISOLATED",
-      "observation": "On this commit the C store passed 37 tests with address, leak and undefined-behavior sanitizers and no report, the Rust workspace passed 37 tests, the TypeScript adapter 10 and the PostgreSQL history 18. The hosted polyglot job, which also runs Python and the four-language comparison, passed on f72d129, the merge of #1618.",
-      "commit_sha": "b3bc78417214042c6840cfb61936ee6d9cf31696",
+      "observation": "On this commit the C store passed 37 tests with address, leak and undefined-behavior sanitizers and no report, the memory reader in Rust 22, the TypeScript modules 64 and the PostgreSQL history 23. Contexts can be shortened without losing an approval, and a task can change hands without repeating an action (#1630). The hosted database job now runs the PostgreSQL history too (#1635).",
+      "commit_sha": "cc15da47c3746899b88e1faf7dc78ea7ff264e34",
       "evidence": [
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1612",
         "https://github.com/GLORIFIER7/GLORIFIER/pull/1618",
-        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52324789040"
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1630",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1635",
+        "https://github.com/GLORIFIER7/GLORIFIER/pull/1639",
+        "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52702825207"
       ],
       "tests": {
         "c_passed": 37,
-        "rust_passed": 37,
-        "typescript_passed": 10,
-        "postgresql_passed": 18,
+        "rust_passed": 22,
+        "typescript_passed": 64,
+        "postgresql_passed": 23,
         "sanitizer_reports": 0,
         "failed": 0
       },
@@ -1842,7 +1846,7 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "Nothing in the application imports these modules yet. C and Rust do not check the digest links, because that needs a dependency choice. No hosted job runs the PostgreSQL history suite.",
+      "remaining_blocker": "Nothing in the application imports these modules yet, and other agents cannot reach them over HTTP or MCP. C and Rust do not check the digest links, because that needs a dependency choice.",
       "next_executable_action": "The owner chooses whether C and Rust may add a SHA-256 dependency. Connect one caller behind an authenticated identity before any claim of use.",
       "scope": "source, local and hosted tests; no runtime use"
     },

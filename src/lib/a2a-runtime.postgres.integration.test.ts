@@ -7,10 +7,11 @@ import {
   A2A_MAX_MACHINE_CLIENTS, createPostgresA2AMachineClientStore, type A2AMachineClientRecord,
 } from './a2a-machine-auth.ts';
 import { decideA2ATask, listWaitingA2ATasks } from './a2a-owner-decision.ts';
+import { A2A_UNKNOWN_OUTCOME_ERROR, toA2ATask } from './a2a-v1.ts';
 import { AmbiguousProviderExecutionError } from './ai/completion.ts';
 import { getPostgresPool } from './db/postgres.ts';
 import { getEvidenceGraph, hasEvidenceNodes, linkEvidence, recordEvidenceNode } from './governance/evidence-graph.ts';
-import { appendProvenanceEvent } from './governance/provenance.ts';
+import { appendProvenanceEvent, appendProvenanceEventOnce } from './governance/provenance.ts';
 import {
   A2AIdempotencyConflictError,
   createA2ATask,
@@ -21,6 +22,7 @@ import {
   getA2ATaskForIdempotencyKeyForProtocol,
   initializeA2ARuntime,
   listA2ATaskPageForProtocol,
+  recoverInterruptedA2ATasks,
   type A2ATask,
   type A2ATaskStatusFilter,
 } from './a2a-runtime.ts';
@@ -824,6 +826,12 @@ test('the owner decides once on a waiting request, and an approval that was cut 
   assert.equal((await decideA2ATask(approved.id, 'approved', 'owner', { ...model, isOpen: () => false })).outcome, 'no-model');
   assert.deepEqual(await waiting(), ['approve']);
 
+  // The process ends after a refusal is stored and before it is applied. The answer names the refusal, not the missing model.
+  const halfRefused = await ask('half-refused');
+  await appendProvenanceEventOnce('authorization', 'owner', { a2aTaskId: halfRefused.id, decision: 'rejected' }, `a2a-task:${halfRefused.id}:owner-decision`);
+  assert.equal((await decideA2ATask(halfRefused.id, 'approved', 'owner', { ...model, isOpen: () => false })).outcome, 'already-decided');
+  assert.equal((await decideA2ATask(halfRefused.id, 'rejected', 'owner', model)).outcome, 'refused');
+
   // The process ends after the decision is stored and before the task is claimed.
   await assert.rejects(decideA2ATask(approved.id, 'approved', 'owner', { isOpen, run: async () => { throw new Error('process ended'); } }), /process ended/);
   assert.equal((await decideA2ATask(approved.id, 'rejected', 'owner', model)).outcome, 'already-decided');
@@ -849,7 +857,48 @@ test('a short read of the evidence graph never shows a repeated id in place of i
   await linkEvidence({ from: first.id, to: second.id, relation: 'supports' }, 'fixture');
   assert.equal(await hasEvidenceNodes(first.id, second.id), true);
   assert.equal(await hasEvidenceNodes(first.id, 'missing'), false);
-  assert.deepEqual(await getEvidenceGraph(), { nodes: [first, second], edges: [{ from: first.id, to: second.id, relation: 'supports' }], truncated: false });
+  // Compared from the end: a second run on the same database finds the records of the first.
+  const { nodes, edges } = await getEvidenceGraph();
+  assert.deepEqual(nodes.slice(-2), [first, second]);
+  assert.deepEqual(edges.slice(-1), [{ from: first.id, to: second.id, relation: 'supports' }]);
   // The first node is older than this read reaches, so its link has no start to show either.
   assert.deepEqual(await getEvidenceGraph(2), { nodes: [second], edges: [], truncated: true });
 });
+
+test('a request whose server process ended does not stay in progress, and is never run again', () => withFixtureSigning(async () => {
+  const requester = newOwner();
+  const ask = (objective: string) => createA2ATaskForProtocol({ requesterAgentId: requester, capability: 'research', objective });
+  const read = async (id: string) => (await getA2ATaskForRequesterProtocol(id, requester))!;
+  const pool = getPostgresPool();
+  const age = (id: string, minutes: number) => pool.query("UPDATE a2a_tasks SET updated_at = NOW() - $2::int * INTERVAL '1 minute' WHERE id = $1", [id, minutes]);
+
+  let answer!: () => void;
+  const answered = new Promise<void>(resolve => { answer = resolve; });
+  let started!: () => void;
+  const dispatched = new Promise<void>(resolve => { started = resolve; });
+  const cutOff = await ask('cut off while the provider works');
+  const lateRun = executeA2ATask(cutOff, async () => { started(); await answered; return { text: 'late', provider: 'fixture', model: 'fixture' }; });
+  await dispatched;
+  // The process ended between two attempts: the first one failed for a known reason.
+  const between = await ask('cut off between two attempts');
+  await pool.query("UPDATE a2a_tasks SET status = 'degraded', attempts = 1, error = 'provider unavailable' WHERE id = $1", [between.id]);
+  const waiting = await ask('still waiting for the owner');
+  for (const task of [cutOff, between]) await age(task.id, 59);
+  await age(waiting.id, 600);
+  await recoverInterruptedA2ATasks();
+  assert.deepEqual([(await read(cutOff.id)).status, (await read(between.id)).status], ['running', 'degraded'], 'live work keeps its hour');
+
+  for (const task of [cutOff, between]) await age(task.id, 61);
+  assert.equal(await recoverInterruptedA2ATasks(), 2);
+  assert.equal(await recoverInterruptedA2ATasks(), 0);
+  const settled = await read(cutOff.id);
+  assert.equal(toA2ATask(settled).status.state, 'TASK_STATE_FAILED');
+  assert.equal(settled.error, A2A_UNKNOWN_OUTCOME_ERROR);
+  assert.deepEqual([(await read(between.id)).status, (await read(between.id)).error], ['failed', 'provider unavailable']);
+  assert.equal((await read(waiting.id)).status, 'queued');
+
+  // A process that was only slow cannot turn the recorded end into a result.
+  answer();
+  await assert.rejects(lateRun, /must not be replayed/);
+  assert.equal((await read(cutOff.id)).status, 'blocked');
+}));
