@@ -100,7 +100,7 @@ import { getCryptographicAssetVerificationPolicy, initializeCryptographicAssetVe
 import { initializeMobileDeviceRegistry, registerMobileDevice, getMobileDevice, revokeMobileDevice, recordMobileTelemetry } from './src/lib/mobile/deviceRegistry';
 import { getAgentMinerSnapshot, runAgentMinerCycle, setAgentMinerRunning, setComputeWorkerAuthorization, startAgentMinerDaemon, restoreAgentMinerState } from './src/lib/agent-miner';
 import { initializeAgentMinerState } from './src/lib/agent-miner-state';
-import { type A2ATask, initializeA2ARuntime, getA2AProtocolManifest, discoverA2ACapabilities, createA2ATask, getA2ATask, getA2ATaskForProtocol, getA2ATaskForRequesterProtocol, getA2ATaskForIdempotencyKeyForProtocol, createA2ATaskForProtocol, listA2ATasks, listA2ATaskPageForProtocol, cancelA2ATaskForRequesterProtocol, executeA2ATask, verifySignedHandoff, runA2AE2ETest, a2aExecutorResultFromRegistry } from './src/lib/a2a-runtime';
+import { type A2ATask, initializeA2ARuntime, getA2AProtocolManifest, discoverA2ACapabilities, createA2ATask, getA2ATask, getA2ATaskForProtocol, getA2ATaskForRequesterProtocol, getA2ATaskForIdempotencyKeyForProtocol, createA2ATaskForProtocol, listA2ATasksForProtocol, listA2ATaskPageForProtocol, cancelA2ATaskForRequesterProtocol, executeA2ATask, verifySignedHandoff, runA2AE2ETest, a2aExecutorResultFromRegistry } from './src/lib/a2a-runtime';
 import { createA2AExpressRouter, configureA2AJsonRpcBodyParsing } from './src/lib/a2a-v1-express';
 import { createA2AMachineAuthRouter, createA2AMachineIdentityResolver, createPostgresA2AMachineClientStore, type A2AMachineAuthDependencies } from './src/lib/a2a-machine-auth';
 import { isAuthorizedA2AExecution } from './src/lib/a2a-v1';
@@ -2981,29 +2981,35 @@ app.get('/api/a2a/capabilities', (_req: Request, res: Response) => {
   res.json({ ok: true, capabilities: discoverA2ACapabilities(), protocol: getA2AProtocolManifest() });
 });
 
-app.get('/api/a2a/tasks', (req: Request, res: Response) => {
+app.get('/api/a2a/tasks', async (req: Request, res: Response) => {
   const auth = (req as AuthenticatedRequest).auth;
   const requesterUid = typeof auth?.uid === 'string' ? auth.uid.trim() : '';
   const mayReadAllTasks = Boolean((auth && isOwner(auth)) || isInternalServiceRequest(req));
   if (!requesterUid && !mayReadAllTasks) {
     return res.status(401).json({ ok: false, error: 'Authenticated requester identity is required' });
   }
-  const tasks = listA2ATasks(50, mayReadAllTasks ? undefined : requesterUid, mayReadAllTasks);
-  return res.json({ ok: true, tasks, protocol: getA2AProtocolManifest() });
+  try {
+    const tasks = await listA2ATasksForProtocol(50, mayReadAllTasks ? undefined : requesterUid, mayReadAllTasks);
+    return res.json({ ok: true, tasks, protocol: getA2AProtocolManifest() });
+  } catch (error) { return unexpectedError(res, 503, 'The requests could not be read', error); }
 });
 
-app.get('/api/a2a/tasks/:id', (req: Request, res: Response) => {
+app.get('/api/a2a/tasks/:id', async (req: Request, res: Response) => {
   const auth = (req as AuthenticatedRequest).auth;
   const requesterUid = typeof auth?.uid === 'string' ? auth.uid.trim() : '';
   const mayReadAllTasks = Boolean((auth && isOwner(auth)) || isInternalServiceRequest(req));
   if (!requesterUid && !mayReadAllTasks) {
     return res.status(401).json({ ok: false, error: 'Authenticated requester identity is required' });
   }
-  const task = getA2ATask(String(req.params.id));
-  if (!task || !canAccessAgentTask(task, requesterUid, mayReadAllTasks)) {
-    return res.status(404).json({ ok: false, error: 'A2A task not found' });
-  }
-  return res.json({ ok: true, task });
+  try {
+    const id = String(req.params.id);
+    // A request made a moment ago may still be on its way to the database.
+    const task = await getA2ATaskForProtocol(id) ?? getA2ATask(id);
+    if (!task || !canAccessAgentTask(task, requesterUid, mayReadAllTasks)) {
+      return res.status(404).json({ ok: false, error: 'A2A task not found' });
+    }
+    return res.json({ ok: true, task });
+  } catch (error) { return unexpectedError(res, 503, 'The request could not be read', error); }
 });
 
 /** Runs a task that the owner approved, on the one model route of this protocol. */

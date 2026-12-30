@@ -734,6 +734,7 @@ Closed with this record:
 - **Requests of other agents:** `POST /api/a2a/tasks` and protocol sends answered that approval is needed, but nothing took the owner's answer, so such a task could never run. The owner now approves or refuses it on the Connections screen or with `POST /api/a2a/tasks/:id/decision`. The decision is stored first, once for each task, and an approved task runs once at most.
 - **Evidence graph:** it was kept in memory, was empty after every restart and could be read without signing in. It is now read from the provenance ledger, and only the owner or the internal service can read it.
 - **Requests cut off by a crash:** when a server process ended while it worked on a request, the request stayed `running` for ever. After an hour without progress it now ends: with an unknown outcome when a provider call was open, otherwise with its last known error. It is never run again, and a late answer cannot change it.
+- **Reading a request:** `GET /api/a2a/tasks` and `GET /api/a2a/tasks/:id` answered from the memory of one process, so after a restart they knew no earlier request, and they could show a state that had since changed. Both now read the stored request.
 - **Refused mission requests:** when the database failed, the answer was a bare 503 and production logged nothing. The reason now goes to the server log.
 
 Three patch files at the repository root (`471-*.patch`, added by #1549) are not used by any script or document.
