@@ -201,6 +201,10 @@ test('names the server that answered instead of always naming the Cloudflare Wor
 });
 
 test('reads the application server\'s own answers: a passed database probe and a refused request', () => {
+  const generic = { checks: { database: { ok: true, source: 'postgresql-via-database-url' } } };
+  assert.equal(summarizeRuntime(generic).database, 'READ-ONLY PROBE PASSED');
+  assert.equal(summarizeRuntime({ checks: { database: { ok: false, source: 'postgresql-via-database-url' } } }).database, 'NOT VERIFIED');
+  assert.equal(summarizeRuntime({ checks: { database: { ok: true, source: 'unknown' } } }).database, 'NOT VERIFIED');
   assert.equal(summarizeRuntime(applicationServer.runtime).database, 'READ-ONLY PROBE PASSED');
   assert.equal(summarizeRuntime({ checks: { database: { ok: false, source: 'neon-postgresql' } } }).database, 'NOT VERIFIED');
   assert.equal(summarizeEndpoint(401, { ok: false, error: 'Authentication required' }).label, 'PROTECTED');
