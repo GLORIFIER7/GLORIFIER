@@ -5,6 +5,7 @@ import pytest
 
 from types import SimpleNamespace
 
+from app.providers import http as provider_http
 from app.providers.http import (
     ResponseBodyTooLargeError,
     await_with_deadline,
@@ -150,6 +151,39 @@ def test_cancels_and_releases_stream_when_read_times_out():
 
     assert response.body_reader.cancel_calls == 1
     assert response.body_reader.release_calls == 1
+
+
+def test_expired_deadline_still_requests_stream_cancellation_without_waiting(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(provider_http, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    class DeadlineOverrunReader(FakeReader):
+        async def read(self):
+            self.read_calls += 1
+            clock[0] = 2.0  # Event-loop delay has consumed all cleanup time.
+            raise TimeoutError("simulated expired read")
+
+        def cancel(self):
+            # JavaScript starts cancellation synchronously, then returns a promise.
+            self.cancel_calls += 1
+            self.cancellation = asyncio.get_running_loop().create_future()
+            return self.cancellation
+
+    response = FakeResponse([])
+    response.body_reader = DeadlineOverrunReader([])
+    response.body = FakeStream(response.body_reader)
+
+    async def scenario():
+        with pytest.raises(TimeoutError, match="simulated expired read"):
+            await read_bounded_response_text(response, max_bytes=16, timeout_seconds=1.0)
+        assert response.body_reader.cancel_calls == 1
+        assert response.body_reader.release_calls == 1
+        # The caller returned without waiting for the unresolved cancellation.
+        assert not response.body_reader.cancellation.done()
+        await asyncio.sleep(0)
+        assert response.body_reader.cancellation.cancelled()
+
+    asyncio.run(scenario())
 
 
 def test_stalled_cancellation_cannot_extend_absolute_deadline():

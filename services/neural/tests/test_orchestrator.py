@@ -407,3 +407,23 @@ def test_read_only_provider_readiness_can_run_without_enabling_inference():
     assert task.status == "NOT VERIFIED"
     assert task.evidence == ["inference:disabled", "execution:none"]
     assert provider.readiness_calls == 1, "task execution must not invoke readiness or inference"
+
+
+def test_invalid_approval_shape_cannot_reach_either_orchestrator_transport():
+    class BothTransports(FakeProvider):
+        async def ainfer(self, prompt: str) -> InferenceResult:
+            return self.infer(prompt)
+
+    registry = ProviderRegistry()
+    provider = BothTransports()
+    registry.register(provider)
+    runner = Orchestrator(registry, allow_inference=True, provider_name="fake")
+    # Direct internal construction bypasses HTTP schema validation; both actual
+    # preflights must still fail closed rather than treating falsey values as consent.
+    for flag in (0, None, [], {}):
+        request = TaskRequest.model_construct(task="synthetic", require_approval=flag)
+        for response in (runner.run(request), asyncio.run(runner.arun(request))):
+            assert response.status == "DEGRADED"
+            assert response.evidence == ["policy:deny"]
+            assert response.result is None
+    assert provider.calls == 0
