@@ -51,6 +51,21 @@ const cases = [
     // allow is not authorization and must not override either denial.
     expectedPreview: 'allow',
   }))),
+  ...[null, 0, 1, "false", "true", [], {}].map(approval => ({
+    name: 'malformed authority flag ' + JSON.stringify(approval),
+    capability: 'deploy.production', humanApproved: approval as unknown as boolean,
+    // A malformed opt-out cannot turn the Python read-only gate into permission.
+    actionClass: 'read_only', requireApproval: approval, risk: 'critical',
+    expectedCapability: [false, true], expectedNeural: [false, true],
+    expectedPreview: 'require_approval',
+  })),
+  ...[null, 0, [], {}].map(action => ({
+    name: 'malformed capability shape ' + JSON.stringify(action),
+    capability: action, humanApproved: true,
+    actionClass: action, requireApproval: false, risk: 'low',
+    expectedCapability: [false, true], expectedNeural: [false, true],
+    expectedPreview: 'deny',
+  })),
   {
     name: 'read-only action with a separate NEURAL approval requirement',
     capability: 'read.repository', humanApproved: false,
@@ -90,7 +105,7 @@ print(json.dumps(results))
       assert.deepEqual(neuralResults[index], fixture.expectedNeural);
       // Even a self-attested preview must not grant execution.
       const preview = evaluateGeasPolicyPreview({
-        actorType: 'agent', action: fixture.capability, risk: fixture.risk,
+        actorType: 'agent', action: fixture.capability as string, risk: fixture.risk,
         hasEvidence: true, evidenceVerified: true,
       });
       assert.equal(preview.decision, fixture.expectedPreview);
