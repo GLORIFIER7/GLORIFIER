@@ -26,6 +26,19 @@ test('Linux host-agent contract rejects arbitrary commands and unsupported actio
   assert.equal(isLinuxHostAgentAction('*'), false);
 });
 
+test('a future allowlisted action without a diagnostic schema fails closed', () => {
+  // Simulate allowlist/schema drift in this isolated synchronous test; restore
+  // the original allowlist even if the assertion fails.
+  const actions = LINUX_HOST_AGENT_ACTIONS as unknown as string[];
+  actions.push('fixture.future');
+  try {
+    assert.equal(isLinuxHostAgentAction('fixture.future'), true);
+    assert.throws(() => normalizeLinuxHostTaskResult('fixture.future' as (typeof LINUX_HOST_AGENT_ACTIONS)[number], {
+      status: 'succeeded', result: {},
+    }), /Unhandled Linux host diagnostic action/);
+  } finally { actions.pop(); }
+});
+
 test('Linux host-agent contract accepts only generated runtime and task identifiers', () => {
   assert.equal(isSafeLinuxHostRuntimeId('linux-123e4567-e89b-42d3-a456-426614174000'), true);
   assert.equal(isSafeLinuxHostRuntimeId('linux-../../etc/passwd'), false);

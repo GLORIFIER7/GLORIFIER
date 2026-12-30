@@ -112,6 +112,10 @@ function nonnegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+function rejectUnhandledDiagnostic(_action: never): never {
+  throw new Error('Unhandled Linux host diagnostic action');
+}
+
 function normalizeLinuxHostDiagnosticResult(action: LinuxHostAgentAction, result: Record<string, unknown>): Record<string, unknown> {
   const invalid = () => new Error(`Invalid ${action} diagnostic result`);
   switch (action) {
@@ -141,6 +145,9 @@ function normalizeLinuxHostDiagnosticResult(action: LinuxHostAgentAction, result
       return { mount, totalBytes, usedBytes, freeBytes };
     }
   }
+  // Adding an action to the union without a schema must fail compilation;
+  // runtime drift must also fail closed rather than hash undefined as {}.
+  return rejectUnhandledDiagnostic(action);
 }
 
 export function normalizeLinuxHostTaskResult(action: LinuxHostAgentAction, input: unknown): LinuxHostTaskResult {
