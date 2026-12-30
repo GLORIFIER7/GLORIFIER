@@ -93,6 +93,55 @@ class ExecutionTests(unittest.TestCase):
                 self.ledger.finish(self.worker,self.token,job,claim['lease'],
                                    {'status':'failed','reason':'INSPECTION_FAILED'})
 
+    def test_plain_receipt_bytes_match_utf8_producer(self):
+        from gcef import inspect_page, MAX_TEXT
+        for text in ('', 'é😀\r\n', '😀'*MAX_TEXT, '😀'*MAX_TEXT+'é'):
+            with self.subTest(length=len(text)):
+                body=text.encode('utf-8')
+                with patch('gcef.resolve_public',return_value='93.184.216.34'), patch('gcef.fetch_pinned',return_value=(200,'text/plain',body)):
+                    receipt=inspect_page(self.plan['url'],set(self.plan['hosts']))
+                job=self.ledger.submit(self.plan); claim=self.ledger.claim(self.worker,self.token)
+                prefix_size=len(receipt['text'].encode('utf-8'))
+                if receipt['textTruncated']:
+                    invalid_sizes={0,len(receipt['text']),prefix_size}
+                else:
+                    invalid_sizes={prefix_size+1,max(0,prefix_size-1),len(receipt['text'])}-{prefix_size}
+                for size in sorted(invalid_sizes):
+                    with self.assertRaisesRegex(Denied,'RESULT_DENIED'):
+                        self.ledger.finish(self.worker,self.token,job,claim['lease'],
+                                           {'status':'succeeded','receipt':dict(receipt,bodyBytes=size)})
+                    self.assertIsNone(self.ledger.status(job)['result'])
+                self.ledger.finish(self.worker,self.token,job,claim['lease'],{'status':'succeeded','receipt':receipt})
+                self.assertEqual(self.ledger.status(job)['state'],'succeeded')
+
+    def test_truncation_flags_require_producer_boundary(self):
+        from gcef import inspect_page, MAX_TEXT
+        for title_len,text_len in ((1,1),(256,MAX_TEXT),(257,MAX_TEXT+1)):
+            # The prefix is Unicode code points, not UTF-8 byte length.
+            body=('<title>'+'é'*title_len+'</title><p>'+'😀'*text_len+'</p>').encode('utf-8')
+            with patch('gcef.resolve_public',return_value='93.184.216.34'), patch('gcef.fetch_pinned',return_value=(200,'text/html',body)):
+                receipt=inspect_page(self.plan['url'],set(self.plan['hosts']))
+            job=self.ledger.submit(self.plan); claim=self.ledger.claim(self.worker,self.token)
+            for key in ('title','text'):
+                with self.subTest(key=key,title_len=title_len,text_len=text_len):
+                    corrupt=dict(receipt,**{key:'x',key+'Truncated':True})
+                    with self.assertRaisesRegex(Denied,'RESULT_DENIED'):
+                        self.ledger.finish(self.worker,self.token,job,claim['lease'],{'status':'succeeded','receipt':corrupt})
+                    self.assertIsNone(self.ledger.status(job)['result'])
+            self.ledger.finish(self.worker,self.token,job,claim['lease'],{'status':'succeeded','receipt':receipt})
+            self.assertEqual(self.ledger.status(job)['state'],'succeeded')
+
+    def test_links_truncation_can_precede_approval_filtering(self):
+        from gcef import inspect_page
+        body=''.join('<a href="https://other.com/'+str(i)+'">x</a>' for i in range(129)).encode('utf-8')
+        with patch('gcef.resolve_public',return_value='93.184.216.34'), patch('gcef.fetch_pinned',return_value=(200,'text/html',body)):
+            receipt=inspect_page(self.plan['url'],set(self.plan['hosts']))
+        self.assertTrue(receipt['linksTruncated'])
+        self.assertEqual(receipt['links'],[])
+        job=self.ledger.submit(self.plan); claim=self.ledger.claim(self.worker,self.token)
+        self.ledger.finish(self.worker,self.token,job,claim['lease'],{'status':'succeeded','receipt':receipt})
+        self.assertEqual(self.ledger.status(job)['state'],'succeeded')
+
     def test_durable_across_connections_and_expiry(self):
         job=self.ledger.submit(self.plan)
         reopened=Ledger(Path(self.tmp.name)/'ledger.db',now=lambda:self.clock)

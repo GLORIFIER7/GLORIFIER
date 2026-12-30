@@ -66,10 +66,18 @@ def validate_receipt(receipt,plan):
         raise Denied('RESULT_DENIED')
     for key,limit in (('title',256),('text',MAX_TEXT)):
         value=receipt[key]
-        if type(value) is not str or len(value)>limit:
+        if (type(value) is not str or len(value)>limit
+                or (receipt[key+'Truncated'] and len(value)!=limit)):
             raise Denied('RESULT_DENIED')
         try: value.encode('utf-8','strict')
         except UnicodeError: raise Denied('RESULT_DENIED') from None
+    # Plain text is the original strict UTF-8 body or its prefix. HTML
+    # extraction may instead remove markup, entities and whitespace.
+    if receipt['contentType']=='text/plain':
+        prefix_bytes=len(receipt['text'].encode('utf-8'))
+        if (receipt['textTruncated'] and receipt['bodyBytes']<=prefix_bytes
+                or not receipt['textTruncated'] and receipt['bodyBytes']!=prefix_bytes):
+            raise Denied('RESULT_DENIED')
     # A timestamp is claimed evidence, not an independently trusted clock.
     stamp=receipt['observedAt']
     if type(stamp) is not str or len(stamp)>32:
