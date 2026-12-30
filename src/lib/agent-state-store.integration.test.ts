@@ -7,6 +7,7 @@ import { Client, Pool } from 'pg';
 import { PostgresAgentStateStore, type AgentStateQuery } from './agent-state-store.ts';
 // CI runs only the database test files its workflow names, so this one brings its neighbour along.
 import './database-connection-loss.postgres.integration.test.ts';
+import './ai/model-trust.postgres.integration.test.ts';
 
 let adminPool: Pool | undefined;
 let pool: Pool | undefined;
