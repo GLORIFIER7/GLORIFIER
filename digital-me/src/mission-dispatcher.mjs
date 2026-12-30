@@ -79,9 +79,9 @@ export async function dispatchMission(id,deps={}){
   const authorized=async()=>{const g=await getAuthorization({missionId:id,repository:REPO,base});const m=await readMain();return grantValid(g,id,base,now())&&g.recipeId===recipeId&&g.grantId===grantId&&(codex?sameCodexGrant(g.codexScope,codexScope):!Object.hasOwn(g,'codexScope'))&&m?.sha===base&&m.verified===true&&m.reason==='valid';};
   // Renew only during candidate work. Drain any renewal before changing phase
   // or handing the publisher a fence with a fixed version and expiry.
-  let renewal, leaseLost=false;
+  let renewal, leaseLost=false, checkingOwnership=false;
   const heartbeat=setInterval(()=>{
-    if(renewal||leaseLost)return;
+    if(renewal||leaseLost||checkingOwnership)return;
     renewal=(async()=>{
       const at=now();
       if(at>=expires||!await own()){leaseLost=true;return;}
@@ -99,15 +99,29 @@ export async function dispatchMission(id,deps={}){
   },LEASE_MS/3);
   heartbeat.unref();
   const drain=async()=>{clearInterval(heartbeat);await renewal;return !leaseLost&&await own();};
+  // Candidate admission reads the same lease version as renewal. Prevent a
+  // new renewal from starting during the check, and finish an in-flight one
+  // before revalidating the grant and durable lease.
+  const candidateAuthority=async()=>{
+    checkingOwnership=true;
+    try{
+      await renewal;
+      if(leaseLost)return 'lost';
+      if(!await authorized())return 'denied';
+      return await own()?'authorized':'lost';
+    }finally{checkingOwnership=false;}
+  };
   let candidate;
   try{
     // A grant can be revoked while the durable claim is written. Revalidate
     // immediately before starting candidate work, and again before verification.
-    if(!await authorized())return await drain()?stop('DENIED'):quarantine();
-    if(!await own()){await drain();return quarantine();}
+    const admission=await candidateAuthority();
+    if(admission==='denied')return await drain()?stop('DENIED'):quarantine();
+    if(admission==='lost'){await drain();return quarantine();}
     candidate=await prepare({missionId:id,base,recipeId,...(codexScope?{codexScope}:{})});
-    if(!await authorized())return await drain()?stop('DENIED'):quarantine();
-    if(!await own()){await drain();return quarantine();}
+    const verificationAdmission=await candidateAuthority();
+    if(verificationAdmission==='denied')return await drain()?stop('DENIED'):quarantine();
+    if(verificationAdmission==='lost'){await drain();return quarantine();}
     if(codex&&candidate?.status==='already-applied'){await drain();return quarantine();}
     if(candidate?.status==='already-applied'&&!await drain())return quarantine();
     if(candidate?.status==='already-applied')return await transition('already-applied','blocked','ALREADY_APPLIED')?result('ALREADY_APPLIED'):result('RECONCILIATION_REQUIRED');
