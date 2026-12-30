@@ -8,7 +8,9 @@ function env(name: string): string | undefined {
 function secureEndpoint(value: string): boolean {
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' || url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+    if (url.username || url.password || url.search || url.hash) return false;
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    return url.protocol === 'https:' || (url.protocol === 'http:' && loopback);
   } catch {
     return false;
   }
@@ -31,34 +33,38 @@ export function listComputeResources(): ComputeResource[] {
   const ollama = env('OLLAMA_BASE_URL');
   const ollamaToken = env('OLLAMA_AUTH_TOKEN');
   if (ollama) {
-    const authenticated = Boolean(ollamaToken) && secureEndpoint(ollama);
+    // Match the existing Ollama provider opt-in. A configured bearer alone is
+    // not authorization. Neither readiness nor this flag proves free entitlement.
+    const models = (env('OLLAMA_MODELS') || env('OLLAMA_MODEL') || '').split(',').map(v => v.trim()).filter(Boolean);
+    const configured = models.length > 0 && Boolean(ollamaToken) && process.env.OLLAMA_AUTHORIZED === 'true' && secureEndpoint(ollama);
     resources.push({
       id: 'ollama-gpu',
       name: 'Self-Hosted Ollama Inference',
       kind: 'gpu',
       provider: 'Self-hosted / Ollama',
-      status: authenticated ? 'ready' : 'degraded',
+      status: configured ? 'ready' : 'degraded',
       endpoint: ollama,
       concurrency: Math.max(1, Number(env('OLLAMA_CONCURRENCY') || 2)),
-      models: (env('OLLAMA_MODELS') || env('OLLAMA_MODEL') || '').split(',').map(v => v.trim()).filter(Boolean),
-      capabilities: ['llm-inference', 'code', 'reasoning', 'local-data', ...(authenticated ? ['authenticated'] : [])]
+      models,
+      capabilities: ['llm-inference', 'code', 'reasoning', 'local-data', ...(configured ? ['credential-configured'] : [])]
     });
   }
 
   const worker = env('GLORIFIER_COMPUTE_WORKER_URL');
   const workerToken = env('GLORIFIER_COMPUTE_WORKER_TOKEN');
   if (worker) {
-    const authenticated = Boolean(workerToken) && secureEndpoint(worker);
+    const models = (env('GLORIFIER_WORKER_MODELS') || '').split(',').map(v => v.trim()).filter(Boolean);
+    const configured = models.length > 0 && Boolean(workerToken) && secureEndpoint(worker);
     resources.push({
       id: 'remote-gpu-worker',
       name: 'External GPU Worker',
       kind: 'worker',
       provider: env('GLORIFIER_COMPUTE_WORKER_PROVIDER') || 'External GPU',
-      status: authenticated ? 'ready' : 'degraded',
+      status: configured ? 'ready' : 'degraded',
       endpoint: worker,
       concurrency: Math.max(1, Number(env('GLORIFIER_WORKER_CONCURRENCY') || 4)),
-      models: (env('GLORIFIER_WORKER_MODELS') || '').split(',').map(v => v.trim()).filter(Boolean),
-      capabilities: ['llm-inference', 'batch', 'embedding', 'code', 'gpu', ...(authenticated ? ['authenticated'] : [])]
+      models,
+      capabilities: ['llm-inference', 'batch', 'embedding', 'code', 'gpu', ...(configured ? ['credential-configured'] : [])]
     });
   }
 
