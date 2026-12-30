@@ -31,9 +31,9 @@ The server does not expose GitHub write, merge, deployment, secret, or credentia
 - Upstream GitHub responses are bounded at 1,000,000 bytes; requests use an eight-second timeout and manual redirect handling.
 - A supplied `Origin` must match the request origin. Requests without an `Origin` header are accepted.
 - Tool calls pass through the Cloudflare `MCP_RATE_LIMITER` binding. The checked-in Wrangler configuration specifies 10 calls per 60 seconds. A rate-limiter service error fails closed with `503`.
-- Legacy JSON-RPC methods include `initialize`, `ping`, `tools/list`, and `tools/call`, and since 2026-12-28 also the resource, prompt and completion methods listed [below](#same-catalog-for-the-2025-revisions--2026-12-28). Modern methods include `server/discover`, `tools/list`, and `tools/call`. Modern unknown methods return HTTP `404` with JSON-RPC `-32601`; version/header failures return HTTP `400` with protocol-specific errors. Notifications, and JSON-RPC responses that a client posts, return `202` without a body.
+- Legacy JSON-RPC methods include `initialize`, `ping`, `tools/list`, and `tools/call`, and since 2026-12-28 also the resource, prompt and completion methods listed [below](#same-catalog-for-the-2025-revisions--2026-12-28). Modern methods include `server/discover`, `tools/list`, `tools/call`, and the same bounded resource, prompt and completion methods. Modern unknown methods return HTTP `404` with JSON-RPC `-32601`; version/header failures return HTTP `400` with protocol-specific errors. Notifications, and JSON-RPC responses that a client posts, return `202` without a body.
 - JSON-RPC batches are accepted only for `2025-03-26` (also the default when `MCP-Protocol-Version` is absent), because that revision requires servers to receive them. A batch holds at most 10 messages, each tool call consumes its own quota, `initialize` is refused inside a batch, and replies come back as one JSON array. Every other revision still rejects arrays with `400`.
-- The endpoint returns JSON responses. It does not implement a server-sent-events GET stream or session state; GET is intentionally rejected.
+- The endpoint returns JSON by default. A tool call with a progress token and an accepted `text/event-stream` response may open a request-scoped SSE stream. It does not implement a server-sent-events GET stream or session state; GET is intentionally rejected.
 
 ### Protocol-version qualification
 
@@ -45,7 +45,7 @@ The main-branch endpoint includes the modern, stateless `2026-07-28` request pat
 - Unsupported versions return HTTP `400` with `-32022` and the supported versions for that protocol era; protocol/header mismatches return HTTP `400` with `-32020`; missing required client capabilities return HTTP `400` with `-32602`.
 - Legacy `initialize`, `ping`, `tools/list`, and `tools/call` remain available for the 2025 protocol versions. The modern stateless path does not require the legacy initialize handshake.
 
-The modern endpoint remains intentionally limited to the fixed four read-only GitHub tools for the public `GLORIFIER7/GLORIFIER` repository. It does not advertise resources or prompts, because those operations are not implemented. It returns JSON responses but does not implement per-request SSE streams, subscriptions/listen, or stream cancellation. Local source tests and CI do not replace independent external MCP client/server tests or the official conformance suite. Do not mark the broader MCP capability VERIFIED from local fixtures or CI alone.
+The modern endpoint remains intentionally limited to the fixed four read-only GitHub tools for the public `GLORIFIER7/GLORIFIER` repository and the bounded public resource, prompt and completion catalog described below. Modern tool calls propagate the originating request's disconnect signal to their upstream GitHub fetch, both for ordinary JSON results and request-scoped progress SSE; cancellation before dispatch prevents a new upstream request. This does not refund quota already reserved, abort another request, change legacy 2025 execution semantics, or implement session state or subscriptions/listen. Actual Cloudflare disconnect propagation remains subject to live verification. Local source tests and CI do not replace independent external MCP client/server tests or the official conformance suite. Do not mark the broader MCP capability VERIFIED from local fixtures or CI alone.
 
 ## Relationship to the broader A2A/MCP capability
 
@@ -54,7 +54,7 @@ The repository capability `protocol.a2a-mcp-adapters` covers general standards-b
 The fixed-scope GitHub MCP route and new A2A discovery surface do not establish:
 
 - a general-purpose MCP adapter for arbitrary configured providers or repositories;
-- MCP resources or prompts; only the four read-only GitHub tools are advertised;
+- general-purpose MCP resources or prompts beyond the bounded public catalog;
 - a live, authenticated A2A 1.0.1 message/task backend; `/api/a2a/v1` remains an authenticated proxy to the owner-configured backend;
 - external-client interoperability with Claude, ChatGPT, or another MCP client;
 - authenticated private-repository access.

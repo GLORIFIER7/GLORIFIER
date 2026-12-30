@@ -352,6 +352,8 @@ const fetchGithubApi = (url: URL, readToken?: string, signal?: AbortSignal): Pro
   });
   const normalizedToken = readToken?.trim();
   if (normalizedToken) requestHeaders.set('Authorization', `Bearer ${normalizedToken}`);
+  // Do not start an upstream request if a modern client disconnected during admission.
+  if (signal?.aborted) throw new Error('MCP request was cancelled.');
   return fetch(requestUrl.href, {
     method: 'GET',
     headers: requestHeaders,
@@ -995,7 +997,8 @@ const handleToolCall = async (
     onProgress?.(2);
     return response;
   } catch (error) {
-    const messageText = error instanceof Error ? error.message : 'GitHub request failed.';
+    const messageText = signal?.aborted ? 'MCP request was cancelled.'
+      : error instanceof Error ? error.message : 'GitHub request failed.';
     return respondWithToolResult({
       content: [{ type: 'text', text: messageText }],
       isError: true,
@@ -1026,7 +1029,9 @@ const handleProgressToolCall = (
   if (token === undefined || typeof params.name !== 'string' ||
       (fixture ? params.arguments !== undefined && !isRecord(params.arguments)
         : 'error' in validateToolArguments(params.name, params.arguments))) {
-    return handleToolCall(id, paramsValue, modern, readToken, undefined, fixtures);
+    // Modern HTTP disconnect semantics also apply to ordinary JSON responses,
+    // not only calls that opt into progress SSE. Legacy reads remain independent.
+    return handleToolCall(id, paramsValue, modern, readToken, undefined, fixtures, modern ? request.signal : undefined);
   }
   const encoder = new TextEncoder();
   let cancelled = false;
