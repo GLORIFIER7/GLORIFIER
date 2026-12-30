@@ -64,6 +64,67 @@ test('OpenAI-compatible provider forwards exact model and caller abort signal', 
   }
 });
 
+test('OpenAI-compatible profiles refuse unsafe destinations before sending credentials or prompts', async (t) => {
+  const prior = process.env;
+  process.env = { GLR_TEST_OPENAI_KEY: 'fixture-bearer', GLR_TEST_OPENAI_MODEL: 'fixture' };
+  t.after(() => { process.env = prior; });
+  const transport = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    model: 'fixture', choices: [{ finish_reason: 'stop', message: { content: 'answer' } }],
+  }));
+  const provider = new OpenAICompatibleProvider({
+    id: 'openai', name: 'fixture', apiKeyEnv: 'GLR_TEST_OPENAI_KEY',
+    baseUrlEnv: 'GLR_TEST_OPENAI_BASE', modelEnv: 'GLR_TEST_OPENAI_MODEL',
+  });
+  const request = { messages: [{ role: 'user' as const, content: 'fixture input' }] };
+  for (const endpoint of [
+    'http://provider.example.invalid/v1',
+    'ftp://localhost/v1',
+    'http://localhost.example.invalid/v1',
+    'http://2130706433/v1',
+    'http://127.1/v1',
+    'https://profile-user:fixture-secret@provider.example.invalid/v1',
+    'https://@provider.example.invalid/v1',
+    'https://provider.example.invalid/v1?api_key=fixture-secret',
+    'https://provider.example.invalid/v1#fixture-secret',
+    'https://provider.example.invalid/v1?',
+    'https://provider.example.invalid/v1#',
+    'https://provider.example.invalid\\@other.example.invalid/v1',
+    'https:provider.example.invalid/v1',
+  ]) {
+    process.env.GLR_TEST_OPENAI_BASE = endpoint;
+    await assert.rejects(provider.generate(request), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.doesNotMatch(error.message, /fixture-secret|profile-user|fixture-bearer/);
+      return true;
+    }, 'unsafe profile must be refused: ' + endpoint.split(/[?#]/, 1)[0]);
+    assert.equal(provider.status(), 'disconnected');
+    assert.equal(provider.endpointUrl(), null);
+  }
+  assert.equal(transport.mock.callCount(), 0);
+});
+
+test('OpenAI-compatible profiles retain HTTPS gateways and literal local model endpoints', async (t) => {
+  const prior = process.env;
+  process.env = { GLR_TEST_OPENAI_KEY: 'fixture-bearer', GLR_TEST_OPENAI_MODEL: 'fixture' };
+  t.after(() => { process.env = prior; });
+  const requests: Array<{ url: string; auth: string | null }> = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({ url: String(input), auth: new Headers(init?.headers).get('authorization') });
+    return Response.json({ model: 'fixture', choices: [{ finish_reason: 'stop', message: { content: 'answer' } } ] });
+  });
+  const provider = new OpenAICompatibleProvider({
+    id: 'openai', name: 'fixture', apiKeyEnv: 'GLR_TEST_OPENAI_KEY',
+    baseUrlEnv: 'GLR_TEST_OPENAI_BASE', modelEnv: 'GLR_TEST_OPENAI_MODEL',
+  });
+  for (const endpoint of ['https://provider.example.invalid/v1', 'http://localhost:1234/v1', 'http://127.0.0.1:1234/v1', 'http://[::1]:1234/v1']) {
+    process.env.GLR_TEST_OPENAI_BASE = endpoint + '/';
+    assert.equal(provider.status(), 'connected');
+    assert.equal((await provider.generate({ messages: [{ role: 'user', content: 'fixture input' }] })).text, 'answer');
+    assert.deepEqual(requests.at(-1), { url: endpoint + '/chat/completions', auth: 'Bearer fixture-bearer' });
+  }
+  assert.equal(requests.length, 4);
+});
+
 test('Anthropic sends one request without following redirects and preserves cancellation', async (t) => {
   const previousKey = process.env.ANTHROPIC_API_KEY;
   process.env.ANTHROPIC_API_KEY = 'synthetic-key';
