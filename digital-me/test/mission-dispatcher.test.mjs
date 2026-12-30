@@ -118,3 +118,64 @@ test('revoked owner grant cannot renew a candidate execution lease',async t=>{
  assert.equal((await dispatchMission(id,f.deps)).status,'RECONCILIATION_REQUIRED');
  assert.equal(renewed,new Date(start+300_000).toISOString());assert.equal(f.writes(),0);
 });
+
+for(const boundary of ['preparation','verification']){
+ test('ownership read racing renewal does not quarantine before '+boundary,async t=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  const f=fixture();
+  let prepared=false,interposed=false;
+  const get=f.deps.store.get;
+  f.deps.store.get=async()=>{
+   const snapshot=await get();
+   if(!interposed&&snapshot.status==='executing'&&prepared===(boundary==='verification')){
+    interposed=true;
+    f.advance(100_000);
+    t.mock.timers.tick(100_000);
+    await new Promise(resolve=>setImmediate(resolve));
+   }
+   return snapshot;
+  };
+  f.deps.prepare=async()=>{prepared=true;return f.candidate;};
+  f.deps.verifyCandidate=async()=>{
+   assert.ok(interposed);
+   return true;
+  };
+  assert.equal((await dispatchMission(id,f.deps)).status,'SIGNED_DRAFT_VERIFIED');
+  assert.equal(f.writes(),1);
+ });
+}
+
+for(const revoked of [false,true]){
+ test('candidate authority waits for in-flight renewal and rechecks grant (revoked='+revoked+')',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  const f=fixture();
+  const auth=f.deps.getAuthorization;
+  let hold=false,renewalEntered=false,verifications=0;
+  f.deps.getAuthorization=async(...args)=>{
+   if(hold){
+    hold=false;
+    renewalEntered=true;
+    await new Promise(resolve=>setImmediate(resolve));
+    if(revoked)f.auth.revoked=true;
+   }
+   return auth(...args);
+  };
+  f.deps.prepare=async()=>{
+   hold=true;
+   f.advance(100_000);
+   t.mock.timers.tick(100_000);
+   return f.candidate;
+  };
+  f.deps.verifyCandidate=async()=>{
+   verifications++;
+   assert.ok(renewalEntered);
+   assert.equal(f.row().leaseExpiresAt,new Date(start+400_000).toISOString());
+   return true;
+  };
+  const outcome=await dispatchMission(id,f.deps);
+  assert.ok(renewalEntered);
+  assert.equal(outcome.status,revoked?'RECONCILIATION_REQUIRED':'SIGNED_DRAFT_VERIFIED');
+  assert.equal(verifications,revoked?0:1);
+  assert.equal(f.writes(),revoked?0:1);
+ });
+}
