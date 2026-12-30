@@ -533,6 +533,46 @@ void test('in-flight local compute output is withheld after endpoint or authoriz
   assert.equal(request.mock.callCount(), 4);
 });
 
+void test('compute pins one requested identity and releases only the currently authorized served identity', async (t) => {
+  const environment = process.env;
+  const configured = {
+    OLLAMA_BASE_URL: 'http://localhost:11434', OLLAMA_AUTH_TOKEN: 'fixture', OLLAMA_AUTHORIZED: 'true', OLLAMA_MODELS: 'fixture',
+    GLORIFIER_COMPUTE_WORKER_URL: 'https://worker.example.invalid', GLORIFIER_COMPUTE_WORKER_TOKEN: 'fixture', GLORIFIER_WORKER_MODELS: 'fixture',
+  };
+  process.env = { ...configured };
+  t.after(() => { process.env = environment; });
+  t.mock.method(console, 'warn', () => {});
+  let currentModels = 'fixture:latest';
+  let servedModel = 'fixture:latest';
+  const dispatched: string[] = [];
+  const request = t.mock.method(globalThis, 'fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
+    dispatched.push(JSON.parse(String(init?.body)).model);
+    process.env.OLLAMA_MODELS = currentModels;
+    return Response.json({ model: servedModel, done: true, done_reason: 'stop', response: 'answer' });
+  });
+  // A caller-supplied model must not be re-read between selection and dispatch.
+  let reads = 0;
+  const task = { id: 'task-pinned', objective: 'a task', taskType: 'inference' as const,
+    get preferredModel() { return ++reads === 1 ? 'fixture' : 'not-authorized'; } };
+  const result = await executeComputeTask(task);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.model, 'fixture');
+  assert.equal(result.servedModel, 'fixture:latest');
+  assert.equal(reads, 1);
+
+  for (const [catalog, actual] of [['fixture:other', 'fixture:latest'], ['fixture:latest', 'fixture:other']]) {
+    process.env = { ...configured };
+    currentModels = catalog;
+    servedModel = actual;
+    const refused = await executeComputeTask({ id: 'task-pinned', objective: 'a task', taskType: 'inference', preferredModel: 'fixture' });
+    assert.equal(refused.status, 'failed');
+    assert.equal(refused.dispatchOutcome, 'unconfirmed');
+    assert.equal(refused.text, undefined);
+  }
+  assert.deepEqual(dispatched, ['fixture', 'fixture', 'fixture']);
+  assert.equal(request.mock.callCount(), 3, 'never redispatch after refused release');
+});
+
 void test('independent worker results must bind the task ID, completion and actual served model', async (t) => {
   const environment = process.env;
   process.env = {
