@@ -91,10 +91,23 @@ def read_memory_info(path: str = "/proc/meminfo") -> dict[str, int]:
                 continue
     if wanted - values.keys():
         raise AgentError("memory information is incomplete")
+    total, available = values["MemTotal"], values["MemAvailable"]
+    # The server stores exact safe integers and refuses inconsistent facts.
+    if not 0 < total <= 2**53 - 1 or not 0 <= available <= total:
+        raise AgentError("memory information is inconsistent")
+    return {"totalKb": total, "availableKb": available, "usedKb": total - available}
+
+
+def host_facts() -> dict[str, str]:
+    # Truncation can introduce trailing whitespace. Both payload producers must
+    # emit canonical values so the server can hash a receipt without changing it.
     return {
-        "totalKb": values["MemTotal"],
-        "availableKb": values["MemAvailable"],
-        "usedKb": max(0, values["MemTotal"] - values["MemAvailable"]),
+        "agentVersion": AGENT_VERSION,
+        "hostname": platform.node().strip()[:128].strip() or "unknown",
+        "distribution": read_os_release().strip()[:80].strip(),
+        "kernelRelease": platform.release().strip()[:128].strip(),
+        "architecture": platform.machine().strip()[:32].strip(),
+        "pythonVersion": platform.python_version().strip(),
     }
 
 
@@ -103,14 +116,7 @@ def execute_action(action: str) -> dict[str, Any]:
     if not isinstance(action, str) or action not in ALLOWED_ACTIONS:
         raise ValueError("unsupported Linux host-agent action")
     if action == "host.info":
-        return {
-            "hostname": platform.node()[:128] or "unknown",
-            "distribution": read_os_release()[:80],
-            "kernelRelease": platform.release()[:128],
-            "architecture": platform.machine()[:32],
-            "pythonVersion": platform.python_version(),
-            "agentVersion": AGENT_VERSION,
-        }
+        return host_facts()
     if action == "memory.info":
         return read_memory_info()
     usage = shutil.disk_usage("/")
@@ -185,14 +191,7 @@ class LinuxHostAgentClient:
         return data
 
     def heartbeat(self) -> dict[str, Any]:
-        payload = {
-            "agentVersion": AGENT_VERSION,
-            "hostname": (platform.node() or "unknown")[:128],
-            "distribution": read_os_release()[:80],
-            "kernelRelease": platform.release()[:128],
-            "architecture": platform.machine()[:32],
-            "pythonVersion": platform.python_version(),
-        }
+        payload = host_facts()
         return self._post("/api/linux/agent/" + self.runtime_path + "/heartbeat", payload)
 
     def claim_task(self) -> dict[str, Any] | None:

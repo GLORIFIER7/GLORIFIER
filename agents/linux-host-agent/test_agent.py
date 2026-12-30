@@ -56,6 +56,23 @@ class LinuxHostAgentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     AGENT.execute_action(unsafe)
 
+    def test_heartbeat_and_host_diagnostic_share_canonical_truncated_facts(self):
+        client = AGENT.LinuxHostAgentClient.__new__(AGENT.LinuxHostAgentClient)
+        client.runtime_path = "fixture"
+        client._post = mock.Mock(side_effect=lambda _path, body: body)
+        with mock.patch.object(AGENT, "read_os_release", return_value="A" * 79 + " Linux"):
+            heartbeat = client.heartbeat()
+            result = AGENT.execute_action("host.info")
+        self.assertEqual(heartbeat, result)
+        self.assertEqual(result["distribution"], "A" * 79)
+
+    def test_inconsistent_memory_facts_are_reported_as_probe_failure(self):
+        client = mock.Mock()
+        client.claim_task.return_value = {"taskId": "fixture", "action": "memory.info", "leaseToken": "fixture"}
+        with mock.patch.object(AGENT.Path, "read_text", return_value="MemTotal: 100 kB\nMemAvailable: 101 kB\n"):
+            self.assertEqual(AGENT.run_once(client), (True, False))
+        client.submit_result.assert_called_once_with("fixture", "fixture", {"status": "failed", "errorCode": "probe_failed"})
+
     def test_run_once_reports_diagnostic_failure_after_persisting_receipt(self):
         task_id = "linux-task-123e4567-e89b-42d3-a456-426614174000"
 
