@@ -436,3 +436,26 @@ test('v2 reviewed import refuses corrupt stored revisions and dangling head poin
     assert.ok(mocked.calls.every(sql => !/^(?:INSERT|UPDATE|DELETE) /.test(sql)));
   }
 });
+
+
+test('v2 apply establishes repeatable read before lock and never retries a serialization refusal', async () => {
+  const { PostgresMemoryHistoryStore } = await import('./postgres-memory-history.ts');
+  const { formatMemoryBundle } = await import('./memory-record-v2.ts');
+  const calls: string[] = [];
+  let attempts = 0;
+  const serialization = Object.assign(new Error('concurrent memory update'), { code: '40001' });
+  const store = new PostgresMemoryHistoryStore(async work => {
+    attempts += 1;
+    return work(async sql => {
+      calls.push(sql);
+      if (sql.includes('FOR UPDATE OF head')) throw serialization;
+      return { rows: [] };
+    });
+  });
+  await assert.rejects(store.applyImport(good, formatMemoryBundle([]), 'f'.repeat(64)), error => error === serialization);
+  assert.equal(attempts, 1);
+  assert.equal(calls[0], 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+  assert.match(calls[1], /^SELECT pg_advisory_xact_lock/);
+  assert.match(calls[2], /FOR UPDATE OF head$/);
+  assert.equal(calls.length, 3);
+});

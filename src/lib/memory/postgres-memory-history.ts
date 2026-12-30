@@ -505,6 +505,10 @@ export class PostgresMemoryHistoryStore {
   /** Apply exactly the reviewed plan, or nothing if the bundle or the stored records changed since. */
   async applyImport(scope: MemoryScope, bundle: Uint8Array, reviewedPlanSha256: string): Promise<MemoryImportPlan> {
     return this.transaction(async query => {
+      // Match review's snapshot isolation before even the advisory-lock SELECT.
+      // If a concurrent writer changes a locked head after this snapshot, PostgreSQL
+      // aborts with 40001; let the transaction roll back, never replay an approved plan.
+      await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
       await query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1468))', [JSON.stringify([scope.tenantId, scope.subjectId])]);
       const { plan, additions, before } = await this.plan(query, scope, bundle, true);
       if (plan.planSha256 !== reviewedPlanSha256) throw new Error('memory import refused: the reviewed plan no longer matches');

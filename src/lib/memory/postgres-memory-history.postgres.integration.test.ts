@@ -302,6 +302,43 @@ test('an erase cannot remove the reviewed history between planning and appending
   assert.deepEqual(await store.get(mine, 'note'), next);
 });
 
+test('apply uses a repeatable snapshot and refuses a concurrent writer without replay or partial writes', async () => {
+  const first = await stored(draft('note'));
+  const next = { ...first, content: 'reviewed', version: 2, supersedesSha256: digest(first) };
+  const extra = { ...first, memoryKey: 'extra', recordId: `mem_${'0'.repeat(32)}`, content: 'extra' };
+  const bundle = formatMemoryBundle([extra, next]);
+  const plan = await store.planImport(mine, bundle);
+  assert.deepEqual(plan.conflicts, []);
+  let attempts = 0;
+  let winner: MemoryRecordV2 | null = null;
+  let stateAfterWriter: Awaited<ReturnType<typeof everything>> | null = null;
+  const importer = new PostgresMemoryHistoryStore(work => transaction(async query => {
+    attempts += 1;
+    return work(async (sql, values) => {
+      const result = await query(sql, values);
+      if (sql.includes('pg_advisory_xact_lock')) {
+        // This transaction has already obtained its REPEATABLE READ snapshot.
+        assert.equal((await query('SHOW transaction_isolation')).rows[0].transaction_isolation, 'repeatable read');
+        // A separate pooled session commits a change before apply locks the head.
+        const revised = await store.revise(draft('note', { content: 'concurrent winner' }), digest(first));
+        assert.equal(revised.outcome, 'stored');
+        winner = revised.record;
+        stateAfterWriter = await everything();
+      }
+      return result;
+    });
+  }));
+  await assert.rejects(importer.applyImport(mine, bundle, plan.planSha256), { code: '40001' });
+  assert.equal(attempts, 1, 'the approved plan must never be retried on a new snapshot');
+  assert.ok(winner && stateAfterWriter);
+  assert.deepEqual(await everything(), stateAfterWriter, 'neither revision nor new key may partially commit');
+  assert.deepEqual(await store.get(mine, 'note'), winner);
+  assert.equal(await store.get(mine, 'extra'), null);
+  // A new call with the old approval is stale even after the competing transaction commits.
+  await assert.rejects(store.applyImport(mine, bundle, plan.planSha256), /reviewed plan/);
+  assert.deepEqual(await everything(), stateAfterWriter);
+});
+
 test('a failure or lost connection halfway through a write leaves no part of it', async () => {
   const first = await stored(draft('note'));
   const contents = await everything();
