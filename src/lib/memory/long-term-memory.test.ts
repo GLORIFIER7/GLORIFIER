@@ -296,3 +296,143 @@ test('v2 current reads and revisions fail closed on corrupt head bindings', asyn
   assert.equal(valid.calls.length, 1, 'head and revision read in one statement');
   assert.equal(await mock(undefined, undefined).store.get(scope, draft.memoryKey), null);
 });
+
+// Historical restoration and duplicate responses are also trust boundaries: a
+// canonical line alone does not bind it to the scoped revision in PostgreSQL.
+test('v2 history and revert refuse tampered or foreign revision rows', async () => {
+  const { PostgresMemoryHistoryStore } = await import('./postgres-memory-history.ts');
+  const { canonicalMemoryLine, memoryRevisionSha256, checkMemoryRecordV2, memoryV2Format } =
+    await import('./memory-record-v2.ts');
+  const record = checkMemoryRecordV2({ ...good, classification: 'internal', status: 'NOT VERIFIED',
+    format: memoryV2Format, recordId: 'mem_' + 'a'.repeat(32), version: 1, supersedesSha256: null,
+    sourceRevision: null, sourceSha256: null, expiresAt: null,
+    createdAt: '2026-12-29T00:00:00.000Z', updatedAt: '2026-12-29T00:00:00.000Z' });
+  const digest = memoryRevisionSha256(record);
+  const row = { memoryKey: record.memoryKey, version: '1', revisionSha256: digest, line: canonicalMemoryLine(record) };
+  const foreign = { ...record, tenantId: 'foreign' };
+  const changed = { ...record, content: 'changed bytes' };
+  const subject = (rows: Array<Record<string, unknown>>) => {
+    const calls: string[] = [];
+    const query: MemoryQuery = async (sql, values = []) => {
+      calls.push(sql);
+      assert.match(sql, /^SELECT /, 'invalid history must never reach a write');
+      assert.match(sql, /FROM glorifier_memory_revisions/);
+      assert.deepEqual(values.slice(0, 3), [good.tenantId, good.subjectId, good.memoryKey]);
+      return { rows };
+    };
+    return { calls, store: new PostgresMemoryHistoryStore(async work => work(query)) };
+  };
+  for (const corrupt of [
+    { ...row, line: canonicalMemoryLine(changed) },
+    { ...row, line: canonicalMemoryLine(foreign), revisionSha256: memoryRevisionSha256(foreign) },
+    { ...row, version: '2' },
+    { ...row, memoryKey: 'foreign-key' },
+    { ...row, revisionSha256: 'f'.repeat(64) },
+    { ...row, line: null },
+  ]) {
+    const mocked = subject([corrupt]);
+    await assert.rejects(mocked.store.history(good, good.memoryKey), /stored memory history integrity/);
+    await assert.rejects(mocked.store.revert(good, good.memoryKey, 1, digest), /stored memory history integrity/);
+    assert.equal(mocked.calls.length, 2, 'revert must refuse before any follow-on read or write');
+  }
+  const second = { ...record, version: 2, supersedesSha256: digest, content: 'replacement' };
+  const secondRow = { memoryKey: record.memoryKey, version: '2', revisionSha256: memoryRevisionSha256(second),
+    line: canonicalMemoryLine(second) };
+  assert.deepEqual(await subject([secondRow, row]).store.history(good, good.memoryKey), [second, record]);
+  assert.deepEqual(await subject([]).store.history(good, good.memoryKey), []);
+  const fork = { ...second, supersedesSha256: 'f'.repeat(64) };
+  await assert.rejects(subject([{ ...secondRow, revisionSha256: memoryRevisionSha256(fork), line: canonicalMemoryLine(fork) }, row])
+    .store.history(good, good.memoryKey), /stored memory history integrity/);
+});
+
+test('v2 duplicate detection binds a matched statement to its scoped head', async () => {
+  const { PostgresMemoryHistoryStore } = await import('./postgres-memory-history.ts');
+  const { canonicalMemoryLine, memoryRevisionSha256, checkMemoryRecordV2, memoryV2Format, sha256 } =
+    await import('./memory-record-v2.ts');
+  const record = checkMemoryRecordV2({ ...good, classification: 'internal', status: 'NOT VERIFIED',
+    format: memoryV2Format, recordId: 'mem_' + 'a'.repeat(32), version: 1, supersedesSha256: null,
+    sourceRevision: null, sourceSha256: null, expiresAt: null,
+    createdAt: '2026-12-29T00:00:00.000Z', updatedAt: '2026-12-29T00:00:00.000Z' });
+  const digest = memoryRevisionSha256(record);
+  const dedup = sha256(JSON.stringify([record.category, record.content, record.sourceRef]));
+  const row = { memoryKey: record.memoryKey, version: '1', revisionSha256: digest, headSha256: digest,
+    line: canonicalMemoryLine(record), headRecordId: record.recordId, headContent: record.content, headDedupSha256: dedup };
+  const subject = (other: Record<string, unknown>) => {
+    const calls: string[] = [];
+    const query: MemoryQuery = async (sql, values = []) => {
+      calls.push(sql);
+      assert.match(sql, /^SELECT /, 'an invalid duplicate must never reach a write');
+      if (sql.includes('dedup_sha256 = $3')) {
+        assert.deepEqual(values.slice(0, 4), [good.tenantId, good.subjectId, dedup, 'copy']);
+        return { rows: [other] };
+      }
+      assert.match(sql, /FROM glorifier_memory_heads/);
+      return { rows: [] };
+    };
+    return { calls, store: new PostgresMemoryHistoryStore(async work => work(query)) };
+  };
+  const next = { ...record, memoryKey: 'copy' };
+  assert.deepEqual(await subject(row).store.create(next), { outcome: 'duplicate', record });
+  assert.deepEqual(await subject({ ...row, headDedupSha256: null }).store.create(next), { outcome: 'duplicate', record });
+  const foreign = { ...record, tenantId: 'foreign' };
+  const altered = { ...record, content: 'different statement' };
+  for (const corrupt of [
+    { ...row, line: canonicalMemoryLine(altered) },
+    { ...row, line: canonicalMemoryLine(foreign), revisionSha256: memoryRevisionSha256(foreign), headSha256: memoryRevisionSha256(foreign) },
+    { ...row, line: canonicalMemoryLine(altered), revisionSha256: memoryRevisionSha256(altered), headSha256: memoryRevisionSha256(altered),
+      headContent: altered.content },
+    { ...row, headSha256: 'f'.repeat(64) },
+    { ...row, headRecordId: 'mem_' + 'f'.repeat(32) },
+    { ...row, version: '2' },
+    { ...row, memoryKey: 'copy' },
+    { ...row, line: null },
+  ]) {
+    const mocked = subject(corrupt);
+    await assert.rejects(mocked.store.create(next), /stored memory duplicate integrity/);
+    assert.equal(mocked.calls.length, 1);
+  }
+});
+
+test('v2 reviewed import refuses corrupt stored revisions and dangling head pointers', async () => {
+  const { PostgresMemoryHistoryStore } = await import('./postgres-memory-history.ts');
+  const { canonicalMemoryLine, memoryRevisionSha256, checkMemoryRecordV2, memoryV2Format, formatMemoryBundle } =
+    await import('./memory-record-v2.ts');
+  const record = checkMemoryRecordV2({ ...good, classification: 'internal', status: 'NOT VERIFIED',
+    format: memoryV2Format, recordId: 'mem_' + 'a'.repeat(32), version: 1, supersedesSha256: null,
+    sourceRevision: null, sourceSha256: null, expiresAt: null,
+    createdAt: '2026-12-29T00:00:00.000Z', updatedAt: '2026-12-29T00:00:00.000Z' });
+  const digest = memoryRevisionSha256(record);
+  const revision = { memoryKey: record.memoryKey, version: '1', revisionSha256: digest, line: canonicalMemoryLine(record) };
+  const head = { ...revision, recordId: record.recordId, headSha256: digest };
+  const bundle = formatMemoryBundle([record]);
+  const subject = (heads: Array<Record<string, unknown>>, revisions: Array<Record<string, unknown>>) => {
+    const calls: string[] = [];
+    const query: MemoryQuery = async sql => {
+      calls.push(sql);
+      assert.match(sql, /^SELECT |^SET TRANSACTION /, 'corrupt imports must never reach a write');
+      if (sql.startsWith('SET TRANSACTION') || sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM glorifier_memory_heads')) return { rows: heads };
+      if (sql.includes('FROM glorifier_memory_revisions')) return { rows: revisions };
+      throw new Error('unexpected query');
+    };
+    return { calls, store: new PostgresMemoryHistoryStore(async work => work(query)) };
+  };
+  const valid = await subject([head], [revision]).store.planImport(good, bundle);
+  assert.deepEqual([valid.unchangedRevisions, valid.conflicts, valid.add], [1, [], []]);
+  const changed = { ...record, content: 'corrupt persisted bytes' };
+  const foreign = { ...record, subjectId: 'foreign' };
+  for (const [heads, revisions] of [
+    [[head], [{ ...revision, line: canonicalMemoryLine(changed) }]],
+    [[{ ...head, line: canonicalMemoryLine(changed) }], [revision]],
+    [[{ ...head, line: null }], [revision]],
+    [[{ ...head, recordId: 'mem_' + 'f'.repeat(32) }], [revision]],
+    [[{ ...head, headSha256: 'f'.repeat(64) }], [revision]],
+    [[head], [{ ...revision, revisionSha256: memoryRevisionSha256(foreign), line: canonicalMemoryLine(foreign) }]],
+    [[], [revision]],
+  ] satisfies Array<[Array<Record<string, unknown>>, Array<Record<string, unknown>>]>) {
+    const mocked = subject(heads, revisions);
+    await assert.rejects(mocked.store.planImport(good, bundle), /stored memory import integrity/);
+    await assert.rejects(mocked.store.applyImport(good, bundle, valid.planSha256), /stored memory import integrity/);
+    assert.ok(mocked.calls.every(sql => !/^(?:INSERT|UPDATE|DELETE) /.test(sql)));
+  }
+});

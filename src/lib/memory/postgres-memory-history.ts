@@ -151,15 +151,34 @@ export class PostgresMemoryHistoryStore {
   private async duplicateOf(query: MemoryQuery, record: MemoryRecordV2): Promise<MemoryRecordV2 | null> {
     // Imports preserve repeated statements. If their indexed copy moved or was erased,
     // compare the current revision of unindexed copies in the same scope as well.
-    const { rows } = await query(`SELECT revision.line FROM glorifier_memory_heads head
-      JOIN glorifier_memory_revisions revision USING (tenant_id, subject_id, memory_key, version)
+    const expected = dedupSha256(record);
+    const { rows } = await query(`SELECT head.memory_key AS "memoryKey", head.version,
+        head.revision_sha256 AS "headSha256", head.record_id AS "headRecordId",
+        head.dedup_sha256 AS "headDedupSha256", head.content AS "headContent",
+        revision.revision_sha256 AS "revisionSha256", revision.line
+      FROM glorifier_memory_heads head
+      LEFT JOIN glorifier_memory_revisions revision USING (tenant_id, subject_id, memory_key, version)
       WHERE ${scopeFilter} AND memory_key <> $4
         AND (head.dedup_sha256 = $3 OR (head.dedup_sha256 IS NULL AND head.content = $5
-          AND revision.line::jsonb ->> 'category' = $6 AND revision.line::jsonb ->> 'sourceRef' = $7))
+          AND (revision.line IS NULL OR (revision.line::jsonb ->> 'category' = $6 AND revision.line::jsonb ->> 'sourceRef' = $7))))
       ORDER BY head.dedup_sha256 IS NULL, memory_key LIMIT 1`,
-    [record.tenantId, record.subjectId, dedupSha256(record), record.memoryKey,
+    [record.tenantId, record.subjectId, expected, record.memoryKey,
       record.content, record.category, record.sourceRef]);
-    return parseRow(rows[0]);
+    const row = rows[0];
+    if (!row) return null;
+    const invalid = () => new Error('stored memory duplicate integrity check failed');
+    if (typeof row.line !== 'string') throw invalid();
+    let other: MemoryRecordV2;
+    try { other = parseMemoryLineV2(Buffer.from(row.line)); } catch { throw invalid(); }
+    const digest = memoryRevisionSha256(other);
+    if (other.tenantId !== record.tenantId || other.subjectId !== record.subjectId ||
+        other.memoryKey === record.memoryKey || other.memoryKey !== row.memoryKey ||
+        String(other.version) !== String(row.version) || other.recordId !== row.headRecordId ||
+        digest !== row.headSha256 || digest !== row.revisionSha256 || other.content !== row.headContent ||
+        (row.headDedupSha256 !== null && row.headDedupSha256 !== expected) || dedupSha256(other) !== expected) {
+      throw invalid();
+    }
+    return other;
   }
 
   private appendRevision(query: MemoryQuery, record: MemoryRecordV2) {
@@ -235,10 +254,26 @@ export class PostgresMemoryHistoryStore {
 
   /** Newest first, at most 100 per call. */
   async history(scope: MemoryScope, memoryKey: string, limit = 25, beforeVersion = Number.MAX_SAFE_INTEGER): Promise<MemoryRecordV2[]> {
-    const { rows } = await this.transaction(query => query(`SELECT line FROM glorifier_memory_revisions
+    const { rows } = await this.transaction(query => query(`SELECT memory_key AS "memoryKey", version,
+        revision_sha256 AS "revisionSha256", line FROM glorifier_memory_revisions
       WHERE ${scopeFilter} AND memory_key = $3 AND version < $4 ORDER BY version DESC LIMIT $5`,
     [scope.tenantId, scope.subjectId, memoryKey, beforeVersion, Math.max(1, Math.min(100, Math.trunc(limit)))]));
-    return rows.map(row => parseRow(row)!);
+    const records: MemoryRecordV2[] = [];
+    for (const row of rows) {
+      const error = () => new Error('stored memory history integrity check failed');
+      if (typeof row.line !== 'string') throw error();
+      let record: MemoryRecordV2;
+      try { record = parseMemoryLineV2(Buffer.from(row.line)); } catch { throw error(); }
+      const newer = records.at(-1);
+      if (record.tenantId !== scope.tenantId || record.subjectId !== scope.subjectId ||
+          record.memoryKey !== memoryKey || record.memoryKey !== row.memoryKey ||
+          String(record.version) !== String(row.version) || record.version >= beforeVersion ||
+          memoryRevisionSha256(record) !== row.revisionSha256 || (newer && !followsRevision(record, newer))) {
+        throw error();
+      }
+      records.push(record);
+    }
+    return records;
   }
 
   /**
@@ -387,17 +422,38 @@ export class PostgresMemoryHistoryStore {
     const keys = [...new Set(records.map(record => record.memoryKey))];
     // During apply, lock in key order through the upsert so an erase cannot turn
     // an append into an insert without its earlier revisions. Preview stays read-only.
-    const heads = await query(`SELECT head.memory_key AS "memoryKey", head.revision_sha256 AS "revisionSha256",
-        head.record_id AS "recordId", revision.line FROM glorifier_memory_heads head
-      JOIN glorifier_memory_revisions revision ON revision.tenant_id = head.tenant_id AND revision.subject_id = head.subject_id
+    const heads = await query(`SELECT head.memory_key AS "memoryKey", head.version, head.revision_sha256 AS "headSha256",
+        head.record_id AS "recordId", revision.revision_sha256 AS "revisionSha256", revision.line FROM glorifier_memory_heads head
+      LEFT JOIN glorifier_memory_revisions revision ON revision.tenant_id = head.tenant_id AND revision.subject_id = head.subject_id
         AND revision.memory_key = head.memory_key AND revision.version = head.version
       WHERE head.tenant_id = $1 AND head.subject_id = $2 AND (head.memory_key = ANY($3) OR head.record_id = ANY($4))
       ORDER BY head.memory_key${lockHeads ? ' FOR UPDATE OF head' : ''}`, [...owner, keys, [...new Set(records.map(record => record.recordId))]]);
-    const stored = await query(`SELECT memory_key AS "memoryKey", version, revision_sha256 AS "revisionSha256"
+    const stored = await query(`SELECT memory_key AS "memoryKey", version, revision_sha256 AS "revisionSha256", line
       FROM glorifier_memory_revisions JOIN unnest($3::text[], $4::bigint[]) AS wanted(memory_key, version) USING (memory_key, version)
       WHERE ${scopeFilter}`, [...owner, records.map(record => record.memoryKey), records.map(record => record.version)]);
-    const revisions = new Map(stored.rows.map(row => [`${String(row.memoryKey)} ${String(row.version)}`, String(row.revisionSha256)]));
-    const newest = new Map(heads.rows.map(row => [String(row.memoryKey), parseRow(row)!]));
+    // Comparing only stored hashes could report an unchanged import even when
+    // the canonical bytes no longer match. Validate all touched rows and heads.
+    const invalid = () => new Error('stored memory import integrity check failed');
+    const bound = (row: Record<string, unknown>) => {
+      if (typeof row.line !== 'string') throw invalid();
+      let record: MemoryRecordV2;
+      try { record = parseMemoryLineV2(Buffer.from(row.line)); } catch { throw invalid(); }
+      if (record.tenantId !== scope.tenantId || record.subjectId !== scope.subjectId ||
+          record.memoryKey !== row.memoryKey || String(record.version) !== String(row.version) ||
+          memoryRevisionSha256(record) !== row.revisionSha256) throw invalid();
+      return record;
+    };
+    const newest = new Map(heads.rows.map(row => {
+      const record = bound(row);
+      if (record.recordId !== row.recordId || row.headSha256 !== row.revisionSha256) throw invalid();
+      return [record.memoryKey, record] as const;
+    }));
+    const revisions = new Map(stored.rows.map(row => {
+      const record = bound(row);
+      const head = newest.get(record.memoryKey);
+      if (!head || head.version < record.version || head.recordId !== record.recordId) throw invalid();
+      return [`${record.memoryKey} ${record.version}`, memoryRevisionSha256(record)] as const;
+    }));
     const idOwner = new Map(heads.rows.map(row => [String(row.recordId), String(row.memoryKey)]));
     const conflicts: MemoryImportPlan['conflicts'] = [];
     const additions: MemoryRecordV2[] = [];
@@ -433,14 +489,17 @@ export class PostgresMemoryHistoryStore {
     }
     const change = { tenantId: scope.tenantId, subjectId: scope.subjectId, bundleSha256: sha256(bundle), add,
       unchangedRevisions, conflicts };
-    const state = heads.rows.map(row => [row.memoryKey, row.revisionSha256]);
-    const before = new Map(heads.rows.map(row => [String(row.memoryKey), String(row.revisionSha256)]));
+    const state = heads.rows.map(row => [row.memoryKey, row.headSha256]);
+    const before = new Map(heads.rows.map(row => [String(row.memoryKey), String(row.headSha256)]));
     return { plan: { ...change, planSha256: sha256(JSON.stringify([change, state])) }, additions, before };
   }
 
   /** What an import would do. Reads only. */
   async planImport(scope: MemoryScope, bundle: Uint8Array): Promise<MemoryImportPlan> {
-    return this.transaction(async query => (await this.plan(query, scope, bundle)).plan);
+    return this.transaction(async query => {
+      await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+      return (await this.plan(query, scope, bundle)).plan;
+    });
   }
 
   /** Apply exactly the reviewed plan, or nothing if the bundle or the stored records changed since. */

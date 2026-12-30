@@ -532,3 +532,74 @@ test('ranked recall uses an audited complete snapshot and refuses dangling or in
   await pool.query('DELETE FROM glorifier_memory_heads WHERE tenant_id=$1 AND subject_id=$2 AND memory_key=$3', where);
   await refuse();
 });
+
+test('historical read and selective restore reject corrupted scoped data without writes', async () => {
+  const first = await stored(draft('history-integrity'));
+  const second = (await store.revise(draft('history-integrity', { content: 'second version' }), digest(first))).record!;
+  assert.deepEqual(await store.history(mine, first.memoryKey), [second, first]);
+  const original = await everything();
+  const foreign = { ...first, tenantId: theirs.tenantId };
+  for (const corrupted of [{ ...first, content: 'corrupt old revision' }, foreign]) {
+    await pool.query('UPDATE glorifier_memory_revisions SET line=$1, revision_sha256=$2 WHERE version=1',
+      [formatMemoryBundle([corrupted]).toString('utf8').slice(0, -1), corrupted === foreign ? digest(foreign) : digest(first)]);
+    const beforeRead = await everything();
+    await assert.rejects(store.history(mine, first.memoryKey), /stored memory history integrity/);
+    await assert.rejects(store.revert(mine, first.memoryKey, 1, digest(second)), /stored memory history integrity/);
+    assert.deepEqual(await everything(), beforeRead);
+    await pool.query('UPDATE glorifier_memory_revisions SET line=$1, revision_sha256=$2 WHERE version=1',
+      [formatMemoryBundle([first]).toString('utf8').slice(0, -1), digest(first)]);
+  }
+  assert.deepEqual(await everything(), original);
+  const restored = await store.revert(mine, first.memoryKey, 1, digest(second));
+  assert.deepEqual([restored.outcome, restored.record?.version, restored.record?.content], ['stored', 3, first.content]);
+});
+
+test('duplicate lookup refuses tampered or dangling head instead of returning a false duplicate', async () => {
+  const first = await stored(draft('duplicate-integrity'));
+  const other = await stored(draft('other-record'));
+  const copy = draft('would-be-copy', { content: first.content });
+  const firstLine = formatMemoryBundle([first]).toString('utf8').slice(0, -1);
+  const refuse = async () => {
+    const before = await everything();
+    await assert.rejects(store.create(copy), /stored memory duplicate integrity/);
+    await assert.rejects(store.revise(draft(other.memoryKey, { content: first.content }), digest(other)), /stored memory duplicate integrity/);
+    assert.deepEqual(await everything(), before);
+  };
+  await pool.query('UPDATE glorifier_memory_revisions SET line=$1 WHERE memory_key=$2',
+    [formatMemoryBundle([{ ...first, tenantId: theirs.tenantId }]).toString('utf8').slice(0, -1), first.memoryKey]);
+  await refuse();
+  await pool.query('UPDATE glorifier_memory_revisions SET line=$1 WHERE memory_key=$2', [firstLine, first.memoryKey]);
+  assert.deepEqual(await store.create(copy), { outcome: 'duplicate', record: first });
+  await pool.query('DELETE FROM glorifier_memory_revisions WHERE memory_key=$1', [first.memoryKey]);
+  await refuse();
+});
+
+test('reviewed imports never treat a damaged persisted revision as unchanged', async () => {
+  const first = await stored(draft('import-integrity'));
+  const next = (await store.revise(draft(first.memoryKey, { content: 'next version' }), digest(first))).record!;
+  const saved = (await store.exportBundle(mine)).bundle;
+  const approved = await store.planImport(mine, saved);
+  assert.equal(approved.unchangedRevisions, 2);
+  const original = await everything();
+  const firstLine = formatMemoryBundle([first]).toString('utf8').slice(0, -1);
+  const nextLine = formatMemoryBundle([next]).toString('utf8').slice(0, -1);
+  const rejectCorruption = async () => {
+    const before = await everything();
+    await assert.rejects(store.planImport(mine, saved), /stored memory import integrity/);
+    await assert.rejects(store.applyImport(mine, saved, approved.planSha256), /stored memory import integrity/);
+    assert.deepEqual(await everything(), before);
+  };
+  await pool.query('UPDATE glorifier_memory_revisions SET line=$1 WHERE version=1',
+    [formatMemoryBundle([{ ...first, content: 'altered old content' }]).toString('utf8').slice(0, -1)]);
+  await rejectCorruption();
+  await pool.query('UPDATE glorifier_memory_revisions SET line=$1 WHERE version=1', [firstLine]);
+  await pool.query('UPDATE glorifier_memory_revisions SET line=$1 WHERE version=2',
+    [formatMemoryBundle([{ ...next, content: 'altered head content' }]).toString('utf8').slice(0, -1)]);
+  await rejectCorruption();
+  await pool.query('UPDATE glorifier_memory_revisions SET line=$1 WHERE version=2', [nextLine]);
+  assert.deepEqual(await everything(), original);
+  await store.applyImport(mine, saved, approved.planSha256);
+  assert.deepEqual(await everything(), original);
+  await pool.query('DELETE FROM glorifier_memory_revisions WHERE version=2');
+  await rejectCorruption();
+});
