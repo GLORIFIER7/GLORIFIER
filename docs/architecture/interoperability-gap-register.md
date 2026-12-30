@@ -715,23 +715,27 @@ Full A2A conformance remains **NOT VERIFIED**. A corrected formal score needs a 
 
 ## Repository-wide audit: what still cannot finish a real workflow — 2026-12-29
 
-Read on signed main `b3bc78417214042c6840cfb61936ee6d9cf31696`, with the application run offline on a private PostgreSQL and every read route opened as the owner. Statuses and evidence are in the [verification ledger](./issue-471-verification-ledger.json). Everything here is local evidence unless it says otherwise.
+Read on signed main `b3bc78417214042c6840cfb61936ee6d9cf31696`, with the application run offline on a private PostgreSQL and every read route opened as the owner. Checked again and corrected on `cc15da47c3746899b88e1faf7dc78ea7ff264e34` on 2026-12-30. Statuses and evidence are in the [verification ledger](./issue-471-verification-ledger.json). Everything here is local evidence unless it says otherwise.
 
 | Gap | Why it cannot finish | Who can close it |
 |---|---|---|
 | Missions in production | No model route at $0 is authorized for missions, each mission ID is approved in the server's settings, and an independent review needs a second administrator | Owner decision |
 | Requests of other agents in production | The owner can now decide on them, but no model is open to what other agents type. Free Gemini serves only the project's own standing jobs, on purpose. An approval says so, runs nothing and leaves the request waiting | Owner decision on a model route at $0 |
-| Digital Me finding its own work | One reviewed repair waits. It needs the Founder's admission, grant and publication approval. [#1626](https://github.com/GLORIFIER7/GLORIFIER/pull/1626) applies the same repair by hand, so merging it would leave none | Owner decision |
+| Digital Me finding its own work | Nothing waits on its reviewed list since [#1626](https://github.com/GLORIFIER7/GLORIFIER/pull/1626) applied the last repair by hand. A new entry needs review and merge, then the Founder's admission, grant and publication approval | A reviewed change, then an owner decision |
 | Federated A2A v3 | `POST /api/federated-a2a/v3/tasks/:id/verify` always answers 503, because no evidence verifier is connected. Verified and settled can never be reached | Source change after a verifier is chosen |
-| Production Worker | Runs `afb4244` from 2026-12-11, 219 commits behind this main | Owner approval of a deploy |
-| Tests that no hosted job runs | `scripts/e2e/mission-lifecycle.mjs`, `digital-me/acceptance/lifecycle.acceptance.mjs` and `src/lib/memory/postgres-memory-history.postgres.integration.test.ts` | Owner-controlled workflow change |
+| Production Worker | Runs `afb4244` from 2026-12-11, 248 commits behind this main | Owner approval of a deploy |
+| Tests that no hosted job runs | `scripts/e2e/mission-lifecycle.mjs` and `digital-me/acceptance/lifecycle.acceptance.mjs` | Owner-controlled workflow change |
+| Rebuilding the database from this repository | Three roles and the policy `digital_me_dispatcher_scope` are created by no migration, so a new database lacks them | Reviewed baseline migration, read from production |
 | Local model route | Works with a stand-in only; no Ollama server is available | A machine of the owner |
 | Red runs of the coding-intake workflow | A comment by some review bots starts a run that GitHub ends at start-up. No command of the owner is lost. GitHub's API gives no reason, so the cause is **NOT OBSERVABLE** from here | Owner view of the run page |
 
 Closed with this record:
 
 - **Requests of other agents:** `POST /api/a2a/tasks` and protocol sends answered that approval is needed, but nothing took the owner's answer, so such a task could never run. The owner now approves or refuses it on the Connections screen or with `POST /api/a2a/tasks/:id/decision`. The decision is stored first, once for each task, and an approved task runs once at most.
-- **Evidence graph:** it was kept in memory, was empty after every restart and could be read without signing in. It is now read from the provenance ledger and needs the owner.
+- **Evidence graph:** it was kept in memory, was empty after every restart and could be read without signing in. It is now read from the provenance ledger, and only the owner or the internal service can read it.
+- **Requests cut off by a crash:** when a server process ended while it worked on a request, the request stayed `running` for ever. After an hour without progress it now ends: with an unknown outcome when a provider call was open, otherwise with its last known error. It is never run again, and a late answer cannot change it.
+- **Reading a request:** `GET /api/a2a/tasks` and `GET /api/a2a/tasks/:id` answered from the memory of one process, so after a restart they knew no earlier request, and they could show a state that had since changed. Both now read the stored request.
+- **Refused mission requests:** when the database failed, the answer was a bare 503 and production logged nothing. The reason now goes to the server log.
 
 Three patch files at the repository root (`471-*.patch`, added by #1549) are not used by any script or document.
 

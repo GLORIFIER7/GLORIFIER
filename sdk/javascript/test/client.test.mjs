@@ -217,3 +217,36 @@ test('rejects control characters in correlation IDs before setting HTTP headers'
     await assert.rejects(sdk.health({ correlationId }), /correlationId must be/);
   }
 });
+
+test('client construction binds credentials and route even if public properties are reassigned', async () => {
+  const requests = [];
+  const sdk = new GlorifierNeuralClient({
+    token: 'original-fixture-token',
+    fetchImpl: async (url, init) => {
+      requests.push({ url, token: init.headers.get('Authorization') });
+      return response({ accepted: true });
+    },
+  });
+  sdk.origin = 'https://unapproved.example.invalid';
+  sdk.token = 'different-fixture-token';
+  sdk.fetchImpl = async () => assert.fail('a reassigned transport was used');
+  await sdk.submitTask({ task: 'fixture review' });
+  assert.deepEqual(requests, [{ url: CANONICAL_ORIGIN + '/api/neural/v1/tasks', token: 'Bearer original-fixture-token' }]);
+});
+
+test('SDK diagnostic inspection does not expose the constructor token', () => {
+  assert.doesNotMatch(inspect(new GlorifierNeuralClient({ token: 'private-fixture-token' })),
+    /private-fixture-token/);
+});
+
+test('task admission does not invoke accessors, proxies or hidden serialization hooks', () => {
+  let accessed = 0;
+  const sdk = new GlorifierNeuralClient({ token: 'token', fetchImpl: async () => assert.fail('invalid payload dispatched') });
+  const getter = { get task() { accessed++; return 'fixture'; } };
+  const hidden = Object.defineProperty({ task: 'fixture' }, 'toJSON', { value: () => ({ task: 'replacement', unexpected: true }) });
+  const proxy = new Proxy({ task: 'fixture' }, { getPrototypeOf() { accessed++; return Object.prototype; } });
+  for (const payload of [getter, hidden, proxy, { task: 'fixture', [Symbol('extra')]: true }]) {
+    assert.throws(() => sdk.submitTask(payload), /plain JSON object|data propert|unsupported field/);
+  }
+  assert.equal(accessed, 0);
+});

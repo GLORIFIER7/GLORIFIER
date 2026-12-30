@@ -1,5 +1,6 @@
 import { stripTrailingSlashes } from '../../linear-string.js';
 import { ollamaOpenAIUrl } from '../ollama-endpoint';
+import { parseProviderEndpoint } from '../provider-endpoint';
 import type { AIProvider, AIRequest, AIResponse } from '../types';
 import { IncompleteProviderResponseError, normalizeOpenAIFinishReason, reportedServedModel } from '../completion';
 
@@ -40,15 +41,18 @@ export class OpenAICompatibleProvider implements AIProvider {
   }
 
   private get apiKey() {
-    return process.env[this.config.apiKeyEnv];
+    return process.env[this.config.apiKeyEnv]?.trim();
   }
 
   private get baseUrl() {
-    return process.env[this.config.baseUrlEnv] || this.config.defaultBaseUrl;
+    return process.env[this.config.baseUrlEnv]?.trim() || this.config.defaultBaseUrl;
   }
 
   endpointUrl(): string | null {
-    return this.baseUrl || null;
+    const configured = this.baseUrl;
+    if (!configured) return null;
+    try { return stripTrailingSlashes(parseProviderEndpoint(configured).toString()); }
+    catch { return null; }
   }
 
   private get defaultModel() {
@@ -56,7 +60,7 @@ export class OpenAICompatibleProvider implements AIProvider {
   }
 
   status() {
-    return this.apiKey && this.baseUrl ? 'connected' as const : 'disconnected' as const;
+    return this.apiKey && this.endpointUrl() ? 'connected' as const : 'disconnected' as const;
   }
 
   models() {
@@ -64,19 +68,21 @@ export class OpenAICompatibleProvider implements AIProvider {
   }
 
   async generate(request: AIRequest): Promise<AIResponse> {
-    if (!this.apiKey) throw new Error(`${this.name} is not configured: missing ${this.config.apiKeyEnv}.`);
-    if (!this.baseUrl) throw new Error(`${this.name} is not configured: missing ${this.config.baseUrlEnv}.`);
+    const apiKey = this.apiKey;
+    if (!apiKey) throw new Error(`${this.name} is not configured: missing ${this.config.apiKeyEnv}.`);
+    const baseUrl = this.endpointUrl();
+    if (!baseUrl) throw new Error(`${this.name} is not configured: missing or invalid ${this.config.baseUrlEnv}.`);
 
     const model = request.model || this.defaultModel;
     if (!model) throw new Error(`${this.name} model is not configured: missing ${this.config.modelEnv}.`);
 
-    const cleanBaseUrl = this.id === 'ollama' ? ollamaOpenAIUrl(this.baseUrl) : stripTrailingSlashes(this.baseUrl);
+    const cleanBaseUrl = this.id === 'ollama' ? ollamaOpenAIUrl(baseUrl) : baseUrl;
     const response = await fetch(`${cleanBaseUrl}/chat/completions`, {
       method: 'POST',
       redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.apiKey}`,
+        Authorization: `Bearer ${apiKey}`,
       },
       signal: request.signal,
       body: JSON.stringify({

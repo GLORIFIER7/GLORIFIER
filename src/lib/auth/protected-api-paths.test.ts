@@ -369,6 +369,12 @@ void test('only the owner can read the text of an unexpected failure', () => {
   assert.deepEqual(uses, usesOfErrorText);
 });
 
+void test('a mission request that the database refuses leaves its reason in the log', () => {
+  const routes = routeRegistrations.filter((source) => source.includes("'/api/autopilot/missions") && source.includes('catch (error)'));
+  assert.ok(routes.length >= 3, 'admission, list and lookup');
+  for (const source of routes) assert.doesNotMatch(source, /\bapiError\(res, (?:.*\? 400 : )?503, [^;]*\berror\);/, `use unexpectedError in ${source.split('\n', 1)[0]}`);
+});
+
 void test('a customer reads why a payment was refused, not the text of a database, network or code failure', (t) => {
   const log = t.mock.method(console, 'error', () => {});
   const testEnvironment = { NODE_ENV: 'production' };
@@ -514,7 +520,7 @@ void test('miner startup observes rejection without blocking unrelated daemon in
 void test('legacy and federated A2A task reads remain requester-scoped', () => {
   assert.match(
     server,
-    /app\.get\('\/api\/a2a\/tasks'[\s\S]*?listA2ATasks\(50, mayReadAllTasks \? undefined : requesterUid, mayReadAllTasks\)/,
+    /app\.get\('\/api\/a2a\/tasks'[\s\S]*?await listA2ATasksForProtocol\(50, mayReadAllTasks \? undefined : requesterUid, mayReadAllTasks\)/,
     'legacy A2A task listing must be scoped to the authenticated requester',
   );
   assert.match(

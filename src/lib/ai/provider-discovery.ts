@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { recordConnectionEvent, registerConnection, registerConnectionWithEventAtomically, withdrawConnectionAuthorizationOutsideGeneration } from '../connection-registry.ts';
 import { redactUrlCredentials } from '../credential-redaction.ts';
 import { ollamaModelNames, ollamaServerUrl } from './ollama-endpoint.ts';
+import { parseProviderEndpoint } from './provider-endpoint.ts';
 import { servedModelEvidence } from './completion.ts';
 
 export type ProviderAvailability = 'available' | 'unconfigured' | 'quota_exhausted' | 'rate_limited' | 'auth_failure' | 'capability_mismatch' | 'unreachable' | 'error';
@@ -75,13 +76,9 @@ const NVIDIA_INFERENCE_VERIFICATION_TTL_MS = 15 * 60 * 1000;
 const env = (name?:string) => name ? process.env[name]?.trim() || '' : '';
 const endpointFor = (d:ProviderDefinition) => env(d.baseUrlEnv) || d.endpoint;
 
-/** Build a provider model-list URL without forwarding URL credentials or query data. */
+/** Build a model-list URL only after validating the entire configured address. */
 function providerRequestUrl(endpoint: string, route: string, query: Record<string, string> = {}): string {
- const parsed = new URL(endpoint);
- parsed.username = '';
- parsed.password = '';
- parsed.search = '';
- parsed.hash = '';
+ const parsed = parseProviderEndpoint(endpoint);
  parsed.pathname = stripTrailingSlashes(parsed.pathname) + route;
  for (const [key, value] of Object.entries(query)) parsed.searchParams.set(key, value);
  return parsed.toString();
@@ -95,11 +92,7 @@ function modelListUrl(endpoint: string): string {
 function safeEndpointForDiagnostics(endpoint: string): string {
  if (!endpoint.trim()) return '';
  try {
-  const parsed = new URL(endpoint);
-  parsed.username = '';
-  parsed.password = '';
-  parsed.search = '';
-  parsed.hash = '';
+  const parsed = parseProviderEndpoint(endpoint);
   return parsed.toString().replace(/\/$/, '');
  } catch {
   return '[invalid provider endpoint]';
@@ -267,6 +260,8 @@ async function probe(d:ProviderDefinition):Promise<DiscoveredProvider> {
  if(!configured)return {id:d.id,name:d.name,kind:d.kind,endpoint,configured:false,authenticated:false,availability:'unconfigured',capabilities:d.capabilities,models:[],latencyMs:null,lastCheckedAt:checked,cooldownUntil:null,reason:!credentialConfigured?'No server-side credential configured.':d.baseUrlEnv?`Provider base URL is missing; configure ${d.baseUrlEnv} before probing.`:'Provider endpoint is missing; configure a provider endpoint before probing.',authorization:'not-configured'};
  const started=Date.now();
  try {
+  // Validate before native Ollama normalization, which strips query/fragment.
+  parseProviderEndpoint(requestEndpoint);
   let result:{response:Response;text:string;body:any};
   if(d.id==='gemini') result=await fetchJson(providerRequestUrl(requestEndpoint, '/models'),{accept:'application/json','x-goog-api-key':env(d.keyEnv)});
   else if(d.id==='anthropic') result=await fetchJson(providerRequestUrl(requestEndpoint, '/models'),{accept:'application/json','x-api-key':env(d.keyEnv),'anthropic-version':'2023-06-01',...(env(d.workspaceIdEnv)?{'anthropic-workspace-id':env(d.workspaceIdEnv)}:{})});
