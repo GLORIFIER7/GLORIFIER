@@ -179,10 +179,10 @@ test("the evidence keeps the attested model and the model that answered apart", 
     { choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" }, finish_reason: "stop" }], ...report });
   const models = (result) => [result.status, result.modelId, result.servedModel, result.servedModelVerification];
 
-  assert.deepEqual(models(await gemini({ modelVersion: "another-model" })), ["PARTIALLY_VERIFIED", "attested-model", "another-model", "differs"]);
+  assert.deepEqual(models(await gemini({ modelVersion: "another-model" })), ["PARTIALLY_VERIFIED", "attested-model", null, "differs"]);
   assert.deepEqual(models(await gemini({ modelVersion: "models/attested-model" })), ["VERIFIED", "attested-model", "models/attested-model", "matches"]);
   assert.deepEqual(models(await gemini({})), ["PARTIALLY_VERIFIED", "attested-model", null, "unreported"]);
-  assert.deepEqual(models(await openai({ model: "gpt-4o-2024-08-06" })), ["PARTIALLY_VERIFIED", "gpt-4o", "gpt-4o-2024-08-06", "differs"]);
+  assert.deepEqual(models(await openai({ model: "gpt-4o-2024-08-06" })), ["PARTIALLY_VERIFIED", "gpt-4o", null, "differs"]);
 });
 
 test("Anthropic model catalogue preserves its query string and uses the Messages API", async () => {
@@ -417,4 +417,128 @@ test("Qwen requires the exact attested workspace before reading the catalog or s
     { url: endpointUrl + "/models", method: "GET" },
     { url: endpointUrl + "/chat/completions", method: "POST" },
   ]);
+});
+
+const fixtureProviderEnv = (owner = attestation) => ({
+  ALLOW_FREE_INFERENCE: "true",
+  GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([owner]),
+  OPENAI_API_KEY: "fixture-private-provider-token",
+  OPENAI_MODEL: owner.modelId,
+});
+const fixtureCatalog = () => Response.json({ data: [{ id: "gpt-4o" }] });
+const fixtureAnswer = (model = "gpt-4o") => Response.json({
+  model, choices: [{ message: { content: "GLORIFIER_RUNTIME_PROBE_OK" }, finish_reason: "stop" }],
+});
+
+test("non-Gemini resource-prefix alias is not exact observed identity", async () => {
+  const result = await verifySelectedLiveAiProvider("openai", fixtureProviderEnv(), {
+    now, fetchImpl: async (_url, init) => init.method === "GET" ? fixtureCatalog() : fixtureAnswer("models/gpt-4o"),
+  });
+  assert.equal(result.status, "PARTIALLY_VERIFIED");
+  assert.equal(result.servedModelVerification, "differs");
+  assert.equal(result.servedModel, null);
+  assert.equal(result.servedModelWithheld, true);
+});
+
+test("provider-controlled substituted identifier cannot leak the provider key into the receipt", async () => {
+  const env = fixtureProviderEnv();
+  const result = await verifySelectedLiveAiProvider("openai", env, {
+    now, fetchImpl: async (_url, init) => init.method === "GET" ? fixtureCatalog() : fixtureAnswer(env.OPENAI_API_KEY),
+  });
+  assert.equal(result.status, "PARTIALLY_VERIFIED");
+  assert.equal(result.servedModelVerification, "differs");
+  assert.equal(result.servedModel, null);
+  assert.equal(result.servedModelWithheld, true);
+  assert.ok(!JSON.stringify(result).includes(env.OPENAI_API_KEY));
+});
+
+test("expired or changed local owner authority stops the probe before generation", async (t) => {
+  for (const mode of ["expiry", "opt-out", "changed-attestation", "changed-key"]) {
+    await t.test(mode, async () => {
+      const owner = { ...attestation, expiresAt: new Date(now.getTime() + 1000).toISOString() };
+      const env = fixtureProviderEnv(owner);
+      let current = now;
+      const calls = [];
+      const result = await verifySelectedLiveAiProvider("openai", env, {
+        clock: () => current,
+        fetchImpl: async (_url, init) => {
+          calls.push(init.method);
+          if (mode === "expiry") current = new Date(owner.expiresAt);
+          if (mode === "opt-out") env.ALLOW_FREE_INFERENCE = "false";
+          if (mode === "changed-attestation") env.GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON = "[]";
+          if (mode === "changed-key") env.OPENAI_API_KEY = "new-secret";
+          return init.method === "GET" ? fixtureCatalog() : fixtureAnswer();
+        },
+      });
+      assert.equal(result.status, "BLOCKED_BY_POLICY");
+      assert.equal(result.inferenceExecuted, false);
+      assert.deepEqual(calls, ["GET"]);
+    });
+  }
+});
+
+test("expired or changed local owner authority after generation withholds output without replay", async (t) => {
+  for (const mode of ["expiry", "opt-out"]) {
+    await t.test(mode, async () => {
+      const owner = { ...attestation, expiresAt: new Date(now.getTime() + 1000).toISOString() };
+      const env = fixtureProviderEnv(owner);
+      let current = now;
+      const calls = [];
+      const result = await verifySelectedLiveAiProvider("openai", env, {
+        clock: () => current,
+        fetchImpl: async (_url, init) => {
+          calls.push(init.method);
+          if (init.method === "GET") return fixtureCatalog();
+          if (mode === "expiry") current = new Date(owner.expiresAt);
+          else env.ALLOW_FREE_INFERENCE = "false";
+          return fixtureAnswer();
+        },
+      });
+      assert.equal(result.status, "BLOCKED_BY_POLICY");
+      assert.equal(result.inferenceExecuted, true);
+      assert.equal(result.responseText, "[withheld]");
+      assert.equal(result.responseSha256, undefined);
+      assert.equal(result.expectedMarkerReturned, undefined);
+      assert.deepEqual(calls, ["GET", "POST"]);
+    });
+  }
+});
+
+test("caller cancellation stops requests and withholds an already returned response", async (t) => {
+  for (const abortAt of ["before-catalog", "after-catalog", "during-inference"]) {
+    await t.test(abortAt, async () => {
+      const controller = new AbortController();
+      const calls = [];
+      if (abortAt === "before-catalog") controller.abort("fixture-private-reason");
+      const result = await verifySelectedLiveAiProvider("openai", fixtureProviderEnv(), {
+        now, signal: controller.signal, fetchImpl: async (_url, init) => {
+          calls.push(init.method);
+          if (init.method === "GET") {
+            if (abortAt === "after-catalog") controller.abort("fixture-private-reason");
+            return fixtureCatalog();
+          }
+          controller.abort("fixture-private-reason");
+          assert.equal(init.signal.aborted, true);
+          return fixtureAnswer();
+        },
+      });
+      assert.equal(result.status, "BLOCKED_BY_POLICY");
+      assert.equal(result.reason, "probe-cancelled");
+      assert.equal(result.inferenceExecuted, abortAt === "during-inference");
+      assert.deepEqual(calls, abortAt === "before-catalog" ? [] : abortAt === "after-catalog" ? ["GET"] : ["GET", "POST"]);
+      if (abortAt === "during-inference") assert.equal(result.responseText, "[withheld]");
+      assert.ok(!JSON.stringify(result).includes("fixture-private-reason"));
+    });
+  }
+});
+
+test("a fixture-only scoped pass cannot claim full GATS runtime or independent assurance", async () => {
+  const result = await verifySelectedLiveAiProvider("openai", fixtureProviderEnv(), {
+    now, fetchImpl: async (_url, init) => init.method === "GET" ? fixtureCatalog() : fixtureAnswer(),
+  });
+  assert.equal(result.status, "VERIFIED");
+  assert.equal(result.evidenceScope, "synthetic-transport-fixture");
+  assert.equal(result.gatsRuntimeVerified, false);
+  assert.equal(result.independentVerification, false);
+  assert.equal(result.accountBillingIndependentlyReconciled, false);
 });

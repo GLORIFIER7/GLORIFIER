@@ -2,7 +2,7 @@ import { stripTrailingSlashes } from './linear-string.mjs';
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { servedModelEvidence } from "../src/lib/ai/completion.ts";
+import { servedModelEvidence, normalizeOpenAIFinishReason, normalizeAnthropicStopReason, normalizeGeminiFinishReason } from "../src/lib/ai/completion.ts";
 
 const MCP_VERSION = "2026-07-28";
 const DEFAULT_ORIGIN = "https://glorifier.pages.dev";
@@ -68,7 +68,7 @@ async function boundedText(response) {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
-async function requestJson(url, options = {}) {
+async function requestJson(url, options = {}, credential = "") {
   const started = Date.now();
   try {
     const response = await fetch(url, {
@@ -82,7 +82,7 @@ async function requestJson(url, options = {}) {
     try { payload = text ? JSON.parse(text) : null; } catch { /* omit raw response */ }
     const id = ["x-request-id", "request-id", "x-goog-request-id", "anthropic-request-id"]
       .map((name) => response.headers.get(name))
-      .find((value) => value && /^[A-Za-z0-9._:-]{1,128}$/.test(value)) || null;
+      .find((value) => value && /^[A-Za-z0-9._:-]{1,128}$/.test(value) && (!credential || !value.includes(credential))) || null;
     return { ok: response.ok, status: response.status, latencyMs: Date.now() - started, requestId: id, payload };
   } catch (error) {
     return { ok: false, status: null, latencyMs: Date.now() - started, requestId: null,
@@ -143,11 +143,11 @@ function inferenceFor(provider, base, model, key) {
 
 function textFrom(provider, payload) {
   if (!payload || typeof payload !== "object") return "";
-  if (provider.kind === "gemini") return (payload.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
-  if (provider.kind === "anthropic") return (payload.content || []).map((p) => p.text || "").join("");
+  if (provider.kind === "gemini") return (Array.isArray(payload.candidates?.[0]?.content?.parts) ? payload.candidates[0].content.parts : []).map((p) => typeof p?.text === "string" ? p.text : "").join("");
+  if (provider.kind === "anthropic") return (Array.isArray(payload.content) ? payload.content : []).map((p) => typeof p?.text === "string" ? p.text : "").join("");
   const content = payload.choices?.[0]?.message?.content;
   return typeof content === "string" ? content
-    : Array.isArray(content) ? content.map((p) => p.text || "").join("") : "";
+    : Array.isArray(content) ? content.map((p) => typeof p?.text === "string" ? p.text : "").join("") : "";
 }
 
 function failure(result) {
@@ -167,7 +167,7 @@ export async function probeNvidiaCatalogOnly(env = process.env) {
   // Fixed first-party URL; never send this credential to an override.
   const url = provider.url + "/models";
   const anonymous = await requestJson(url, { method: "GET" });
-  const authenticated = await requestJson(url, { method: "GET", headers: headersFor(provider, key) });
+  const authenticated = await requestJson(url, { method: "GET", headers: headersFor(provider, key) }, key);
   const ids = parseModelIds(provider, authenticated.payload);
   const selected = (env.NVIDIA_MODEL || provider.defaultModel).trim();
   const evidence = {
@@ -195,7 +195,7 @@ export async function probeProvider(provider, env, allowMetered) {
   try { base = baseFor(provider, env); }
   catch { return { id: provider.id, status: "CONFIGURATION_ERROR", reason: "Invalid HTTPS provider base URL." }; }
 
-  const catalog = await requestJson(modelIdsUrl(provider, base), { method: "GET", headers: headersFor(provider, key) });
+  const catalog = await requestJson(modelIdsUrl(provider, base), { method: "GET", headers: headersFor(provider, key) }, key);
   if (!catalog.ok) return {
     id: provider.id, status: "FAILED", stage: "authenticated-model-catalog", httpStatus: catalog.status,
     latencyMs: catalog.latencyMs, requestId: catalog.requestId, reason: failure(catalog),
@@ -222,9 +222,15 @@ export async function probeProvider(provider, env, allowMetered) {
     result.reason = provider.model + " must name a model that this provider's catalogue offers.";
     return result;
   }
+  if (model.includes(key)) {
+    result.status = "BLOCKED_BY_POLICY";
+    result.inference = "BLOCKED_BY_POLICY";
+    result.reason = "credential-like-model-id";
+    return result;
+  }
   result.modelId = model;
   const call = inferenceFor(provider, base, model, key);
-  const inference = await requestJson(call.url, call.init);
+  const inference = await requestJson(call.url, call.init, key);
   result.inferenceHttpStatus = inference.status;
   result.inferenceLatencyMs = inference.latencyMs;
   result.inferenceRequestId = inference.requestId;
@@ -237,9 +243,32 @@ export async function probeProvider(provider, env, allowMetered) {
     result.status = "FAILED"; result.inference = "FAILED"; result.reason = "EMPTY_MODEL_RESPONSE";
     return result;
   }
+  // Transport success and nonempty text alone are not normal completion or
+  // proof of the requested model. Reuse the existing completion classifiers.
+  const completion = provider.kind === "gemini"
+    ? normalizeGeminiFinishReason(inference.payload.candidates?.[0]?.finishReason, inference.payload.candidates?.[0]?.continuationToken)
+    : provider.kind === "anthropic" ? normalizeAnthropicStopReason(inference.payload.stop_reason)
+    : normalizeOpenAIFinishReason(inference.payload.choices?.[0]?.finish_reason);
+  result.completionStatus = completion.status;
+  result.completionReason = completion.reason;
+  if (completion.status !== "complete") {
+    result.status = "FAILED"; result.inference = "FAILED";
+    result.reason = "normal-provider-completion-not-verified";
+    return result;
+  }
+  const identity = servedModelEvidence(model, provider.kind === "gemini" ? inference.payload.modelVersion : inference.payload.model);
+  const exact = identity.servedModelVerification === "matches"
+    && (provider.kind === "gemini" || identity.servedModel === model);
+  result.servedModelWithheld = identity.servedModel !== null && !exact;
+  result.servedModel = exact ? identity.servedModel : null;
+  result.servedModelVerification = result.servedModelWithheld ? "differs" : identity.servedModelVerification;
+  if (!exact) {
+    result.status = "PARTIALLY_VERIFIED"; result.inference = "PARTIALLY_VERIFIED";
+    result.reason = "exact-served-model-not-verified";
+    return result;
+  }
   result.status = "VERIFIED";
   result.inference = "VERIFIED";
-  Object.assign(result, servedModelEvidence(model, provider.kind === "gemini" ? inference.payload.modelVersion : inference.payload.model));
   result.responseChars = answer.length;
   result.responseSha256 = createHash("sha256").update(answer).digest("hex");
   return result;
