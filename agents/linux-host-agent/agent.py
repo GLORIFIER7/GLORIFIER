@@ -100,7 +100,7 @@ def read_memory_info(path: str = "/proc/meminfo") -> dict[str, int]:
 
 def execute_action(action: str) -> dict[str, Any]:
     """Execute a fixed diagnostic. Never evaluates caller-supplied command text."""
-    if action not in ALLOWED_ACTIONS:
+    if not isinstance(action, str) or action not in ALLOWED_ACTIONS:
         raise ValueError("unsupported Linux host-agent action")
     if action == "host.info":
         return {
@@ -207,7 +207,7 @@ class LinuxHostAgentClient:
         lease_token = task.get("leaseToken")
         if not isinstance(task_id, str) or not re.fullmatch(r"linux-task-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", task_id):
             raise AgentError("GLORIFIER task identifier is invalid")
-        if action not in ALLOWED_ACTIONS:
+        if not isinstance(action, str) or action not in ALLOWED_ACTIONS:
             raise AgentError("GLORIFIER offered an unsupported action")
         if not isinstance(lease_token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", lease_token):
             raise AgentError("GLORIFIER task lease token is invalid")

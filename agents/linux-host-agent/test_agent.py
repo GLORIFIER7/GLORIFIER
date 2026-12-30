@@ -51,7 +51,7 @@ class LinuxHostAgentTests(unittest.TestCase):
             set(AGENT.execute_action("host.info")),
             {"hostname", "distribution", "kernelRelease", "architecture", "pythonVersion", "agentVersion"},
         )
-        for unsafe in ("shell.exec", "sudo", "python -c", "systemctl restart ssh", "*", ""):
+        for unsafe in ("shell.exec", "sudo", "python -c", "systemctl restart ssh", "*", "", None, 0, True, [], {}):
             with self.subTest(unsafe=unsafe):
                 with self.assertRaises(ValueError):
                     AGENT.execute_action(unsafe)
