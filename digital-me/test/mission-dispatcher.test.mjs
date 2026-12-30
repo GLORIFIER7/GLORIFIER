@@ -83,8 +83,38 @@ test('candidate verification renews the lease before publishing with the renewed
  const publish=f.deps.publish;
  f.deps.publish=async(candidate,fence)=>{
   assert.equal(fence.version,f.row().version);
-  assert.equal(fence.leaseExpiresAt,new Date(start+700_000).toISOString());
+  assert.equal(fence.leaseExpiresAt,new Date(start+600_000).toISOString());
   return publish(candidate,fence);
  };
  assert.equal((await dispatchMission(id,f.deps)).status,'SIGNED_DRAFT_VERIFIED');
+});
+
+test('owner grant expiry bounds the first execution lease',async()=>{
+ const f=fixture();f.auth.expiresAt=new Date(start+30_000).toISOString();
+ f.deps.prepare=async()=>{assert.equal(f.row().leaseExpiresAt,f.auth.expiresAt);return f.candidate;};
+ assert.equal((await dispatchMission(id,f.deps)).status,'SIGNED_DRAFT_VERIFIED');
+});
+
+test('owner grant revoked after preparation prevents independent verifier execution',async()=>{
+ const f=fixture();let verifications=0;
+ f.deps.prepare=async()=>{f.auth.revoked=true;return f.candidate;};
+ f.deps.verifyCandidate=async()=>{verifications++;return true;};
+ assert.equal((await dispatchMission(id,f.deps)).status,'DENIED');
+ assert.equal(verifications,0);assert.equal(f.writes(),0);
+});
+
+test('owner grant revoked during claim prevents candidate execution',async()=>{
+ const f=fixture();let preparations=0;const save=f.deps.store.save;
+ f.deps.store.save=async(...args)=>{const saved=await save(...args);if(saved?.dispatcher?.phase==='preparing')f.auth.revoked=true;return saved;};
+ f.deps.prepare=async()=>{preparations++;return f.candidate;};
+ assert.equal((await dispatchMission(id,f.deps)).status,'DENIED');
+ assert.equal(preparations,0);assert.equal(f.writes(),0);
+});
+
+test('revoked owner grant cannot renew a candidate execution lease',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=fixture();let renewed;
+ f.deps.verifyCandidate=async()=>{f.auth.revoked=true;f.advance(100_000);t.mock.timers.tick(100_000);await new Promise(resolve=>setImmediate(resolve));renewed=f.row().leaseExpiresAt;return true;};
+ assert.equal((await dispatchMission(id,f.deps)).status,'RECONCILIATION_REQUIRED');
+ assert.equal(renewed,new Date(start+300_000).toISOString());assert.equal(f.writes(),0);
 });
