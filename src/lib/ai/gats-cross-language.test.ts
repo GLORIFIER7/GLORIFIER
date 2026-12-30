@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { authorizeCapability } from '../capability-authorization.ts';
 import { evaluateGeasPolicyPreview } from '../governance/geas-policy-engine.ts';
+import { modelCanRun, type ModelTrustRecord } from './model-trust.ts';
 
 // These are translations of the same bounded operation into the existing
 // policy interfaces, not interchangeable authorization schemas. NEURAL
@@ -111,5 +113,39 @@ print(json.dumps(results))
       assert.equal(preview.decision, fixture.expectedPreview);
       assert.equal(preview.executionAuthorized, false);
     });
+  }
+});
+
+// The native core tests consume this same checked-in integer projection. This
+// is state-predicate parity only, not proof of cross-language trust authority,
+// registry provenance, transport, served identity, or real provider admission.
+test('shared Rust and TypeScript model trust state contract', () => {
+  const lines = readFileSync(new URL('../../../native/core/fixtures/model-trust-state-v1.tsv', import.meta.url), 'utf8')
+    .trimEnd().split('\n');
+  assert.equal(lines.shift(), 'case\tstatus\trisk_score\tviolation_count\tallowed');
+  assert.equal(lines.length, 22);
+  for (const line of lines) {
+    const fields = line.split('\t');
+    assert.equal(fields.length, 5);
+    const [name, status, risk, violations, expected] = fields;
+    assert.match(expected, /^(true|false)$/);
+    const record: ModelTrustRecord | null = status === '-' ? null : {
+      id: 'fixture', provider: 'fixture', model: 'fixture-v1',
+      status: status as ModelTrustRecord['status'],
+      riskScore: Number(risk), violationCount: Number(violations),
+      capabilityScore: 0, lastSeenAt: '2026-01-01T00:00:00Z', metadata: {},
+    };
+    assert.equal(modelCanRun(record), expected === 'true', name);
+  }
+  // Non-integer and non-finite inputs are representable in JavaScript but
+  // not in the native integer projection; keep their separate negative gate.
+  for (const invalid of [NaN, Infinity, 1.5]) {
+    const record: ModelTrustRecord = {
+      id: 'fixture', provider: 'fixture', model: 'fixture-v1', status: 'trusted',
+      riskScore: 0, violationCount: 0, capabilityScore: 0,
+      lastSeenAt: '2026-01-01T00:00:00Z', metadata: {},
+    };
+    assert.equal(modelCanRun({ ...record, riskScore: invalid }), false);
+    assert.equal(modelCanRun({ ...record, violationCount: invalid }), false);
   }
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { AIProvider } from './types.ts';
-import { getProvider, isProviderModelEligible, normalizeRequestedModel } from './registry.ts';
+import { getProvider, isProviderModelEligible, listProviders, normalizeRequestedModel } from './registry.ts';
 import {
   normalizeSavedModelPreference,
   resolveExecutableModelPreference,
@@ -103,5 +103,20 @@ test('DeepSeek never selects a model implicitly and honors an explicit model set
   } finally {
     if (previous === undefined) delete process.env.DEEPSEEK_MODEL;
     else process.env.DEEPSEEK_MODEL = previous;
+  }
+});
+
+test('all sixteen provider routes use exact catalog identities, except the documented Gemini resource prefix', () => {
+  const providerIds = ['openai', 'gemini', 'anthropic', 'meta', 'qwen', 'xai', 'mistral', 'deepseek',
+    'groq', 'together', 'fireworks', 'openrouter', 'huggingface', 'llmsrelay', 'nvidia', 'ollama'];
+  assert.deepEqual(listProviders().map(provider => provider.id).sort(), [...providerIds].sort());
+  for (const id of providerIds) {
+    const provider = getProvider(id);
+    assert.equal(provider.id, id);
+    assert.equal(isProviderModelEligible(provider, 'fixture-model', ['fixture-model']), true, id);
+    assert.equal(isProviderModelEligible(provider, 'fixture-model', ['fixture-model-v2']), false, id);
+    assert.equal(isProviderModelEligible(provider, 'fixture-model', ['models/fixture-model']), id === 'gemini', id);
+    assert.equal(isProviderModelEligible(provider, 'models/fixture-model', ['fixture-model']), id === 'gemini', id);
+    assert.equal(isProviderModelEligible(provider, 'models/fixture-model', ['models/fixture-model']), true, id);
   }
 });
