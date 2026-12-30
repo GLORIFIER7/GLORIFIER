@@ -193,3 +193,18 @@ test('DeepSeek and Qwen source pins remain review-only', () => {
     assert.equal(evaluateAdoptionGate(entry).approved, false);
   }
 });
+
+
+test('Dial is a pinned repository-only reference, not permission to enumerate a personal account', async () => {
+  const owner = findRegisteredOwner('KiidxAtlas', config.source_organizations);
+  assert.equal(owner.source, 'github_repository');
+  assert.equal(owner.allow_read_only_discovery, false);
+  const row = config.candidates.find(candidate => candidate.repository === 'KiidxAtlas/dial');
+  assert.equal(row.upstream_observation.revision, '2d45d2c0d7092a0ce99f85581820c1986af4c0fd');
+  assert.equal(row.upstream_observation.license_sha256, 'dfdc5ff4d8440806b348a34fe66851f3baef544b476f75677f77f7e11aacaccd');
+  assert.equal(row.upstream_observation.reported_spdx, 'MIT');
+  assert.equal(evaluateAdoptionGate(row).approved, false);
+  let requests = 0;
+  await assert.rejects(discoverOrganization('KiidxAtlas', { fetchImpl: async () => { requests++; return response([]); } }), /organization discovery/);
+  assert.equal(requests, 0);
+});
