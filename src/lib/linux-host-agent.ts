@@ -321,10 +321,7 @@ export async function completeLinuxHostAgentTask(runtimeId: string, taskId: stri
   if (!isSafeLinuxHostTaskId(taskId)) throw new Error('Invalid Linux task identifier');
   if (!isValidLinuxHostAgentToken(leaseToken)) throw new Error('Invalid Linux task lease token');
   const leaseTokenHash = createHash('sha256').update(leaseToken, 'utf8').digest('hex');
-  const result = normalizeLinuxHostTaskResult(input);
   await initializeLinuxHostAgentTables();
-  const encodedResult = canonicalizeLinuxHostAgentJson(result.result || {});
-  const resultHash = createHash('sha256').update(encodedResult, 'utf8').digest('hex');
   const client = await getPostgresPool().connect();
   let discard = false;
   try {
@@ -336,6 +333,20 @@ export async function completeLinuxHostAgentTask(runtimeId: string, taskId: stri
     if (!runtimeLock.rows[0] || runtimeLock.rows[0].status === 'revoked') {
       throw new Error('Linux host is not enrolled or has been revoked');
     }
+    // Read the action from the actual claimed row, under the same transaction
+    // and lock order as completion. The caller cannot choose its result schema.
+    const claimed = await client.query(
+      `SELECT action FROM linux_agent_tasks
+        WHERE id = $1 AND runtime_id = $2 AND status = 'claimed'
+          AND lease_until > statement_timestamp() AND expires_at > statement_timestamp()
+          AND lease_token_sha256 = $3
+        FOR UPDATE`,
+      [taskId, runtimeId, leaseTokenHash],
+    );
+    if (!claimed.rows[0]) throw new Error('Task is not claimed by this host or its lease has expired');
+    const result = normalizeLinuxHostTaskResult(claimed.rows[0].action, input);
+    const encodedResult = canonicalizeLinuxHostAgentJson(result.result || {});
+    const resultHash = createHash('sha256').update(encodedResult, 'utf8').digest('hex');
     const updated = await client.query(
       `UPDATE linux_agent_tasks
           SET status = $3, result = $4::jsonb, result_sha256 = $5,

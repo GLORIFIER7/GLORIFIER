@@ -716,3 +716,53 @@ test('modern request abort before body cancellation aborts work and closes witho
     finish(Response.json({ full_name: 'GLORIFIER7/GLORIFIER' }));
   }
 });
+
+test('modern JSON tool requests cancel on disconnect without affecting concurrent or legacy reads', async (t) => {
+  const requests = new Map();
+  let allStarted;
+  const started = new Promise(resolve => { allStarted = resolve; });
+  t.mock.method(globalThis, 'fetch', (input, init) => new Promise((resolve, reject) => {
+    requests.set(new URL(input).pathname, { signal: init.signal, resolve });
+    init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+    if (requests.size === 3) allStarted();
+  }));
+  const controls = [new AbortController(), new AbortController(), new AbortController()];
+  const calls = controls.map((control, index) => {
+    const request = makeVersionedRequest(index === 2 ? '2025-11-25' : '2026-07-28', 'tools/call', {
+      name: ['github_get_repository', 'github_list_open_pull_requests', 'github_list_workflow_runs'][index],
+      arguments: {},
+    });
+    // No progress token: this path returns JSON, not a progress SSE stream.
+    return githubMcpRoute(new Request(request, { signal: control.signal }), rateLimiter);
+  });
+  try {
+    await started;
+    controls[0].abort();
+    controls[2].abort();
+    assert.equal(requests.get('/repos/GLORIFIER7/GLORIFIER').signal.aborted, true, 'modern JSON disconnect must abort its upstream read');
+    assert.equal(requests.get('/repos/GLORIFIER7/GLORIFIER/pulls').signal.aborted, false, 'a separate modern read must remain active');
+    assert.equal(requests.get('/repos/GLORIFIER7/GLORIFIER/actions/runs').signal.aborted, false, 'legacy disconnect does not cancel its upstream read');
+  } finally {
+    for (const request of requests.values()) request.resolve(Response.json({ full_name: 'GLORIFIER7/GLORIFIER' }));
+    await Promise.all(calls);
+  }
+  const [cancelled, active, legacy] = await Promise.all(calls.map(async call => (await call).json()));
+  assert.equal(cancelled.result.isError, true);
+  assert.equal(cancelled.result.content[0].text, 'MCP request was cancelled.');
+  assert.notEqual(active.result.isError, true);
+  assert.notEqual(legacy.result.isError, true);
+});
+
+test('a modern request disconnected while waiting for quota never starts a GitHub fetch', async t => {
+  const disconnect = new AbortController();
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+  const request = makeVersionedRequest('2026-07-28', 'tools/call', {
+    name: 'github_get_repository', arguments: {},
+  });
+  const limiter = { async limit() { disconnect.abort(); return { success: true }; } };
+  const result = await githubMcpRoute(new Request(request, { signal: disconnect.signal }), limiter);
+  const payload = await result.json();
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(payload.result.isError, true);
+  assert.equal(payload.result.content[0].text, 'MCP request was cancelled.');
+});

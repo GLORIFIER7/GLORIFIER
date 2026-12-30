@@ -218,6 +218,27 @@ test('Linux host task lifecycle in PostgreSQL', async (t) => {
       }
     });
 
+    await t.test('a malformed diagnostic leaves the same claim available for a valid result', async () => {
+      const { taskId } = await createLinuxHostAgentTask(runtimeId, 'memory.info', actor);
+      const claim = await claimExpectedTask(runtimeId, taskId);
+      for (const result of [results['disk.info'], { ...results['memory.info'], opaque: 'fixture-data' }]) {
+        await assert.rejects(completeLinuxHostAgentTask(runtimeId, taskId, claim.leaseToken, {
+          status: 'succeeded', result,
+        }), /memory.info/);
+      }
+      const row = (await pool.query(`SELECT status,result,result_sha256,completed_at,lease_token_sha256 IS NOT NULL AS lease_present
+        FROM linux_agent_tasks WHERE id=$1 AND runtime_id=$2`, [taskId, runtimeId])).rows[0];
+      assert.deepEqual(row, { status: 'claimed', result: null, result_sha256: null, completed_at: null, lease_present: true });
+      const countEvents = async () => (await pool.query(`SELECT COUNT(*)::int AS count FROM linux_runtime_events
+        WHERE runtime_id=$1 AND event_type='agent_task_completed' AND details->>'taskId'=$2`, [runtimeId, taskId])).rows[0].count;
+      assert.equal(await countEvents(), 0);
+      assert.deepEqual(await completeLinuxHostAgentTask(runtimeId, taskId, claim.leaseToken, {
+        status: 'succeeded', result: results['memory.info'],
+      }), { taskId, status: 'succeeded' });
+      assert.equal(await countEvents(), 1);
+      completedTaskIds.push(taskId);
+    });
+
     await t.test('a new lease ends by the task deadline', async () => {
       const { taskId } = await createLinuxHostAgentTask(runtimeId, 'host.info', actor);
       const { rows } = await pool.query(

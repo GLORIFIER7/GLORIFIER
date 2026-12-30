@@ -59,7 +59,9 @@ export function isProviderModelEligible(
 ): boolean {
   const model = normalizeRequestedModel(requestedModel);
   if (!model) return true;
-  const canonicalModelId = (value: string) => value.replace(/^models\//, '');
+  // Only Gemini catalog identifiers use this resource prefix. The same
+  // spelling may denote a different model on any other provider.
+  const canonicalModelId = (value: string) => provider.id === 'gemini' ? value.replace(/^models\//, '') : value;
   const canonicalRequestedModel = canonicalModelId(model);
   return (discoveredModels ?? provider.models())
     .some((advertised) => canonicalModelId(advertised) === canonicalRequestedModel);
