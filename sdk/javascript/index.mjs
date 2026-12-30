@@ -4,6 +4,8 @@
  * task submissions. The published HTTPS/JSON contract remains authoritative.
  */
 
+import { types } from 'node:util';
+
 export const CANONICAL_ORIGIN = 'https://glorifier.glorifier.workers.dev';
 export const MAX_TASK_CHARACTERS = 20_000;
 export const MAX_TASK_BODY_BYTES = 65_536;
@@ -50,16 +52,25 @@ function normalizeOrigin(raw, { allowLoopbackHttp = false } = {}) {
 }
 
 function validateTask(task) {
-  if (task === null || typeof task !== 'object' || Array.isArray(task) ||
+  if (types.isProxy(task) || task === null || typeof task !== 'object' || Array.isArray(task) ||
       Object.getPrototypeOf(task) !== Object.prototype) {
     throw new TypeError('task must be a plain JSON object');
   }
 
-  for (const key of Object.keys(task)) {
-    if (!TASK_FIELDS.has(key)) {
-      throw new TypeError('task contains unsupported field: ' + key);
+  // Validate the exact data that will be serialized, never execute an
+  // accessor or hidden toJSON hook while admitting a task.
+  const snapshot = Object.create(null);
+  for (const key of Reflect.ownKeys(task)) {
+    if (typeof key !== 'string' || !TASK_FIELDS.has(key)) {
+      throw new TypeError('task contains unsupported field');
     }
+    const descriptor = Object.getOwnPropertyDescriptor(task, key);
+    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) {
+      throw new TypeError('task fields must be enumerable data properties');
+    }
+    snapshot[key] = descriptor.value;
   }
+  task = snapshot;
 
   if (typeof task.task !== 'string' || !task.task.trim() ||
       Array.from(task.task).length > MAX_TASK_CHARACTERS) {
@@ -76,6 +87,7 @@ function validateTask(task) {
       (typeof task.action_class !== 'string' || Array.from(task.action_class).length < 1 || Array.from(task.action_class).length > 64)) {
     throw new TypeError('action_class must contain 1-64 Unicode characters');
   }
+  return snapshot;
 }
 
 async function readLimitedBody(response, metadata) {
@@ -139,6 +151,11 @@ function parseJsonObject(bytes, metadata) {
  * @param {typeof fetch} [options.fetchImpl] Injectable Fetch implementation for tests.
  */
 export class GlorifierNeuralClient {
+  #origin;
+  #token;
+  #timeoutMs;
+  #fetchImpl;
+
   constructor({
     baseUrl = CANONICAL_ORIGIN,
     token,
@@ -157,10 +174,10 @@ export class GlorifierNeuralClient {
       throw new TypeError('token must be a non-empty raw bearer token without whitespace or control characters');
     }
 
-    this.origin = normalizeOrigin(baseUrl, { allowLoopbackHttp });
-    this.token = token ?? undefined;
-    this.timeoutMs = timeoutMs;
-    this.fetchImpl = fetchImpl;
+    this.#origin = normalizeOrigin(baseUrl, { allowLoopbackHttp });
+    this.#token = token ?? undefined;
+    this.#timeoutMs = timeoutMs;
+    this.#fetchImpl = fetchImpl;
 
     const permittedOrigins = new Set([CANONICAL_ORIGIN]);
     for (const origin of allowedOrigins) {
@@ -170,8 +187,8 @@ export class GlorifierNeuralClient {
       }
       permittedOrigins.add(normalized);
     }
-    const isLocalHttp = this.origin.startsWith('http://') && allowLoopbackHttp;
-    if (!isLocalHttp && !permittedOrigins.has(this.origin)) {
+    const isLocalHttp = this.#origin.startsWith('http://') && allowLoopbackHttp;
+    if (!isLocalHttp && !permittedOrigins.has(this.#origin)) {
       throw new TypeError('baseUrl is not the canonical GLORIFIER Worker origin or an exact origin listed in allowedOrigins');
     }
   }
@@ -185,12 +202,12 @@ export class GlorifierNeuralClient {
   }
 
   submitTask(task, options = {}) {
-    if (!this.token) throw new TypeError('a caller GLORIFIER API token is required to submit tasks');
-    validateTask(task);
+    if (!this.#token) throw new TypeError('a caller GLORIFIER API token is required to submit tasks');
+    const snapshot = validateTask(task);
 
     let body;
     try {
-      body = new TextEncoder().encode(JSON.stringify(task));
+      body = new TextEncoder().encode(JSON.stringify(snapshot));
     } catch (cause) {
       throw new TypeError('task must be serializable as UTF-8 JSON', { cause });
     }
@@ -203,8 +220,8 @@ export class GlorifierNeuralClient {
   async #request(method, path, body, options) {
     const headers = new Headers({ Accept: 'application/json' });
     if (body) headers.set('Content-Type', 'application/json; charset=utf-8');
-    if (method === 'POST' && path === TASK_PATH && this.token) {
-      headers.set('Authorization', 'Bearer ' + this.token);
+    if (method === 'POST' && path === TASK_PATH && this.#token) {
+      headers.set('Authorization', 'Bearer ' + this.#token);
     }
     if (options.correlationId !== undefined) {
       if (typeof options.correlationId !== 'string' || options.correlationId.length > 128 ||
@@ -215,11 +232,11 @@ export class GlorifierNeuralClient {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timeout = setTimeout(() => controller.abort(), this.#timeoutMs);
     const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
     let metadata;
     try {
-      const response = await this.fetchImpl(this.origin + path, {
+      const response = await this.#fetchImpl(this.#origin + path, {
         method,
         headers,
         body,

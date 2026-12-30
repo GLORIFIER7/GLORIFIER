@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import express from 'express';
+import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import rateLimit from 'express-rate-limit';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
@@ -134,7 +136,7 @@ async function postRpc(
   });
 }
 
-test('A2A authenticated exchange verifies bearer identity and scopes task lifecycle', async () => {
+test('A2A authenticated exchange verifies bearer identity and scopes task lifecycle', async t => {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const keyId = 'a2a-authenticated-exchange-test-key';
   const jwk = {
@@ -147,7 +149,19 @@ test('A2A authenticated exchange verifies bearer identity and scopes task lifecy
   const audience = 'https://glorifier-api.integration.test';
   const aliceToken = makeSignedAccessToken('a2a-agent-alice', issuer, audience, privateKey, keyId);
   const bobToken = makeSignedAccessToken('a2a-agent-bob', issuer, audience, privateKey, keyId);
+  const wrongKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+  const invalidToken = makeSignedAccessToken('a2a-agent-alice', issuer, audience, wrongKey, keyId);
 
+  // Use the actual backend verifier, but explicitly isolate its alternate Firebase
+  // path. A Firebase outage must not make an Auth0-invalid signature test flaky.
+  const firebaseApp = initializeApp({ projectId: 'demo-a2a-test' });
+  const firebaseVerification = t.mock.method(getAuth(firebaseApp), 'verifyIdToken', async () => {
+    throw Object.assign(new Error('Fixture sign-in service unavailable'), { code: 'app/network-timeout' });
+  });
+  t.after(async () => {
+    firebaseVerification.mock.restore();
+    await deleteApp(firebaseApp);
+  });
   const previousFetch = globalThis.fetch;
   const previousIssuer = process.env.AUTH0_ISSUER_BASE_URL;
   const previousAudience = process.env.AUTH0_AUDIENCE;
@@ -161,6 +175,9 @@ test('A2A authenticated exchange verifies bearer identity and scopes task lifecy
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    const url = new URL(requestUrl);
+    assert.equal(url.protocol, 'http:');
+    assert.equal(url.hostname, '127.0.0.1', 'No external identity-provider request is allowed');
     return previousFetch(input, init);
   };
 
@@ -181,7 +198,7 @@ test('A2A authenticated exchange verifies bearer identity and scopes task lifecy
       assert.equal(missing.status, 401);
       assert.equal(missing.headers.get('www-authenticate'), 'Bearer');
 
-      const invalid = await postRpc(origin, 'invalid-token', {
+      const invalid = await postRpc(origin, invalidToken, {
         jsonrpc: '2.0',
         id: 'invalid-auth',
         method: 'SendMessage',
@@ -195,6 +212,23 @@ test('A2A authenticated exchange verifies bearer identity and scopes task lifecy
       });
       assert.equal(invalid.status, 401);
       assert.equal(invalid.headers.get('www-authenticate'), 'Bearer');
+      assert.equal(firebaseVerification.mock.callCount(), 0, 'Auth0-shaped invalid tokens must not fall back to Firebase');
+
+      const unavailable = await postRpc(origin, 'invalid-token', {
+        jsonrpc: '2.0',
+        id: 'unavailable-auth',
+        method: 'SendMessage',
+        params: {
+          message: {
+            messageId: 'message-unavailable-auth',
+            role: 'ROLE_USER',
+            parts: [{ text: 'This must not be stored during an authentication outage.' }],
+          },
+        },
+      });
+      assert.equal(unavailable.status, 503);
+      assert.deepEqual(await unavailable.json(), { ok: false, error: 'Authentication unavailable' });
+      assert.equal(firebaseVerification.mock.callCount(), 1);
 
       const submitted = await postRpc(origin, aliceToken, {
         jsonrpc: '2.0',

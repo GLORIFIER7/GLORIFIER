@@ -335,3 +335,77 @@ test('checked-in policy keeps the SkillHub connector disabled and fail-closed', 
   assert.equal(policy.promotion.securityScanFailureBlocksPromotion, true);
   assert.equal(policy.trust.scannerFailureBlocksPromotion, true);
 });
+
+test('rejects paths that cannot be represented safely on supported Windows workspaces', () => {
+  for (const path of ['notes/a?.md', 'notes/x|y.md', 'notes/a<b>.md', 'notes/"quoted".md',
+    'notes/star*.md', 'notes/COM¹.txt', 'notes/LPT².md', 'CONOUT$.txt']) {
+    assert.throws(() => normalizeSkillEntryPath(path), /unsafe|invalid/i, path);
+  }
+});
+
+test('candidate validation and fingerprinting reject file-directory topology conflicts', () => {
+  const topology = [
+    ['references/Guide.md', 'references/guide.md/leaf.md'],
+    ['references/guide.md/leaf.md', 'REFERENCES/GUIDE.md'],
+    ['references/guide.md', 'References/other.md'],
+  ];
+  for (const paths of topology) {
+    const files = [packageFile('SKILL.md', skillMd), ...paths.map(path => packageFile(path))];
+    const result = validateSkillCandidate(validCandidate({ files }));
+    assert.equal(result.valid, false, paths.join(' / '));
+    assert.match(result.errors.join(' '), /conflict|alias/i);
+    assert.throws(() => createSkillFingerprint(files), /conflict|alias/i);
+    assert.throws(() => createSkillFingerprint([...files].reverse()), /conflict|alias/i);
+  }
+  const files = [packageFile('SKILL.md', skillMd), packageFile('refs/a.md'), packageFile('refs/b.md')];
+  assert.equal(validateSkillCandidate(validCandidate({files})).valid, true);
+  assert.equal(createSkillFingerprint(files), createSkillFingerprint([...files].reverse()));
+});
+
+test('over-count skill packages are refused before any member inspection', () => {
+  const files = new Array(501);
+  let reads = 0;
+  Object.defineProperty(files, '0', { get() { reads++; throw new Error('unexpected inspection'); } });
+  const result = validateSkillCandidate(validCandidate({ files }));
+  assert.equal(result.valid, false);
+  assert.match(result.errors.join(' '), /file count/i);
+  assert.throws(() => createSkillFingerprint(files), /file count/i);
+  assert.equal(reads, 0);
+});
+
+test('oversized actual bytes are rejected before digest inspection even when metadata claims a tiny file', () => {
+  const file = packageFile('large.md', 'x', {
+    contentBytes: Buffer.alloc(10 * 1024 * 1024 + 1),
+    sha256: '0'.repeat(64)
+  });
+  const result = validateSkillCandidate(validCandidate({ files: [packageFile('SKILL.md', skillMd), file] }));
+  assert.equal(result.valid, false);
+  assert.match(result.errors.join(' '), /actual content bytes.*single-file limit/i);
+  assert.doesNotMatch(result.errors.join(' '), /does not match its SHA-256 digest: large.md/i);
+});
+
+test('actual byte accounting is independent of overridable typed-array length and declared totals', () => {
+  class MisleadingLength extends Uint8Array {
+    get byteLength() { return 1; }
+  }
+  const data = new MisleadingLength(10 * 1024 * 1024 + 1);
+  const one = packageFile('oversize.md', 'x', { contentBytes: data, sha256: '0'.repeat(64) });
+  const oversized = validateSkillCandidate(validCandidate({files: [packageFile('SKILL.md', skillMd), one]}));
+  assert.match(oversized.errors.join(' '), /actual content bytes.*single-file limit/i);
+
+  // Reuse one read-only fixture buffer so total logical package bytes exceed
+  // the limit without allocating more than a single 10 MiB fixture.
+  const shared = Buffer.alloc(10 * 1024 * 1024);
+  const sha256 = createHash('sha256').update(shared).digest('hex');
+  const files = [packageFile('SKILL.md', skillMd)];
+  for (let i = 0; i < 10; ++i) files.push(packageFile('refs/file-' + i + '.md', 'x', {
+    contentBytes: shared, sizeBytes: shared.byteLength, sha256
+  }));
+  // Actual bytes exceed the package budget by SKILL.md's size. The last file
+  // must be refused by the budget without inspecting its deliberately wrong digest.
+  files[files.length - 1].sha256 = '0'.repeat(64);
+  const result = validateSkillCandidate(validCandidate({files}));
+  assert.equal(result.valid, false);
+  assert.match(result.errors.join(' '), /total actual package bytes/i);
+  assert.doesNotMatch(result.errors.join(' '), /does not match its SHA-256 digest: refs\/file-9.md/i);
+});
