@@ -25,6 +25,18 @@ export const reviewedRepairs=Object.freeze([
       'digital-me/test/dispatcher-github-evidence.test.mjs',
     ]),
   }),
+  Object.freeze({
+    recipeId:'scheduler-database-reason',
+    title:'fix(digital-me): name a lost or slow database in the scheduler log',
+    test:'digital-me/test/dispatcher-failure-reason.test.mjs',
+    regressions:Object.freeze([
+      'a dropped, hanging or slow database is named, though pg gives no code',
+      'a temporary DNS failure is a network error',
+    ]),
+    companions:Object.freeze([
+      'digital-me/test/dispatcher-scheduler-runtime.test.mjs',
+    ]),
+  }),
 ]);
 
 export const reviewedDispatcherRecipeIds=Object.freeze([
