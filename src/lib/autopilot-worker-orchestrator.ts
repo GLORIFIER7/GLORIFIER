@@ -189,7 +189,14 @@ async function readBoundedResponseText(response: Response, maxBytes: number, sig
   let bytes = 0;
   let text = '';
   let complete = false;
-  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  let cancellationStarted = false;
+  const cancel = () => {
+    if (cancellationStarted) return;
+    cancellationStarted = true;
+    // Do not wait on an underlying cancel algorithm that may never settle.
+    // The pending read settles on cancellation before this function releases its lock.
+    void reader.cancel().catch(() => undefined);
+  };
   signal.addEventListener('abort', cancel, { once: true });
   try {
     signal.throwIfAborted();
@@ -558,6 +565,8 @@ export async function runCloudflareAutopilotCycle(
     };
     const saved = await store.save(next, reserved.version, executionFence);
     if (!saved) {
+      // A rejected CAS means this worker no longer owns the exact version/lease.
+      // Do not attempt another write using stale state; recovery owns reconciliation.
       return {
         status: 'blocked',
         reason: 'mission-version-conflict',

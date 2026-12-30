@@ -557,3 +557,63 @@ test('timeout during body consumption cancels the body and quarantines the attem
   assert.equal(cancelled, true);
   assert.equal(fixture.state.mission.status, 'reconciliation-required');
 });
+
+test('a replaced mission version after dispatch is never overwritten by the stale worker', async () => {
+  const fixture = storeFixture();
+  const originalSave = fixture.store.save;
+  let attempts = 0;
+  let dispatches = 0;
+  const replacedStore = {
+    ...fixture.store,
+    async save(next: AutopilotMission, version: number, fence: WorkerAutopilotLeaseFence) {
+      attempts++;
+      if (fixture.state.mission.version !== version) return null;
+      return originalSave(next, version, fence);
+    },
+  };
+  const result = await runCloudflareAutopilotCycle(freeEnvironment, {
+    createStore: () => replacedStore as never,
+    fetchNeural: async request => {
+      if (request.method === 'GET') return readinessFixture();
+      dispatches++;
+      fixture.state.mission = {
+        ...fixture.state.mission,
+        version: fixture.state.mission.version + 1,
+        status: 'reconciliation-required',
+        verificationState: 'reconciliation-required',
+        leaseOwner: undefined,
+        leaseExpiresAt: undefined,
+        lastError: 'Concurrent recovery owns this mission.',
+      };
+      return Response.json({
+        status: 'VERIFIED', provider: 'cloudflare_workers_ai', result: 'Late response.',
+        evidence: ['provider:cloudflare_workers_ai:response-received', 'execution:inference'],
+      });
+    },
+  });
+  assert.equal(result.reason, 'mission-version-conflict');
+  assert.equal(attempts, 2, 'reserve once and attempt final CAS once');
+  assert.equal(dispatches, 1);
+  assert.equal(fixture.state.mission.lastError, 'Concurrent recovery owns this mission.');
+  assert.equal(fixture.state.mission.status, 'reconciliation-required');
+  assert.equal(fixture.state.saved.length, 1);
+});
+
+test('a stalled stream cancellation cannot hold the Worker cycle past its deadline', async () => {
+  const fixture = storeFixture();
+  let cancelCount = 0;
+  const result = await runCloudflareAutopilotCycle(freeEnvironment, {
+    createStore: () => fixture.store as never,
+    fetchNeural: async request => request.method === 'GET' ? readinessFixture() :
+      new Response(new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelCount++;
+          return new Promise<void>(() => undefined);
+        },
+      })),
+    taskTimeoutMs: 10,
+  });
+  assert.equal(result.reason, 'neural-task-outcome-unknown');
+  assert.equal(cancelCount, 1);
+  assert.equal(fixture.state.mission.status, 'reconciliation-required');
+});
