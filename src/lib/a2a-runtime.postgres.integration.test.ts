@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
 import express from 'express';
@@ -14,6 +14,7 @@ import { AmbiguousProviderExecutionError } from './ai/completion.ts';
 import { getPostgresPool } from './db/postgres.ts';
 import { getEvidenceGraph, hasEvidenceNodes, linkEvidence, recordEvidenceNode } from './governance/evidence-graph.ts';
 import { appendProvenanceEvent, appendProvenanceEventOnce } from './governance/provenance.ts';
+import { createAssuranceProvenance } from './governance/assurance-provenance.ts';
 import {
   A2AIdempotencyConflictError,
   createA2ATask,
@@ -976,3 +977,29 @@ test('a request whose server process ended does not stay in progress, and is nev
   await assert.rejects(lateRun, /must not be replayed/);
   assert.equal((await read(cutOff.id)).status, 'blocked');
 }));
+
+test('assurance receipt bindings use the real PostgreSQL chain lock and detect conflicts', async () => {
+  const binding = {
+    challenge: randomBytes(32).toString('hex'),
+    monitorDigest: randomBytes(32).toString('hex'),
+    evidenceBundleSha256: randomBytes(32).toString('hex'), complete: true,
+  };
+  const open = () => createAssuranceProvenance({ actor: 'fixture:assurance', authorize: async () => true });
+  const contender = { ...binding, evidenceBundleSha256: randomBytes(32).toString('hex') };
+  const competing = await Promise.allSettled([open()(binding), open()(contender)]);
+  assert.equal(competing.filter(result => result.status === 'fulfilled').length, 1);
+  const winnerIndex = competing.findIndex(result => result.status === 'fulfilled');
+  const winner = winnerIndex === 0 ? binding : contender;
+  const receipt = await open()(winner);
+  assert.equal(receipt.phase, 'pair');
+  assert.deepEqual(await open()(winner, receipt), { ...receipt, retainedAnchorMatched: true });
+  const externalRef = 'runtime-assurance:v1:' + binding.challenge;
+  const { rows } = await getPostgresPool().query(
+    'SELECT external_ref, payload, event_hash FROM glorifier_provenance_events WHERE external_ref = ANY($1)',
+    [[externalRef + ':monitor', externalRef + ':pair']]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows.find(row => row.external_ref.endsWith(':pair')).event_hash, receipt.eventHash);
+  assert.equal(rows.find(row => row.external_ref.endsWith(':pair')).payload.evidenceBundleSha256, winner.evidenceBundleSha256);
+  await assert.rejects(open()({ ...winner, complete: false }), /ASSURANCE_PROVENANCE_REFUSED/);
+  await assert.rejects(open()(winner, { phase: 'pair', eventHash: randomBytes(32).toString('hex') }), /ASSURANCE_PROVENANCE_REFUSED/);
+});
