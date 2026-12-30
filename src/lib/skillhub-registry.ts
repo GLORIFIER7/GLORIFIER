@@ -26,6 +26,7 @@ const SCRIPT_EXTENSIONS = new Set([
 const PINNED_REVISION = /^(?:[a-f0-9]{40}|[a-f0-9]{64}|sha256:[a-f0-9]{64})$/i;
 const EXACT_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const HEX_SHA256 = /^(?:sha256:)?[a-f0-9]{64}$/i;
+const typedArrayByteLength = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength')!.get!;
 
 export interface SkillPackageFile {
   path: string;
@@ -183,8 +184,9 @@ export function normalizeSkillEntryPath(rawPath: string): string {
     path.length > SKILLHUB_PACKAGE_POLICY.maxPathLength ||
     path.startsWith('/') ||
     /^[a-z]:/i.test(path) ||
-    path.includes(':') ||
-    /[\u0000-\u001f\u007f]/.test(path)
+    /[:<>"|?*]/.test(path) ||
+    /[\u0000-\u001f\u007f]/.test(path) ||
+    Buffer.from(path, 'utf8').toString('utf8') !== path
   ) {
     throw new Error('package entry path is absolute, too long, or contains an invalid character: ' + rawPath);
   }
@@ -197,12 +199,37 @@ export function normalizeSkillEntryPath(rawPath: string): string {
     segment.trim() !== segment ||
     segment.length > SKILLHUB_PACKAGE_POLICY.maxPathSegmentLength ||
     /[. ]$/.test(segment) ||
-    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(segment)
+    /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])(?: *\..*)?$/i.test(segment)
   )) {
     throw new Error('package entry path contains an unsafe or non-portable segment: ' + rawPath);
   }
 
   return segments.join('/');
+}
+
+type PathNode = { path: string; kind: 'file' | 'directory' };
+
+/** Check the full package topology, not just leaf filenames. Directory aliases
+ * must not collapse on a case-insensitive workspace, and a file may never
+ * double as an ancestor directory. Both validation and fingerprinting use this
+ * same check before a package can name any approved version.
+ */
+function registerPackagePath(nodes: Map<string, PathNode>, path: string): void {
+  const segments = path.split('/');
+  let prefix = '';
+  for (const [index, segment] of segments.entries()) {
+    prefix += (index === 0 ? '' : '/') + segment;
+    const key = prefix.toLowerCase();
+    const kind = index === segments.length - 1 ? 'file' : 'directory';
+    const existing = nodes.get(key);
+    if (existing) {
+      if (existing.kind !== kind) throw new Error('package file/directory conflict: ' + prefix);
+      if (kind === 'file') throw new Error('duplicate package path after case normalization: ' + path);
+      if (existing.path !== prefix) throw new Error('package directory alias after case normalization: ' + prefix);
+    } else {
+      nodes.set(key, { path: prefix, kind });
+    }
+  }
 }
 
 function validateStringList(value: unknown, label: string, errors: string[]): string[] {
@@ -308,14 +335,14 @@ export function validateSkillCandidate(input: unknown): SkillPackageValidation {
 
   if (!Array.isArray(input.files)) {
     errors.push('files must be an array');
+  } else if (input.files.length > SKILLHUB_PACKAGE_POLICY.maxFiles) {
+    // Reject before inspecting entries; a denial is also subject to the resource budget.
+    errors.push('file count exceeds the package limit of ' + SKILLHUB_PACKAGE_POLICY.maxFiles);
   } else {
     const files = input.files as unknown[];
-    if (files.length > SKILLHUB_PACKAGE_POLICY.maxFiles) {
-      errors.push('file count exceeds the package limit of ' + SKILLHUB_PACKAGE_POLICY.maxFiles);
-    }
-
-    const seen = new Set<string>();
+    const pathNodes = new Map<string, PathNode>();
     let totalBytes = 0;
+    let totalActualBytes = 0;
     let rootSkillFile: Record<string, unknown> | undefined;
 
     for (const entry of files) {
@@ -334,9 +361,7 @@ export function validateSkillCandidate(input: unknown): SkillPackageValidation {
       }
 
       canonicalFilePaths.push(path);
-      const portableKey = path.toLowerCase();
-      if (seen.has(portableKey)) errors.push('duplicate package path after case normalization: ' + path);
-      seen.add(portableKey);
+      try { registerPackagePath(pathNodes, path); } catch (error) { errors.push((error as Error).message); }
 
       if (entry.isSymlink === true) errors.push('symbolic links are not allowed in skill packages: ' + path);
 
@@ -357,13 +382,22 @@ export function validateSkillCandidate(input: unknown): SkillPackageValidation {
       if (!HEX_SHA256.test(sha256)) errors.push('file must include a SHA-256 digest: ' + path);
 
       const contentBytes = entry.contentBytes;
-      if (!(contentBytes instanceof Uint8Array)) {
+      if (!(contentBytes instanceof Uint8Array) || !ArrayBuffer.isView(contentBytes)) {
         errors.push('actual file content bytes are required to verify package integrity: ' + path);
       } else {
-        if (Number.isSafeInteger(sizeBytes) && sizeBytes !== contentBytes.byteLength) {
+        // The intrinsic length (also valid for Buffer) cannot be spoofed by a
+        // subclass getter. Bound the actual bytes independently of the manifest.
+        const actualBytes = typedArrayByteLength.call(contentBytes) as number;
+        totalActualBytes += actualBytes;
+        if (Number.isSafeInteger(sizeBytes) && sizeBytes !== actualBytes) {
           errors.push('declared file size does not match actual content bytes: ' + path);
         }
-        if (HEX_SHA256.test(sha256)) {
+        if (actualBytes > SKILLHUB_PACKAGE_POLICY.maxSingleFileBytes) {
+          errors.push('actual content bytes exceed the 10 MiB single-file limit: ' + path);
+        } else if (totalActualBytes <= SKILLHUB_PACKAGE_POLICY.maxPackageBytes &&
+                   Number.isSafeInteger(sizeBytes) && sizeBytes === actualBytes &&
+                   totalBytes <= SKILLHUB_PACKAGE_POLICY.maxPackageBytes &&
+                   HEX_SHA256.test(sha256)) {
           const actualDigest = createHash('sha256').update(contentBytes).digest('hex');
           if (digestValue(sha256) !== actualDigest) errors.push('file content does not match its SHA-256 digest: ' + path);
         }
@@ -380,12 +414,16 @@ export function validateSkillCandidate(input: unknown): SkillPackageValidation {
     if (totalBytes > SKILLHUB_PACKAGE_POLICY.maxPackageBytes) {
       errors.push('total package size exceeds the 100 MiB limit');
     }
+    if (totalActualBytes > SKILLHUB_PACKAGE_POLICY.maxPackageBytes) {
+      errors.push('total actual package bytes exceed the 100 MiB limit');
+    }
     if (!rootSkillFile) {
       errors.push('package must contain a root-level SKILL.md');
-    } else if (skillMdContent) {
+    } else if (skillMdContent && skillMdContent.length <= 1024 * 1024) {
       const expectedBytes = Buffer.from(skillMdContent, 'utf8');
       const rootBytes = rootSkillFile.contentBytes;
-      if (!(rootBytes instanceof Uint8Array) || !Buffer.from(rootBytes).equals(expectedBytes)) {
+      if (!(rootBytes instanceof Uint8Array) || !ArrayBuffer.isView(rootBytes) ||
+          typedArrayByteLength.call(rootBytes) !== expectedBytes.byteLength || !Buffer.from(rootBytes).equals(expectedBytes)) {
         errors.push('root SKILL.md content does not match the parsed frontmatter source');
       }
     }
@@ -405,18 +443,17 @@ export function validateSkillCandidate(input: unknown): SkillPackageValidation {
 
 /** Deterministic package fingerprint over sorted, normalized path/hash pairs. */
 export function createSkillFingerprint(files: readonly SkillPackageFile[]): string {
+  if (files.length > SKILLHUB_PACKAGE_POLICY.maxFiles) {
+    throw new Error('file count exceeds the package limit of ' + SKILLHUB_PACKAGE_POLICY.maxFiles);
+  }
   const entries = files.map((file) => {
     const path = normalizeSkillEntryPath(file.path);
     if (!HEX_SHA256.test(file.sha256)) throw new Error('invalid SHA-256 digest for ' + path);
     return { path, digest: digestValue(file.sha256) };
   }).sort((left, right) => compareCodeUnits(left.path, right.path));
 
-  const seen = new Set<string>();
-  for (const entry of entries) {
-    const key = entry.path.toLowerCase();
-    if (seen.has(key)) throw new Error('duplicate package path: ' + entry.path);
-    seen.add(key);
-  }
+  const pathNodes = new Map<string, PathNode>();
+  for (const entry of entries) registerPackagePath(pathNodes, entry.path);
 
   const canonical = entries.map((entry) => entry.path + ':' + entry.digest + '\n').join('');
   return 'sha256:' + createHash('sha256').update(canonical, 'utf8').digest('hex');

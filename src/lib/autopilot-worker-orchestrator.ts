@@ -57,6 +57,7 @@ const PROVIDER_MODEL = '@cf/google/gemma-4-26b-a4b-it';
 const NEURAL_ORIGIN = 'https://glorifier-neural.glorifier.workers.dev';
 const MAX_PROMPT_CHARS = 8_000;
 const MAX_RESPONSE_CHARS = 20_000;
+const ANALYSIS_STEP_ID = 'cloudflare-workers-ai-read-only-analysis';
 
 const defaultCreateStore = (
   binding: WorkerNeonBinding,
@@ -156,22 +157,57 @@ async function sha256Hex(value: string): Promise<string> {
 }
 
 async function withServiceBindingTimeout<T>(
-  operation: () => Promise<T>,
+  operation: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
 ): Promise<T> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
     throw new Error('Service Binding timeout must be between 1 and 60000 milliseconds.');
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const controller = new AbortController();
   try {
     return await Promise.race([
-      operation(),
+      operation(controller.signal),
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('Service Binding request timed out.')), timeoutMs);
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error('Service Binding request timed out.'));
+        }, timeoutMs);
       }),
     ]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+// Enforce a byte budget while consuming the body, rather than materializing an
+// unbounded response and checking its length afterwards.
+async function readBoundedResponseText(response: Response, maxBytes: number, signal: AbortSignal): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let bytes = 0;
+  let text = '';
+  let complete = false;
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    signal.throwIfAborted();
+    while (true) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) {
+        complete = true;
+        return text + decoder.decode();
+      }
+      bytes += value.byteLength;
+      if (bytes > maxBytes) throw new Error('NEURAL response exceeded the byte limit.');
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    if (!complete) cancel();
+    reader.releaseLock();
   }
 }
 
@@ -190,11 +226,13 @@ async function probeNeuralFreeProvider(
     },
   });
   try {
-    const body = await withServiceBindingTimeout(async () => {
-      const response = await (fetchNeural ?? defaultFetchNeural)(request, environment);
-      if (!response.ok) throw new Error('NEURAL readiness probe returned a non-success response.');
-      const text = await response.text();
-      if (text.length > 8_192) throw new Error('NEURAL readiness response exceeded the size limit.');
+    const body = await withServiceBindingTimeout(async signal => {
+      const response = await (fetchNeural ?? defaultFetchNeural)(new Request(request, { signal }), environment);
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new Error('NEURAL readiness probe returned a non-success response.');
+      }
+      const text = await readBoundedResponseText(response, 8_192, signal);
       const parsed: unknown = JSON.parse(text);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('NEURAL readiness response must be a JSON object.');
@@ -237,6 +275,14 @@ async function saveTerminalMission(
     updatedAt: now,
     leaseOwner: undefined,
     leaseExpiresAt: undefined,
+    nextRunAt: undefined,
+    steps: mission.steps.map(step => step.id === ANALYSIS_STEP_ID && step.status === 'running'
+      ? {
+          ...step,
+          status: status === 'reconciliation-required' ? 'reconciliation-required' : 'failed',
+          error: reason.slice(0, 1_000),
+        }
+      : step),
     lastError: reason.slice(0, 1_000),
   };
   const saved = await store.save(next, mission.version, leaseFence);
@@ -343,13 +389,51 @@ export async function runCloudflareAutopilotCycle(
       };
     }
 
+    // Reserve the single external attempt *before* sending it. The existing store
+    // atomically checks the exact claimed version, status, owner and lease expiry
+    // against its database clock. If cancelled or stale already, nothing is sent.
+    // A process that disappears after this point leaves a running step for lease
+    // recovery to quarantine; it cannot be confused with a completed analysis.
+    const startedAt = now();
+    const correlationId = crypto.randomUUID();
+    const reserved = await store.save({
+      ...mission,
+      status: 'executing',
+      updatedAt: startedAt,
+      steps: [{
+        id: ANALYSIS_STEP_ID,
+        capability: 'autopilot.read_only_analysis',
+        objective: 'Collect one bounded read-only analysis.',
+        effect: 'read-only',
+        status: 'running',
+        idempotencyKey: mission.id + ':' + ANALYSIS_STEP_ID,
+        toolArguments: { correlationId },
+        evidenceRefs: [],
+        attemptCount: 1,
+        startedAt,
+      }],
+    }, mission.version, leaseFence);
+    const dispatchTime = Date.parse(now());
+    if (!reserved || reserved.id !== mission.id || reserved.requester !== requester ||
+        reserved.status !== 'executing' || reserved.version !== mission.version + 1 ||
+        reserved.leaseOwner !== workerId || reserved.leaseExpiresAt !== leaseFence.expiresAt ||
+        !Number.isFinite(dispatchTime) || Date.parse(leaseFence.expiresAt) <= dispatchTime ||
+        reserved.steps.length !== 1 || reserved.steps[0].id !== ANALYSIS_STEP_ID ||
+        reserved.steps[0].status !== 'running' ||
+        reserved.steps[0].toolArguments?.correlationId !== correlationId) {
+      return { status: 'blocked', reason: 'mission-version-conflict', missionId: mission.id, recovered };
+    }
+    const executionFence: WorkerAutopilotLeaseFence = {
+      owner: workerId, expiresAt: leaseFence.expiresAt, expectedStatus: 'executing',
+    };
+
     const taskRequest = new Request(new URL('/v1/tasks', NEURAL_ORIGIN), {
       method: 'POST',
       headers: {
         Authorization: 'Bearer ' + environment.GLORIFIER_API_TOKEN!.trim(),
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        'x-correlation-id': crypto.randomUUID(),
+        'x-correlation-id': correlationId,
       },
       body: JSON.stringify({
         task: prompt,
@@ -361,23 +445,26 @@ export async function runCloudflareAutopilotCycle(
 
     let taskResponse: { ok: boolean; text: string };
     try {
-      taskResponse = await withServiceBindingTimeout(async () => {
-        const response = await (dependencies.fetchNeural ?? defaultFetchNeural)(taskRequest, environment);
-        if (!response.ok) return { ok: false, text: '' };
-        return { ok: true, text: await response.text() };
+      taskResponse = await withServiceBindingTimeout(async signal => {
+        const response = await (dependencies.fetchNeural ?? defaultFetchNeural)(new Request(taskRequest, { signal }), environment);
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => undefined);
+          return { ok: false, text: '' };
+        }
+        return { ok: true, text: await readBoundedResponseText(response, 32_768, signal) };
       }, dependencies.taskTimeoutMs ?? 30_000);
     } catch {
       const saved = await saveTerminalMission(
         store,
-        mission,
-        leaseFence,
-        'failed',
-        'The NEURAL service binding failed during the single permitted analysis attempt. No automatic retry was scheduled.',
+        reserved,
+        executionFence,
+        'reconciliation-required',
+        'The NEURAL service binding response was lost, timed out or exceeded its valid byte/encoding budget; the analysis outcome is unknown. No automatic retry was scheduled.',
         now(),
       );
       return {
         status: 'blocked',
-        reason: saved ? 'neural-task-unavailable' : 'mission-version-conflict',
+        reason: saved ? 'neural-task-outcome-unknown' : 'mission-version-conflict',
         missionId: mission.id,
         recovered,
       };
@@ -386,15 +473,15 @@ export async function runCloudflareAutopilotCycle(
     if (!taskResponse.ok) {
       const saved = await saveTerminalMission(
         store,
-        mission,
-        leaseFence,
-        'failed',
-        'NEURAL rejected the single analysis attempt. The response was not retried and no paid fallback was attempted.',
+        reserved,
+        executionFence,
+        'reconciliation-required',
+        'NEURAL returned a non-success HTTP response without authoritative terminal evidence. Outcome is unknown; no retry or paid fallback was attempted.',
         now(),
       );
       return {
         status: 'blocked',
-        reason: saved ? 'neural-task-rejected' : 'mission-version-conflict',
+        reason: saved ? 'neural-task-outcome-unknown' : 'mission-version-conflict',
         missionId: mission.id,
         recovered,
       };
@@ -402,17 +489,16 @@ export async function runCloudflareAutopilotCycle(
 
     let body: Record<string, unknown>;
     try {
-      if (taskResponse.text.length > 32_768) throw new Error('oversized');
       const parsed: unknown = JSON.parse(taskResponse.text);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid-json-object');
       body = parsed as Record<string, unknown>;
     } catch {
       const saved = await saveTerminalMission(
         store,
-        mission,
-        leaseFence,
-        'failed',
-        'NEURAL returned an invalid or oversized response. No automatic retry was scheduled.',
+        reserved,
+        executionFence,
+        'reconciliation-required',
+        'NEURAL returned malformed terminal evidence. Outcome is unknown; no automatic retry was scheduled.',
         now(),
       );
       return {
@@ -435,10 +521,10 @@ export async function runCloudflareAutopilotCycle(
     if (!accepted) {
       const saved = await saveTerminalMission(
         store,
-        mission,
-        leaseFence,
-        'failed',
-        'NEURAL did not return a bounded response from the exact attested free provider. No provider fallback was attempted.',
+        reserved,
+        executionFence,
+        'reconciliation-required',
+        'NEURAL did not return qualifying terminal evidence from the exact attested free provider. Outcome is unknown; no provider fallback was attempted.',
         now(),
       );
       return {
@@ -453,27 +539,24 @@ export async function runCloudflareAutopilotCycle(
     const evidenceRef = 'urn:glorifier:cloudflare-workers-ai:response-sha256:' + digest;
     const completedAt = now();
     const next: AutopilotMission = {
-      ...mission,
+      ...reserved,
       status: 'blocked',
       verificationState: 'pending-external-evidence',
       updatedAt: completedAt,
       leaseOwner: undefined,
       leaseExpiresAt: undefined,
+      nextRunAt: undefined,
       lastError: 'Read-only analysis completed. Actual capability execution remains blocked until its Worker-native adapters and independent evidence verification are migrated.',
-      evidenceRefs: [...mission.evidenceRefs, evidenceRef],
+      evidenceRefs: [...reserved.evidenceRefs, evidenceRef],
       steps: [{
-        id: 'cloudflare-workers-ai-read-only-analysis',
-        capability: 'autopilot.read_only_analysis',
+        ...reserved.steps[0],
         objective: resultText,
-        effect: 'read-only',
         status: 'completed',
-        idempotencyKey: mission.id + ':cloudflare-workers-ai-read-only-analysis',
         evidenceRefs: [evidenceRef],
-        attemptCount: 1,
         completedAt,
       }],
     };
-    const saved = await store.save(next, mission.version, leaseFence);
+    const saved = await store.save(next, reserved.version, executionFence);
     if (!saved) {
       return {
         status: 'blocked',

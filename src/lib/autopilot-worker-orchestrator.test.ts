@@ -159,9 +159,15 @@ test('Autopilot executes one bounded read-only analysis and persists it as pendi
   assert.equal(fixture.state.initialized, 1);
   assert.equal(fixture.state.recovered, 1);
   assert.equal(fixture.state.claimed, 1);
-  assert.equal(fixture.state.saved.length, 1);
-  const saved = fixture.state.saved[0];
-  assert.equal(saved.expectedVersion, 2);
+  assert.equal(fixture.state.saved.length, 2);
+  const reserved = fixture.state.saved[0];
+  assert.equal(reserved.expectedVersion, 2);
+  assert.equal(reserved.mission.status, 'executing');
+  assert.equal(reserved.mission.steps.length, 1);
+  assert.equal(reserved.mission.steps[0].status, 'running');
+  assert.equal(reserved.mission.steps[0].toolArguments?.correlationId, requests[1].headers.get('x-correlation-id'));
+  const saved = fixture.state.saved[1];
+  assert.equal(saved.expectedVersion, 3);
   assert.equal(saved.mission.status, 'blocked');
   assert.equal(saved.mission.verificationState, 'pending-external-evidence');
   assert.equal(saved.mission.steps.length, 1);
@@ -208,9 +214,10 @@ test('Autopilot rejects provider responses that do not match the verified free p
 
   assert.equal(result.status, 'blocked');
   assert.equal(result.reason, 'unexpected-provider-response');
-  assert.equal(fixture.state.saved.length, 1);
-  assert.equal(fixture.state.saved[0].mission.status, 'failed');
-  assert.equal(fixture.state.saved[0].mission.verificationState, 'not-started');
+  assert.equal(fixture.state.saved.length, 2);
+  assert.equal(fixture.state.saved[1].mission.status, 'reconciliation-required');
+  assert.equal(fixture.state.saved[1].mission.steps[0].status, 'reconciliation-required');
+  assert.equal(fixture.state.saved[1].mission.verificationState, 'reconciliation-required');
 });
 
 test('Autopilot does not treat the Workers Free plan label as proof without a separate attestation', async () => {
@@ -256,14 +263,17 @@ test('Autopilot readiness Service Binding is bounded by an outer timeout', async
   assert.equal(outcome.reason, 'neural-readiness-probe-failed');
 });
 
-test('Autopilot task Service Binding timeout saves terminal failure and releases its lease', async () => {
+test('Autopilot task Service Binding timeout records an unknown outcome and releases its lease', async () => {
   const fixture = storeFixture();
+  let dispatchedSignal: AbortSignal | undefined;
   const pending = runCloudflareAutopilotCycle(freeEnvironment as never, {
     createStore: () => fixture.store as never,
     taskTimeoutMs: 10,
-    fetchNeural: async (request: Request) => request.method === 'GET'
-      ? Response.json({ eligible: true, provider: 'cloudflare_workers_ai', model: '@cf/google/gemma-4-26b-a4b-it', workersPlan: 'free', workersPlanVerified: true, freeOnly: true, inferenceEnabled: true, externalDataEgress: false, paidInferenceAuthorized: false })
-      : new Promise<Response>(() => undefined),
+    fetchNeural: async (request: Request) => {
+      if (request.method === 'GET') return readinessFixture();
+      dispatchedSignal = request.signal;
+      return new Promise<Response>(() => undefined);
+    },
   } as never);
   const outcome = await Promise.race([
     pending,
@@ -271,10 +281,20 @@ test('Autopilot task Service Binding timeout saves terminal failure and releases
   ]);
   if (outcome === 'watchdog-expired') assert.fail('NEURAL task timeout did not settle.');
   assert.equal(outcome.status, 'blocked');
-  assert.equal(outcome.reason, 'neural-task-unavailable');
-  assert.equal(fixture.state.saved.length, 1);
-  assert.equal(fixture.state.saved[0].mission.status, 'failed');
-  assert.equal(fixture.state.saved[0].mission.leaseOwner, undefined);
+  assert.equal(outcome.reason, 'neural-task-outcome-unknown');
+  assert.equal(dispatchedSignal?.aborted, true, 'request abort is best-effort, not proof of remote cancellation');
+  assert.equal(fixture.state.saved.length, 2);
+  const saved = fixture.state.saved[1].mission;
+  assert.equal(saved.status, 'reconciliation-required');
+  assert.equal(saved.verificationState, 'reconciliation-required');
+  assert.equal(saved.leaseOwner, undefined);
+  assert.equal(saved.leaseExpiresAt, undefined);
+  assert.equal(saved.nextRunAt, undefined);
+  assert.equal(saved.steps.length, 1);
+  assert.equal(saved.steps[0].status, 'reconciliation-required');
+  assert.equal(saved.steps[0].attemptCount, 1);
+  assert.deepEqual(saved.steps[0].evidenceRefs, []);
+  assert.match(saved.lastError ?? '', /outcome is unknown/i);
 });
 
 test('Autopilot rejects JSON null and releases the claimed mission', async () => {
@@ -287,9 +307,10 @@ test('Autopilot rejects JSON null and releases the claimed mission', async () =>
   });
   assert.equal(result.status, 'blocked');
   assert.equal(result.reason, 'neural-response-invalid');
-  assert.equal(fixture.state.saved.length, 1);
-  assert.equal(fixture.state.saved[0].mission.status, 'failed');
-  assert.equal(fixture.state.saved[0].mission.leaseOwner, undefined);
+  assert.equal(fixture.state.saved.length, 2);
+  assert.equal(fixture.state.saved[1].mission.status, 'reconciliation-required');
+  assert.equal(fixture.state.saved[1].mission.steps[0].status, 'reconciliation-required');
+  assert.equal(fixture.state.saved[1].mission.leaseOwner, undefined);
 });
 test('Autopilot scheduler uses requester-scoped internal-service access, never cross-requester access', async () => {
   let receivedAccess: { requester: string; allowAll?: boolean; source?: string } | null = null;
@@ -335,7 +356,7 @@ test('an elapsed analysis result cannot publish after the planning lease ends', 
     async save(next: AutopilotMission, version: number, fence: WorkerAutopilotLeaseFence) {
       assert.ok(fence);
       assert.equal(fence.owner, fixture.state.mission.leaseOwner);
-      assert.equal(fence.expectedStatus, 'planning');
+      assert.equal(fence.expectedStatus, fixture.state.saved.length === 0 ? 'planning' : 'executing');
       assert.equal(fence.expiresAt, fixture.state.mission.leaseExpiresAt);
       if (Date.parse(fence.expiresAt) <= Date.parse(now)) return null;
       return previousSave(next, version, fence);
@@ -359,6 +380,180 @@ test('an elapsed analysis result cannot publish after the planning lease ends', 
   });
   assert.equal(response.status, 'blocked');
   assert.equal(response.reason, 'mission-version-conflict');
-  assert.equal(fixture.state.saved.length, 0);
-  assert.equal(fixture.state.mission.status, 'planning');
+  assert.equal(fixture.state.saved.length, 1);
+  assert.equal(fixture.state.mission.status, 'executing');
+  assert.equal(fixture.state.mission.steps[0].status, 'running');
+});
+
+
+const readinessFixture = () => Response.json({
+  eligible: true, provider: 'cloudflare_workers_ai', model: freeEnvironment.GLORIFIER_WORKERS_AI_MODEL,
+  workersPlan: 'free', workersPlanVerified: true, freeOnly: true, inferenceEnabled: true,
+  externalDataEgress: false, paidInferenceAuthorized: false,
+});
+
+test('Autopilot refuses to start analysis unless the exact claimed lease durably reserves the attempt', async () => {
+  for (const variant of ['cancelled', 'version', 'owner', 'expired', 'missing', 'unavailable'] as const) {
+    const fixture = storeFixture();
+    const start = '2026-11-17T00:00:00.000Z';
+    let posts = 0;
+    let attempts = 0;
+    const store = {
+      ...fixture.store,
+      async save(next: AutopilotMission, version: number, fence: WorkerAutopilotLeaseFence) {
+        attempts += 1;
+        assert.equal(next.status, 'executing');
+        assert.equal(next.steps[0].status, 'running');
+        assert.equal(version, 2);
+        assert.deepEqual(fence, { owner: 'glorifier-cloudflare-autopilot', expiresAt: '2026-11-17T00:10:00.000Z', expectedStatus: 'planning' });
+        if (variant === 'unavailable') throw new Error('database unavailable');
+        // The store's atomic predicate refuses cancelled, replaced, expired, or absent rows.
+        return null;
+      },
+    };
+    const result = await runCloudflareAutopilotCycle(freeEnvironment as never, {
+      createStore: () => store as never,
+      now: () => start,
+      fetchNeural: async request => {
+        if (request.method === 'GET') return readinessFixture();
+        posts += 1;
+        throw new Error('must not dispatch a stale or unverified lease');
+      },
+    });
+    assert.equal(attempts, 1, variant);
+    assert.equal(posts, 0, variant);
+    assert.equal(fixture.state.saved.length, 0, variant);
+    assert.equal(result.status, variant === 'unavailable' ? 'unavailable' : 'blocked', variant);
+    assert.equal(result.reason, variant === 'unavailable' ? 'autopilot-worker-cycle-failed' : 'mission-version-conflict', variant);
+  }
+});
+
+test('Autopilot records lost POST response as ambiguous and never retries the analysis', async () => {
+  const fixture = storeFixture();
+  let posts = 0;
+  const result = await runCloudflareAutopilotCycle(freeEnvironment as never, {
+    createStore: () => fixture.store as never,
+    fetchNeural: async request => {
+      if (request.method === 'GET') return readinessFixture();
+      posts += 1;
+      throw new Error('connection lost after send');
+    },
+  });
+  assert.equal(posts, 1);
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.reason, 'neural-task-outcome-unknown');
+  assert.equal(fixture.state.saved.length, 2);
+  assert.equal(fixture.state.mission.status, 'reconciliation-required');
+  assert.equal(fixture.state.mission.steps[0].status, 'reconciliation-required');
+});
+
+
+test('a reservation returned after lease expiry does not dispatch and stays available for recovery', async () => {
+  const fixture = storeFixture();
+  let now = '2026-11-17T00:00:00.000Z';
+  const fencedStore = {
+    ...fixture.store,
+    async save(next: AutopilotMission, version: number, fence: WorkerAutopilotLeaseFence) {
+      const saved = await fixture.store.save(next, version, fence);
+      now = fence.expiresAt;
+      return saved;
+    },
+  };
+  let posts = 0;
+  const result = await runCloudflareAutopilotCycle(freeEnvironment as never, {
+    createStore: () => fencedStore as never,
+    now: () => now,
+    fetchNeural: async request => {
+      if (request.method === 'GET') return readinessFixture();
+      posts += 1;
+      throw new Error('must not dispatch after reservation expiry');
+    },
+  });
+  assert.equal(posts, 0);
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.reason, 'mission-version-conflict');
+  assert.equal(fixture.state.saved.length, 1);
+  assert.equal(fixture.state.mission.status, 'executing');
+});
+
+test('readiness response byte cap cancels an unending stream before a mission is claimed', async () => {
+  const fixture = storeFixture();
+  let cancelled = false;
+  let chunks = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) { chunks++; controller.enqueue(new TextEncoder().encode('é'.repeat(2048))); },
+    cancel() { cancelled = true; },
+  });
+  const result = await runCloudflareAutopilotCycle(freeEnvironment, {
+    createStore: () => fixture.store as never,
+    fetchNeural: async () => new Response(body),
+    readinessTimeoutMs: 100,
+  });
+  assert.equal(result.reason, 'neural-readiness-probe-failed');
+  assert.equal(fixture.state.claimed, 0);
+  assert.equal(cancelled, true);
+  assert.ok(chunks <= 4, 'do not consume unbounded data or rely on character rather than byte length');
+});
+
+test('post-dispatch oversized and invalidly encoded response streams quarantine the mission', async () => {
+  for (const bytes of [new Uint8Array(32_769), Uint8Array.of(255)]) {
+    const fixture = storeFixture();
+    let cancelled = false;
+    let posts = 0;
+    const result = await runCloudflareAutopilotCycle(freeEnvironment, {
+      createStore: () => fixture.store as never,
+      fetchNeural: async request => {
+        if (request.method === 'GET') return readinessFixture();
+        posts++;
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) { controller.enqueue(bytes); },
+          cancel() { cancelled = true; },
+        }));
+      },
+      taskTimeoutMs: 100,
+    });
+    assert.equal(result.reason, 'neural-task-outcome-unknown');
+    assert.equal(cancelled, true);
+    assert.equal(posts, 1);
+    assert.equal(fixture.state.mission.status, 'reconciliation-required');
+    assert.equal(fixture.state.mission.verificationState, 'reconciliation-required');
+    assert.deepEqual(fixture.state.mission.evidenceRefs, []);
+  }
+});
+
+test('non-success POST without authoritative terminal evidence is quarantined', async () => {
+  for (const status of [429, 500, 503]) {
+    const fixture = storeFixture();
+    let cancelled = false;
+    let posts = 0;
+    const result = await runCloudflareAutopilotCycle(freeEnvironment, {
+      createStore: () => fixture.store as never,
+      fetchNeural: async request => {
+        if (request.method === 'GET') return readinessFixture();
+        posts++;
+        return new Response(new ReadableStream<Uint8Array>({
+          cancel() { cancelled = true; },
+        }), { status });
+      },
+    });
+    assert.equal(result.reason, 'neural-task-outcome-unknown');
+    assert.equal(cancelled, true);
+    assert.equal(posts, 1);
+    assert.equal(fixture.state.mission.status, 'reconciliation-required');
+    assert.deepEqual(fixture.state.mission.steps[0].evidenceRefs, []);
+  }
+});
+
+test('timeout during body consumption cancels the body and quarantines the attempt', async () => {
+  const fixture = storeFixture();
+  let cancelled = false;
+  const result = await runCloudflareAutopilotCycle(freeEnvironment, {
+    createStore: () => fixture.store as never,
+    fetchNeural: async request => request.method === 'GET' ? readinessFixture() :
+      new Response(new ReadableStream<Uint8Array>({ cancel() { cancelled = true; } })),
+    taskTimeoutMs: 10,
+  });
+  assert.equal(result.reason, 'neural-task-outcome-unknown');
+  assert.equal(cancelled, true);
+  assert.equal(fixture.state.mission.status, 'reconciliation-required');
 });
