@@ -51,7 +51,7 @@ export async function dispatchMission(id,deps={}){
   // Snapshot trusted authorization fields; a mutated adapter result cannot change the binding.
   const recipeId=grant.recipeId,grantId=grant.grantId;
   const codexScope=codex?Object.freeze({...grant.codexScope,paths:Object.freeze([...grant.codexScope.paths])}):undefined;
-  const boundedExpiry=(at,g)=>codex?Math.min(at+LEASE_MS,Date.parse(g.expiresAt)):at+LEASE_MS;
+  const boundedExpiry=(at,g)=>Math.min(at+LEASE_MS,Date.parse(g.expiresAt));
   const stamp=now();
   let expires=boundedExpiry(stamp,grant);
   if(!Number.isSafeInteger(stamp)||stamp<0||expires<=stamp)return result('DENIED');
@@ -85,11 +85,13 @@ export async function dispatchMission(id,deps={}){
     renewal=(async()=>{
       const at=now();
       if(at>=expires||!await own()){leaseLost=true;return;}
-      const renewalGrant=codex?await getAuthorization({missionId:id,repository:REPO,base}):grant;
-      if(codex&&(!grantValid(renewalGrant,id,base,at)||renewalGrant.grantId!==grantId||
-         !sameCodexGrant(renewalGrant.codexScope,codexScope))){leaseLost=true;return;}
-      const nextExpiry=boundedExpiry(at,renewalGrant);
-      const saved=await store.save({...row,updatedAt:iso(at),leaseExpiresAt:iso(nextExpiry)},row.version,{owner:workerId,expiresAt:iso(expires)});
+      const renewalGrant=await getAuthorization({missionId:id,repository:REPO,base});
+      const checkedAt=now();
+      if(!grantValid(renewalGrant,id,base,checkedAt)||renewalGrant.grantId!==grantId||renewalGrant.recipeId!==recipeId||
+         (codex?!sameCodexGrant(renewalGrant.codexScope,codexScope):Object.hasOwn(renewalGrant,'codexScope'))||
+         checkedAt>=expires||!await own()){leaseLost=true;return;}
+      const nextExpiry=boundedExpiry(checkedAt,renewalGrant);
+      const saved=await store.save({...row,updatedAt:iso(checkedAt),leaseExpiresAt:iso(nextExpiry)},row.version,{owner:workerId,expiresAt:iso(expires)});
       if(!saved){leaseLost=true;return;}
       row=saved;
       expires=nextExpiry;
@@ -99,7 +101,13 @@ export async function dispatchMission(id,deps={}){
   const drain=async()=>{clearInterval(heartbeat);await renewal;return !leaseLost&&await own();};
   let candidate;
   try{
+    // A grant can be revoked while the durable claim is written. Revalidate
+    // immediately before starting candidate work, and again before verification.
+    if(!await authorized())return await drain()?stop('DENIED'):quarantine();
+    if(!await own()){await drain();return quarantine();}
     candidate=await prepare({missionId:id,base,recipeId,...(codexScope?{codexScope}:{})});
+    if(!await authorized())return await drain()?stop('DENIED'):quarantine();
+    if(!await own()){await drain();return quarantine();}
     if(codex&&candidate?.status==='already-applied'){await drain();return quarantine();}
     if(candidate?.status==='already-applied'&&!await drain())return quarantine();
     if(candidate?.status==='already-applied')return await transition('already-applied','blocked','ALREADY_APPLIED')?result('ALREADY_APPLIED'):result('RECONCILIATION_REQUIRED');
