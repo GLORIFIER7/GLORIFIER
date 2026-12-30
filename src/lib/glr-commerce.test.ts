@@ -1144,6 +1144,50 @@ test('one unusable Gumroad sale is reported and does not hide the others', async
   assert.equal((await getRevenueSummary())[0].netMinor, 2 * 1605, 'a sale is recorded once its fee is known');
 });
 
+test('Gumroad refunds and dispute reversals bind to immutable sale amounts and dates', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
+  const database = postgresFixture(t);
+  const original = { price: 1900, created_at: '2026-09-05T10:00:00Z' };
+  const sale = gumroadSale('sale-immutable', original);
+  gumroadPages(t, [[sale]]);
+  await importGumroadSales();
+  assert.equal((await getRevenueSummary())[0].netMinor, 1605);
+
+  // A changed date or amount cannot make the refund smaller or shift its month.
+  Object.assign(sale, { price: 100, gumroad_fee: 0, created_at: '2026-10-05T10:00:00Z', chargedback: true });
+  let importFailure: unknown;
+  try { await importGumroadSales(); } catch (error) { importFailure = error; }
+  assert.equal((await getRevenueSummary())[0].netMinor, -295);
+  assert.match(String(importFailure), /sale amount or date changed/);
+  const debit = database.rows("SELECT amount_minor, occurred_at FROM revenue_ledger WHERE status='disputed'")[0];
+  assert.equal(debit.amount_minor, original.price);
+  assert.equal(debit.occurred_at, original.created_at);
+  await assert.rejects(importGumroadSales(), /sale amount or date changed/);
+  assert.equal(database.rows('SELECT * FROM revenue_ledger').length, 2);
+
+  // Conflicting provider data cannot restore income until evidence matches again.
+  Object.assign(sale, { chargedback: false, dispute_won: true, price: 9900 });
+  await assert.rejects(importGumroadSales(), /sale amount or date changed/);
+  assert.equal((await getRevenueSummary())[0].netMinor, -295);
+  Object.assign(sale, original);
+  await importGumroadSales();
+  assert.equal((await getRevenueSummary())[0].netMinor, 1605);
+  assert.equal(database.rows('SELECT * FROM revenue_ledger').length, 3);
+});
+
+test('a zero-price refund of a previously credited Gumroad sale cannot evade the debit', async t => {
+  useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
+  const database = postgresFixture(t);
+  const sale = gumroadSale('zero-price-refund');
+  gumroadPages(t, [[sale]]);
+  await importGumroadSales();
+  Object.assign(sale, { refunded: true, price: 0, gumroad_fee: 0 });
+  await assert.rejects(importGumroadSales(), /sale amount or date changed/);
+  assert.equal((await getRevenueSummary())[0].netMinor, -295);
+  await assert.rejects(importGumroadSales(), /sale amount or date changed/);
+  assert.equal(database.rows('SELECT * FROM revenue_ledger').length, 2);
+});
+
 test('a refund comes off even when the fee can no longer be read, and a sale from tomorrow is refused', async t => {
   useEnvironment(t, { GUMROAD_ACCESS_TOKEN: 'fixture-token' });
   postgresFixture(t);
@@ -1558,4 +1602,20 @@ test('disabling reinvestment leaves no growth actions even with obsolete payout 
   await runAutonomousGrowthCycle();
   assert.deepEqual(database.rows('SELECT id FROM glorifier_growth_actions'),[]);
   assert.deepEqual(database.rows('SELECT id FROM payout_requests'),[]);
+});
+
+
+test('a routine autonomous payout proposal never grants execution or removes human approval', async (t) => {
+  await reviewedDatabase(t);
+  const { governRevenueAction } = await import('./revenue-control-plane');
+  const result = await governRevenueAction({
+    machine: 'other', actionType: 'propose', objective: 'Fixture proposal only',
+    capability: 'move.funds', evidenceRefs: ['neon:verified-revenue-ledger', 'neon:verified-available-balance'],
+    amount: 10, currency: 'USD', actor: 'ai-ceo-autonomous',
+  });
+  assert.equal(result.status, 'approval-required');
+  assert.equal(result.humanApprovalRequired, true);
+  assert.equal(result.executionEnabled, false);
+  assert.equal(result.cycle.action.executionEnabled, false);
+  assert.equal(result.verifiedRevenue, false);
 });

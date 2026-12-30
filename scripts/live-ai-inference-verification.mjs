@@ -99,21 +99,25 @@ async function readBounded(response) {
   return new TextDecoder("utf-8", { fatal: true }).decode(merged);
 }
 
-async function requestJson(fetchImpl, url, init = {}) {
+async function requestJson(fetchImpl, url, init = {}, signal) {
   try {
+    const timeout = AbortSignal.timeout(TIMEOUT_MS);
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    requestSignal.throwIfAborted();
     const response = await fetchImpl(url, {
       ...init,
       redirect: "error",
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: requestSignal,
       headers: { Accept: "application/json", ...(init.headers || {}) },
     });
     const raw = await readBounded(response);
+    requestSignal.throwIfAborted();
     let payload = null;
     try { payload = raw ? JSON.parse(raw) : null; } catch { /* raw provider output is never retained */ }
     return { ok: response.ok, status: response.status, payload };
   } catch (error) {
     return { ok: false, status: null, payload: null,
-      reason: error?.message === "response-too-large" ? "RESPONSE_TOO_LARGE"
+      reason: signal?.aborted ? "CANCELLED" : error?.message === "response-too-large" ? "RESPONSE_TOO_LARGE"
         : error?.name === "TimeoutError" ? "TIMEOUT" : "NETWORK_OR_TLS_ERROR" };
   }
 }
@@ -190,11 +194,11 @@ function inferenceRequest(providerId, config, base, model, key, maxTokens) {
 function responseText(config, payload) {
   if (!payload || typeof payload !== "object") return "";
   if (config.kind === "gemini") {
-    return (payload.candidates?.[0]?.content?.parts || [])
+    return (Array.isArray(payload.candidates?.[0]?.content?.parts) ? payload.candidates[0].content.parts : [])
       .map((part) => typeof part?.text === "string" ? part.text : "").join("");
   }
   if (config.kind === "anthropic") {
-    return (payload.content || [])
+    return (Array.isArray(payload.content) ? payload.content : [])
       .map((part) => typeof part?.text === "string" ? part.text : "").join("");
   }
   if (config.kind === "ollama") {
@@ -232,15 +236,34 @@ function findAttestation(providerId, attestations) {
 }
 
 export async function verifySelectedLiveAiProvider(providerId, env = process.env, options = {}) {
-  const config = PROVIDERS[providerId];
-  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
-  const observedAt = now.toISOString();
-  if (!config) return { status: "BLOCKED_BY_POLICY", providerId: String(providerId), observedAt, reason: "unsupported-provider" };
+  const report = await performSelectedProviderProbe(providerId, env, options);
+  // A standalone transport receipt is neither a trusted-model admission test nor
+  // independent account reconciliation. An injected fetch is always fixture evidence.
+  return {
+    ...report,
+    evidenceScope: options.fetchImpl ? "synthetic-transport-fixture" : "standalone-provider-probe",
+    gatsRuntimeVerified: false,
+    independentVerification: false,
+    accountBillingIndependentlyReconciled: false,
+  };
+}
+
+async function performSelectedProviderProbe(providerId, env, options) {
+  const config = Object.hasOwn(PROVIDERS, providerId) ? PROVIDERS[providerId] : null;
+  const clock = options.clock || (() => options.now ?? Date.now());
+  const observedAt = new Date(clock()).toISOString();
+  if (!config) return { status: "BLOCKED_BY_POLICY", providerId: null, observedAt, reason: "unsupported-provider" };
+  const identityReceipt = { providerId, providerName: config.name, observedAt };
+  const blocked = (reason, inferenceExecuted = false, details = {}) => ({
+    status: "BLOCKED_BY_POLICY", ...identityReceipt, reason, inferenceExecuted, ...details,
+  });
+  if (options.signal?.aborted) return blocked("probe-cancelled");
   if (env.ALLOW_FREE_INFERENCE !== "true") {
     return { status: "BLOCKED_BY_POLICY", providerId, providerName: config.name, observedAt, reason: "explicit-free-inference-opt-in-required" };
   }
 
-  const attestations = parseAttestations(env.GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON);
+  const attestationSnapshot = env.GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON;
+  const attestations = parseAttestations(attestationSnapshot);
   const attestation = findAttestation(providerId, attestations);
   const evaluation = evaluateRepositoryProviderAttestation(providerId, attestation, observedAt);
   if (!evaluation.eligible) {
@@ -264,6 +287,7 @@ export async function verifySelectedLiveAiProvider(providerId, env = process.env
     return { status: "BLOCKED_BY_POLICY", providerId, providerName: config.name, observedAt,
       reason: "configured-model-does-not-match-owner-attestation" };
   }
+  if (key && model.includes(key)) return blocked("credential-like-model-id");
   const maxTokens = Math.min(MAX_OUTPUT_TOKENS, evaluation.limits.maxOutputTokens);
   const probeBytes = Buffer.byteLength(PROBE, "utf8");
   if (probeBytes > MAX_PROBE_BYTES || maxTokens < 1) {
@@ -271,11 +295,39 @@ export async function verifySelectedLiveAiProvider(providerId, env = process.env
       reason: "probe-exceeds-owner-attested-request-limits" };
   }
 
+  // A workflow environment is a snapshot, not a provider or GEAS revocation
+  // channel. Check its authority and expiry again before dispatch and release;
+  // changes outside the current process still require separate verification.
+  const releaseSwitch = env.LIVE_AI_PROBE_ENABLED;
+  const checkAuthority = () => {
+    if (options.signal?.aborted) return "probe-cancelled";
+    if (env.ALLOW_FREE_INFERENCE !== "true"
+      || env.LIVE_AI_PROBE_ENABLED !== releaseSwitch
+      || env.GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON !== attestationSnapshot
+      || String(env[config.keyEnv] || "").trim() !== key
+      || String(env[config.modelEnv] || attestation.modelId || "").trim() !== model) {
+      return "local-probe-authorization-changed";
+    }
+    try {
+      if (safeBaseUrl(providerId, config, env, attestation) !== base) return "local-probe-authorization-changed";
+      if (!evaluateRepositoryProviderAttestation(providerId, attestation, new Date(clock()).toISOString()).eligible) {
+        return "local-probe-authorization-no-longer-current";
+      }
+    } catch {
+      return "local-probe-authorization-no-longer-current";
+    }
+    return null;
+  };
+  const initialRefusal = checkAuthority();
+  if (initialRefusal) return blocked(initialRefusal);
+
   const fetchImpl = options.fetchImpl || fetch;
   const headers = headersFor(config, key);
   const catalogStarted = Date.now();
-  const catalog = await requestJson(fetchImpl, modelCatalogUrl(config, base), { method: "GET", headers });
+  const catalog = await requestJson(fetchImpl, modelCatalogUrl(config, base), { method: "GET", headers }, options.signal);
   const catalogLatencyMs = Date.now() - catalogStarted;
+  const catalogRefusal = checkAuthority();
+  if (catalogRefusal) return blocked(catalogRefusal);
   if (!catalog.ok) {
     return { status: "FAILED", providerId, providerName: config.name, observedAt,
       stage: "authenticated-model-catalog", httpStatus: catalog.status, latencyMs: catalogLatencyMs,
@@ -290,8 +342,13 @@ export async function verifySelectedLiveAiProvider(providerId, env = process.env
 
   const call = inferenceRequest(providerId, config, base, model, key, maxTokens);
   const inferenceStarted = Date.now();
-  const inference = await requestJson(fetchImpl, call.url, call.init);
+  const inference = await requestJson(fetchImpl, call.url, call.init, options.signal);
   const inferenceLatencyMs = Date.now() - inferenceStarted;
+  const releaseRefusal = checkAuthority();
+  if (releaseRefusal) return blocked(releaseRefusal, true, {
+    stage: "live-inference", httpStatus: inference.status, latencyMs: inferenceLatencyMs,
+    responseText: "[withheld]", usage: usageEvidence(config, inference.payload),
+  });
   if (!inference.ok) {
     return { status: "FAILED", providerId, providerName: config.name, observedAt,
       stage: "live-inference", httpStatus: inference.status, latencyMs: inferenceLatencyMs,
@@ -318,8 +375,17 @@ export async function verifySelectedLiveAiProvider(providerId, env = process.env
       completionStatus: completion.status, completionReason: completion.reason };
   }
 
-  const identity = servedModelEvidence(model, config.kind === "gemini" ? inference.payload.modelVersion : inference.payload.model);
-  const exactModelVerified = identity.servedModelVerification === "matches";
+  const evidence = servedModelEvidence(model, config.kind === "gemini" ? inference.payload.modelVersion : inference.payload.model);
+  const exactModelVerified = evidence.servedModelVerification === "matches"
+    && (config.kind === "gemini" || evidence.servedModel === model);
+  // Mismatched provider-controlled identifiers can contain arbitrary output or
+  // echoed credentials. Keep the mismatch classification, not the raw value.
+  const servedModelWithheld = evidence.servedModel !== null && !exactModelVerified;
+  const identity = {
+    servedModel: exactModelVerified ? evidence.servedModel : null,
+    servedModelVerification: servedModelWithheld ? "differs" : evidence.servedModelVerification,
+    servedModelWithheld,
+  };
   return {
     status: exactModelVerified ? "VERIFIED" : "PARTIALLY_VERIFIED", providerId, providerName: config.name, observedAt,
     ...(!exactModelVerified ? { reason: "exact-served-model-not-verified" } : {}),

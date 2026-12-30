@@ -83,8 +83,12 @@ const readJson = async (fetchImpl: FetchLike, url: string, readToken?: string): 
   }
 };
 
+const isPositiveId = (value: unknown): boolean => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+const isNonemptyString = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
+const isGitSha = (value: unknown): boolean => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+
 const repositorySummary = (value: unknown): JsonRecord => {
-  if (!isRecord(value)) throw new Error('GitHub repository response is invalid.');
+  if (!isRecord(value) || !isPositiveId(value.id) || !isNonemptyString(value.full_name) || !isNonemptyString(value.default_branch)) throw new Error('GitHub repository response is invalid.');
   return { id: value.id, full_name: value.full_name, default_branch: value.default_branch };
 };
 
@@ -94,6 +98,10 @@ const pullRequestSummary = (value: unknown): JsonRecord[] => {
     if (!isRecord(item)) throw new Error('GitHub pull-request item is invalid.');
     const head = isRecord(item.head) ? item.head : {};
     const base = isRecord(item.base) ? item.base : {};
+    if (!isPositiveId(item.number) || !isNonemptyString(item.state) || !isNonemptyString(item.title) ||
+        !isNonemptyString(item.updated_at) || !isGitSha(head.sha) || !isGitSha(base.sha)) {
+      throw new Error('GitHub pull-request evidence is invalid.');
+    }
     return {
       number: item.number,
       state: item.state,
@@ -110,7 +118,11 @@ const workflowRunSummary = (value: unknown): JsonRecord[] => {
     throw new Error('GitHub workflow-run response is invalid.');
   }
   return value.workflow_runs.map(item => {
-    if (!isRecord(item)) throw new Error('GitHub workflow-run item is invalid.');
+    if (!isRecord(item) || !isPositiveId(item.id) || !isNonemptyString(item.name) ||
+        !isGitSha(item.head_sha) || !isNonemptyString(item.status) || !isNonemptyString(item.updated_at) ||
+        !(item.conclusion === null || isNonemptyString(item.conclusion))) {
+      throw new Error('GitHub workflow-run item is invalid.');
+    }
     return {
       id: item.id,
       name: item.name,
@@ -135,15 +147,17 @@ const validateFileArguments = (args: JsonRecord): { path: string; ref: string } 
   return { path, ref };
 };
 
-const fileContent = (value: unknown): string => {
-  if (!isRecord(value) || typeof value.content !== 'string' || value.encoding !== 'base64') {
+const fileContent = (value: unknown, path: string): string => {
+  if (!isRecord(value) || value.path !== path || typeof value.content !== 'string' || value.encoding !== 'base64') {
     throw new Error('GitHub source-readback file response is not supported base64 text content.');
   }
   const compact = value.content.replace(/\s/g, '');
   if (compact.length > Math.ceil(MAX_RESPONSE_BYTES * 4 / 3)) {
     throw new Error('GitHub source-readback file exceeded the configured limit.');
   }
-  return Buffer.from(compact, 'base64').toString('utf8');
+  const bytes = Buffer.from(compact, 'base64');
+  if (bytes.toString('base64') !== compact) throw new Error('GitHub source-readback file has invalid base64.');
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 };
 
 export async function verifyGithubToolResult(
@@ -160,6 +174,7 @@ export async function verifyGithubToolResult(
 
   if (toolName === 'github_get_repository') {
     sourceProjection = repositorySummary(await readJson(fetchImpl, sourceUrl, readToken));
+    if ((sourceProjection as JsonRecord).full_name !== 'GLORIFIER7/GLORIFIER') throw new Error('GitHub source-readback returned the wrong repository.');
     executionProjection = repositorySummary(executedResult);
   } else if (toolName === 'github_list_open_pull_requests') {
     const state = typeof args.state === 'string' ? args.state : 'open';
@@ -177,7 +192,7 @@ export async function verifyGithubToolResult(
     sourceUrl += '/contents/' + encodeURIComponent(path).replaceAll('%2F', '/') + '?' +
       new URLSearchParams({ ref }).toString();
     const source = await readJson(fetchImpl, sourceUrl, readToken);
-    sourceProjection = { path, ref, content: fileContent(source) };
+    sourceProjection = { path, ref, content: fileContent(source, path) };
     if (!isRecord(executedResult)) throw new Error('GitHub file execution result is invalid.');
     executionProjection = {
       path: executedResult.path,

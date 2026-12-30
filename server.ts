@@ -15,6 +15,7 @@ import { verifySolanaGLRTransfer } from './src/lib/glr-solana-verifier';
 import { aiOrchestrator, runSpecialistCouncil, specialistRoles, isStandingMissionRequestAuthorized, SpecialistCouncilIncompleteError, SpecialistCouncilInputError } from './src/lib/ai';
 import { initializeRepositoryProviderBudget } from './src/lib/ai/repository-provider-budget';
 import { executeThroughProviderRegistry, planStandingGeminiMission, type StandingGeminiPlan } from './src/lib/ai/registry';
+import { getGlorifierAiTrustStandard, getGlorifierAiTrustControls, evaluateGlorifierAiTrustConformance } from './src/lib/ai/trust-standard';
 import { readyModelRoute } from './src/lib/ai/ready-route';
 import { isStandingGeminiRequest, type StandingGeminiMission } from './src/lib/ai/standing-gemini';
 import { completionEvidence, describeServedModel, executionCompletionDiagnostics, servedModelEvidence, type AICompletion } from './src/lib/ai/completion';
@@ -45,6 +46,7 @@ import { initializeAgentStateFallbackWhenDatabaseMissing } from './src/lib/agent
 import { initializeGLREconomicLayer, glrEconomicPolicy, createGLRPaymentIntent, authorizeGLRPaymentIntent, commitGLRPaymentIntent, recordGLRSettlementEvidence, getGLRPaymentIntent, listGLRPaymentIntents, getGLREconomicSnapshot } from './src/lib/glr-economic-layer';
 import { addBrandTerm, listBrandTerms, listBrandObservations, listBrandAlerts, recordBrandObservation, classifyBrandMatch, isBrandObservationTimestamp } from './src/lib/brand-monitor';
 import { initializeConnectionRegistry, registerConnection, listConnections, getConnection, recordConnectionEvent, requestConnectionApproval, listPendingConnectionApprovals, getConnectionApproval, decideConnectionApproval, verifyConnection, type ConnectionRecord } from './src/lib/connection-registry';
+import { isConnectionAuthorizationCurrent, connectionRequiresHumanApproval, matchesAgentTaskApprovalScope } from './src/lib/connection-approval';
 import { ensureGlobalProviderConnections, getGlobalCollaborationStatus, recordGlobalCollaboration } from './src/lib/global-collaboration';
 import { performGlobalGlorifierSync, getLatestGlobalSyncManifest } from './src/lib/global-sync';
 import { listRegisteredAgents, synchronizeRegisteredAgents } from './src/lib/agent-registry';
@@ -614,12 +616,13 @@ app.post('/api/connections/approvals/:approvalId/decision', requireOwner, async 
       const quota = task.approvalQuota;
       if (approval.action !== 'agent-task' || task.id !== approval.relatedTaskId || !task.approvalRequired ||
           task.connectionId !== approval.connectionId || task.requester !== approval.requestedBy ||
+          !matchesAgentTaskApprovalScope(approval.scope, task.capability) ||
           !(quota?.kind === 'owner' || quota?.kind === 'internal' ||
             (quota?.kind === 'customer' && typeof quota.uid === 'string' && quota.uid.trim() && quota.uid === task.requester))) {
         return apiError(res, 409, 'The original task and quota identity could not be verified. Reject and resubmit the task.');
       }
       const connection = await getConnection(approval.connectionId);
-      if (connection?.status !== 'authorized') return apiError(res, 409, 'Connection is not authorized');
+      if (!isConnectionAuthorizationCurrent(connection)) return apiError(res, 409, 'Connection authorization is absent, expired or revoked');
     }
     const decided = await decideConnectionApproval(approval.id, decision, decidedBy, taskWaits);
     if (!decided) return apiError(res, 409, 'This request was already decided');
@@ -1429,6 +1432,20 @@ app.post('/api/llama-cloud/retrieve', geasRateLimit, requireOwnerOrInternalServi
   } catch (error) {
     return llamaCloudRouteError(res, error);
   }
+});
+
+// Read-only GATS assurance: no external probes, credentials, or caller evidence.
+app.get('/api/ai/trust/standard', geasRateLimit, requireOwnerOrInternalService, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(getGlorifierAiTrustStandard());
+});
+app.get('/api/ai/trust/standard/controls', geasRateLimit, requireOwnerOrInternalService, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(getGlorifierAiTrustControls());
+});
+app.get('/api/ai/trust/standard/conformance', geasRateLimit, requireOwnerOrInternalService, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(evaluateGlorifierAiTrustConformance());
 });
 
 // AI Provider Registry & Orchestrator endpoint
@@ -3239,6 +3256,25 @@ async function runAgentTask(
     }
   }
 
+  // Revalidate the connection after claim and quota reservation, before provider dispatch.
+  if (task.connectionId) {
+    try {
+      const connection = await getConnection(task.connectionId);
+      if (!connection || !isConnectionAuthorizationCurrent(connection) ||
+          (!task.approvalRequired && connectionRequiresHumanApproval(connection))) {
+        const failed = await requireAgentTaskUpdate(task.id, { status: 'failed', error: 'Connection authorization changed before dispatch. Nothing was run.' });
+        return res.status(409).json({ ok: false, task: failed, executionStarted: false });
+      }
+    } catch (error) {
+      try {
+        await requireAgentTaskUpdate(task.id, { status: 'failed', error: 'Connection authorization could not be revalidated. Nothing was run.' });
+      } catch {
+        console.error('[AgentTask] Could not persist connection authorization failure');
+      }
+      return apiError(res, 503, 'Connection authorization could not be revalidated', error);
+    }
+  }
+
   const prompt = [
     'You are an AI agent participating in the GLORIFIER AI-to-AI runtime.',
     `Requester: ${requester}`,
@@ -3382,9 +3418,9 @@ app.post('/api/agents/tasks', async (req: Request, res: Response) => {
   if (connectionId) {
     const connection = await getConnection(String(connectionId));
     if (!connection) return res.status(404).json({ ok: false, error: 'Requested connection not found' });
-    approvalRequired = connection.requiresHumanApproval || ['high','critical'].includes(connection.risk);
-    if (connection.status !== 'authorized') {
-      return res.status(409).json({ ok: false, error: 'Connection is not authorized', connection: connectionView(req, connection) });
+    approvalRequired = connectionRequiresHumanApproval(connection);
+    if (!isConnectionAuthorizationCurrent(connection)) {
+      return res.status(409).json({ ok: false, error: 'Connection authorization is absent, expired or revoked', connection: connectionView(req, connection) });
     }
   }
 

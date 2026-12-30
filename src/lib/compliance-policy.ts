@@ -1,6 +1,6 @@
 import { getGatsGovernancePolicy } from './gats-policy';
 
-export const GLORIFIER_COMPLIANCE_POLICY_VERSION = 'GCP-0.1';
+export const GLORIFIER_COMPLIANCE_POLICY_VERSION = 'GCP-0.2';
 
 export const glorifierCompliancePolicy = {
   id: 'GLORIFIER-COMPLIANCE',
@@ -62,11 +62,12 @@ export function evaluateCompliancePolicy() {
     ['continuous-workflow', p.workflow.length >= 5],
     ['external-claims-controlled', p.externalAlignment.certificationClaimAllowed === false]
   ] as const;
-  const controls = checks.map(([id, passed]) => ({ id, status: passed ? 'implemented' : 'gap' }));
+  const controls = checks.map(([id, passed]) => ({ id, status: passed ? 'declared-consistent' : 'declaration-gap' }));
   return {
     policyId: p.id,
     version: p.version,
-    status: controls.every(c => c.status === 'implemented') ? 'active-conformant-internal-policy' : 'gaps-found',
+    status: controls.every(c => c.status === 'declared-consistent') ? 'declarations-consistent' : 'declaration-gaps',
+    runtimeConformanceVerified: false,
     controls,
     disclaimer: 'Internal GLORIFIER compliance framework; it does not establish legal compliance, certification, accreditation, or third-party conformity.'
   };

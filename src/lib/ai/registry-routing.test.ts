@@ -6,12 +6,13 @@ import { runInNewContext } from 'node:vm';
 import { AIOrchestrator } from './orchestrator.ts';
 import './answer-evidence.test.mjs';
 import { GeminiProvider } from './providers/gemini.ts';
-import { executeThroughProviderRegistry, getProviderCircuitStatus, planStandingGeminiMission } from './registry.ts';
+import { executeThroughProviderRegistry, getProvider, getProviderCircuitStatus, planStandingGeminiMission } from './registry.ts';
 import { isStandingGeminiRequest, takeStandingGeminiSlot, type StandingGeminiMission } from './standing-gemini.ts';
 import type { AIRequest } from './types.ts';
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './provider-discovery.ts';
 import { IncompleteProviderResponseError } from './completion.ts';
 import { snapshotProviderMetrics } from './metrics.ts';
+import { modelCanRun, setModelTrustStatus, type ModelTrustRecord } from './model-trust.ts';
 
 const envKeys = [
   'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'OPENAI_AUTHORIZED',
@@ -28,6 +29,7 @@ let metaModelListStatus = 200;
 let metaModelCatalog = ['meta-default', 'qwen-dynamic'];
 let inferenceFailure: number | Error | 'interrupted' | undefined;
 let inferenceFinishReason: string | undefined;
+let inferenceServedModel: string | undefined;
 let onInference: (() => void) | undefined;
 const messages = [{ role: 'user' as const, content: 'test request' }];
 
@@ -59,6 +61,7 @@ before(() => {
       }
       return new Response(JSON.stringify({
         id: 'mock-response',
+        ...(inferenceServedModel ? { model: inferenceServedModel } : {}),
         choices: [{ message: { content: 'mocked provider response' }, ...(inferenceFinishReason ? { finish_reason: inferenceFinishReason } : {}) }],
         usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -277,7 +280,27 @@ test('an already cancelled registry execution does not dispatch or refresh', asy
   assert.equal(result.executionOutcome, 'not-dispatched');
 });
 
+/** Keep existing inference safety tests on the real orchestrator path while
+ * simulating its newly required durable probation record, never a network DB. */
+function installProbationTrust(t: TestContext) {
+  const previous = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = 'postgresql://fixture:fixture@127.0.0.1:1/gats_fixture';
+  t.after(() => {
+    if (previous === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previous;
+  });
+  t.mock.method(Pool.prototype, 'query', async (sql: string, params?: unknown[]) => {
+    if (sql.includes('CREATE TABLE IF NOT EXISTS ai_model_trust_registry')) return { rows: [] };
+    assert.match(sql, /ai_model_trust_registry/);
+    const isInsert = sql.startsWith('INSERT');
+    return { rows: [{ id: 'model-fixture', provider: params?.[isInsert ? 1 : 0],
+      model: params?.[isInsert ? 2 : 1], status: 'probation', risk_score: 0,
+      capability_score: 50, violation_count: 0, last_seen_at: new Date(), metadata: {} }] };
+  });
+}
+
 test('orchestrator auto selection sends at most one POST after an uncertain response', async (t) => {
+  installProbationTrust(t);
   process.env.OPENAI_API_KEY = 'synthetic-openai-key';
   process.env.OPENAI_BASE_URL = 'https://openai.example.test/v1';
   process.env.OPENAI_MODEL = 'gpt-test';
@@ -334,12 +357,14 @@ test('cancelling while a truncated response settles neither cools the provider d
 });
 
 test('orchestrator surfaces a truncated response as an incomplete error with its partial text', async (t) => {
+  installProbationTrust(t);
   // Earlier tests leave meta in a circuit cooldown measured on a mocked clock.
   const later = Date.now() + 6 * 60 * 60_000;
   t.mock.method(Date, 'now', () => later);
   await discoverGlobalProviders('incomplete-orchestrator-test', { persistConnections: false });
-  t.after(() => { inferenceFinishReason = undefined; });
+  t.after(() => { inferenceFinishReason = undefined; inferenceServedModel = undefined; });
   inferenceFinishReason = 'length';
+  inferenceServedModel = 'meta-default';
   const orchestrator = new AIOrchestrator();
   const offset = providerRequests.length;
   const error = await orchestrator.generate({ provider: 'meta', model: 'meta-default', messages }).then(
@@ -711,4 +736,223 @@ test('consensus never claims agreement without independent completed provider re
   assert.equal(single.consensusRequiresHumanReview, true);
   assert.equal(single.successfulCount, 1);
   assert.equal(dispatch.mock.callCount(), 1);
+});
+
+test('GATS orchestrator never dispatches quarantined or unavailable trust records', async (t) => {
+  const priorDatabase = process.env.DATABASE_URL;
+  const previousAuthorization = process.env.META_AUTHORIZED;
+  process.env.DATABASE_URL = 'postgresql://fixture:fixture@127.0.0.1:1/gats_fixture';
+  process.env.META_AUTHORIZED = 'true';
+  t.after(() => {
+    if (priorDatabase === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = priorDatabase;
+    if (previousAuthorization === undefined) delete process.env.META_AUTHORIZED;
+    else process.env.META_AUTHORIZED = previousAuthorization;
+  });
+  let state = 'quarantined';
+  let failTrustRead = false;
+  const row = () => ({
+    id: 'model-fixture', provider: 'meta', model: 'meta-default', status: state, risk_score: 80,
+    capability_score: 50, violation_count: 3, last_seen_at: new Date(), metadata: {},
+  });
+  t.mock.method(Pool.prototype, 'query', async (sql: string) => {
+    if (sql.includes('CREATE TABLE IF NOT EXISTS ai_model_trust_registry')) return { rows: [] };
+    if (failTrustRead) throw new Error('synthetic trust-store outage');
+    if (sql.includes('ai_model_trust_registry')) return { rows: [row()] };
+    throw new Error('unexpected fixture query');
+  });
+  await discoverGlobalProviders('gats-trust-fixture', { persistConnections: false });
+  const beforePosts = () => providerRequests.filter(({ method }) => method === 'POST').length;
+  const orchestrator = new AIOrchestrator();
+  const before = beforePosts();
+  await assert.rejects(orchestrator.generate({ provider: 'meta', model: 'meta-default', messages }));
+  assert.equal(beforePosts(), before, 'quarantined model did not enter provider adapter');
+  failTrustRead = true;
+  await assert.rejects(orchestrator.generate({ provider: 'meta', model: 'meta-default', messages }));
+  assert.equal(beforePosts(), before, 'unavailable trust registry did not permit an adapter call');
+  failTrustRead = false;
+  state = 'unknown';
+  await assert.rejects(orchestrator.generate({ provider: 'meta', model: 'meta-default', messages }));
+  assert.equal(beforePosts(), before, 'unknown persisted state did not permit an adapter call');
+});
+
+test('GATS orchestrator admits only the actual matching model and rechecks containment after the call', async (t) => {
+  const priorDatabase = process.env.DATABASE_URL;
+  const priorAuthorization = process.env.META_AUTHORIZED;
+  const normalFetch = globalThis.fetch;
+  process.env.DATABASE_URL = 'postgresql://fixture:fixture@127.0.0.1:1/gats_fixture';
+  process.env.META_AUTHORIZED = 'true';
+  t.after(() => {
+    globalThis.fetch = normalFetch;
+    if (priorDatabase === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = priorDatabase;
+    if (priorAuthorization === undefined) delete process.env.META_AUTHORIZED;
+    else process.env.META_AUTHORIZED = priorAuthorization;
+  });
+  let state = 'probation';
+  let served: string | undefined = 'meta-default';
+  let containment = false;
+  let revoke = false;
+  let posts = 0;
+  const observedEvents: string[] = [];
+  const row = () => ({
+    id: 'model-fixture', provider: 'meta', model: 'meta-default', status: state, risk_score: 0,
+    capability_score: 50, violation_count: 0, last_seen_at: new Date(), metadata: {},
+  });
+  t.mock.method(Pool.prototype,'query', async (sql: string, params?: unknown[]) => {
+    if (sql.includes('CREATE TABLE IF NOT EXISTS ai_model_trust_registry')) return { rows: [] };
+    if (sql.includes('INSERT INTO ai_model_security_events')) {
+      assert.match(sql, /WITH changed AS/);
+      assert.match(sql, /ON CONFLICT\(provider,model\) DO UPDATE/);
+      assert.match(sql, /existing\.status='quarantined'/);
+      assert.equal(params?.[6], 'runtime_anomaly');
+      assert.equal(params?.[7], 'critical');
+      observedEvents.push(JSON.parse(String(params?.[9])).reason);
+      return { rows: [row()] };
+    }
+    if (sql.includes('ai_model_trust_registry')) return { rows: [row()] };
+    throw new Error('unexpected fixture query');
+  });
+  globalThis.fetch = (async (input, init) => {
+    if (String(input) === 'https://meta.example.test/v1/chat/completions' && init?.method === 'POST') {
+      posts++;
+      if (containment) state = 'quarantined';
+      if (revoke) process.env.META_AUTHORIZED = 'false';
+      return Response.json({ id: 'fixture', ...(served === undefined ? {} : { model: served }),
+        choices: [{ message: { content: 'verified-request fixture answer' }, finish_reason: 'stop' }] });
+    }
+    return normalFetch(input, init);
+  }) as typeof fetch;
+  await discoverGlobalProviders('gats-served-model-fixture', { persistConnections: false });
+  const run = () => new AIOrchestrator().generate({ provider: 'meta', model: 'meta-default', messages });
+  assert.equal((await run()).servedModel, 'meta-default');
+  served = undefined;
+  await assert.rejects(run());
+  served = 'different-model';
+  await assert.rejects(run());
+  assert.deepEqual(observedEvents, ['served_model_unreported', 'served_model_mismatch']);
+  served = 'meta-default';
+  containment = true;
+  await assert.rejects(run());
+  assert.equal(state, 'quarantined');
+  containment = false;
+  state = 'probation';
+  revoke = true;
+  await assert.rejects(run());
+  assert.equal(posts, 5, 'one call per explicitly selected request; no retries');
+});
+
+test('GATS unknown, degraded, corrupt or threshold-exceeded trust is denied, and text actors cannot restore trust', async () => {
+  const record: ModelTrustRecord = {
+    id: 'fixture', provider: 'meta', model: 'meta-default', status: 'probation',
+    riskScore: 0, capabilityScore: 50, violationCount: 0,
+    lastSeenAt: '2026-12-29T10:00:00.000Z', metadata: {},
+  };
+  assert.equal(modelCanRun(record), true);
+  assert.equal(modelCanRun({ ...record, status: 'trusted' }), true);
+  assert.equal(modelCanRun(null), false);
+  for (const status of ['unknown', 'degraded', 'quarantined', 'malformed'] as const) {
+    assert.equal(modelCanRun({ ...record, status: status as ModelTrustRecord['status'] }), false);
+  }
+  for (const riskScore of [50, 80, -1, Number.NaN, 0.5]) assert.equal(modelCanRun({ ...record, riskScore }), false);
+  for (const violationCount of [3, -1, Number.NaN, 1.5]) assert.equal(modelCanRun({ ...record, violationCount }), false);
+  for (const status of ['trusted', 'probation', 'unknown'] as const) {
+    await assert.rejects(setModelTrustStatus('meta', 'meta-default', status, 'human-owner'), /separate verified human authorization/);
+  }
+});
+
+test('GATS accepts only the Gemini resource prefix without treating other provider aliases as identical', async t => {
+  installProbationTrust(t);
+  const later = Date.now() + 6 * 60 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  const originalFetch = globalThis.fetch;
+  const keys = ['GEMINI_API_KEY', 'GEMINI_MODEL', 'GEMINI_AUTHORIZED', 'META_AUTHORIZED'] as const;
+  const old = keys.map(key => [key, process.env[key]] as const);
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of old) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  process.env.GEMINI_API_KEY = 'fixture-gemini-key';
+  process.env.GEMINI_MODEL = 'gemini-2.5-flash';
+  process.env.GEMINI_AUTHORIZED = 'true';
+  process.env.META_AUTHORIZED = 'true';
+  globalThis.fetch = (async (input, init) => String(input) === 'https://generativelanguage.googleapis.com/v1beta/models'
+    ? Response.json({ models: [{ name: 'models/gemini-2.5-flash' }] })
+    : originalFetch(input, init)) as typeof fetch;
+  await discoverGlobalProviders('gats-prefix-fixture', { persistConnections: false });
+  let served = 'models/gemini-2.5-flash';
+  const generated = t.mock.method(getProvider('gemini'), 'generate', async (request: AIRequest) => ({
+    provider: 'gemini' as const, model: String(request.model), servedModel: served,
+    text: 'fixture response with an explicit served identity',
+  }));
+  const run = () => new AIOrchestrator().generate({ provider: 'gemini', model: 'gemini-2.5-flash', messages });
+  assert.equal((await run()).servedModel, 'models/gemini-2.5-flash');
+  served = 'models/gemini-2.5-flash-preview';
+  await assert.rejects(run());
+  assert.equal(generated.mock.callCount(), 2);
+  const meta = t.mock.method(getProvider('meta'), 'generate', async () => ({
+    provider: 'meta' as const, model: 'meta-default', servedModel: 'models/meta-default',
+    text: 'fixture response with a substituted identity',
+  }));
+  await assert.rejects(new AIOrchestrator().generate({ provider: 'meta', model: 'meta-default', messages }));
+  assert.equal(meta.mock.callCount(), 1);
+});
+
+test('GATS withholds incomplete output on revoked trust, store failure, cancellation, and identity mismatch without losing evidence', async t => {
+  const keys = ['DATABASE_URL', 'META_AUTHORIZED'] as const;
+  const old = keys.map(key => [key, process.env[key]] as const);
+  process.env.DATABASE_URL = 'postgresql://fixture:fixture@127.0.0.1:1/gats_fixture';
+  process.env.META_AUTHORIZED = 'true';
+  t.after(() => {
+    for (const [key, value] of old) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  const later = Date.now() + 6 * 60 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  let scenario = 'normal';
+  let dispatched = false;
+  let controller = new AbortController();
+  t.mock.method(Pool.prototype, 'query', async (sql: string) => {
+    if (sql.includes('CREATE TABLE IF NOT EXISTS ai_model_trust_registry')) return { rows: [] };
+    assert.match(sql, /ai_model_trust_registry/);
+    if (dispatched && scenario === 'store-failure') throw new Error('fixture trust read failed');
+    return { rows: [{ id: 'model-fixture', provider: 'meta', model: 'meta-default',
+      status: dispatched && scenario === 'quarantined' ? 'quarantined' : 'probation',
+      risk_score: 0, capability_score: 50, violation_count: 0, last_seen_at: new Date(), metadata: {} }] };
+  });
+  await discoverGlobalProviders('gats-incomplete-withholding-fixture', { persistConnections: false });
+  const generated = t.mock.method(getProvider('meta'), 'generate', async () => {
+    dispatched = true;
+    if (scenario === 'revoked') process.env.META_AUTHORIZED = 'false';
+    if (scenario === 'cancelled') controller.abort();
+    throw new IncompleteProviderResponseError({
+      provider: 'meta', model: 'meta-default',
+      servedModel: scenario === 'unreported' ? undefined : scenario === 'substituted' ? 'different-model' : 'meta-default',
+      completion: { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' },
+      partialText: 'private fixture partial output', requestId: 'fixture-id',
+      usage: { totalTokens: 17 },
+    });
+  });
+  for (const current of ['normal', 'quarantined', 'store-failure', 'revoked', 'cancelled', 'substituted', 'unreported']) {
+    scenario = current;
+    dispatched = false;
+    controller = new AbortController();
+    process.env.META_AUTHORIZED = 'true';
+    const orchestrator = new AIOrchestrator();
+    const before = generated.mock.callCount();
+    const error = await orchestrator.generate({ provider: 'meta', model: 'meta-default', messages, signal: controller.signal })
+      .then(() => assert.fail('incomplete output must not resolve'), (reason: unknown) => reason);
+    assert.ok(error instanceof IncompleteProviderResponseError, current);
+    assert.deepEqual(error.completion, { status: 'incomplete', reason: 'max_output_tokens', providerReason: 'length' }, current);
+    assert.equal(error.requestId, 'fixture-id', current);
+    assert.deepEqual(error.usage, { totalTokens: 17 }, current);
+    assert.equal(error.partialText, current === 'normal' ? 'private fixture partial output' : '', current);
+    assert.equal(error.partialTextWithheld, current !== 'normal', current);
+    assert.equal(JSON.stringify(error).includes('private fixture partial output'), false, current);
+    assert.equal(generated.mock.callCount(), before + 1, current);
+    assert.equal(orchestrator.metrics().cooldowns.length, 0, current);
+  }
 });

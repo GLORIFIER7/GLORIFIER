@@ -39,7 +39,7 @@ function saleStatus(sale: Sale): RevenueEvent['status'] {
  */
 async function recordSale(sale: Sale): Promise<number> {
   const { id, price, created_at: createdAt } = sale;
-  if (sale.test === true || price === 0) return 0;
+  if (sale.test === true) return 0;
   // A clock may differ a little. A sale from tomorrow or later has not happened.
   const time = typeof createdAt === 'string' ? Date.parse(createdAt) : Number.NaN;
   if (typeof id !== 'string' || !id.trim() || !Number.isSafeInteger(price) || (price as number) < 0 || !(time < Date.now() + DAY)) {
@@ -49,21 +49,30 @@ async function recordSale(sale: Sale): Promise<number> {
 
   // Every entry carries the time of the sale. Gumroad doesn't say when a refund happened, and the time of
   // this read would take it off a month that the sale never belonged to.
-  const record = (eventId: string, status: RevenueEvent['status'], costs: { feeMinor: number; affiliateMinor: number }) => recordRevenueEvent({
-    eventId, provider: 'gumroad', providerTransactionId: id, userReference: GUMROAD_BALANCE, currency: 'USD', amountMinor: price as number,
-    status, occurredAt: createdAt as string, metadata: { environment: 'live', verified: true, evidence: 'gumroad-sales-api', ...costs },
+  const record = (eventId: string, status: RevenueEvent['status'], costs: { feeMinor: number; affiliateMinor: number }, amountMinor = price as number, occurredAt = createdAt as string) => recordRevenueEvent({
+    eventId, provider: 'gumroad', providerTransactionId: id, userReference: GUMROAD_BALANCE, currency: 'USD', amountMinor,
+    status, occurredAt, metadata: { environment: 'live', verified: true, evidence: 'gumroad-sales-api', ...costs },
   });
   const saleEvent = `gumroad:sale:${id}`;
   const costs = readCosts(sale);
   let recorded = 0;
-  if (costs) {
+  if (costs && price !== 0) {
     recorded += Number((await record(saleEvent, 'paid', { feeMinor: costs.fee + costs.share, affiliateMinor: costs.share })).inserted);
   }
   const { rows } = await getPostgresPool().query(
-    "SELECT event_id, status, metadata FROM revenue_ledger WHERE provider = 'gumroad' AND provider_transaction_id = $1", [id]);
+    "SELECT event_id, status, metadata, amount_minor, occurred_at FROM revenue_ledger WHERE provider = 'gumroad' AND provider_transaction_id = $1", [id]);
   // The ledger never changes an entry, so a new sale waits for a later read until its costs are known.
   const sold = rows.find(row => row.event_id === saleEvent);
-  if (!sold) throw new Error('A Gumroad sale is not counted, because its fee or affiliate share cannot be read');
+  if (!sold) {
+    if (price === 0) return 0; // An actual free sale has no ledger credit.
+    throw new Error('A Gumroad sale is not counted, because its fee or affiliate share cannot be read');
+  }
+  const originalAmount = Number(sold.amount_minor);
+  const originalDate = sold.occurred_at instanceof Date ? sold.occurred_at.toISOString() : sold.occurred_at;
+  if (!Number.isSafeInteger(originalAmount) || originalAmount <= 0 || typeof originalDate !== 'string' || !Number.isFinite(Date.parse(originalDate))) {
+    throw new Error('Recorded Gumroad sale has invalid immutable amount or date');
+  }
+  const changedTerms = originalAmount !== price || Date.parse(originalDate) !== time;
 
   // Payments and debits take turns, so a refund that turns into a dispute is not subtracted twice.
   const debits = rows.filter(row => row.status !== 'paid').length;
@@ -72,8 +81,12 @@ async function recordSale(sale: Sale): Promise<number> {
     // On a refund Gumroad keeps its fee, and the affiliate gives the share back. The share comes from the
     // first entry, so a later read with other costs can't change what the sale earned.
     const { affiliateMinor } = sold.metadata;
-    recorded += Number((await record(`${saleEvent}:change:${rows.length}`, status, { feeMinor: affiliateMinor, affiliateMinor })).inserted);
+    // Debit the originally booked sale even when the current amount or date disagrees.
+    // Never restore positive revenue from a contradictory sale observation.
+    if (status === 'paid' && changedTerms) throw new Error('Gumroad sale amount or date changed; reconcile before restoring revenue');
+    recorded += Number((await record(`${saleEvent}:change:${rows.length}`, status, { feeMinor: affiliateMinor, affiliateMinor }, originalAmount, originalDate)).inserted);
   }
+  if (changedTerms) throw new Error('Gumroad sale amount or date changed; reconciliation required');
   return recorded;
 }
 

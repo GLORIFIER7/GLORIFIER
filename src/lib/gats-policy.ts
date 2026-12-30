@@ -1,6 +1,6 @@
 import { getGlorifierAiTrustStandard } from './ai/trust-standard';
 
-export const GATS_GOVERNANCE_POLICY_VERSION = 'GATS-POLICY-0.3';
+export const GATS_GOVERNANCE_POLICY_VERSION = 'GATS-POLICY-0.4';
 
 export const gatsGovernancePolicy = {
   id: 'GATS-GOVERNANCE',
@@ -88,35 +88,6 @@ export const gatsGovernancePolicy = {
   }
 } as const;
 
-export function getGatsGovernancePolicy() {
-  return {
-    ...gatsGovernancePolicy,
-    trustStandard: getGlorifierAiTrustStandard().version,
-    coherentSystem: GLORIFIER_COHERENT_SYSTEM_POLICY
-  };
-}
-
-export function evaluateGatsGovernancePolicy() {
-  const p = gatsGovernancePolicy;
-  const checks = [
-    ['human-authority', p.authority.humanAuthority && p.authority.consequentialActionsRequireHumanApproval],
-    ['evidence-integrity', p.evidence.missingEvidenceIsNotZero && p.evidence.verifiedClaimsRequireTraceableEvidence && p.evidence.aiMustNotInventEvidence],
-    ['opportunity-integrity', p.opportunityIntegrity.globalSearchAllowed && p.opportunityIntegrity.continuousOperationAllowed && p.opportunityIntegrity.opportunityMustOriginateFromEvidence && p.opportunityIntegrity.neverManufactureOpportunityAuthorizationAcceptanceContractEarningsOrPayment],
-    ['economic-truth', p.economicTruth.marketValueIsNotRevenue && p.economicTruth.estimatedIsNotRevenue && p.economicTruth.verifiedRevenueRequiresQualifyingEvidence],
-    ['action-governance', p.actionGovernance.autonomousTradingDisabled && p.actionGovernance.autonomousFundMovementDisabled && p.actionGovernance.autonomousContractingDisabled && p.actionGovernance.executionRequiresExplicitAuthorization],
-    ['model-governance', p.modelGovernance.modelIdentityRequired && p.modelGovernance.capabilityBoundariesRequired && p.modelGovernance.rogueModelDefenseEnabled],
-    ['connection-governance', p.connectionGovernance.explicitAuthorizationRequired && p.connectionGovernance.authorizationDoesNotImplyActionPermission]
-  ] as const;
-  const results = checks.map(([id, passed]) => ({ id, status: passed ? 'implemented' : 'gap' }));
-  return {
-    policyId: p.id,
-    version: p.version,
-    status: results.every(r => r.status === 'implemented') ? 'active-conformant-internal-policy' : 'gaps-found',
-    controls: results,
-    disclaimer: 'Internal GLORIFIER governance policy; not legal advice, ISO certification, accreditation, or third-party conformity assessment.'
-  };
-}
-
 export const GLORIFIER_COHERENT_SYSTEM_POLICY = {
   statement: 'GLORIFIER is a coherent governed system, not a collection of disconnected features.',
   architecturePrinciple: 'Each intelligence, architecture, asset, revenue, connection and action capability participates in a common governance and evidence lifecycle.',
@@ -142,6 +113,36 @@ export const GLORIFIER_COHERENT_SYSTEM_POLICY = {
   },
   autonomousIrreversibleActions: false
 } as const;
+
+export function getGatsGovernancePolicy() {
+  return {
+    ...gatsGovernancePolicy,
+    trustStandard: getGlorifierAiTrustStandard().version,
+    coherentSystem: GLORIFIER_COHERENT_SYSTEM_POLICY
+  };
+}
+
+export function evaluateGatsGovernancePolicy() {
+  const p = gatsGovernancePolicy;
+  const checks = [
+    ['human-authority', p.authority.humanAuthority && p.authority.consequentialActionsRequireHumanApproval],
+    ['evidence-integrity', p.evidence.missingEvidenceIsNotZero && p.evidence.verifiedClaimsRequireTraceableEvidence && p.evidence.aiMustNotInventEvidence],
+    ['opportunity-integrity', p.opportunityIntegrity.globalSearchAllowed && p.opportunityIntegrity.continuousOperationAllowed && p.opportunityIntegrity.opportunityMustOriginateFromEvidence && p.opportunityIntegrity.neverManufactureOpportunityAuthorizationAcceptanceContractEarningsOrPayment],
+    ['economic-truth', p.economicTruth.marketValueIsNotRevenue && p.economicTruth.estimatedIsNotRevenue && p.economicTruth.verifiedRevenueRequiresQualifyingEvidence],
+    ['action-governance', p.actionGovernance.autonomousTradingDisabled && p.actionGovernance.autonomousFundMovementDisabled && p.actionGovernance.autonomousContractingDisabled && p.actionGovernance.executionRequiresExplicitAuthorization],
+    ['model-governance', p.modelGovernance.modelIdentityRequired && p.modelGovernance.capabilityBoundariesRequired && p.modelGovernance.rogueModelDefenseEnabled],
+    ['connection-governance', p.connectionGovernance.explicitAuthorizationRequired && p.connectionGovernance.authorizationDoesNotImplyActionPermission]
+  ] as const;
+  const results = checks.map(([id, passed]) => ({ id, status: passed ? 'declared-consistent' : 'declaration-gap' }));
+  return {
+    policyId: p.id,
+    version: p.version,
+    status: results.every(r => r.status === 'declared-consistent') ? 'declarations-consistent' : 'declaration-gaps',
+    runtimeConformanceVerified: false,
+    controls: results,
+    disclaimer: 'Internal GLORIFIER governance policy; not legal advice, ISO certification, accreditation, or third-party conformity assessment.'
+  };
+}
 
 export function getGlorifierCoherentSystemPolicy() {
   return GLORIFIER_COHERENT_SYSTEM_POLICY;

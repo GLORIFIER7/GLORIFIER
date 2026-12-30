@@ -1,6 +1,16 @@
-export const GLORIFIER_AI_TRUST_STANDARD_VERSION = 'GATS-0.1';
+import { inspectGatsControl } from './gats-local-assurance';
 
-export const glorifierAiTrustStandard = {
+export const GLORIFIER_AI_TRUST_STANDARD_VERSION = 'GATS-0.2';
+
+function freezeDeclaration<T>(value: T): T {
+  if (value !== null && typeof value === 'object') {
+    for (const child of Object.values(value)) freezeDeclaration(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export const glorifierAiTrustStandard = freezeDeclaration({
   id: 'GATS',
   name: 'GLORIFIER AI Trust Standard',
   version: GLORIFIER_AI_TRUST_STANDARD_VERSION,
@@ -35,10 +45,10 @@ export const glorifierAiTrustStandard = {
   },
   certification: {
     programName: 'GLORIFIER Certified AI Trust',
-    currentClaim: 'GLORIFIER self-attestation / framework conformance',
+    currentClaim: 'Internal assessment only; full conformance is not established',
     isoCertificationClaimAllowed: false
   }
-} as const;
+} as const);
 
 export function getGlorifierAiTrustStandard() {
   return glorifierAiTrustStandard;
@@ -48,24 +58,89 @@ export function getGlorifierAiTrustControls() {
   return glorifierAiTrustStandard.controls;
 }
 
+// This read-only report has no trusted receipt importer. These are release
+// acceptance gates, not action grants, fixture results, or statements that an
+// external environment is unavailable. Keep them blocked until qualifying
+// authenticated evidence is actually evaluated.
+function releaseAssurance() {
+  const gates = [
+    { id: 'live-provider-acceptance', requiredEvidence: [
+      'Exact deployed revision and requested/served model identity for each authorized route',
+      'Account-specific zero-cost limits, sanitized receipt and completion/usage evidence',
+      'Isolated expiry, revocation, degradation, cancellation and withheld-output checks',
+    ] },
+    { id: 'postgresql-durability', requiredEvidence: [
+      'Isolated real PostgreSQL concurrent state transitions, atomic event rollback and restart readback',
+      'Revocation and containment during governed execution, independently attributable receipts',
+    ] },
+    { id: 'cross-language-parity', requiredEvidence: [
+      'Shared contract fixtures executed by each actual applicable native/polyglot implementation',
+      'Equivalent trust, capability, containment and conformance results; explicit missing counterpart gaps',
+    ] },
+    { id: 'independent-verification', requiredEvidence: [
+      'Independent eligible reviewer and qualifying exact-revision evidence, not implementation-owned tests',
+      'Authenticated live, runtime, recovery and audit results with unresolved findings preserved',
+    ] },
+  ].map(gate => ({ ...gate, status: 'NOT_VERIFIED' as const, receipt: null }));
+  return { status: 'BLOCKED' as const, gates, executionAuthorized: false as const };
+}
+
+/**
+ * Running bounded synthetic invariants is useful evidence, not a deployment
+ * attestation, independent verification, or authorization grant. The endpoint
+ * accepts no caller-supplied evidence and emits no secrets or provider data.
+ */
 export function evaluateGlorifierAiTrustConformance() {
-  const controls = glorifierAiTrustStandard.controls;
-  const implemented = new Set([
-    'GATS-001','GATS-002','GATS-003','GATS-004','GATS-005',
-    'GATS-006','GATS-007','GATS-008','GATS-009','GATS-010'
-  ]);
-  const results = controls.map(control => ({
-    ...control,
-    status: implemented.has(control.id) ? 'implemented' : 'gap'
-  }));
-  const implementedCount = results.filter(r => r.status === 'implemented').length;
+  const checkedAt = new Date().toISOString();
+  const results = glorifierAiTrustStandard.controls.map(control => {
+    const observation = inspectGatsControl(control.id, checkedAt);
+    const failed = observation.checks.some(check => check.result === 'failed');
+    const localStatus = failed ? 'FAILED' : observation.checks.length ? 'PASSED' : 'NOT_OBSERVED';
+    return {
+      ...control, ...observation,
+      standardVersion: glorifierAiTrustStandard.version,
+      verificationMethod: 'local deterministic invariant probes, not full-control acceptance',
+      // Source locators are already provided above; they are not receipts.
+      evidenceReferences: [] as string[],
+      evidenceClasses: {
+        declaration: { status: 'DECLARED' as const },
+        localInvariant: { status: localStatus, checkedAt },
+        fixtureIntegration: { status: 'NOT_OBSERVED' as const, receipt: null },
+        liveRuntime: { status: 'NOT_OBSERVED' as const, receipt: null },
+        independentVerification: { status: 'NOT_OBSERVED' as const, receipt: null },
+      },
+      testResults: { passed: observation.checks.filter(check => check.result === 'passed').length,
+        failed: observation.checks.filter(check => check.result === 'failed').length,
+        skipped: 0, scope: 'synthetic-local-invariant' },
+      runtimeResults: null,
+      localObservationTimestamp: checkedAt,
+      verificationTimestamp: null,
+      evidenceFreshness: 'not-established' as const,
+      independentVerifier: null,
+      gitCommitSha: null,
+    };
+  });
+  // Full-control counts are derived from qualifying statuses, not from the
+  // 10 declared identifiers or the number of scoped probes. This evaluator
+  // does not have authenticated deployed-revision/independent evidence.
+  const countStatus = (statuses: readonly string[]) => results.filter(result => statuses.includes(result.status)).length;
+  const localProbePassCount = results.filter(result => result.checks.length > 0 && result.checks.every(check => check.result === 'passed')).length;
   return {
     standardId: glorifierAiTrustStandard.id,
+    evidenceSemanticsVersion: 1,
+    releaseAssurance: releaseAssurance(),
     version: glorifierAiTrustStandard.version,
-    status: implementedCount === results.length ? 'conformant-self-attestation' : 'gaps-found',
-    implementedCount,
+    status: results.some(result => result.status === 'FAILED') ? 'checks-failed' : 'assessment-incomplete',
+    implementedCount: countStatus(['IMPLEMENTED_UNVERIFIED', 'VERIFIED_OFFLINE', 'VERIFIED_LIVE', 'INDEPENDENTLY_VERIFIED']),
+    partiallyImplementedCount: countStatus(['PARTIALLY_IMPLEMENTED']),
+    localProbePassCount,
+    runtimeEnforcedCount: countStatus(['VERIFIED_LIVE', 'INDEPENDENTLY_VERIFIED']),
+    offlineVerifiedCount: countStatus(['VERIFIED_OFFLINE']),
+    liveVerifiedCount: countStatus(['VERIFIED_LIVE']),
+    independentVerifiedCount: countStatus(['INDEPENDENTLY_VERIFIED']),
     controlCount: results.length,
+    executionAuthorized: false as boolean,
     controls: results,
-    disclaimer: 'This is a GLORIFIER internal framework conformance result, not ISO certification or third-party certification.'
+    disclaimer: 'Scoped local checks are not full control verification, deployed revision evidence, runtime authorization or ISO or third-party certification.',
   };
 }

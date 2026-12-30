@@ -1,7 +1,7 @@
 import { getConnectedProviders, getProvider, isProviderReadyForInference, listProviders, normalizeRequestedModel } from './registry';
 import type { AIMessage, AIRequest, AIResponse, AIProviderId, AIProvider, ResponseEvaluation } from './types';
 import { averageLatencyMs, providerReliability, recordProviderFailure, recordProviderIncomplete, recordProviderSuccess, snapshotProviderMetrics } from './metrics';
-import { isIncompleteProviderResponseError } from './completion';
+import { IncompleteProviderResponseError, isIncompleteProviderResponseError, servedModelEvidence } from './completion';
 import { evaluateAnswerAgreement } from './answer-evidence.mjs';
 import { registerOrObserveModel, getModelTrust, modelCanRun, recordModelSecurityEvent } from './model-trust';
 
@@ -86,6 +86,22 @@ export function assertAIProviderResponseAttribution(
   }
 }
 
+// Only Gemini uses the documented models/ resource prefix. Do not equate
+// differently scoped or aliased identifiers from other providers.
+function servedIdentityStatus(provider: AIProviderId, requested: string, served: unknown) {
+  const evidence = servedModelEvidence(requested, served);
+  if (provider === 'gemini' || evidence.servedModel === null) return evidence.servedModelVerification;
+  return evidence.servedModel === requested ? 'matches' : 'differs';
+}
+
+function withholdIncompleteOutput(error: IncompleteProviderResponseError): IncompleteProviderResponseError {
+  return new IncompleteProviderResponseError({
+    provider: error.provider, model: error.model, servedModel: error.servedModel,
+    completion: error.completion, requestId: error.requestId, usage: error.usage,
+    partialText: '', withholdPartialText: true, use: 'trust or authorization revalidation',
+  });
+}
+
 export class AIOrchestrator {
   private providerCooldownUntil = new Map<AIProviderId, number>();
   private readonly quotaCooldownMs = 15 * 60_000;
@@ -117,6 +133,13 @@ export class AIOrchestrator {
       throw new Error('The selected provider or model is not ready for inference.');
     }
 
+    // The durable trust decision must precede any inference (including
+    // collaboration and consensus). A store outage is never permission,
+    // and a local policy refusal is not a provider failure.
+    const admitted = await registerOrObserveModel({ provider: provider.id, model, capabilityScore: providerCapabilityScore(provider) });
+    if (!modelCanRun(admitted)) throw new Error('The selected model is not admitted by the AI trust layer.');
+    request.signal?.throwIfAborted();
+    if (!isProviderReadyForInference(provider, model)) throw new Error('Provider authorization changed before inference.');
     const started = Date.now();
     try {
       const response = await provider.generate({ ...request, model, disableRetries: true });
@@ -129,18 +152,43 @@ export class AIOrchestrator {
       const latencyMs = Date.now() - started;
       response.latencyMs = latencyMs;
       response.evaluation = evaluateResponse(response);
-      const trust = await registerOrObserveModel({ provider: response.provider, model: response.model, capabilityScore: providerCapabilityScore(provider) });
-      if (!modelCanRun(trust)) throw new Error(`Model ${response.provider}:${response.model} is quarantined by the AI trust layer.`);
-      if (!response.evaluation.passed) {
-        await recordModelSecurityEvent({ provider: response.provider, model: response.model, eventType: 'unsupported_claim', severity: 'warning', details: { reasons: response.evaluation.reasons } });
+      // Adapter-provided requested-model attribution is not proof of the
+      // actually served model. Refuse missing or substituted identities.
+      const servedIdentity = servedIdentityStatus(provider.id, model, response.servedModel);
+      if (servedIdentity !== 'matches') {
+        await recordModelSecurityEvent({ provider: provider.id, model, eventType: 'runtime_anomaly', severity: 'critical',
+          details: { reason: servedIdentity === 'differs' ? 'served_model_mismatch' : 'served_model_unreported' } });
+        throw new Error('The actually served model identity was not verified.');
       }
+      const trust = !response.evaluation.passed
+        ? await recordModelSecurityEvent({ provider: provider.id, model, eventType: 'unsupported_claim', severity: 'warning', details: { reasons: response.evaluation.reasons } })
+        : await getModelTrust(provider.id, model);
+      if (!modelCanRun(trust)) throw new Error('The model trust state prevents the response from being admitted.');
+      request.signal?.throwIfAborted();
+      if (!isProviderReadyForInference(provider, model)) throw new Error('Provider authorization changed during inference.');
       recordProviderSuccess(provider.id, latencyMs, response.usage);
       return response;
     } catch (error) {
       // An early-terminated answer is not a provider outage: record its reason, keep the
       // partial text on the error, and never re-dispatch inference because of it.
-      if (isIncompleteProviderResponseError(error)) recordProviderIncomplete(provider.id, error.completion.reason, error.usage);
-      else recordProviderFailure(provider.id);
+      if (isIncompleteProviderResponseError(error)) {
+        recordProviderIncomplete(provider.id, error.completion.reason, error.usage);
+        // Preserve the evidence that inference ran even when the authorization
+        // check itself fails. Never release partial text after cancellation,
+        // revocation, trust-store outage or a mismatched/unreported identity.
+        let releaseAllowed = false;
+        try {
+          if (!request.signal?.aborted && error.provider === provider.id && error.model === model
+              && servedIdentityStatus(provider.id, model, error.servedModel) === 'matches') {
+            const stillAdmitted = await getModelTrust(provider.id, model);
+            releaseAllowed = modelCanRun(stillAdmitted) && isProviderReadyForInference(provider, model)
+              && !request.signal?.aborted;
+          }
+        } catch {
+          // Missing trust evidence is not a permission to release output.
+        }
+        if (!releaseAllowed) throw withholdIncompleteOutput(error);
+      } else recordProviderFailure(provider.id);
       throw error;
     }
   }
@@ -168,10 +216,12 @@ export class AIOrchestrator {
       }
       return { response, providerId: provider.id, modelId: response.model };
     } catch (error) {
+      // Preserve the typed execution receipt even if cancellation arrived while
+      // unwinding the dispatch promise. Never release partial text after abort.
+      if (isIncompleteProviderResponseError(error)) {
+        throw request.signal?.aborted ? withholdIncompleteOutput(error) : error;
+      }
       request.signal?.throwIfAborted();
-      // Surface incomplete output with its partial text and termination evidence; it is
-      // neither a success nor a reason to cool down, retry or switch providers.
-      if (isIncompleteProviderResponseError(error)) throw error;
       this.markProviderUnavailable(provider.id, error);
       throw new Error('The selected provider did not produce a verified response; no retry or alternate provider was used.');
     }

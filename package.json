@@ -106,7 +106,7 @@
     "test:a2a-runtime": "tsx src/lib/a2a-runtime.test.ts",
     "test:agent-persistence-bootstrap": "tsx src/lib/agent-persistence-bootstrap.test.ts",
     "test:connection-approval": "tsx src/lib/connection-approval.test.ts",
-    "test:governance-loop": "node --import tsx/esm --test src/lib/governance-loop.test.ts",
+    "test:governance-loop": "node --import tsx/esm --test src/lib/governance-loop.test.ts src/lib/ai/trust-standard.test.ts src/lib/ai/gats-cross-language.test.ts",
     "test:a2a-v1-express": "tsx src/lib/a2a-v1-express.test.ts",
     "test:a2a-machine-auth": "tsx src/lib/a2a-machine-auth.test.ts",
     "test:a2a-card-signature": "tsx src/lib/a2a-agent-card-signature.test.ts",
@@ -236,7 +236,7 @@
     },
     "picomatch": "file:vendor/picomatch",
     "@capacitor/cli": {
-      "tar": "8.0.5"
+      "tar": "8.1.12"
     },
     "plist": "5.0.1"
   }

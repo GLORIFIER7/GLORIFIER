@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { authorizeCapability } from '../capability-authorization.ts';
+import { evaluateGeasPolicyPreview } from '../governance/geas-policy-engine.ts';
+
+// These are translations of the same bounded operation into the existing
+// policy interfaces, not interchangeable authorization schemas. NEURAL
+// rejects protected action classes outright; the TypeScript capability
+// catalog can describe a human-approved operation. Neither local policy
+// decision is a live grant, provider invocation, or independent attestation.
+const criticalActions = [
+  ['fund movement', 'move.funds', 'financial'],
+  ['wallet signing', 'wallet.sign', 'wallet_signing'],
+  ['resource deletion', 'delete.resource', 'destructive'],
+  ['production write', 'deploy.production', 'production_write'],
+] as const;
+
+const cases = [
+  {
+    name: 'read-only observation',
+    capability: 'read.repository', humanApproved: false,
+    actionClass: 'read_only', requireApproval: false, risk: 'low',
+    expectedCapability: [true, false], expectedNeural: [true, false],
+    expectedPreview: 'allow',
+  },
+  ...criticalActions.flatMap(([name, capability, actionClass]) => [
+    {
+      name: name + ' without approval',
+      capability, humanApproved: false, actionClass, requireApproval: false,
+      risk: 'critical',
+      expectedCapability: [false, true], expectedNeural: [false, true],
+      expectedPreview: 'require_approval',
+    },
+    {
+      name: name + ' with differing policy approval semantics',
+      capability, humanApproved: true, actionClass, requireApproval: true,
+      risk: 'critical',
+      // A catalog flag is not a signed approval. NEURAL still hard-denies.
+      expectedCapability: [true, true], expectedNeural: [false, true],
+      expectedPreview: 'require_approval',
+    },
+  ]),
+  ...['unregistered.action', '__proto__'].flatMap(capability => [false, true].map(approval => ({
+    name: 'unknown action ' + capability + ' approval flag ' + approval,
+    capability, humanApproved: approval,
+    actionClass: capability, requireApproval: approval, risk: 'low',
+    expectedCapability: [false, true], expectedNeural: [false, true],
+    // The general GEAS preview has no capability catalog lookup; an advisory
+    // allow is not authorization and must not override either denial.
+    expectedPreview: 'allow',
+  }))),
+  {
+    name: 'read-only action with a separate NEURAL approval requirement',
+    capability: 'read.repository', humanApproved: false,
+    actionClass: 'read_only', requireApproval: true, risk: 'low',
+    expectedCapability: [true, false], expectedNeural: [true, true],
+    expectedPreview: 'allow',
+  },
+];
+
+test('bounded GATS capability and human-authority contract across TypeScript and NEURAL Python', async t => {
+  const policyPath = fileURLToPath(new URL('../../../services/neural/app/policy.py', import.meta.url));
+  // Load the shipped Python policy in a real interpreter without site packages,
+  // provider credentials, network, database, or a parallel policy implementation.
+  // Missing Python, import failure, malformed output or a timeout fails the test.
+  const output = execFileSync('python3', ['-I', '-S', '-B', '-c', String.raw`
+import json, runpy, sys
+evaluate_task = runpy.run_path(sys.argv[1])['evaluate_task']
+results = []
+for fixture in json.load(sys.stdin):
+    decision = evaluate_task(require_approval=fixture['requireApproval'],
+                             action_class=fixture['actionClass'])
+    results.append([decision.allowed, decision.requires_human_approval])
+print(json.dumps(results))
+`, policyPath], {
+    encoding: 'utf8',
+    input: JSON.stringify(cases.map(({ actionClass, requireApproval }) => ({ actionClass, requireApproval }))),
+    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LANG: 'C.UTF-8' },
+    timeout: 10_000,
+    maxBuffer: 64 * 1024,
+  });
+  const neuralResults: unknown = JSON.parse(output);
+  assert.ok(Array.isArray(neuralResults) && neuralResults.length === cases.length);
+  for (const [index, fixture] of cases.entries()) {
+    await t.test(fixture.name, () => {
+      const capability = authorizeCapability({ capability: fixture.capability, humanApproved: fixture.humanApproved });
+      assert.deepEqual([capability.allowed, capability.requiresHumanApproval], fixture.expectedCapability);
+      assert.deepEqual(neuralResults[index], fixture.expectedNeural);
+      // Even a self-attested preview must not grant execution.
+      const preview = evaluateGeasPolicyPreview({
+        actorType: 'agent', action: fixture.capability, risk: fixture.risk,
+        hasEvidence: true, evidenceVerified: true,
+      });
+      assert.equal(preview.decision, fixture.expectedPreview);
+      assert.equal(preview.executionAuthorized, false);
+    });
+  }
+});

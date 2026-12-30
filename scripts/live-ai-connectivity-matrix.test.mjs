@@ -104,7 +104,7 @@ test("metered inference stores only a response digest", async () => {
   globalThis.fetch = async (url, init) => {
     calls.push({ url: String(url), method: init?.method || "GET" });
     if ((init?.method || "GET") === "GET") return new Response(JSON.stringify({ data: [{ id: "gpt-4o" }] }), { status: 200 });
-    return new Response(JSON.stringify({ choices: [{ message: { content: "verified response" } }] }), { status: 200 });
+    return new Response(JSON.stringify({ model: "gpt-4o", choices: [{ message: { content: "verified response" }, finish_reason: "stop" }] }), { status: 200 });
   };
   try {
     const result = await probeProvider({ id: "openai", key: "OPENAI_API_KEY", model: "OPENAI_MODEL", base: "OPENAI_BASE_URL",
@@ -131,7 +131,7 @@ test("Gemini inference runs only on the model the owner configured", async (t) =
         .map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ["generateContent"] })) }), { status: 200 });
     }
     generated.push(target.pathname);
-    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }), { status: 200 });
+    return new Response(JSON.stringify({ modelVersion: "gemini-chosen", candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }] }), { status: 200 });
   });
   const probeGemini = async (env) => (await buildConnectivityMatrix({
     ALLOW_METERED_PROBES: "true", GEMINI_API_KEY: "test-secret", ...env,
@@ -155,13 +155,13 @@ test("a live probe reports which model answered, apart from the model it asked f
   let reply = {};
   t.mock.method(globalThis, "fetch", async (_url, init) => new Response(JSON.stringify(init.method === "GET"
     ? { data: [{ id: "asked" }], models: [{ name: "models/asked" }] }
-    : { choices: [{ message: { content: "ok" } }], content: [{ text: "ok" }], candidates: [{ content: { parts: [{ text: "ok" }] } }], ...reply }), { status: 200 }));
+    : { choices: [{ message: { content: "ok" }, finish_reason: "stop" }], content: [{ text: "ok" }], stop_reason: "end_turn", candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }], ...reply }), { status: 200 }));
   const probe = (kind) => probeProvider({ id: kind, key: "KEY", model: "MODEL", url: "https://provider.example/v1", kind },
     { KEY: "test-secret", MODEL: "asked" }, true);
 
   for (const [kind, field] of [["gemini", "modelVersion"], ["anthropic", "model"], ["openai", "model"]]) {
     for (const [reported, servedModel, servedModelVerification] of [
-      ["another", "another", "differs"],
+      ["another", null, "differs"],
       ["asked", "asked", "matches"],
       [undefined, null, "unreported"],
       ["   ", null, "unreported"],
@@ -169,7 +169,7 @@ test("a live probe reports which model answered, apart from the model it asked f
     ]) {
       reply = { [field]: reported };
       const result = await probe(kind);
-      assert.equal(result.status, "VERIFIED");
+      assert.equal(result.status, servedModelVerification === "matches" ? "VERIFIED" : "PARTIALLY_VERIFIED");
       assert.deepEqual([result.modelId, result.servedModel, result.servedModelVerification],
         ["asked", servedModel, servedModelVerification], `${kind}: ${JSON.stringify(reported)}`);
     }
@@ -347,4 +347,54 @@ test("NVIDIA inference remains blocked until explicit provider authorization", a
     assert.equal(calls.length, 1, "only the model catalogue may be queried before NVIDIA authorization");
     assert.equal(calls[0].method, "GET", "no generation request may be sent");
   } finally { globalThis.fetch = original; }
+});
+
+test("legacy transport probe cannot verify unfinished or misidentified inference", async (t) => {
+  const provider = { id: "openai", key: "KEY", model: "MODEL", url: "https://api.openai.com/v1", kind: "openai" };
+  const env = { KEY: "fixture-private-key", MODEL: "asked" };
+  const cases = [
+    { model: "asked", finish: "length", status: "FAILED" },
+    { model: "asked", finish: undefined, status: "FAILED" },
+    { model: "models/asked", finish: "stop", status: "PARTIALLY_VERIFIED" },
+    { model: env.KEY, finish: "stop", status: "PARTIALLY_VERIFIED" },
+    { model: undefined, finish: "stop", status: "PARTIALLY_VERIFIED" },
+    { model: "asked", finish: "stop", status: "VERIFIED" },
+  ];
+  for (const entry of cases) {
+    await t.test(String(entry.model) + "/" + String(entry.finish), async (sub) => {
+      const calls = [];
+      sub.mock.method(globalThis, "fetch", async (_url, init) => {
+        calls.push(init.method);
+        return Response.json(init.method === "GET" ? { data: [{ id: "asked" }] } : {
+          model: entry.model, choices: [{ message: { content: "fixture-private-content" }, finish_reason: entry.finish }],
+        }, { headers: { "x-request-id": env.KEY } });
+      });
+      const result = await probeProvider(provider, env, true);
+      assert.deepEqual(calls, ["GET", "POST"]);
+      assert.equal(result.status, entry.status);
+      assert.equal(result.inference, entry.status);
+      assert.equal(Boolean(result.responseSha256), entry.status === "VERIFIED");
+      assert.ok(!JSON.stringify(result).includes(env.KEY));
+      assert.ok(!JSON.stringify(result).includes("fixture-private-content"));
+    });
+  }
+});
+
+test("malformed provider content fails closed without an unclassified exception", async (t) => {
+  const cases = [
+    { id: "gemini", kind: "gemini", url: "https://generativelanguage.googleapis.com/v1beta",
+      catalog: { models: [{ name: "models/asked" }] },
+      output: { modelVersion: "asked", candidates: [{ content: { parts: { text: "fixture" } }, finishReason: "STOP" }] } },
+    { id: "anthropic", kind: "anthropic", url: "https://api.anthropic.com/v1",
+      catalog: { data: [{ id: "asked" }] }, output: { model: "asked", content: [null], stop_reason: "end_turn" } },
+  ];
+  for (const fixture of cases) {
+    await t.test(fixture.id, async (sub) => {
+      sub.mock.method(globalThis, "fetch", async (_url, init) => Response.json(init.method === "GET" ? fixture.catalog : fixture.output));
+      const result = await probeProvider({ ...fixture, key: "KEY", model: "MODEL" }, { KEY: "fixture-key", MODEL: "asked" }, true);
+      assert.equal(result.status, "FAILED");
+      assert.equal(result.reason, "EMPTY_MODEL_RESPONSE");
+      assert.equal(result.responseSha256, undefined);
+    });
+  }
 });

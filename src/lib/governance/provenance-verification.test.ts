@@ -145,6 +145,15 @@ test('bounded verification reports its actual window, not an independent attesta
     }
   });
 
+  await t.test('persisted falsy payloads and empty references are not normalized into valid records', async () => {
+    for (const alteration of [{ payload: false }, { payload: 0 }, { payload: null }, { payload: undefined }, { payload: '' }, { source_ref: '' }, { external_ref: '' }]) {
+      rows = [{ ...first, ...alteration }] as typeof rows;
+      const changed = await verifyProvenanceChain();
+      assert.equal(changed.ok, false);
+      assert.deepEqual(changed.failures.map(failure => failure.reason), ['event_hash_mismatch']);
+    }
+  });
+
   await t.test('existing content and link mismatch checks remain enforced', async () => {
     rows = [{ ...second, previous_hash: 'f'.repeat(64) }, first];
     const result = await verifyProvenanceChain();
@@ -189,12 +198,17 @@ test('an appended event reads back intact, and a once-only event is recorded onc
   assert.deepEqual(chain.failures, []);
   assert.equal(chain.checked, 2);
 
+  // Legacy empty-object payloads must remain valid; only a changed stored value fails.
+  const empty = await appendProvenanceEvent('observation', 'fixture', {});
+  assert.equal(isProvenanceEventIntact(empty), true);
+  assert.equal((await verifyProvenanceChain()).ok, true);
+
   const first = await appendProvenanceEventOnce('evidence', 'fixture', { total: 1 }, 'mission:1:receipt');
   const again = await appendProvenanceEventOnce('evidence', 'fixture', { total: 2 }, 'mission:1:receipt');
   assert.equal(first.created, true);
   assert.equal(again.created, false);
   assert.equal(again.event.id, first.event.id);
-  assert.equal(rows.length, 3);
+  assert.equal(rows.length, 4);
   const found = await findProvenanceEvent('evidence', 'mission:1:receipt');
   assert.deepEqual(found?.payload, { total: 1 });
   assert.equal(isProvenanceEventIntact(found!), true);
