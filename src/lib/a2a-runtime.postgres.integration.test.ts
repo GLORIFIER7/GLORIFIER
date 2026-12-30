@@ -18,10 +18,13 @@ import {
   createA2ATaskForProtocol,
   discoverA2ACapabilities,
   executeA2ATask,
+  getA2ATask,
+  getA2ATaskForProtocol,
   getA2ATaskForRequesterProtocol,
   getA2ATaskForIdempotencyKeyForProtocol,
   initializeA2ARuntime,
   listA2ATaskPageForProtocol,
+  listA2ATasksForProtocol,
   recoverInterruptedA2ATasks,
   type A2ATask,
   type A2ATaskStatusFilter,
@@ -890,6 +893,10 @@ test('a request whose server process ended does not stay in progress, and is nev
 
   for (const task of [cutOff, between]) await age(task.id, 61);
   assert.equal(await recoverInterruptedA2ATasks(), 2);
+  // This process still holds the old state in memory, so the app's own routes read the stored one.
+  assert.equal(getA2ATask(cutOff.id)?.status, 'running');
+  assert.equal((await getA2ATaskForProtocol(cutOff.id))?.status, 'blocked');
+  assert.deepEqual((await listA2ATasksForProtocol(50, requester)).map(task => task.status).sort((a, b) => a.localeCompare(b, 'en')), ['blocked', 'failed', 'queued']);
   assert.equal(await recoverInterruptedA2ATasks(), 0);
   const settled = await read(cutOff.id);
   assert.equal(toA2ATask(settled).status.state, 'TASK_STATE_FAILED');

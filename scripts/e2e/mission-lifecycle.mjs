@@ -397,6 +397,18 @@ async function main() {
     const { rows } = await pool.query("SELECT payload->>'decision' AS decision FROM glorifier_provenance_events WHERE external_ref LIKE 'a2a-task:%'");
     assert.deepEqual(rows.map(row => row.decision), ['rejected'], 'only the decision that was carried out is recorded');
   });
+  await check('final-outcome', 'whoever asked can still read their request after a restart, in the state that is stored now', async () => {
+    const read = as => call('GET', `/api/a2a/tasks/${waitingA2A}`, { as });
+    const listed = async as => (await call('GET', '/api/a2a/tasks', { as })).body.tasks.map(task => [task.objective, task.status]);
+    assert.equal((await read('e2e-stranger')).body.task?.status, 'queued');
+    assert.deepEqual(await listed('e2e-stranger'), [['Run this once.', 'queued'], ['Refuse this.', 'canceled']]);
+    // Another process, or the recovery of requests that a crash cut off, writes to the database only.
+    await pool.query("UPDATE a2a_tasks SET status = 'blocked' WHERE id = $1", [waitingA2A]);
+    assert.equal((await read('e2e-stranger')).body.task.status, 'blocked');
+    assert.deepEqual(await listed('e2e-stranger'), [['Run this once.', 'blocked'], ['Refuse this.', 'canceled']]);
+    assert.equal((await read('e2e-other')).status, 404);
+    assert.deepEqual(await listed('e2e-other'), []);
+  });
   let evidence;
   await check('durable-receipt', 'evidence is recorded and linked by the owner, and nobody else can read it', async () => {
     const graphRoute = '/api/governance/evidence-graph';
