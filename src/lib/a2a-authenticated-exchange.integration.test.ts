@@ -235,7 +235,6 @@ test('A2A authenticated exchange verifies bearer identity and scopes task lifecy
         id: 'alice-submit',
         method: 'SendMessage',
         params: {
-          configuration: { returnImmediately: true },
           message: {
             messageId: 'alice-message-1',
             role: 'ROLE_USER',
@@ -251,7 +250,7 @@ test('A2A authenticated exchange verifies bearer identity and scopes task lifecy
       };
       assert.equal(submittedBody.id, 'alice-submit');
       assert.equal(submittedBody.error, undefined);
-      assert.equal(submittedBody.result?.task?.status.state, 'TASK_STATE_SUBMITTED');
+      assert.equal(submittedBody.result?.task?.status.state, 'TASK_STATE_AUTH_REQUIRED');
       const taskId = submittedBody.result?.task?.id;
       assert.ok(taskId, 'authenticated SendMessage must return the task identifier');
 
@@ -268,7 +267,7 @@ test('A2A authenticated exchange verifies bearer identity and scopes task lifecy
       };
       assert.equal(aliceBody.error, undefined);
       assert.equal(aliceBody.result?.id, taskId);
-      assert.equal(aliceBody.result?.status.state, 'TASK_STATE_SUBMITTED');
+      assert.equal(aliceBody.result?.status.state, 'TASK_STATE_AUTH_REQUIRED');
 
       const bobRead = await postRpc(origin, bobToken, {
         jsonrpc: '2.0',
