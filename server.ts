@@ -1207,7 +1207,7 @@ app.get('/api/runtime-verification', requireAuthenticationForAiProbe, async (req
     }
 
     checks.persistence = {
-      ok: true,
+      ok: checks.appState?.ok === true && checks.evidence?.ok === true,
       userReferenceAccepted: false,
       scope: 'schema-initialization-only',
       durabilityVerified: false,

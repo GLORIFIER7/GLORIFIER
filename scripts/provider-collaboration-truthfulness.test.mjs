@@ -454,8 +454,8 @@ test('AI answers report the requested model and the model the provider says answ
   }
 });
 
-test('the application runtime probe reports configured PostgreSQL connectivity, not a provider or durability claim', async () => {
-  const run = async (configured, reachable) => {
+test('the application runtime probe reports configured PostgreSQL connectivity, not a provider or durability claim', async (t) => {
+  const run = async (configured, reachable, failingInitializer) => {
     const calls = [];
     const call = aiRoutes({}, undefined, () => assert.fail('AI probing was not requested'), {
       runtime: {
@@ -466,8 +466,14 @@ test('the application runtime probe reports configured PostgreSQL connectivity, 
             calls.push(sql);
             if (!reachable) throw new Error('fixture connection refused');
           } }),
-          initializeAppState: async () => { calls.push('initializeAppState'); },
-          initializeVerifiedOutcomes: async () => { calls.push('initializeVerifiedOutcomes'); },
+          initializeAppState: async () => {
+            calls.push('initializeAppState');
+            if (failingInitializer === 'appState') throw new Error('fixture app state initialization refused');
+          },
+          initializeVerifiedOutcomes: async () => {
+            calls.push('initializeVerifiedOutcomes');
+            if (failingInitializer === 'evidence') throw new Error('fixture verification store initialization refused');
+          },
         },
       },
     });
@@ -479,9 +485,26 @@ test('the application runtime probe reports configured PostgreSQL connectivity, 
   assert.equal(connected.body.checks.database.source, 'postgresql-via-database-url');
   assert.equal(connected.body.checks.database.scope, 'select-1-connectivity-only');
   assert.equal(connected.body.checks.database.providerIdentityVerified, false);
+  assert.equal(connected.body.checks.persistence.ok, true);
   assert.equal(connected.body.checks.persistence.durabilityVerified, false);
   assert.equal(connected.body.checks.persistence.scope, 'schema-initialization-only');
   assert.deepEqual(connected.calls, ['SELECT 1', 'initializeAppState', 'initializeVerifiedOutcomes']);
+  for (const [failed, succeeded] of [['appState', 'evidence'], ['evidence', 'appState']]) {
+    await t.test(`a failed ${failed} initializer does not verify persistence`, async () => {
+      const degraded = await run(true, true, failed);
+      assert.equal(degraded.status, 503);
+      assert.equal(degraded.body.ok, false);
+      assert.equal(degraded.body.status, 'degraded');
+      assert.equal(degraded.body.checks.database.ok, true);
+      assert.equal(degraded.body.checks.database.providerIdentityVerified, false);
+      assert.equal(degraded.body.checks[failed].ok, false);
+      assert.equal(degraded.body.checks[succeeded].ok, true);
+      assert.equal(degraded.body.checks.persistence.ok, false);
+      assert.equal(degraded.body.checks.persistence.durabilityVerified, false);
+      assert.equal(degraded.body.checks.persistence.scope, 'schema-initialization-only');
+      assert.deepEqual(degraded.calls, ['SELECT 1', 'initializeAppState', 'initializeVerifiedOutcomes']);
+    });
+  }
   for (const [configured, reachable] of [[true, false], [false, false]]) {
     const refused = await run(configured, reachable);
     assert.equal(refused.status, 503);
