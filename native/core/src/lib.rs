@@ -1,6 +1,8 @@
-//! Local cooperative resource accounting. This crate does not grant authority,
+//! Local cooperative resource accounting and trust-state preflight. This crate does not grant authority,
 //! start a process, implement a scheduler, or enforce OS-level containment.
 #![forbid(unsafe_code)]
+
+pub mod model_trust;
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
