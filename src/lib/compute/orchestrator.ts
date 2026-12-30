@@ -63,19 +63,20 @@ async function fetchTextWithTimeout(url: string, init: RequestInit): Promise<str
   }
 }
 
+function modelMatches(resource: ComputeResource, requested: string, served: string): boolean {
+  return resource.id === 'ollama-gpu' ? ollamaModelMatches(requested, served) : requested === served;
+}
+
 function supportsModel(resource: ComputeResource, requested: string): boolean {
-  return resource.models.some(model => resource.id === 'ollama-gpu'
-    ? ollamaModelMatches(requested, model)
-    : model === requested);
+  return resource.models.some(model => modelMatches(resource, requested, model));
 }
 
 function resourceToken(resource: ComputeResource): string {
   return (resource.id === 'ollama-gpu' ? process.env.OLLAMA_AUTH_TOKEN : process.env.GLORIFIER_COMPUTE_WORKER_TOKEN)?.trim() ?? '';
 }
 
-async function runRemote(resource: ComputeResource, task: ComputeTask, token: string): Promise<ComputeTaskResult> {
+async function runRemote(resource: ComputeResource, task: ComputeTask, model: string, token: string): Promise<ComputeTaskResult> {
   const started = Date.now();
-  const model = task.preferredModel || resource.models[0];
   const body = await fetchTextWithTimeout(resource.endpoint!, {
     method: 'POST',
     headers: authHeaders(token),
@@ -86,7 +87,7 @@ async function runRemote(resource: ComputeResource, task: ComputeTask, token: st
   // different task's reply, or an unreported/mismatched model is not proof.
   const servedModel = reportedServedModel(parsed?.servedModel);
   if (parsed?.taskId !== task.id || parsed?.status !== 'completed' || !servedModel
-      || servedModel !== model || (parsed.model !== undefined && parsed.model !== model)
+      || !modelMatches(resource, model, servedModel) || (parsed.model !== undefined && parsed.model !== model)
       || typeof parsed?.text !== 'string' || !parsed.text.trim()) {
     throw new Error('External compute result was not verified.');
   }
@@ -101,9 +102,8 @@ async function runRemote(resource: ComputeResource, task: ComputeTask, token: st
   };
 }
 
-async function runOllama(resource: ComputeResource, task: ComputeTask, token: string): Promise<ComputeTaskResult> {
+async function runOllama(resource: ComputeResource, task: ComputeTask, model: string, token: string): Promise<ComputeTaskResult> {
   const started = Date.now();
-  const model = task.preferredModel || resource.models[0];
   if (!model) throw new Error('OLLAMA_MODELS or OLLAMA_MODEL must name at least one model for self-hosted inference.');
 
   const baseUrl = ollamaServerUrl(resource.endpoint!);
@@ -115,7 +115,7 @@ async function runOllama(resource: ComputeResource, task: ComputeTask, token: st
   const parsed = JSON.parse(body);
   const completion = normalizeOpenAIFinishReason(parsed?.done === true ? parsed.done_reason : undefined);
   const servedModel = reportedServedModel(parsed?.model);
-  if (completion.status !== 'complete' || !servedModel || !ollamaModelMatches(model, servedModel)
+  if (completion.status !== 'complete' || !servedModel || !modelMatches(resource, model, servedModel)
       || typeof parsed?.response !== 'string' || !parsed.response.trim()) {
     throw new Error('Ollama completion or served model was not verified.');
   }
@@ -123,11 +123,12 @@ async function runOllama(resource: ComputeResource, task: ComputeTask, token: st
 }
 
 export async function executeComputeTask(task: ComputeTask): Promise<ComputeTaskResult> {
+  const requestedModel = task.preferredModel;
   const resources = listComputeResources()
     .filter(r => r.status === 'ready' && r.capabilities.includes('llm-inference') && r.models.length > 0)
     // A nonempty request is a model pin, not a soft preference that may
     // cause an unlisted local model to load or another model to be selected.
-    .filter(r => !task.preferredModel || supportsModel(r, task.preferredModel))
+    .filter(r => !requestedModel || supportsModel(r, requestedModel))
     .sort((a, b) => (b.kind === 'gpu' ? 1 : 0) - (a.kind === 'gpu' ? 1 : 0));
   const resource = resources[0];
 
@@ -142,6 +143,7 @@ export async function executeComputeTask(task: ComputeTask): Promise<ComputeTask
     };
   }
 
+  const pinnedModel = requestedModel || resource.models[0];
   const token = resourceToken(resource);
   activeTasks += 1;
   try {
@@ -149,13 +151,16 @@ export async function executeComputeTask(task: ComputeTask): Promise<ComputeTask
     // result cannot prove the original worker did not execute. Never silently
     // retry a different (possibly billable) provider.
     const result = resource.id === 'ollama-gpu'
-      ? await runOllama(resource, task, token)
-      : await runRemote(resource, task, token);
+      ? await runOllama(resource, task, pinnedModel, token)
+      : await runRemote(resource, task, pinnedModel, token);
     // Keep an in-flight result from escaping after an observed revocation or
     // change of endpoint, credential, or the exact requested model's eligibility.
     const current = listComputeResources().find(entry => entry.id === resource.id);
     if (!current || current.status !== 'ready' || current.endpoint !== resource.endpoint
-        || resourceToken(current) !== token || !result.model || !supportsModel(current, result.model)) {
+        || resourceToken(current) !== token || !current.capabilities.includes('llm-inference')
+        || result.model !== pinnedModel || !result.servedModel
+        || !modelMatches(current, pinnedModel, result.servedModel)
+        || !supportsModel(current, pinnedModel) || !supportsModel(current, result.servedModel)) {
       throw new Error('Compute authorization changed during execution.');
     }
     counters.completed += 1;
