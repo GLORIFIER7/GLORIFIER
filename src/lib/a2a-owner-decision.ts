@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { cancelA2ATaskForRequesterProtocol, getA2ATaskForProtocol, initializeA2ARuntime, type A2ATask } from './a2a-runtime';
 import { getPostgresPool } from './db/postgres';
-import { appendProvenanceEventOnce, canonicalize } from './governance/provenance';
+import { appendProvenanceEventOnce, canonicalize, findProvenanceEvent } from './governance/provenance';
 
 /** A stored request of another agent that runs nothing until the owner decides. */
 export type WaitingA2ATask = Pick<A2ATask, 'id' | 'requesterAgentId' | 'targetAgentId' | 'capability' | 'objective' | 'input' | 'createdAt'>;
@@ -39,12 +39,15 @@ export async function decideA2ATask(
   const task = await getA2ATaskForProtocol(id);
   if (!task) return { outcome: 'not-found' };
   if (!isWaiting(task)) return { outcome: 'not-waiting', task };
+  const reference = `a2a-task:${task.id}:owner-decision`;
+  const stored = await findProvenanceEvent('authorization', reference);
+  if (stored && stored.payload.decision !== decision) return { outcome: 'already-decided', task };
   if (decision === 'approved' && !model.isOpen()) return { outcome: 'no-model', task };
   const { event } = await appendProvenanceEventOnce('authorization', owner, {
     a2aTaskId: task.id, decision, requesterAgentId: task.requesterAgentId, capability: task.capability,
     // The exact request that was decided on, without copying its text into the ledger.
     requestSha256: createHash('sha256').update(canonicalize({ objective: task.objective, input: task.input ?? null })).digest('hex'),
-  }, `a2a-task:${task.id}:owner-decision`);
+  }, reference);
   if (event.payload.decision !== decision) return { outcome: 'already-decided', task };
   if (decision === 'approved') {
     const settled = await model.run(task);
