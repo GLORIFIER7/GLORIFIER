@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { compactContext, restoreContext, type ContextItem } from './context-compaction.ts';
+import { sha256 } from './memory-record-v2.ts';
 
 const size = (items: ContextItem[]) => items.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)), 0);
 const message = (id: string, text = 'x'.repeat(100), more: Partial<ContextItem> = {}): ContextItem => ({ id, kind: 'message', text, ...more });
@@ -92,4 +93,46 @@ test('a token counter can replace bytes, and broken contexts are refused', () =>
     [{ id: 'x', kind: 'system', text: '' }],
   ]) assert.throws(() => compactContext(broken as ContextItem[], 1), /invalid|does not answer/);
   assert.throws(() => compactContext(items, Number.NaN), /budget/);
+});
+
+test('a self-consistent archive digest cannot hide invalid positions or privileged archived items', () => {
+  // SHA-256 detects changed bytes, not whether a purported archive could have
+  // been produced by the compactor. Each malformed fixture has its own digest.
+  const badArchives = [
+    [{ place: 0, item: message('x') }, { place: 0, item: message('y') }],
+    [{ place: 1, item: message('x') }, { place: 0, item: message('y') }],
+    [{ place: -1, item: message('x') }],
+    [{ place: 2, item: message('x') }],
+    [{ place: 0.5, item: message('x') }],
+    [{ place: '0', item: message('x') }],
+    [{ place: 0 }],
+    [{ place: 0, item: message('x', '', { kind: 'instruction' }) }],
+    [{ place: 0, item: message('x', '', { pinned: true }) }],
+    [{ place: 0, item: { id: 'x', kind: 'tool-call', callId: 'unfinished', text: '' } }],
+    [{ place: 0, item: { id: 'x', kind: 'tool-result', callId: 'missing', text: '' } }],
+    [{ place: 0, item: { ...message('x'), unexpected: true } }],
+    [{ place: 0, item: message('retained') }],
+  ];
+  for (const rows of badArchives) {
+    const archive = rows.map(row => JSON.stringify(row) + '\n').join('');
+    const id = 'omission-' + sha256(archive);
+    const marker: ContextItem = { id, kind: 'omission',
+      text: `${rows.length} earlier items are left out here, not summarized. Archive SHA-256: ${id.slice(9)}` };
+    assert.throws(() => restoreContext([marker, message('retained')], archive), /invalid|does not belong|refused|does not answer/i,
+      JSON.stringify(rows));
+  }
+});
+
+test('restore refuses noncanonical bytes, reordered or duplicate markers and changed omission metadata', () => {
+  const rows = [message('a'), message('b'), message('c'), message('d')];
+  const result = compactContext(rows, 400);
+  assert.ok(result.archive);
+  const marker = result.items.find(item => item.kind === 'omission')!;
+  assert.throws(() => restoreContext([marker, ...result.items], result.archive!), /invalid|does not belong|refused/i);
+  assert.throws(() => restoreContext(result.items.map(item => item === marker ? { ...item, text: 'altered' } : item), result.archive!), /invalid|does not belong|refused/i);
+  assert.throws(() => restoreContext([...result.items.filter(item => item !== marker), marker], result.archive!), /invalid|does not belong|refused/i);
+  const altered = result.archive!.replace('"place":', '"place": ');
+  const digest = sha256(altered);
+  const alteredMarker = { ...marker, id: 'omission-' + digest, text: marker.text.replace(marker.id.slice(9), digest) };
+  assert.throws(() => restoreContext(result.items.map(item => item === marker ? alteredMarker : item), altered), /invalid|does not belong|refused/i);
 });

@@ -26,7 +26,7 @@ before(() => {
   process.env.QWEN_API_KEY = 'test-qwen-key';
   process.env.QWEN_BASE_URL = '';
   process.env.META_API_KEY = 'test-meta-api-key-secret';
-  process.env.META_BASE_URL = 'https://meta-user:meta-password@meta.example.test/v1?api_key=meta-url-secret';
+  process.env.META_BASE_URL = 'https://meta.example.test/v1';
   process.env.META_AUTHORIZED = 'true';
   process.env.GEMINI_API_KEY = 'test-gemini-key';
   process.env.GEMINI_AUTHORIZED = 'true';
@@ -35,7 +35,7 @@ before(() => {
   process.env.NVIDIA_MODEL = 'nvidia/test-model';
   process.env.NVIDIA_AUTHORIZED = 'true';
   process.env.OLLAMA_AUTH_TOKEN = 'test-ollama-token';
-  process.env.OLLAMA_BASE_URL = 'http://ollama-user:ollama-password@ollama.example.test:11434?token=ollama-url-secret';
+  process.env.OLLAMA_BASE_URL = 'https://ollama.example.test:11434';
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = (init?.method || 'GET').toUpperCase();
@@ -108,7 +108,7 @@ test('Gemini discovery sends its API key in a header, never in the request URL',
   assert.equal(request.headers.get('authorization'), null);
 });
 
-test('Ollama and Meta discovery requests never forward credentials in URLs', () => {
+test('valid Ollama and Meta discovery requests place credentials only in headers', () => {
   const ollamaRequest = requests.find((request) => new URL(request.url).hostname === 'ollama.example.test');
   assert.ok(ollamaRequest);
   const ollamaUrl = new URL(ollamaRequest.url);
@@ -116,6 +116,7 @@ test('Ollama and Meta discovery requests never forward credentials in URLs', () 
   assert.equal(ollamaUrl.username, '');
   assert.equal(ollamaUrl.password, '');
   assert.equal(ollamaUrl.search, '');
+  assert.equal(ollamaRequest.headers.get('authorization'), 'Bearer test-ollama-token');
   const metaRequest = requests.find((request) => new URL(request.url).hostname === 'meta.example.test');
   assert.ok(metaRequest);
   const metaUrl = new URL(metaRequest.url);
@@ -123,6 +124,42 @@ test('Ollama and Meta discovery requests never forward credentials in URLs', () 
   assert.equal(metaUrl.username, '');
   assert.equal(metaUrl.password, '');
   assert.equal(metaUrl.search, '');
+  assert.equal(metaRequest.headers.get('authorization'), 'Bearer test-meta-api-key-secret');
+});
+
+test('read-only discovery fails closed on unsafe provider profile URLs without issuing a request', async () => {
+  const prior = {
+    META_BASE_URL: process.env.META_BASE_URL,
+    OLLAMA_BASE_URL: process.env.OLLAMA_BASE_URL,
+  };
+  try {
+    for (const endpoint of [
+      'http://meta.example.test/v1',
+      'https://metadata-user:fixture-secret@meta.example.test/v1',
+      'https://meta.example.test/v1?token=fixture-secret',
+      'https://meta.example.test/v1#fixture-secret',
+      'ftp://localhost/v1',
+    ]) {
+      process.env.META_BASE_URL = endpoint;
+      // The native Ollama URL helper strips query/hash, so validate before calling it.
+      process.env.OLLAMA_BASE_URL = 'https://ollama.example.test:11434?token=fixture-secret';
+      const start = requests.length;
+      const observed = await discoverGlobalProviders('unsafe-profile-regression', { persistConnections: false });
+      assert.equal(requests.slice(start).some(request => /Bearer test-meta-api-key-secret|Bearer test-ollama-token/.test(request.headers.get('authorization') || '')), false);
+      for (const id of ['meta', 'ollama']) {
+        const provider = observed.find(candidate => candidate.id === id)!;
+        assert.equal(provider.authenticated, false);
+        assert.equal(provider.authorization, 'pending');
+        assert.deepEqual(provider.models, []);
+        assert.doesNotMatch(JSON.stringify(provider), /fixture-secret|metadata-user|test-meta-api-key-secret|test-ollama-token/);
+      }
+    }
+  } finally {
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 test('malformed and rate-limited model-list responses do not authenticate Meta', async () => {
