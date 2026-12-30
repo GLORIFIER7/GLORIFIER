@@ -14,7 +14,7 @@ test('declared GATS controls cannot automatically certify conformance', () => {
   assert.equal(report.independentVerifiedCount, 0);
   assert.equal(report.liveVerifiedCount, 0);
   assert.equal(report.controls.every(control => control.independentVerifier === null), true);
-  assert.ok(report.controls.every(control => control.verificationTimestamp && control.remainingBlockers.length > 0));
+  assert.ok(report.controls.every(control => control.localObservationTimestamp && control.verificationTimestamp === null && control.remainingBlockers.length > 0));
 });
 
 test('GATS performs bounded evidence checks without promoting scoped checks to verification', () => {
@@ -48,4 +48,34 @@ test('declaration objects are frozen and cannot rewrite the control inventory', 
   const controls = getGlorifierAiTrustControls();
   assert.equal(Object.isFrozen(controls), true);
   assert.ok(controls.every(control => Object.isFrozen(control)));
+});
+
+
+test('serialized conformance never treats source locators or observation time as qualifying evidence', () => {
+  const report = JSON.parse(JSON.stringify(evaluateGlorifierAiTrustConformance()));
+  assert.equal(report.evidenceSemanticsVersion, 1);
+  assert.equal(report.releaseAssurance.status, 'BLOCKED');
+  assert.equal(report.releaseAssurance.executionAuthorized, false);
+  assert.deepEqual(report.releaseAssurance.gates.map((gate: { id: string }) => gate.id), [
+    'live-provider-acceptance', 'postgresql-durability', 'cross-language-parity', 'independent-verification',
+  ]);
+  assert.ok(report.releaseAssurance.gates.every((gate: { status: string; requiredEvidence: string[] }) =>
+    gate.status === 'NOT_VERIFIED' && gate.requiredEvidence.length > 0));
+  for (const control of report.controls) {
+    assert.ok(control.implementationLocations.length > 0);
+    assert.deepEqual(control.evidenceReferences, []);
+    assert.equal(control.verificationTimestamp, null);
+    assert.equal(control.evidenceFreshness, 'not-established');
+    assert.equal(control.localObservationTimestamp, control.checks[0].checkedAt);
+    assert.equal(control.evidenceClasses.declaration.status, 'DECLARED');
+    assert.equal(control.evidenceClasses.localInvariant.status, 'PASSED');
+    for (const evidence of ['fixtureIntegration', 'liveRuntime', 'independentVerification']) {
+      assert.equal(control.evidenceClasses[evidence].status, 'NOT_OBSERVED');
+      assert.equal(control.evidenceClasses[evidence].receipt, null);
+    }
+  }
+  assert.equal(report.offlineVerifiedCount, 0);
+  assert.equal(report.runtimeEnforcedCount, 0);
+  assert.equal(report.liveVerifiedCount, 0);
+  assert.equal(report.independentVerifiedCount, 0);
 });
