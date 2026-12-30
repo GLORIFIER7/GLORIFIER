@@ -32,7 +32,7 @@ The dispatcher records its publication intent in the ledger before its first out
 | GitHub is unreachable, or shows anything that is not exactly this mission's work | Leaves the mission quarantined, unchanged | `unresolved` |
 | On the second attempt | Ends the mission as `RETRY_LIMIT_REACHED` | `exhausted` |
 
-A database connection that drops during a run ends that run with a classified failure and exit code 1; the next run starts from the ledger.
+A database connection that drops never crashes a run. If it drops while a mission is being looked up, claimed or published, the run ends with a classified failure and exit code 1, and the next run starts from the ledger. If it drops during interruption recovery or stale-mission invalidation, that step reports itself as `INCOMPLETE` and the run goes on with a new connection.
 
 At most ten missions are settled per run, starting at a different one each time; the rest are counted as `deferred`. Codex-scoped missions are not touched by this lane.
 
@@ -50,10 +50,11 @@ The diff applies wherever its exact lines occur once, so unrelated merges do not
 
 The scheduler does not find new defects by itself. Something, or someone, has to write the diff and get it reviewed.
 
-## Waiting now: `scheduler-refusal-reason`
+## Waiting now: `scheduler-database-reason`
 
-- **Why:** when the scheduler stops because main's protection changed, the public log says only `unexpected`. With the repair it names the check, for example `RULE_TYPE_REQUIRED_SIGNATURES`, and never prints upstream text.
-- **Touches:** `digital-me/src/dispatcher-failure-reason.mjs`, `digital-me/src/dispatcher-scheduler-runtime.mjs` and `digital-me/test/dispatcher-failure-reason.test.mjs`, through one branch, one signed commit and one draft pull request. No deployment, secret, migration, spending or merge.
+- **Why:** when the database drops, hangs or answers too slowly, or its name cannot be looked up for a moment, the public log says only `unexpected`. With the repair it says `CONNECTION_LOST`, `CONNECT_TIMEOUT`, `QUERY_TIMEOUT` or `EAI_AGAIN`, and still never prints message text.
+- **Touches:** `digital-me/src/dispatcher-failure-reason.mjs` and `digital-me/test/dispatcher-failure-reason.test.mjs`, through one branch, one signed commit and one draft pull request. No deployment, secret, migration, spending or merge.
+- **Leave it to the scheduler:** applying the diff by hand ends the mission before it starts. That happened to `scheduler-refusal-reason`, which was merged by hand in #1626.
 - **Grant template:** [DIGITAL-ME-REVIEWED-REPAIR-owner-grant.sql](DIGITAL-ME-REVIEWED-REPAIR-owner-grant.sql), one mission, 24 hours, revocable. Do not run it without the Founder's explicit approval of this mission.
 
 ## Evidence

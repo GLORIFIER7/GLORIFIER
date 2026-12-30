@@ -1,5 +1,5 @@
 -- OWNER-ONLY, one-time grant for one reviewed repair from the scheduler's own list
--- (digital-me/src/dispatcher-recipe-catalog.mjs), here `scheduler-refusal-reason`.
+-- (digital-me/src/dispatcher-recipe-catalog.mjs), here `scheduler-database-reason`.
 -- Not a migration. Nothing runs this automatically, and the dispatcher login can
 -- only read grants. Run it yourself in the Neon SQL Editor (web), on the
 -- glorifier database, as the schema owner, after your `/glorifier fix` comment on
@@ -13,13 +13,13 @@
 -- draft publication only, revocable. No merge, deploy, secret or wallet authority.
 -- Why 24 hours: GitHub starts the scheduler every 3 to 11 hours, and the grant must still
 -- be valid when a person approves the publication. Any merge to main ends it sooner.
--- What it can publish is the diff in digital-me/repairs/scheduler-refusal-reason.patch
+-- What it can publish is the diff in digital-me/repairs/scheduler-database-reason.patch
 -- and nothing else.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 WITH input AS (
   SELECT 'PASTE_MAIN_SHA_HERE'::text AS base_sha,
-         'scheduler-refusal-reason'::text AS recipe_id
+         'scheduler-database-reason'::text AS recipe_id
 ), decoded AS (
   SELECT m.*, i.base_sha, i.recipe_id,
     CASE WHEN jsonb_typeof(m.payload->'objective') = 'string'
@@ -27,7 +27,7 @@ WITH input AS (
       THEN (m.payload->>'objective')::jsonb END AS objective
   FROM public.glorifier_autopilot_missions AS m CROSS JOIN input AS i
   WHERE i.base_sha ~ '^[a-f0-9]{40}$'
-    AND i.recipe_id IN ('scheduler-refusal-reason')
+    AND i.recipe_id IN ('scheduler-database-reason')
 ), eligible AS (
   SELECT id, requester, base_sha, recipe_id, statement_timestamp() + interval '24 hours' AS expiry
   FROM decoded

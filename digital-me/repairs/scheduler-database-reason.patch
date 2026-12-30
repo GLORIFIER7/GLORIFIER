@@ -1,0 +1,55 @@
+diff --git a/digital-me/src/dispatcher-failure-reason.mjs b/digital-me/src/dispatcher-failure-reason.mjs
+index 08621ca..9091a4e 100644
+--- a/digital-me/src/dispatcher-failure-reason.mjs
++++ b/digital-me/src/dispatcher-failure-reason.mjs
+@@ -23,8 +23,23 @@ export function dispatcherFailureReason(error) {
+   // Node system errors such as ECONNREFUSED, ETIMEDOUT or EPIPE. Checked first,
+   // because five-letter ones like EPIPE also fit the SQLSTATE shape below, and
+   // no Postgres SQLSTATE class starts with E.
+-  if (/^E[A-Z]{2,20}$/.test(code)) return { reason: 'network', code };
++  if (/^E[A-Z]{2,20}(?:_[A-Z]{2,20})?$/.test(code)) return { reason: 'network', code };
+   // Postgres SQLSTATE codes are exactly five digits or upper-case letters.
+   if (/^[0-9A-Z]{5}$/.test(code)) return { reason: 'database', sqlstate: code };
+-  return { reason: 'unexpected' };
++  const check = lostDatabase(error?.message);
++  return check ? { reason: 'database', check } : { reason: 'unexpected' };
++}
++
++// The pg client reports a dropped, hanging or slow database by message alone, with
++// no code. Only these exact messages are known; what is printed is our own label.
++function lostDatabase(message) {
++  switch (message) {
++    case 'Connection terminated':
++    case 'Connection terminated unexpectedly':
++    case 'Client has encountered a connection error and is not queryable':
++      return 'CONNECTION_LOST';
++    case 'timeout expired': return 'CONNECT_TIMEOUT';
++    case 'Query read timeout': return 'QUERY_TIMEOUT';
++    default: return '';
++  }
+ }
+diff --git a/digital-me/test/dispatcher-failure-reason.test.mjs b/digital-me/test/dispatcher-failure-reason.test.mjs
+index 399d055..317e21e 100644
+--- a/digital-me/test/dispatcher-failure-reason.test.mjs
++++ b/digital-me/test/dispatcher-failure-reason.test.mjs
+@@ -72,3 +72,20 @@ test('a source refusal never prints upstream text or unknown codes', () => {
+     assert.deepEqual(dispatcherFailureReason(new Error('SCHEDULER_SOURCE_DENIED', { cause })), { reason: 'source_check' });
+   }
+ });
++
++test('a dropped, hanging or slow database is named, though pg gives no code', () => {
++  for (const [message, check] of [
++    ['Connection terminated unexpectedly', 'CONNECTION_LOST'],
++    ['Connection terminated', 'CONNECTION_LOST'],
++    ['Client has encountered a connection error and is not queryable', 'CONNECTION_LOST'],
++    ['timeout expired', 'CONNECT_TIMEOUT'],
++    ['Query read timeout', 'QUERY_TIMEOUT'],
++  ]) assert.deepEqual(dispatcherFailureReason(new Error(message)), { reason: 'database', check });
++  // Anything around a known message may be private, so only the whole message counts.
++  assert.deepEqual(dispatcherFailureReason(new Error('timeout expired for role:secret@host')), { reason: 'unexpected' });
++});
++
++test('a temporary DNS failure is a network error', () => {
++  const error = Object.assign(new Error('getaddrinfo EAI_AGAIN private-host'), { code: 'EAI_AGAIN' });
++  assert.deepEqual(dispatcherFailureReason(error), { reason: 'network', code: 'EAI_AGAIN' });
++});
