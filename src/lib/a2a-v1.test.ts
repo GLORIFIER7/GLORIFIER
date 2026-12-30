@@ -9,6 +9,8 @@ import {
   A2A_UNKNOWN_OUTCOME_ERROR,
   type A2ATaskLike,
   type A2ACreateTaskInput,
+  type A2AJsonRpcResponse,
+  type A2AListTasksInput,
 } from './a2a-v1';
 import { test } from 'node:test';
 import './a2a-message-media.test.ts';
@@ -943,35 +945,66 @@ await test('A2A ListTasks passes a fresh status array to persistence for each re
   assert.deepEqual(observed, [['running', 'degraded'], ['running', 'degraded']]);
 });
 
-await test('intake-only A2A rejects blocking SendMessage before task creation', async () => {
-  const created: A2ACreateTaskInput[] = [];
+await test('an intake that needs the owner answers every sender with a task that waits for approval', async () => {
+  const stored = new Map<string, A2ATaskLike>();
+  let created = 0;
+  let listed: A2AListTasksInput | undefined;
   const handler = createA2AJsonRpcHandler({
     requesterAgentId: 'intake-user',
-    taskIntakeOnly: true,
+    queuedTasksNeedApproval: true,
     createTask(input) {
-      created.push(input);
-      return baseTask({ requesterAgentId: input.requesterAgentId });
+      const key = String(input.idempotencyKey);
+      if (!stored.has(key)) {
+        created += 1;
+        stored.set(key, baseTask({ id: key, requesterAgentId: input.requesterAgentId }));
+      }
+      return stored.get(key)!;
     },
-    getTask: () => null,
-    listTasks: () => ({ tasks: [], nextPageToken: '', pageSize: 1, totalSize: 0 }),
+    getTask: (id) => stored.get(id) ?? null,
+    listTasks: (input) => {
+      listed = input;
+      return { tasks: [...stored.values()], nextPageToken: '', pageSize: 50, totalSize: stored.size };
+    },
   });
-  const message = { messageId: 'intake-m1', role: 'ROLE_USER', parts: [{ text: 'Owner review only' }] };
-  const send = (configuration?: unknown, taskId?: string) => handler({
-    jsonrpc: '2.0', id: 'intake-mode', method: 'SendMessage',
-    params: { message: { ...message, ...(taskId ? { taskId } : {}) }, ...(configuration === undefined ? {} : { configuration }) },
+  const call = (method: string, params: unknown) => handler({ jsonrpc: '2.0', id: 'intake', method, params });
+  const send = (messageId: string, configuration?: unknown, taskId?: string) => call('SendMessage', {
+    message: { messageId, role: 'ROLE_USER', parts: [{ text: 'Owner review only' }], ...(taskId ? { taskId } : {}) },
+    ...(configuration === undefined ? {} : { configuration }),
   });
-  for (const configuration of [undefined, {}, { returnImmediately: false }]) {
-    const rejected = await send(configuration);
-    assert.equal(rejected.error?.code, -32004);
-    assert.equal(rejected.result, undefined);
+  const stateOf = (response: A2AJsonRpcResponse) => (response.result as { task?: { status: { state: string } } } | undefined)?.task?.status.state;
+
+  // Invalid requests are still refused before anything is stored.
+  assert.equal((await send('m0', { returnImmediately: 'true' })).error?.code, -32602);
+  assert.equal((await send('m0', { taskPushNotificationConfig: {} })).error?.code, -32003);
+  assert.equal((await send('m0', undefined, 'unavailable-task')).error?.code, -32001);
+  assert.equal(created, 0);
+
+  // A2A 1.0 section 3.2.2: a waiting send may return in this interrupted state, and only there or at the end.
+  for (const [index, configuration] of [undefined, {}, { returnImmediately: false }, { returnImmediately: true }].entries()) {
+    const response = await send(`m${index}`, configuration);
+    assert.equal(stateOf(response), 'TASK_STATE_AUTH_REQUIRED');
+    const { status } = (response.result as { task: { status: { message: { parts: Array<{ text: string }> } } } }).task;
+    assert.match(status.message.parts[0].text, /owner/, 'section 7.6.1: the message explains the missing approval');
   }
-  assert.equal((await send({ returnImmediately: 'true' })).error?.code, -32602);
-  assert.equal((await send({ returnImmediately: false, taskPushNotificationConfig: {} })).error?.code, -32003);
-  assert.equal((await send({ returnImmediately: false }, 'unavailable-task')).error?.code, -32001);
-  assert.equal(created.length, 0);
-  const accepted = await send({ returnImmediately: true });
-  assert.equal(accepted.error, undefined);
-  assert.equal((accepted.result as { task?: { status: { state: string } } })?.task?.status.state, 'TASK_STATE_SUBMITTED');
-  assert.equal(created.length, 1);
-  assert.equal(created[0].idempotencyKey, 'intake-m1');
+  assert.equal(created, 4);
+
+  // Every way of reading the task gives the state that the send gave.
+  assert.equal(((await call('GetTask', { id: 'm0' })).result as { status: { state: string } }).status.state, 'TASK_STATE_AUTH_REQUIRED');
+  const states = ((await call('ListTasks', { status: 'TASK_STATE_AUTH_REQUIRED' })).result as { tasks: Array<{ status: { state: string } }> }).tasks;
+  assert.deepEqual(listed?.statuses, ['queued']);
+  assert.deepEqual([...new Set(states.map(task => task.status.state))], ['TASK_STATE_AUTH_REQUIRED']);
+  listed = undefined;
+  assert.deepEqual((await call('ListTasks', { status: 'TASK_STATE_SUBMITTED', pageSize: 5 })).result,
+    { tasks: [], nextPageToken: '', pageSize: 5, totalSize: 0 }, 'no task of this intake is merely submitted');
+  assert.equal(listed, undefined);
+
+  // The same message again: a decided request is not a new one, and a waiting sender never gets a task in progress.
+  stored.set('m0', baseTask({ id: 'm0', requesterAgentId: 'intake-user', status: 'canceled' }));
+  assert.equal(stateOf(await send('m0')), 'TASK_STATE_CANCELED');
+  for (const status of ['running', 'degraded'] as const) {
+    stored.set('m1', baseTask({ id: 'm1', requesterAgentId: 'intake-user', status }));
+    assert.equal((await send('m1')).error?.code, -32004);
+    assert.equal(stateOf(await send('m1', { returnImmediately: true })), 'TASK_STATE_WORKING');
+  }
+  assert.equal(created, 4);
 });

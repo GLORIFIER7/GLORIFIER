@@ -119,8 +119,8 @@ export interface A2ACancelTaskOutcome {
 
 export interface A2AJsonRpcDependencies {
   requesterAgentId: string;
-  /** Queue-only adapter: blocking task requests must not record a queued receipt. */
-  taskIntakeOnly?: boolean;
+  /** Every queued task waits for the owner's approval, so it is reported as TASK_STATE_AUTH_REQUIRED (A2A 1.0 section 7.6). */
+  queuedTasksNeedApproval?: boolean;
   /** Optional trusted adapter summary for a single validated data part; the full part remains in task input. */
   describeSingleDataPart?(data: unknown): string | undefined;
   /** Optional trusted adapter for direct replies to validated new messages. */
@@ -246,7 +246,7 @@ export function buildA2AAgentCard(publicBaseUrl: string, agentVersion = '0.2.1',
     skills: [{
       id: 'governed-task-intake',
       name: 'Governed task intake',
-      description: 'Accepts a new text or structured-data task request, records it in the GLORIFIER task queue, and returns its task identifier. Every newly submitted task remains pending human-owner approval before execution. Nonterminal task continuation is supported within the authenticated requester context. Streaming and push notifications are not supported by this interface.',
+      description: 'Accepts a new text or structured-data task request, records it in the GLORIFIER task queue, and returns its task identifier. Every newly submitted task remains pending human-owner approval before execution. Until the owner decides, its state is TASK_STATE_AUTH_REQUIRED, also for a sender that waits for the answer. Nonterminal task continuation is supported within the authenticated requester context. Streaming and push notifications are not supported by this interface.',
       tags: ['task-intake', 'human-approval', 'governance', 'task-status'],
       examples: ['Submit a proposal for human-owner review.'],
       inputModes: ['text/plain', 'application/json'],
@@ -255,12 +255,18 @@ export function buildA2AAgentCard(publicBaseUrl: string, agentVersion = '0.2.1',
   };
 }
 
-function statusFor(task: A2ATaskLike): {
-  state: 'TASK_STATE_SUBMITTED' | 'TASK_STATE_WORKING' | 'TASK_STATE_COMPLETED' | 'TASK_STATE_FAILED' | 'TASK_STATE_REJECTED' | 'TASK_STATE_CANCELED';
+function statusFor(task: A2ATaskLike, queuedNeedsApproval: boolean): {
+  state: 'TASK_STATE_AUTH_REQUIRED' | 'TASK_STATE_SUBMITTED' | 'TASK_STATE_WORKING' | 'TASK_STATE_COMPLETED' | 'TASK_STATE_FAILED' | 'TASK_STATE_REJECTED' | 'TASK_STATE_CANCELED';
   message: string;
 } {
   switch (task.status) {
     case 'queued':
+      if (queuedNeedsApproval) {
+        return {
+          state: 'TASK_STATE_AUTH_REQUIRED',
+          message: 'This request waits for approval by the GLORIFIER owner, and nothing runs before that. The sender cannot give the approval. Read the decision with GetTask.',
+        };
+      }
       return {
         state: 'TASK_STATE_SUBMITTED',
         message: 'Request received and queued. Human approval by the GLORIFIER owner is required before task execution.',
@@ -283,8 +289,8 @@ function statusFor(task: A2ATaskLike): {
   }
 }
 
-export function toA2ATask(task: A2ATaskLike, includeArtifacts = true) {
-  const mapped = statusFor(task);
+export function toA2ATask(task: A2ATaskLike, includeArtifacts = true, queuedNeedsApproval = false) {
+  const mapped = statusFor(task, queuedNeedsApproval);
   // A failed task's result (for example partial output from an incomplete provider response)
   // is retained internally as evidence but is never published as a task artifact.
   const artifacts = !includeArtifacts || task.status === 'failed' || task.result === undefined || task.result === null ? [] : [{
@@ -501,11 +507,13 @@ const createMessageResult = async (
     const direct = await dependencies.createDirectMessage(input);
     if (direct) return rpcResult(id, { message: direct });
   }
-  if (dependencies.taskIntakeOnly && !returnImmediately) {
-    return rpcError(id, -32004, 'Blocking SendMessage is unavailable on this task-intake endpoint. Set configuration.returnImmediately to true to submit for owner review.');
-  }
   const task = await dependencies.createTask(input);
-  return rpcResult(id, { task: toA2ATask(task) });
+  const view = toA2ATask(task, true, dependencies.queuedTasksNeedApproval);
+  // Only a repeated message can find its task in progress. A waiting send must not return in that state.
+  if (dependencies.queuedTasksNeedApproval && !returnImmediately && view.status.state === 'TASK_STATE_WORKING') {
+    return rpcError(id, -32004, 'This request is already being processed, and waiting for its result is not supported. Read it with GetTask, or set configuration.returnImmediately to true.');
+  }
+  return rpcResult(id, { task: view });
 };
 
 const sendFailure = (id: RpcId, error: unknown): A2AJsonRpcResponse => {
@@ -578,17 +586,24 @@ const listStatusMap: Readonly<Record<string, A2ATaskStatusFilter[]>> = {
   TASK_STATE_CANCELED: ['canceled'],
 };
 
-const validListStatus = (value: unknown): boolean =>
-  value === undefined || (typeof value === 'string' && hasOwn(listStatusMap, value));
+const approvalListStatusMap: typeof listStatusMap = {
+  ...listStatusMap, TASK_STATE_SUBMITTED: [], TASK_STATE_AUTH_REQUIRED: ['queued'],
+};
+
+const listStatusesFor = (dependencies: A2AJsonRpcDependencies): typeof listStatusMap =>
+  dependencies.queuedTasksNeedApproval ? approvalListStatusMap : listStatusMap;
+
+const validListStatus = (value: unknown, statuses: typeof listStatusMap): boolean =>
+  value === undefined || (typeof value === 'string' && hasOwn(statuses, value));
 
 const validPageSize = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 100;
 
-const makeListInput = (params: JsonRecord, pageSize: number): A2AListTasksInput => ({
+const makeListInput = (params: JsonRecord, pageSize: number, statuses: typeof listStatusMap): A2AListTasksInput => ({
   pageSize,
   ...(typeof params.pageToken === 'string' ? { pageToken: params.pageToken } : {}),
   ...(typeof params.contextId === 'string' ? { contextId: params.contextId } : {}),
-  ...(typeof params.status === 'string' ? { statuses: [...listStatusMap[params.status]] } : {}),
+  ...(typeof params.status === 'string' ? { statuses: [...statuses[params.status]] } : {}),
   ...(typeof params.statusTimestampAfter === 'string' ? { statusTimestampAfter: params.statusTimestampAfter } : {}),
 });
 
@@ -604,10 +619,11 @@ const parseListRequest = (dependencies: A2AJsonRpcDependencies, id: RpcId, param
   }
   const filterError = validateListFilters(id, params);
   if (filterError) return { response: filterError };
-  if (!validListStatus(params.status)) {
+  const statuses = listStatusesFor(dependencies);
+  if (!validListStatus(params.status, statuses)) {
     return { response: rpcError(id, -32602, 'status is not a supported A2A task state.') };
   }
-  return { input: makeListInput(params, pageSize) };
+  return { input: makeListInput(params, pageSize, statuses) };
 };
 
 const listFailure = (id: RpcId, error: unknown): A2AJsonRpcResponse => {
@@ -620,12 +636,17 @@ const listFailure = (id: RpcId, error: unknown): A2AJsonRpcResponse => {
 const handleListTasks: RpcOperation = async (dependencies, id, params) => {
   const validated = parseListRequest(dependencies, id, params);
   if ('response' in validated) return validated.response;
+  const { input } = validated;
+  // A valid state that no task here can have. A store would read an empty filter as "any state".
+  if (input.statuses?.length === 0) {
+    return rpcResult(id, { tasks: [], nextPageToken: '', pageSize: input.pageSize, totalSize: 0 });
+  }
   try {
-    const page = await dependencies.listTasks(validated.input);
+    const page = await dependencies.listTasks(input);
     const includeArtifacts = params.includeArtifacts === true;
     return rpcResult(id, {
       tasks: page.tasks.map((task) => {
-        const view = toA2ATask(task, includeArtifacts);
+        const view = toA2ATask(task, includeArtifacts, dependencies.queuedTasksNeedApproval);
         if (includeArtifacts) return view;
         const { artifacts: _artifacts, ...withoutArtifacts } = view;
         return withoutArtifacts;
@@ -678,7 +699,7 @@ const handleGetTask: RpcOperation = async (dependencies, id, params) => {
     const task = await dependencies.getTask(validated.taskId);
     // A task ID is not an authorization credential; never expose foreign tasks.
     if (!isOwnedTask(task, dependencies.requesterAgentId)) return taskNotFound(id);
-    return rpcResult(id, toA2ATask(task));
+    return rpcResult(id, toA2ATask(task, true, dependencies.queuedTasksNeedApproval));
   } catch {
     return rpcError(id, -32603, 'Task lookup is temporarily unavailable.');
   }

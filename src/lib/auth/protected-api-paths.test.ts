@@ -693,7 +693,7 @@ void test('miner startup observes rejection without blocking unrelated daemon in
 void test('legacy and federated A2A task reads remain requester-scoped', () => {
   assert.match(
     server,
-    /app\.get\('\/api\/a2a\/tasks'[\s\S]*?listA2ATasks\(50, mayReadAllTasks \? undefined : requesterUid, mayReadAllTasks\)/,
+    /app\.get\('\/api\/a2a\/tasks'[\s\S]*?await listA2ATasksForProtocol\(50, mayReadAllTasks \? undefined : requesterUid, mayReadAllTasks\)/,
     'legacy A2A task listing must be scoped to the authenticated requester',
   );
   assert.match(

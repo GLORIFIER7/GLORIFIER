@@ -37,4 +37,5 @@ path, which has its own tests.
 5. A request from another agent waits for the owner. A refused one never runs. No model is open here, so
    approving the other one runs nothing and leaves it waiting. The run after an approval, also with
    three taps at once, is tested in `src/lib/a2a-runtime.postgres.integration.test.ts`.
+   After the restarts its sender still reads it, in the state that is stored now, and nobody else can.
 6. After another restart every report, receipt and evidence link reads the same.

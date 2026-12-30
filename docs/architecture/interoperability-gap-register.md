@@ -734,6 +734,7 @@ Closed with this record:
 - **Requests of other agents:** `POST /api/a2a/tasks` and protocol sends answered that approval is needed, but nothing took the owner's answer, so such a task could never run. The owner now approves or refuses it on the Connections screen or with `POST /api/a2a/tasks/:id/decision`. The decision is stored first, once for each task, and an approved task runs once at most.
 - **Evidence graph:** it was kept in memory, was empty after every restart and could be read without signing in. It is now read from the provenance ledger, and only the owner or the internal service can read it.
 - **Requests cut off by a crash:** when a server process ended while it worked on a request, the request stayed `running` for ever. After an hour without progress it now ends: with an unknown outcome when a provider call was open, otherwise with its last known error. It is never run again, and a late answer cannot change it.
+- **Reading a request:** `GET /api/a2a/tasks` and `GET /api/a2a/tasks/:id` answered from the memory of one process, so after a restart they knew no earlier request, and they could show a state that had since changed. Both now read the stored request.
 - **Refused mission requests:** when the database failed, the answer was a bare 503 and production logged nothing. The reason now goes to the server log.
 
 Three patch files at the repository root (`471-*.patch`, added by #1549) are not used by any script or document.
@@ -776,9 +777,31 @@ The earlier A2A scores came from the isolated staging handler, which corrects er
 | Staging handler | both | 52 | 10 |
 
 - **Fixed.** An unsupported or missing version answers `-32009`, a wrong media type `-32005`, undeclared push operations `-32003`, and undeclared streaming, subscription and extended-card operations `-32004`. Errors from the application route carry the request id and typed details. The application route can sign the Agent Card like the edge Worker does, and both send caching headers that the suite accepts.
-- **The six that remain.** All of them send a message and wait for the answer, which is the A2A default. The route refuses waiting sends on purpose, because a task needs the owner's approval first. A2A also allows answering such a send with a task in `TASK_STATE_AUTH_REQUIRED`. That would change the public contract, so it is an owner decision.
+- **The six that remain.** All of them send a message and wait for the answer, which is the A2A default. The route refuses waiting sends on purpose, because a task needs the owner's approval first. A2A also allows answering such a send with a task in `TASK_STATE_AUTH_REQUIRED`. That would change the public contract, so it is an owner decision. The owner decided on it on 2026-12-30, see [below](#a2a-senders-that-wait-get-needs-approval--2026-12-30).
 - **The staging handler's ten.** Five are suite fixture defects with open upstream fixes (a2a-tck pull requests 268, 203 and 277). Five expect a test agent that reacts to message id prefixes, which the owner decided not to add.
 - **Outside clients on loopback.** The official JavaScript SDK 1.0.1 and Python SDK 1.4.1 submitted, replayed, read, listed and canceled tasks. A second principal could not see, cancel or continue them.
 - **Machine sign-in.** Registration, token, use, isolation and revocation worked end to end on loopback with the switch turned on only there. In `server.ts` it stays off, as [#1081](https://github.com/GLORIFIER7/GLORIFIER/issues/1081) asks. Status: **IMPLEMENTED BUT NOT VERIFIED** outside loopback.
 
 The author of the change ran these checks, so they are not an independent verification, and nothing was sent to staging or production. Full A2A conformance remains **NOT VERIFIED**.
+
+## A2A senders that wait get "needs approval" — 2026-12-30
+
+The application route no longer refuses a send that waits for the answer, which is the A2A default. It stores the request and answers with the task in `TASK_STATE_AUTH_REQUIRED` (A2A 1.0 sections 3.2.2 and 7.6). The owner approves or refuses it on the Connections screen, and nothing runs before that.
+
+What changes for a client of `/api/a2a/v1`:
+
+- **State.** A request that waits for the owner is `TASK_STATE_AUTH_REQUIRED` in every answer (`SendMessage`, `GetTask`, `ListTasks`), also for clients that set `returnImmediately`. It was `TASK_STATE_SUBMITTED`. The list filter follows: `TASK_STATE_AUTH_REQUIRED` finds these requests and `TASK_STATE_SUBMITTED` finds none.
+- **Refusal.** A refused request is `TASK_STATE_CANCELED`. Sending the same message again returns that task, and no message can be added to it. A new message is a new request that waits for its own decision.
+- **Still refused.** A repeated message whose task is in progress answers `-32004` to a sender that waits, because the server does not hold the connection until the result. `GetTask` or `returnImmediately` reads the state.
+
+Pinned TCK `5e6f37c2d38eb3d7684686243c34d365c83df49b`, **local loopback only**, application route with PostgreSQL:
+
+| Source | Suite | Passed | Failed |
+|---|---|---|---|
+| `cc15da47c3746899b88e1faf7dc78ea7ff264e34` | unmodified | 46 | 6 |
+| `18a8eb889e1c1bb1caef50ed331b14033bbd9cc7` | unmodified | 52 | 10, the same ones as the staging handler |
+| `18a8eb889e1c1bb1caef50ed331b14033bbd9cc7` | with the proposed upstream fixture fixes (diagnostic) | 58 | 5, which expect a test agent |
+
+More tests fail than before because the suite now gets far enough to run ten more tests to their end. The official JavaScript SDK 1.0.1 and Python SDK 1.4.1 submit with their default settings and read the new state.
+
+An approval runs a request only when a model is open to what other agents type, and in production none is. The approval then says so and leaves the request waiting. Nothing here was tested on staging or production, and the author of the change ran the checks. Full A2A conformance remains **NOT VERIFIED**.

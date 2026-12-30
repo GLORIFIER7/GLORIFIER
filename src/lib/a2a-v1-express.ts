@@ -161,7 +161,7 @@ export function createA2AExpressRouter(dependencies: A2AExpressDependencies) {
     const requesterAgentId = String(req.auth?.uid || '').trim();
     const handle = createA2AJsonRpcHandler({
       requesterAgentId,
-      taskIntakeOnly: true,
+      queuedTasksNeedApproval: true,
       createTask: dependencies.createTask,
       getTask: (id) => dependencies.getTask(id, requesterAgentId),
       ...(dependencies.getTaskForIdempotencyKey
