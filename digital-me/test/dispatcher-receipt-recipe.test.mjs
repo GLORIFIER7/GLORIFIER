@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,4 +63,32 @@ test('companion mutation during baseline invalidates proof',async t=>{
   const f=fixture(t,original,mutator);
   await assert.rejects(()=>verifyCandidate(f.root,f.base),/SOURCE_FILE_CHANGED/);
   recipePaths.forEach((p,i)=>assert.deepEqual(readFileSync(join(f.root,p)),original[i]));
+});
+
+// Simulate a mismatched Git object identifier while both file bytes and their
+// SHA-256 digests stay unchanged. No cryptographic collision is needed.
+test('applied scoped receipt recipe requires matching Git objects for both files', t=>{
+  const current=files();
+  assert.equal(repairStatus(current),'already-applied');
+  const realExec=childProcess.execFileSync;
+  let mismatch=current[0];
+  t.mock.method(childProcess,'execFileSync',(command,args,options)=>{
+    if(args?.[0]==='hash-object'&&Buffer.isBuffer(options?.input)&&options.input.equals(mismatch))return Buffer.from('0'.repeat(40)+'\n');
+    return realExec(command,args,options);
+  });
+  syncBuiltinESMExports();
+  try{
+    assert.throws(()=>repairStatus(current),/REPAIR_RULE_DENIED/);
+    mismatch=current[1];
+    assert.throws(()=>repairStatus(current),/REPAIR_RULE_DENIED/);
+  }finally{
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.equal(repairStatus(current),'already-applied');
+});
+
+test('receipt recipe explicitly rejects missing proof files',()=>{
+  assert.throws(()=>repairStatus(Array(2)),/REPAIR_FILES_INVALID/);
+  assert.throws(()=>repairStatus([files()[0],,]),/REPAIR_FILES_INVALID/);
 });
