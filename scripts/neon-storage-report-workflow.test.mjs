@@ -39,3 +39,17 @@ test('Neon storage report prints the report to the job log and the job summary',
   assert.match(workflow, /^\s+cat "\$RUNNER_TEMP\/neon-storage-report\.md"\s*$/m);
   assert.match(workflow, /cat "\$RUNNER_TEMP\/neon-storage-report\.md" >> "\$GITHUB_STEP_SUMMARY"/);
 });
+
+test('storage evidence distinguishes measured database bytes from an unobserved plan limit', () => {
+  assert.doesNotMatch(query, /\d+\s*(?:MB|GB|TB) project limit|Database size \(logical/i);
+  assert.match(query, /pg_database_size\(current_database\(\)\)/);
+  assert.match(query, /project quota and billable usage are not verified/i);
+  assert.match(query, /SET LOCAL lock_timeout = '2s';/);
+  assert.match(query, /SET LOCAL statement_timeout = '30s';/);
+});
+
+test('catalog identifiers cannot inject actions commands or markdown into storage summaries', () => {
+  assert.equal((query.match(/CASE WHEN (?:s\.)?schemaname::text ~ /g) ?? []).length, 2);
+  assert.equal((query.match(/CASE WHEN s\.relname::text ~ /g) ?? []).length, 1);
+  assert.equal((query.match(/ELSE '\[redacted\]' END/g) ?? []).length, 3);
+});
