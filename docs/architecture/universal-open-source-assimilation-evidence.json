@@ -1,0 +1,332 @@
+{
+  "schema": "glorifier.geas.universal-open-source-review.v1",
+  "baseline": "84a2dd51efe3b5de115fa4f1fba09afd8d0d7405",
+  "observedOn": "2026-12-31",
+  "scope": "Finite public metadata snapshot; not a claim of universal discovery, licensing clearance or adoption",
+  "artifactSha256": "b50ed7ab947d307fcc4f364aad68b52561ee1a05e2283e2ecee43588ea1eae41",
+  "artifactManifestEntriesVerified": 14,
+  "reconciledHistoricalMetadata": {
+    "organizationCount": 28,
+    "uniqueRepositories": 14490,
+    "overlappingObservations": 4141,
+    "metadataReviewCandidates": 11164,
+    "admittedKnowledgeRecords": 0,
+    "sourceObservations": 205,
+    "digestBearingObservations": 149,
+    "connectorDatePrecisionObservations": 56,
+    "currentOsiIdentifier": 10804,
+    "deprecatedIdentifier": 111,
+    "otherIdentifier": 249,
+    "unresolvedIdentifier": 3326,
+    "unresolvedDetailed": 1831,
+    "detailAbsentShallowSample": 1495,
+    "ownerCounts": {
+      "github": {
+        "repositories": 100,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 29,
+        "currentOsiIdentifier": 0
+      },
+      "aws": {
+        "repositories": 600,
+        "withReportedIdentifier": 551,
+        "metadataCandidates": 551,
+        "archived": 61,
+        "currentOsiIdentifier": 540
+      },
+      "microsoft": {
+        "repositories": 8549,
+        "withReportedIdentifier": 7157,
+        "metadataCandidates": 7157,
+        "archived": 4427,
+        "currentOsiIdentifier": 6873
+      },
+      "google": {
+        "repositories": 2989,
+        "withReportedIdentifier": 2666,
+        "metadataCandidates": 2666,
+        "archived": 1915,
+        "currentOsiIdentifier": 2617
+      },
+      "NVIDIA": {
+        "repositories": 100,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 15,
+        "currentOsiIdentifier": 0
+      },
+      "json-schema-org": {
+        "repositories": 23,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 4,
+        "currentOsiIdentifier": 0
+      },
+      "GoogleCloudPlatform": {
+        "repositories": 100,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 42,
+        "currentOsiIdentifier": 0
+      },
+      "IBM": {
+        "repositories": 857,
+        "withReportedIdentifier": 790,
+        "metadataCandidates": 790,
+        "archived": 43,
+        "currentOsiIdentifier": 774
+      },
+      "spdx": {
+        "repositories": 86,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 15,
+        "currentOsiIdentifier": 0
+      },
+      "openai": {
+        "repositories": 100,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 39,
+        "currentOsiIdentifier": 0
+      },
+      "facebookresearch": {
+        "repositories": 100,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 50,
+        "currentOsiIdentifier": 0
+      },
+      "anomalyco": {
+        "repositories": 100,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 23,
+        "currentOsiIdentifier": 0
+      },
+      "huggingface": {
+        "repositories": 100,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 20,
+        "currentOsiIdentifier": 0
+      },
+      "open-telemetry": {
+        "repositories": 100,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 22,
+        "currentOsiIdentifier": 0
+      },
+      "sqlite": {
+        "repositories": 2,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 0,
+        "currentOsiIdentifier": 0
+      },
+      "NVIDIA-NeMo": {
+        "repositories": 34,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 4,
+        "currentOsiIdentifier": 0
+      },
+      "anthropics": {
+        "repositories": 100,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 15,
+        "currentOsiIdentifier": 0
+      },
+      "pingdotgg": {
+        "repositories": 19,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 2,
+        "currentOsiIdentifier": 0
+      },
+      "langchain-ai": {
+        "repositories": 100,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 57,
+        "currentOsiIdentifier": 0
+      },
+      "vllm-project": {
+        "repositories": 58,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 4,
+        "currentOsiIdentifier": 0
+      },
+      "meta-llama": {
+        "repositories": 12,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 4,
+        "currentOsiIdentifier": 0
+      },
+      "google-gemini": {
+        "repositories": 52,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 25,
+        "currentOsiIdentifier": 0
+      },
+      "ollama": {
+        "repositories": 9,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 0,
+        "currentOsiIdentifier": 0
+      },
+      "QwenLM": {
+        "repositories": 62,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 2,
+        "currentOsiIdentifier": 0
+      },
+      "deepseek-ai": {
+        "repositories": 47,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 0,
+        "currentOsiIdentifier": 0
+      },
+      "modelcontextprotocol": {
+        "repositories": 49,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 5,
+        "currentOsiIdentifier": 0
+      },
+      "a2aproject": {
+        "repositories": 29,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 0,
+        "currentOsiIdentifier": 0
+      },
+      "Valen-Team": {
+        "repositories": 13,
+        "withReportedIdentifier": 0,
+        "metadataCandidates": 0,
+        "archived": 0,
+        "currentOsiIdentifier": 0
+      }
+    },
+    "licenseClassifierReference": "https://github.com/spdx/license-list-data/blob/31ba1a50e5397e00a304dbadc76531740e89ee48/json/licenses.json",
+    "licenseListVersion": "3.29.0",
+    "licenseListGitBlob": "79ca1b1f6792d599d4fc680782e1f81f5923b636",
+    "independentlyReauthenticatedPinnedSourceAndRootLicensePairs": 4,
+    "allRepositoryProvenanceVerified": false,
+    "sourceCodeImported": false,
+    "licenseClearanceVerified": false,
+    "catalogSha256": "a9cec4e0081d1649695410d9f3235e7b228879a1fd3a54bf40166e73eb77bb26",
+    "licenseListSha256": "47d1cc681abe31166b342b6cc4aab13a6ba8ea5c48794697fe3bf8b1dbaf509a",
+    "licenseListEntries": 740
+  },
+  "boundedLiveObservation": {
+    "scope": "Anonymous GitHub REST public repository metadata for IBM; local process; two requests",
+    "observedAt": "2026-12-31T11:44:44.070Z",
+    "ownerId": 1459110,
+    "pageSize": 2,
+    "responseReceipts": [
+      {
+        "page": 1,
+        "http": 200,
+        "bodySha256": "c10ea3a07d4dec3d4e9f86d0ec2a3418f6b03d5611528779a2c0ebaf3f48ba2b"
+      },
+      {
+        "page": 2,
+        "http": 200,
+        "bodySha256": "7c70078d2d9cfdb0529b477ac937b9d81b3470abaf4e74404130f6cfbb4004aa"
+      }
+    ],
+    "uniqueRepositories": 4,
+    "candidateCount": 4,
+    "duplicateObservations": 0,
+    "nextCursor": 3,
+    "checkpointSha256": "c34b8da14a65dce194c0fd5924c6caed0a1d5de1c97460d50035336637e6d226",
+    "localReceiptBytes": 1115,
+    "freshProcessReadbackEqual": true,
+    "temporaryCacheRemoved": true,
+    "quotaRemainingAtEnd": 57,
+    "admissionAuthorized": false,
+    "productionConnected": false,
+    "coverageExhausted": false,
+    "independentLiveReproduction": "NOT VERIFIED"
+  },
+  "priorities": [
+    {
+      "id": "P0.1",
+      "status": "IMPLEMENTED",
+      "scope": "Bounded public and curated organization pages, stable cursors, identity and receipt chain. Continuous discovery, transfer/rename reconciliation across scans, conditional refresh and full coverage remain unverified."
+    },
+    {
+      "id": "P0.2",
+      "status": "TEST_PASSED",
+      "scope": "Offline metadata candidate batches and four revision-pinned studies. No code copied; no independent admission; no source execution."
+    },
+    {
+      "id": "P0.3",
+      "status": "REVIEW_REQUIRED",
+      "scope": "Existing GEAS CLI and Digital Me world knowledge/evidence archive integration; all runtime control plane, cross-agent and production bridges not verified."
+    },
+    {
+      "id": "P0.4",
+      "status": "REVIEW_REQUIRED",
+      "scope": "Pinned SPDX metadata and source/root license digest verification; file and transitive obligations, model/dataset terms and independent clearance remain required."
+    },
+    {
+      "id": "P0.5",
+      "status": "TEST_PASSED",
+      "scope": "Minimized content-addressed local checkpoint and restart; authoritative PostgreSQL, tenant-scoped admission, backup restoration and cross-agent retrieval not established."
+    },
+    {
+      "id": "P0.6",
+      "status": "TEST_PASSED",
+      "scope": "Fixed-origin read-only fetch, redirect refusal, request/page/receipt bounds and explicit no-authority outputs; OS sandbox and live network policy not verified."
+    },
+    {
+      "id": "P0.7",
+      "status": "BLOCKED",
+      "scope": "Existing scheduler lacks an eligible approved mission; no new grant, deployment, autonomous acquisition or signed publication mission execution authorized."
+    },
+    {
+      "id": "P1",
+      "status": "REVIEW_REQUIRED",
+      "scope": "Finite metadata, four design references, native adapter improvements; advanced semantic and engineering automation unverified."
+    },
+    {
+      "id": "P2",
+      "status": "REVIEW_REQUIRED",
+      "scope": "Existing multidisciplinary reference registry retained; scientific/real-world operational acceptance not implied."
+    }
+  ],
+  "activation": {
+    "scheduledAcquisition": false,
+    "productionMutation": false,
+    "providerInference": false,
+    "authoritativeMemoryAdmission": false,
+    "mergeAuthorized": false
+  },
+  "cost": {
+    "additionalExpenditureUsd": 0,
+    "scope": "Local computation and anonymous public GitHub reads; no paid inference, compute provisioning or database use."
+  },
+  "syntheticCheckpointBenchmark": {
+    "elapsedMs": 3403.61,
+    "resumeMs": 59.85,
+    "records": 9999,
+    "bytes": 1014813,
+    "processRssBytes": 86069248,
+    "receipts": 100,
+    "synthetic": true,
+    "exactReadback": true,
+    "scope": "Local synthetic single-process benchmark; no comparative performance claim."
+  }
+}

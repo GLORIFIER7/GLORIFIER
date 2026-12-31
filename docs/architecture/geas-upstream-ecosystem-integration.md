@@ -1,10 +1,10 @@
 # GEAS upstream ecosystem discovery and selective integration
 
-**Baseline observed:** 2026-11-21. **Pin expansion observed:** 2026-12-27. **Scope:** An extensible source registry and a **read-only** repository discovery tool. **Status:** Proposed implementation in a review branch; NOT VERIFIED in GLORIFIER production.
+**Baseline observed:** 2026-11-21. **Pin expansion observed:** 2026-12-31. **Scope:** An extensible source registry and a **read-only** repository discovery tool. **Status:** Proposed implementation in a review branch; NOT VERIFIED in GLORIFIER production.
 
 ## Outcome and limitations
 
-The committed registry currently identifies **24 GitHub organizations** with **42 curated review-only candidates**. The 2026-11-21 baseline had 17 organizations spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with 35 candidates.
+The committed registry currently identifies **28 GitHub organizations** and **one repository-only owner** with **49 curated review-only candidates**. The 2026-11-21 baseline had 17 organizations spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with 35 candidates.
 
 The first incremental expansion adds the other four review-only sources for
 portable telemetry, supply-chain provenance, schema contracts, and embedded
@@ -61,6 +61,80 @@ The previous registry should come from a reviewed Git revision. Input is
 bounded, case-insensitive duplicate repositories are rejected, and the
 output cannot grant approval. Use this in the existing Architecture Watch
 handoff to avoid reprocessing identical evidence; no new scheduler is needed.
+
+## Public GitHub metadata and Digital Me review
+
+The December 31 extension adds IBM and AWS to organization discovery and registers four exact GitHub organization scopes with Digital Me. It extends the existing JavaScript HTTP adapter and offline knowledge intake. This extends existing host-side JavaScript discovery and Digital Me evidence processing, not new core infrastructure. No new scheduler, storage authority or package is needed.
+
+Use one page at a time for resumable work. Each successful call prints a complete JSON object. Save that output before advancing to its next page or cursor. On a failed call keep the previous page and retry the same request after the upstream service permits it. Starting at a later page cannot establish complete coverage. Listings can move during a scan. The local checkpoint adapter below reuses Digital Me’s private content-addressed evidence archive; the caller must retain the trusted latest digest outside that archive. Conflicting IDs, name changes, cursor jumps, inconsistent page sizes and owner-ID changes refuse the transition instead of replacing the prior checkpoint.
+
+```sh
+# Fetch one public page. Use the returned next_page for the next call.
+node scripts/geas-upstream-discovery.mjs --org-page microsoft 1
+
+# Fetch and prepare a page for review using one request.
+node scripts/geas-upstream-discovery.mjs --org-review-page IBM 1
+
+# Inspect one public directory page anonymously. Resume with next_since.
+node scripts/geas-upstream-discovery.mjs --public-page 0
+
+# Offline input is a raw JSON array from GitHub's organization repositories API.
+node scripts/geas-upstream-discovery.mjs --review-page google "$OBSERVED_AT" < raw-page.json
+
+# Offline study input contains the two base64-encoded files at the registered pin.
+node scripts/geas-upstream-discovery.mjs --study aws/aws-sdk-go-v2 "$OBSERVED_AT" < study.json
+
+# Preserve a minimized receipt in a canonical private directory (mode 0700).
+# Use the exact returned headSha256 for the next append; never infer it from a listing.
+node scripts/geas-upstream-checkpoint.mjs append "$PRIVATE_EVIDENCE_DIR" - < page.json
+node scripts/geas-upstream-checkpoint.mjs resume "$PRIVATE_EVIDENCE_DIR" "$HEAD_SHA256"
+
+node --test scripts/geas-upstream-discovery.test.mjs digital-me/test/*knowledge*.test.mjs
+```
+
+Use the actual observation time in UTC with milliseconds, such as `2026-12-31T11:21:00.000Z`. For `--study`, supply a JSON object with two string fields. The `source` field holds canonical base64 for the complete file at `study.path`. The `license` field holds canonical base64 for the root file at `upstream_observation.license_path`. Use the same registered commit for both. Each file must fit 256 KiB and match its SHA-256 digest. The output contains only an original research note, hash and provenance. The AWS commit did not have a GitHub-verified signature when checked.
+
+| Source | Use in the adapter |
+| --- | --- |
+| [Microsoft Semantic Kernel](https://github.com/microsoft/semantic-kernel/blob/f63e0ed87184485933684c2178660f161731f73e/python/semantic_kernel/text/text_chunker.py#L187-L286) | Limit display descriptions to 2,048 UTF-8 bytes, preferring a nearby line or word break. |
+| [IBM Unitxt](https://github.com/IBM/unitxt/blob/7f884cfa5251419a7423273795c2ce56eac4cbb9/src/unitxt/operators.py#L2129-L2150) | Deduplicate by repository ID and compare canonical names and normalized metadata for conflicts. |
+| [Google ADK Go](https://github.com/google/adk-go/blob/a1febbfa2147edb91f0ac581960d9911c74f602e/agent/workflowagents/sequentialagent/agent.go#L108-L124) | Return the next page only after the current page passes validation and requested review preparation. |
+| [AWS SDK for Go v2](https://github.com/aws/aws-sdk-go-v2/blob/dabcc4e24717a8c090e1eec592b8bd892c35c0c3/service/s3/api_op_ListObjectsV2.go#L591-L634) | Reject repeated or malformed cursors. Construct requests from a fixed origin without following upstream links. |
+
+### Pinned SPDX metadata screen
+
+The optional offline screen takes the deduplicated metadata JSONL and exact SPDX
+3.29.0 list bytes. It discards caller-provided classification and authorization
+fields, rejects duplicate numeric IDs and canonical names, bounds inputs, and
+only matches exact identifiers against the reference SHA-256. The list is not
+vendored. No generic SPDX expression or per-file license evaluation is implied.
+
+```sh
+# Set paths to the verified, local catalog and pinned licenses.json.
+node --input-type=module - "$CATALOG_JSONL" "$SPDX_LICENSE_LIST_JSON" <<'JS'
+import { readFileSync } from 'node:fs';
+import { screenGitHubMetadataLicenses } from './scripts/geas-upstream-license-screen.mjs';
+const [catalog, list] = process.argv.slice(2);
+console.log(JSON.stringify(screenGitHubMetadataLicenses(readFileSync(catalog), readFileSync(list)), null, 2));
+JS
+```
+
+See [the scoped December 31 evidence report](universal-open-source-assimilation-evidence.json)
+for independently reconciled historical artifact counts, two anonymous IBM API
+pages and exact new-process checkpoint readback, and a synthetic storage
+benchmark. These are bounded observations: four candidate notes from the live
+pages, zero authorized knowledge admissions, no source execution, production
+deployment, paid inference or unattended mission. Full upstream change tracking,
+cross-agent memory, reviewed licensing, runtime integrations and scheduler
+eligibility remain separate acceptance gates.
+
+### Boundaries
+
+- `--public-page` makes one anonymous request to [GitHub's public directory](https://docs.github.com/en/rest/repos/repos#list-public-repositories). It ignores any configured token. Output is a discovery lead only. It cannot add an owner to the registry, authorize individual account enumeration or import a repository. Both page commands always return `complete: false`.
+- `--org-page` returns normalized display fields. For a single online request with candidate preparation use `--org-review-page`. The offline `--review-page` command expects the original public GitHub array, up to 100 records and 2 MiB. It rejects private, mixed-owner or conflicting records as a whole. A page never proves that a repository is still public. Each response records a SHA-256 of its bounded response body; the observed numeric owner ID and page size are bound into local checkpoint receipts. This is integrity metadata, not a signature. The explicit whole-inventory CLI refuses after 100 requests; prefer single page operation and respect rate-limit responses. No automatic retries.
+- The four registered knowledge scopes are `microsoft`, `IBM`, `google` and `aws`. Rows without a reported license identifier stay in the catalog only. A reported identifier can refer to software, documentation or other content. It confers no rights or trust. Review the precise files, license version, dependency terms, data restrictions and notices separately.
+- For metadata, the fingerprint covers a deterministic UTF-8 JSON projection of the numeric ID, repository name, reported license identifier, archive flag and fork flag in that order. The research note excludes descriptions, branches, code and instructions. Each batch contains at most 32 entries. Source-file studies hash the supplied file itself. Unknown, deprecated, or non-OSI identifiers never establish clearance. Digital Me marks both kinds of candidates unverified. There is no database write, import, automatic fetch of source files, paid service, execution or publication.
+- Existing GEAS authorization, independent review and signed publication requirements still apply. The checkpoint writes only a minimized local receipt, with a bounded 100-page chain, and has no authoritative memory or execution grant. It does not atomically update a caller-owned pointer. An empty page or terminal cursor proves only the termination of that scan, not exhaustive coverage. To roll back, revert this adapter, checkpoint, registry and test change as a unit. No database migration is involved.
 
 ## Candidate refinement and GLORIFIER destinations
 
