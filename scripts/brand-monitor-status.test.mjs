@@ -157,6 +157,33 @@ test('quoted term cannot inject arbitrary GitHub search qualifiers', async () =>
   assert.deepEqual(f.calls,['/api/brand-monitor/terms']);
 });
 
+test('each quoted brand phrase fits GitHub’s 256-character query budget excluding qualifiers', async () => {
+  for (const char of ['x', '🚀']) {
+    const term = char.repeat(254);
+    const f = fixture({ termsResponse: Response.json([{ ...terms[0], term }]) });
+    const queries = [];
+    await runBrandMonitor({ env, fetcher: (input, options) => {
+      const url = new URL(input);
+      if (url.host === 'api.github.com') queries.push(url.searchParams.get('q'));
+      return f.fetcher(input, options);
+    } });
+    assert.deepEqual(queries, [`is:issue is:public "${term}"`, `is:public "${term}"`]);
+    assert.equal(Array.from(`"${term}"`).length, 256);
+    const oversized = fixture({ termsResponse: Response.json([{ ...terms[0], term: term + char }]) });
+    await assert.rejects(runBrandMonitor({ env, fetcher: oversized.fetcher }), /malformed brand terms/);
+    assert.deepEqual(oversized.calls, ['/api/brand-monitor/terms']);
+  }
+});
+
+test('unusable phrases or IDs are refused before issuing any public search', async () => {
+  for (const invalid of [{ term: 'a\\b' }, { term: 'bad\u0007term' }, { term: 'bad\ud800term' },
+    { term: 'x'.repeat(4097) }, { id: 'x'.repeat(129) }]) {
+    const f = fixture({ termsResponse: Response.json([...terms, { ...terms[0], id: 'two', ...invalid }]) });
+    await assert.rejects(runBrandMonitor({ env, fetcher: f.fetcher }), /malformed brand terms/);
+    assert.deepEqual(f.calls, ['/api/brand-monitor/terms']);
+  }
+});
+
 test('a throttled public search waits for GitHub, keeps earlier matches and submits once', async () => {
   const f = fixture();
   const delays = [];
@@ -262,5 +289,16 @@ test('retried GitHub responses still require complete, public and well-formed re
     await assert.rejects(runBrandMonitor({ env, fetcher, pause: () => {} }), /NOT OBSERVABLE/);
     assert.equal(attempts, 2);
     assert.equal(f.scan(), undefined);
+  }
+});
+
+test('a webhook secret never selects an implicit or inherited scan destination', async () => {
+  for (const base of [undefined, '', '  ']) {
+    const f = fixture();
+    await assert.rejects(runBrandMonitor({
+      env: { ...env, BRAND_MONITOR_BASE_URL: base, RAILWAY_PUBLIC_DOMAIN: 'https://inherited.invalid' },
+      fetcher: f.fetcher,
+    }), /BRAND_MONITOR_BASE_URL/);
+    assert.deepEqual(f.calls, []);
   }
 });

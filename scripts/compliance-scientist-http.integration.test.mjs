@@ -219,6 +219,13 @@ test('compliance endpoint enforces authentication and fails closed over HTTP whe
     assert.equal(await send(scan, { 'x-brand-monitor-secret': `${brandScanSecret}x` }), 401);
     assert.equal(await send(scan, {}), 401);
     assert.equal(await send('/api/brand-monitor/terms', { 'x-brand-monitor-secret': brandScanSecret }), 401);
+    for (const term of ['a"b', 'a\\b', 'a\tb', 'x'.repeat(255), 42]) {
+      const added = await fetch(baseUrl + '/api/brand-monitor/terms', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-glorifier-internal-token': internalToken },
+        body: JSON.stringify({ term }), signal: AbortSignal.timeout(5_000),
+      });
+      assert.equal(added.status, 400, 'an authorized writer must not store an unscannable phrase');
+    }
     const ingest = await fetch(`${baseUrl}${scan}`, { method:'POST', headers:{'content-type':'application/json','x-brand-monitor-secret':brandScanSecret}, body:'{"observations":[]}' });
     const receipt = await ingest.json();
     assert.equal(receipt.status, 'observations_ingested');
