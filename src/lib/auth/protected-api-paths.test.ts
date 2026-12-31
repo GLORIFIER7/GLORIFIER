@@ -117,7 +117,6 @@ const serverHelpers = (names: string[], standIns: Record<string, unknown> = {}) 
 const writesForSignedInCallers = [
   '/a2a/handoffs/verify',
   '/a2a/tasks',
-  '/agents/control-plane/:agentId/authorize',
   '/agents/tasks',
   '/ai/audit-footprint',
   '/ai/broker-chat',
@@ -159,6 +158,18 @@ const writesForSignedInCallers = [
   '/scientists/submit',
   '/webhooks/paypal',
 ];
+
+void test('global agent policies and authorization decisions require owner or service access', () => {
+  for (const path of ['/api/agents/control-plane', '/api/agents/control-plane/:agentId']) {
+    assert.match(guards(readRoute(path)), /\brequireOwnerOrInternalService\b/);
+  }
+  const check = routeRegistrations.find(source =>
+    source.startsWith("app.post('/api/agents/control-plane/:agentId/authorize'"));
+  assert.ok(check);
+  assert.match(guards(check), /\brequireOwnerOrInternalService\b/);
+  assert.match(check, /authorizeAgentRequest\(String\(req.params.agentId\), req.body, isOwner\(/);
+  assert.doesNotMatch(check, /Boolean\(req.body/);
+});
 
 void test('only the owner or the internal service may change shared records', () => {
   const writes = routeRegistrations.filter((source) => /^app\.(?:post|put|patch|delete)\(/.test(source));
