@@ -39,6 +39,7 @@ import { getAutopilotOrchestrationStatus } from './src/lib/autopilot-orchestrato
 import { initializeAutopilotMissionControl, getAutopilotMissionControlStatus, getAutopilotMissionStore, admitAutopilotMission, listAutopilotMissions, getAutopilotMission, AutopilotMissionValidationError } from './src/lib/autopilot-mission-control';
 import { AutopilotMissionAdmissionDeniedError, AutopilotMissionIdempotencyConflictError } from './src/lib/autopilot-admission';
 import { backfillAutopilotMissionReceipts, isReservedReceiptReference } from './src/lib/autopilot-mission-closeout';
+import { isReservedAssuranceReference } from './src/lib/governance/assurance-provenance';
 import { EvidenceInputError, readEvidenceEdgeInput, readEvidenceNodeInput, readOutcomeInput } from './src/lib/evidence-input';
 import { registerAutopilotCloseoutRoutes } from './src/lib/autopilot-closeout-route';
 import { initializeAgentHarnessPersistence, getAgentHarnessPersistenceStatus } from './src/lib/ai/agent-harness';
@@ -4114,6 +4115,9 @@ app.post('/api/governance/provenance/events', requireOwnerOrInternalService, asy
     if (!type || !actorId) return apiError(res, 400, 'type and actorId are required');
     const allowed = ['observation','opportunity','analysis','decision','authorization','action','external-result','evidence','verification','economic-outcome','trust-anchor'];
     if (!allowed.includes(type)) return apiError(res, 400, 'Unsupported provenance event type');
+    if (isReservedAssuranceReference(String(req.body?.externalRef || ''))) {
+      return apiError(res, 400, 'This external reference is reserved for runtime assurance');
+    }
     if (isReservedReceiptReference(String(req.body?.externalRef || ''))) {
       return apiError(res, 400, 'This external reference is reserved for mission receipts');
     }
