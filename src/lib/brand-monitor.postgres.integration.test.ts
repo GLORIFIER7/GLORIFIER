@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Pool } from 'pg';
 import { getPostgresPool } from './db/postgres';
-import { classifyBrandMatch, initializeBrandMonitorTables, recordBrandObservation, isBrandObservationTimestamp } from './brand-monitor';
+import { addBrandTerm, classifyBrandMatch, initializeBrandMonitorTables, recordBrandObservation, isBrandObservationTimestamp } from './brand-monitor';
 // CI runs this suite on PostgreSQL 18, the version of the production database. The restore tests
 // come along because its runner has a matching pg_dump for this version only.
 import './database-restore.postgres.integration.test.ts';
@@ -70,6 +70,30 @@ test('brand setup refuses a default ID already bound to a different term', async
     await db.query("UPDATE brand_terms SET term='GLORIFIER' WHERE id='glorifier'");
   }
   await initializeBrandMonitorTables();
+});
+
+test('the registry refuses unscannable phrases and IDs before storage', async () => {
+  const db = getPostgresPool();
+  const terms = async () => (await db.query('SELECT id, term FROM brand_terms ORDER BY id')).rows;
+  const before = await terms();
+  for (const term of ['a"b', 'a\\b', 'a\tb', 'a\u007fb', '\ud800', ' ', 'x'.repeat(4097)]) {
+    await assert.rejects(addBrandTerm({ term }), /Invalid brand term/);
+  }
+  for (const id of [' ', 'x'.repeat(129)]) {
+    await assert.rejects(addBrandTerm({ id, term: 'good' }), /Invalid brand term/);
+  }
+  assert.deepEqual(await terms(), before);
+  assert.equal((await addBrandTerm({ term: '  Mémoire 🚀  ' })).term, 'Mémoire 🚀');
+});
+
+test('concurrent term additions cannot exceed the public scan bound', async () => {
+  const db = getPostgresPool();
+  await db.query("INSERT INTO brand_terms(id, term, term_type) SELECT 'limit-'||n, 'phrase-'||n, 'phrase' FROM generate_series(1, 49 - (SELECT count(*) FROM brand_terms WHERE status='monitored')) n");
+  const results = await Promise.allSettled(['first', 'second'].map(term => addBrandTerm({ term })));
+  assert.equal(results.filter(x => x.status === 'fulfilled').length, 1);
+  const refused = results.find(x => x.status === 'rejected');
+  assert.match(refused?.reason?.message, /term limit/);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM brand_terms WHERE status='monitored'")).rows[0].n, 50);
 });
 
 test('concurrent duplicate finding commits exactly one observation and one alert', async () => {

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { getPostgresPool } from './db/postgres';
 import { applySchema } from './db/schema-setup';
+import { isBrandPhrase, isBrandTermId, MAX_MONITORED_TERMS } from './brand-monitor-contract.mjs';
 
 export type BrandTermType = 'brand' | 'phrase' | 'slogan' | 'product' | 'domain' | 'social_handle';
 export type BrandObservationClassification = 'owned_or_authorized' | 'likely_unrelated' | 'possible_confusion_or_infringement' | 'needs_review';
@@ -69,13 +70,39 @@ export async function listBrandTerms(): Promise<BrandTerm[]> {
   return r.rows.map(x=>({id:x.id,term:x.term,termType:x.term_type,status:x.status,jurisdictions:x.jurisdictions||[],ownershipEvidence:x.ownership_evidence||[],notes:x.notes}));
 }
 
+export class InvalidBrandTerm extends Error {}
+export class BrandTermLimitReached extends Error {}
+
 export async function addBrandTerm(input: Partial<BrandTerm> & { term: string }) {
+  const id = input?.id ?? `term-${crypto.randomUUID()}`;
+  const term = input?.term;
+  if (!isBrandTermId(id) || !isBrandPhrase(term)) throw new InvalidBrandTerm('Invalid brand term or ID');
   await initializeBrandMonitorTables();
-  const id = input.id || `term-${crypto.randomUUID()}`;
-  const r = await getPostgresPool().query(`INSERT INTO brand_terms(id,term,term_type,status,jurisdictions,ownership_evidence,notes)
-    VALUES($1,$2,$3,'monitored',$4,$5,$6) RETURNING id,term,term_type,status,jurisdictions,ownership_evidence,notes`,
-    [id,input.term.trim(),input.termType||'phrase',JSON.stringify(input.jurisdictions||[]),JSON.stringify(input.ownershipEvidence||[]),input.notes||null]);
-  const x=r.rows[0]; return {id:x.id,term:x.term,termType:x.term_type,status:x.status,jurisdictions:x.jurisdictions||[],ownershipEvidence:x.ownership_evidence||[],notes:x.notes};
+  const db = await getPostgresPool().connect();
+  let discard = false;
+  try {
+    await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+    await db.query("SET LOCAL lock_timeout = '5s'");
+    // Serialize changes to this small registry. A fresh statement after the
+    // lock sees the last writer, including a race for the final scan slot.
+    await db.query('LOCK TABLE brand_terms IN SHARE ROW EXCLUSIVE MODE');
+    const { rows } = await db.query(`INSERT INTO brand_terms(id,term,term_type,status,jurisdictions,ownership_evidence,notes)
+      SELECT $1,$2,$3,'monitored',$4,$5,$6
+      WHERE (SELECT count(*) FROM brand_terms WHERE status='monitored') < $7
+      RETURNING id,term,term_type,status,jurisdictions,ownership_evidence,notes`,
+    [id, term.trim(), input.termType || 'phrase', JSON.stringify(input.jurisdictions || []),
+      JSON.stringify(input.ownershipEvidence || []), input.notes || null, MAX_MONITORED_TERMS]);
+    if (!rows.length) throw new BrandTermLimitReached('Monitored term limit reached');
+    if ((await db.query('COMMIT')).command !== 'COMMIT') throw new Error('Brand term was not committed');
+    const x = rows[0];
+    return { id: x.id, term: x.term, termType: x.term_type, status: x.status,
+      jurisdictions: x.jurisdictions, ownershipEvidence: x.ownership_evidence, notes: x.notes };
+  } catch (error) {
+    try { await db.query('ROLLBACK'); } catch { discard = true; }
+    throw error;
+  } finally {
+    db.release(discard);
+  }
 }
 
 /** PostgreSQL-compatible RFC 3339 subset: a real calendar date, known
