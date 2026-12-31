@@ -80,6 +80,16 @@ migration that the owner approves; `initialize()` must not run on every request.
 - **Conflicts:** a change names the digest it was written against. If the record moved
   on, nothing is written and the caller gets the stored record back. The same statement
   from the same source under a second key is reported as a duplicate.
+- **Transaction results.** The adapter returns a result only when PostgreSQL acknowledges
+  `COMMIT` with a `COMMIT` tag. A caught statement failure can leave a transaction
+  aborted and turn that acknowledgment into `ROLLBACK`. A lost reply still requires
+  reconciliation.
+- **History and selective restore.** Each page reads the pointer and up to 100 revisions
+  in one snapshot, plus the exclusive cursor revision when present. The newest returned
+  row must match the head or link to that cursor. A restore walks every link from
+  the head to the target, comparing consecutive pages even if the cursor changes
+  between reads. The final write rechecks the expected digest under a lock.
+  Use a verified full export to audit the entire chain.
 - **Synchronization is two steps.** `planImport` lists what a bundle would add and what
   conflicts. `applyImport` needs that plan's `planSha256`, and refuses if the bundle or
   the stored records changed since the review. Nothing synchronizes by itself.
