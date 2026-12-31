@@ -172,18 +172,22 @@ export function selectScopedCollaborators(intent, expectedScope, observations = 
   });
 }
 
-// Advisory Devin Review link for a public GLORIFIER PR (#1070). The URL is PR-scoped, not
-// SHA-pinned: headSha records the head the caller observed. No fetch, no credentials;
-// findings are untrusted input and never a GitHub approval.
-export function devinReviewLink(input) {
-  if (!isRecord(input)) return null;
-  const { repository, pullNumber, headSha } = input;
+// The GitHub adapter supplies fresh metadata independently of the review
+// request. Recheck against the current head before presenting stored links.
+// No credential, fetch, grant or approval is part of this advisory result.
+export function devinReviewLink(input, readback) {
+  const fields = ['repository', 'pullNumber', 'headSha'];
+  const request = exactData(input, fields);
+  const current = exactData(readback, [...fields, 'visibility']);
+  if (!request || current?.visibility !== 'public' ||
+      !fields.every(key => request[key] === current[key])) return null;
+  const { repository, pullNumber, headSha } = request;
   if (repository !== REPO || !Number.isSafeInteger(pullNumber) || pullNumber <= 0 ||
-      typeof headSha !== 'string' || !/^[a-f0-9]{40}$/.test(headSha)) return null;
-  return {
+      !validDigest(headSha, 40)) return null;
+  return Object.freeze({
     url: `https://devinreview.com/${REPO}/pull/${pullNumber}`,
     pullNumber, headSha, advisory: true, approval: false, evidence: 'NOT VERIFIED',
-  };
+  });
 }
 
 // Native, dependency-free transport compaction for collaborator evidence sets.
