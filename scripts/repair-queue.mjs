@@ -395,7 +395,12 @@ export async function findIssue(api) {
 
 export async function syncIssue({ api, queue, issue }) {
   const body = renderIssue(queue);
-  const state = queue.open.length || queue.unverified.length ? 'open' : 'closed';
+  // A deferred failure is not a successful repair. Keep the queue visible until
+  // qualifying passing evidence arrives, without treating deferred rows as new
+  // immediate-action failures (only queue.open drives notification comments).
+  const unresolved = [queue.open, queue.unverified, queue.watching, queue.waiting,
+    queue.skipped, queue.changed, queue.byHand].some(items => items.length > 0);
+  const state = unresolved ? 'open' : 'closed';
   if (!issue) {
     if (state === 'closed') return 'nothing to report';
     await api('/labels', { method: 'POST', body: { name: QUEUE_LABEL, color: 'B60205', description: 'What is failing on main' }, allow: [422] });
