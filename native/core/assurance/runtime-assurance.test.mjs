@@ -183,3 +183,22 @@ test('persisted bridge writes only authenticated digests and rejects an unavaila
   assert.equal(refused.reason, 'PROVENANCE_REFUSED_OR_UNCERTAIN');
   assert.deepEqual(readAssuranceEvidence(host.directory, digest(bytes)), bytes);
 });
+
+test('freshness expiring between native comparison and archival leaves no artifacts', t => {
+  for (const complete of [false, true]) {
+    const host = config(t);
+    const observed = 1_800_000_000_000;
+    const bytes = pair(report(production, {}, observed),
+      complete ? report(production, {}, observed + 1) : null);
+    let calls = 0;
+    const clock = t.mock.method(Date, 'now', () => observed + 900_000 + calls++);
+    try {
+      const result = createRuntimeAssessment(host)(bytes);
+      rejected(result);
+      assert.equal(result.reason, 'GATE_REFUSED');
+      assert.deepEqual(readdirSync(host.directory), []);
+    } finally {
+      clock.mock.restore();
+    }
+  }
+});
