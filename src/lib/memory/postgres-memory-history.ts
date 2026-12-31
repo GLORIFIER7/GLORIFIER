@@ -358,7 +358,8 @@ export class PostgresMemoryHistoryStore {
       const collected: Array<Record<string, unknown>> = [];
       let bytes = 0;
       let position: [string, number] = [afterKey, Number.MAX_SAFE_INTEGER];
-      for (;;) {
+      let deferredKey: string | null = null;
+      pages: for (;;) {
         const page = await query(`SELECT memory_key AS "memoryKey", version, revision_sha256 AS "revisionSha256", line FROM glorifier_memory_revisions
           WHERE ${scopeFilter} AND (memory_key, version) > ($3, $4) ORDER BY memory_key, version LIMIT ${exportPage}`,
         [scope.tenantId, scope.subjectId, ...position]);
@@ -366,7 +367,8 @@ export class PostgresMemoryHistoryStore {
           bytes += Buffer.byteLength(String(row.line)) + 1;
           if (collected.length === maxBundleLines || bytes > maxBundleBytes) {
             if (auditHeads) throw new Error('expected one bounded memory snapshot');
-            return { rows: collected, deferredKey: String(row.memoryKey), heads: null };
+            deferredKey = String(row.memoryKey);
+            break pages;
           }
           collected.push(row);
         }
@@ -375,13 +377,17 @@ export class PostgresMemoryHistoryStore {
         position = [String(last.memoryKey), Number(last.version)];
       }
       // Take the head metadata in the SAME repeatable-read snapshot as the
-      // revisions. Hash content in PostgreSQL to avoid sending it a second time.
-      const heads = auditHeads ? (await query(`SELECT tenant_id AS "tenantId", subject_id AS "subjectId",
+      // revisions. For paginated exports, audit every key in the exported range,
+      // including heads without revisions; the deferred key belongs to the next page.
+      // Hash content in PostgreSQL to avoid sending it a second time.
+      const heads = (await query(`SELECT tenant_id AS "tenantId", subject_id AS "subjectId",
           memory_key AS "memoryKey", record_id AS "recordId", version, revision_sha256 AS "revisionSha256",
           updated_at AS "updatedAt", expires_at AS "expiresAt", encode(sha256(convert_to(content, 'UTF8')), 'hex') AS "contentSha256"
-        FROM glorifier_memory_heads WHERE ${scopeFilter} ORDER BY memory_key LIMIT $3`,
-      [scope.tenantId, scope.subjectId, maxBundleLines + 1])).rows : null;
-      return { rows: collected, deferredKey: null, heads };
+        FROM glorifier_memory_heads WHERE ${scopeFilter}${auditHeads ? '' : ' AND memory_key > $3 AND ($4::text IS NULL OR memory_key < $4)'}
+        ORDER BY memory_key LIMIT ${auditHeads ? '$3' : '$5'}`,
+      auditHeads ? [scope.tenantId, scope.subjectId, maxBundleLines + 1]
+        : [scope.tenantId, scope.subjectId, afterKey, deferredKey, maxBundleLines + 1])).rows;
+      return { rows: collected, deferredKey, heads };
     });
     // Only the first excluded key can have an incomplete history in this bundle.
     const kept = deferredKey === null ? rows : rows.filter(row => row.memoryKey !== deferredKey);
@@ -398,21 +404,20 @@ export class PostgresMemoryHistoryStore {
         throw new Error('stored memory revision integrity check failed');
       }
     }
-    if (heads !== null) {
-      const terminal = new Map(records.map(record => [record.memoryKey, record]));
-      if (heads.length !== terminal.size) throw new Error('stored memory recall head integrity check failed');
-      for (const head of heads) {
-        const record = terminal.get(String(head.memoryKey));
-        if (!record || head.tenantId !== scope.tenantId || head.subjectId !== scope.subjectId ||
-            String(head.version) !== String(record.version) || head.recordId !== record.recordId ||
-            head.revisionSha256 !== memoryRevisionSha256(record) || head.updatedAt !== record.updatedAt ||
-            head.expiresAt !== record.expiresAt || head.contentSha256 !== sha256(record.content)) {
-          throw new Error('stored memory recall head integrity check failed');
-        }
-        terminal.delete(record.memoryKey);
+    const invalidHead = () => new Error(`stored memory ${auditHeads ? 'recall' : 'export'} head integrity check failed`);
+    const terminal = new Map(records.map(record => [record.memoryKey, record]));
+    if (heads.length !== terminal.size) throw invalidHead();
+    for (const head of heads) {
+      const record = terminal.get(String(head.memoryKey));
+      if (!record || head.tenantId !== scope.tenantId || head.subjectId !== scope.subjectId ||
+          String(head.version) !== String(record.version) || head.recordId !== record.recordId ||
+          head.revisionSha256 !== memoryRevisionSha256(record) || head.updatedAt !== record.updatedAt ||
+          head.expiresAt !== record.expiresAt || head.contentSha256 !== sha256(record.content)) {
+        throw invalidHead();
       }
-      if (terminal.size) throw new Error('stored memory recall head integrity check failed');
+      terminal.delete(record.memoryKey);
     }
+    if (terminal.size) throw invalidHead();
     return { bundle, sha256: sha256(bundle), nextAfterKey: deferredKey === null ? null : String(kept.at(-1)!.memoryKey) };
   }
 

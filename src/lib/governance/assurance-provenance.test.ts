@@ -88,3 +88,42 @@ test('a retained anchor must match the row returned by the once-only append', as
     if (!complete) assert.equal(f.rows.size, 1, 'a changed monitor anchor must not create a pair');
   }
 });
+
+test('a retained final pair cannot silently recreate its missing monitor reservation', async () => {
+  const f = fixture();
+  const complete = { ...binding, complete: true };
+  const final = await f.open()(complete);
+  const monitorRef = [...f.rows.keys()].find(ref => ref.endsWith(':monitor'))!;
+  f.rows.delete(monitorRef);
+  await assert.rejects(f.open()(complete, final), refused);
+  assert.equal(f.rows.size, 1, 'missing primary must not be repaired by a replay');
+});
+
+test('a retained pair refuses a primary reservation that changes during replay', async () => {
+  const f = fixture();
+  const complete = { ...binding, complete: true };
+  const final = await f.open()(complete);
+  const monitorRef = [...f.rows.keys()].find(ref => ref.endsWith(':monitor'))!;
+  const originalAppend = f.ledger.append;
+  f.ledger.append = async (ref, actorId, payload) => {
+    if (ref === monitorRef) {
+      const { eventHash: _oldHash, ...base } = f.rows.get(ref)!;
+      const replacement = { ...base, id: base.id + '-replacement' };
+      f.rows.set(ref, { ...replacement, eventHash: createHash('sha256').update(canonicalize(replacement)).digest('hex') });
+    }
+    return originalAppend(ref, actorId, payload);
+  };
+  await assert.rejects(f.open()(complete, final), refused);
+});
+
+test('a final pair cannot silently recreate a missing monitor without a retained anchor', async () => {
+  const f = fixture();
+  const complete = { ...binding, complete: true };
+  await f.open()(complete);
+  const monitorRef = [...f.rows.keys()].find(ref => ref.endsWith(':monitor'))!;
+  f.rows.delete(monitorRef);
+  await assert.rejects(f.open()(complete), refused);
+  assert.equal(f.rows.size, 1, 'an unanchored replay cannot recreate the primary');
+  await assert.rejects(f.open()(binding), refused);
+  assert.equal(f.rows.size, 1, 'an incomplete replay cannot recreate the primary either');
+});

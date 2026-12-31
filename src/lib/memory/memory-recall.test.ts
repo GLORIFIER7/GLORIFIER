@@ -154,6 +154,28 @@ test('Digital Me knowledge remains quoted unverified data, scoped by the adapter
   assert.equal(proposal.persistenceAuthorized, false);
 });
 
+test('portable export refuses orphaned heads and stale terminal snapshots', async () => {
+  const row = note('policy', 'review');
+  const head = { ...owner, memoryKey: row.memoryKey, recordId: row.recordId, version: '1',
+    revisionSha256: memoryRevisionSha256(row), updatedAt: row.updatedAt, expiresAt: row.expiresAt,
+    contentSha256: sha256(row.content) };
+  const revision = { memoryKey: row.memoryKey, version: '1', line: canonicalMemoryLine(row), revisionSha256: memoryRevisionSha256(row) };
+  const makeStore = (heads: Record<string, unknown>[], revisions: Record<string, unknown>[] = [revision]) =>
+    new PostgresMemoryHistoryStore(async work => work(async (sql, args) => {
+      if (sql.startsWith('SET TRANSACTION')) return { rows: [] };
+      if (sql.includes('FROM glorifier_memory_heads')) {
+        assert.deepEqual(args, [owner.tenantId, owner.subjectId, '', null, 10001]);
+        return { rows: heads };
+      }
+      return { rows: revisions };
+    }));
+  assert.deepEqual(await makeStore([head]).exportBundle(owner), snapshot([row]));
+  await assert.rejects(makeStore([head], []).exportBundle(owner), /export head integrity/);
+  await assert.rejects(makeStore([]).exportBundle(owner), /export head integrity/);
+  await assert.rejects(makeStore([{ ...head, version: '2' }]).exportBundle(owner), /export head integrity/);
+  await assert.rejects(makeStore([{ ...head, revisionSha256: 'f'.repeat(64) }]).exportBundle(owner), /export head integrity/);
+});
+
 test('history adapter audits terminal heads in one read-only scope export and refuses a second page', async () => {
   const row = note('policy', 'review');
   const calls: string[] = [];

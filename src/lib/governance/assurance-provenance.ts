@@ -62,6 +62,8 @@ export function createAssuranceProvenance({
       return event;
     }
     const retained = anchor === undefined ? undefined : Object.freeze({ ...anchor });
+    let retainedPrimaryHash: string | undefined;
+    let existingPair: ProvenanceEvent | null = null;
     if (retained !== undefined) {
       if (!['monitor', 'pair'].includes(retained.phase) || !digest(retained.eventHash) ||
           (retained.phase === 'pair' && !complete)) deny();
@@ -69,11 +71,28 @@ export function createAssuranceProvenance({
       const event = intact(await ledger.find(ref(retained.phase)), retained.phase,
         retained.phase === 'monitor' ? monitor : pair);
       if (event.eventHash !== retained.eventHash) deny();
+      if (retained.phase === 'pair') existingPair = event;
+    }
+    // Even without a retained anchor, an existing final pair must have its
+    // earlier monitor reservation. An unanchored replay must not recreate it.
+    if (retained?.phase !== 'pair') {
+      await permit();
+      existingPair = await ledger.find(ref('pair'));
+    }
+    if (existingPair !== null) {
+      if (!complete) deny();
+      const event = intact(existingPair, 'pair', pair);
+      await permit();
+      const primary = intact(await ledger.find(ref('monitor')), 'monitor', monitor);
+      if (!Number.isSafeInteger(primary.sequence) || !Number.isSafeInteger(event.sequence) ||
+          primary.sequence < 1 || primary.sequence >= event.sequence) deny();
+      retainedPrimaryHash = primary.eventHash;
     }
     await permit();
     const primary = intact(await ledger.append(ref('monitor'), actor, monitor), 'monitor', monitor);
     // Recheck the exact row returned by the atomic append, not just the earlier lookup.
-    if (retained?.phase === 'monitor' && primary.eventHash !== retained.eventHash) deny();
+    if ((retained?.phase === 'monitor' && primary.eventHash !== retained.eventHash) ||
+        (retainedPrimaryHash !== undefined && primary.eventHash !== retainedPrimaryHash)) deny();
     if (!complete) {
       await permit();
       // A pending receipt cannot replace a final pair. A concurrent final
@@ -83,7 +102,9 @@ export function createAssuranceProvenance({
     }
     await permit();
     const final = intact(await ledger.append(ref('pair'), actor, pair), 'pair', pair);
-    if (retained?.phase === 'pair' && final.eventHash !== retained.eventHash) deny();
+    if ((existingPair !== null && final.eventHash !== existingPair.eventHash) ||
+        !Number.isSafeInteger(primary.sequence) || !Number.isSafeInteger(final.sequence) ||
+        primary.sequence < 1 || primary.sequence >= final.sequence) deny();
     return { phase: 'pair' as const, eventHash: final.eventHash, retainedAnchorMatched: retained?.phase === 'pair' && final.eventHash === retained.eventHash };
   };
 }

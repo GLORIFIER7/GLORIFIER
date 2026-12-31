@@ -8,8 +8,7 @@ independent review, reconciliation and final report.
 It starts a private PostgreSQL, restarts the server five times, kills it once in the middle of a
 write, and checks after each restart what is stored. It takes about 15 seconds, costs nothing and
 needs only Node and an installed PostgreSQL. `--json=result.json` writes a machine-readable result.
-To use an existing empty test database, set `MISSION_E2E_DATABASE_URL`. The test refuses a database
-that already has tables.
+To use an existing empty test database, set `MISSION_E2E_DATABASE_URL` to an explicit loopback IP and port. The test rejects remote URLs, connection-override parameters and an existing database containing tables. Required CI uses a dedicated empty database on its existing PostgreSQL 18 service; no live services, secrets or paid model calls are used.
 
 ## What it proves, and what it does not
 

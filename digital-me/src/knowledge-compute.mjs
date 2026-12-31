@@ -12,6 +12,18 @@ export const LIMITS = Object.freeze({
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const fail = reason => { throw new Error(reason); };
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer').get;
+
+// Knowledge provenance and batch accounting require stable, privately owned
+// source bytes for the synchronous intake. Shared backing stores can change
+// between validation, hashing and repeated candidate construction in another
+// thread. Inspect the intrinsic backing store without calling caller getters.
+export function checkedKnowledgeSourceByteLength(bytes) {
+  if (types.isProxy(bytes) || !Buffer.isBuffer(bytes) || Object.getPrototypeOf(bytes) !== Buffer.prototype ||
+      Object.hasOwn(bytes, 'byteLength') || types.isSharedArrayBuffer(typedArrayBuffer.call(bytes)) ||
+      bytes.byteLength < 1 || bytes.byteLength > LIMITS.maxSourceBytes) fail('invalid source bytes');
+  return bytes.byteLength;
+}
 
 // Public APIs accept deserialized JSON records (plus source bytes for intake).
 // Reject extras and accessor properties instead of spreading untrusted fields.
@@ -49,7 +61,7 @@ export function prepareInternetKnowledgeCandidate(input) {
   const url = checkedSourceUrl(sourceUrl);
   if (typeof observedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(observedAt) ||
       !Number.isFinite(Date.parse(observedAt)) || new Date(observedAt).toISOString() !== observedAt) fail('invalid observation time');
-  if (types.isProxy(sourceBytes) || !Buffer.isBuffer(sourceBytes) || Object.getPrototypeOf(sourceBytes) !== Buffer.prototype || Object.hasOwn(sourceBytes, 'byteLength') || sourceBytes.byteLength < 1 || sourceBytes.byteLength > LIMITS.maxSourceBytes) fail('invalid source bytes');
+  const sourceByteLength = checkedKnowledgeSourceByteLength(sourceBytes);
   if (typeof note !== 'string' || note.length > LIMITS.maxNoteBytes || !note.trim() || Buffer.byteLength(note) > LIMITS.maxNoteBytes ||
       /[\u0000-\u0008\u000b-\u001f\u007f]|[\ud800-\udfff]/u.test(note)) fail('invalid research note');
 
@@ -60,7 +72,7 @@ export function prepareInternetKnowledgeCandidate(input) {
   const memoryKey = 'web:' + sha256(JSON.stringify([KNOWLEDGE_COMPUTE_VERSION, sourceId, url, sourceSha256, noteSha256]));
   const content = JSON.stringify({
     version: KNOWLEDGE_COMPUTE_VERSION, sourceId, sourceUrl: url, observedAt,
-    sourceSha256, sourceByteLength: sourceBytes.byteLength, noteSha256, note,
+    sourceSha256, sourceByteLength, noteSha256, note,
     noteTrust: 'untrusted-data', evidence: 'NOT VERIFIED',
   });
   if (Buffer.byteLength(content) > 8192) fail('candidate exceeds memory contract');

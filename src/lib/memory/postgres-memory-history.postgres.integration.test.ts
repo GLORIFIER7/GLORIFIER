@@ -379,6 +379,21 @@ test('export rejects mismatched stored revision keys and versions even with vali
   await assert.rejects(store.exportBundle(mine), /stored memory revision integrity/);
 });
 
+test('export refuses orphaned and stale heads in its scoped snapshot', async () => {
+  const first = await stored(draft('note'));
+  const second = await store.revise(draft('note', { content: 'updated' }), digest(first));
+  assert.equal(second.outcome, 'stored');
+  await pool.query("DELETE FROM glorifier_memory_revisions WHERE memory_key='note' AND version=2");
+  await assert.rejects(store.exportBundle(mine), /export head integrity/);
+  await pool.query("DELETE FROM glorifier_memory_revisions WHERE memory_key='note'");
+  await assert.rejects(store.exportBundle(mine), /export head integrity/);
+  assert.deepEqual(await store.exportBundle(theirs), { bundle: Buffer.alloc(0), sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', nextAfterKey: null });
+  await pool.query('TRUNCATE glorifier_memory_heads, glorifier_memory_revisions');
+  await stored(draft('note'));
+  await pool.query('DELETE FROM glorifier_memory_heads');
+  await assert.rejects(store.exportBundle(mine), /export head integrity/);
+});
+
 test('export refuses two canonical lines stored in one revision row', async () => {
   const first = await stored(draft('note'));
   const extra = { ...first, memoryKey: 'other', recordId: 'mem_' + 'f'.repeat(32) };
@@ -400,6 +415,11 @@ test('a scope larger than one bundle is split between records and restores compl
   const two = await store.exportBundle(mine, one.nextAfterKey!);
   assert.equal(two.nextAfterKey, null);
   assert.deepEqual(Buffer.concat([one.bundle, two.bundle]), Buffer.concat([make(0, 9_000), make(9_000, 3_000)]));
+  await pool.query("DELETE FROM glorifier_memory_revisions WHERE memory_key='k10000'");
+  // k10000 is now an orphan between the last and next exported keys; the
+  // first page audits this entire bounded key range, so fail immediately.
+  await assert.rejects(store.exportBundle(mine), /export head integrity/);
+  await assert.rejects(store.exportBundle(mine, one.nextAfterKey!), /export head integrity/);
 });
 
 test('a single key at the line limit remains stored after a revision exceeds the portable limit', async () => {

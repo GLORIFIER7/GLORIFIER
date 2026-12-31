@@ -478,6 +478,39 @@ test('a new failure is announced on the next run when its comment could not be p
   assert.match(writes[0].body.body, /\*\*b\*\*/);
 });
 
+test('keeps the queue open until deferred failures have passing evidence', async () => {
+  const changed = result('failure', 5, 'push', { head_sha: OLD });
+  const skipped = result('failure', 6, 'push', { head_sha: OLD });
+  const waiting = result('failure', 9);
+  const world = github({
+    workflows: {
+      'changed.yml': [changed],
+      'skipped.yml': [skipped, result('skipped', 12)],
+      'timed.yml': [result('success', 7, 'schedule'), result('failure', 8, 'schedule')],
+      'waiting.yml': [waiting],
+      'manual.yml': [result('failure', 10, 'workflow_dispatch')],
+    },
+    files: {
+      [`changed.yml@${OLD}`]: 'before', [`changed.yml@${MAIN}`]: 'after',
+      [`skipped.yml@${OLD}`]: 'before', [`skipped.yml@${MAIN}`]: 'after',
+    },
+    lastChange: { 'skipped.yml': at(11) },
+    jobs: { [waiting.id]: [{ name: 'macos', conclusion: 'cancelled', steps: [] }] },
+  });
+  const first = await world.check();
+  assert.equal(first.queue.open.length, 0);
+  assert.deepEqual([first.queue.changed.length, first.queue.skipped.length, first.queue.watching.length,
+    first.queue.waiting.length, first.queue.byHand.length], [1, 1, 1, 1, 1]);
+  assert.equal(first.outcome, 'opened #7');
+  assert.equal(world.issues[0].state, 'open');
+  world.writes.length = 0;
+  assert.equal((await world.check()).outcome, 'updated #7, open, 0 new');
+  assert.deepEqual(world.writes.map(write => write.method), ['PATCH']);
+  for (const row of world.rows) row.runs.push(result('success', 17));
+  assert.equal((await world.check()).outcome, 'updated #7, closed, 0 new');
+  assert.equal(world.issues[0].state, 'closed');
+});
+
 test('writes nothing when all is well and there is no list yet', async () => {
   const { check, writes } = github({ workflows: { 'ci.yml': [result('success', 1)] } });
   assert.equal((await check()).outcome, 'nothing to report');

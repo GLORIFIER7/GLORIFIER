@@ -6,11 +6,20 @@ const API = 'https://api.github.com/repos/GLORIFIER7/GLORIFIER';
 const REPO = 'GLORIFIER7/GLORIFIER';
 const OWNER = 32674233;
 const isSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+function trustedTimestamp(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) return false;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return false;
+  const canonical = new Date(time).toISOString();
+  return value === canonical || value === canonical.replace('.000Z', 'Z');
+}
 
 // Read-only reauthorization: never forwards issue text, executes source, or grants a mission lease.
 export async function verifyCodingTarget({ env, event, token, fetcher = fetch }) {
   const proposal = buildCodingMission(env, event);
   if (proposal.status === 'IGNORED') return proposal;
+  // Match the agent intake's refusal of unverified transport before sending credentials.
+  if (env.NODE_TLS_REJECT_UNAUTHORIZED === '0' || process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw new Error('GitHub target TLS verification disabled');
   if (typeof token !== 'string' || !token.trim()) throw new Error('Read-only GitHub token required');
   const get = async path => {
     const r = await fetcher(API + path, {
@@ -26,7 +35,7 @@ export async function verifyCodingTarget({ env, event, token, fetcher = fetch })
   const issue = await get('/issues/' + number);
   if (issue.number !== number || issue.state !== 'open' || issue.url !== API + '/issues/' + number || Boolean(issue.pull_request) !== (proposal.target.kind === 'pull_request')) throw new Error('Changed or invalid target');
   const comment = await get('/issues/comments/' + event.comment.id);
-  if (comment.id !== event.comment.id || comment.issue_url !== issue.url || comment.user?.id !== OWNER || comment.user?.type !== 'User' || comment.body !== '/glorifier ' + proposal.intent || typeof comment.created_at !== 'string' || !comment.created_at || comment.created_at !== comment.updated_at) throw new Error('Changed or invalid command comment');
+  if (comment.id !== event.comment.id || comment.issue_url !== issue.url || comment.user?.id !== OWNER || comment.user?.type !== 'User' || comment.body !== '/glorifier ' + proposal.intent || !trustedTimestamp(comment.created_at) || comment.created_at !== comment.updated_at) throw new Error('Changed or invalid command comment');
   let headSha = null;
   if (proposal.target.kind === 'pull_request') {
     const pr = await get('/pulls/' + number);

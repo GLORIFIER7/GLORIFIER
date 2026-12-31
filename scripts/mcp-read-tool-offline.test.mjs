@@ -766,3 +766,41 @@ test('a modern request disconnected while waiting for quota never starts a GitHu
   assert.equal(payload.result.isError, true);
   assert.equal(payload.result.content[0].text, 'MCP request was cancelled.');
 });
+
+test('tools/list refuses cursor values it never issued in all advertised revisions', async () => {
+  for (const version of ['2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28']) {
+    const modern = version === '2026-07-28';
+    const makeRequest = (params) => new Request('http://127.0.0.1:8787/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'MCP-Protocol-Version': version,
+        ...(modern ? { 'Mcp-Method': 'tools/list' } : {}),
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 'tool-cursor', method: 'tools/list',
+        params: {
+          ...params,
+          ...(modern ? { _meta: {
+            'io.modelcontextprotocol/protocolVersion': version,
+            'io.modelcontextprotocol/clientCapabilities': {},
+          } } : {}),
+        },
+      }),
+    });
+    const initial = await githubMcpRoute(makeRequest({}), undefined);
+    assert.equal(initial.status, 200);
+    const first = await initial.json();
+    assert.equal(first.result.tools.length, 4);
+    assert.equal(first.result.nextCursor, undefined);
+    for (const cursor of ['unknown-cursor', '', null, 0]) {
+      const response = await githubMcpRoute(makeRequest({ cursor }), undefined);
+      const body = await response.json();
+      assert.equal(response.status, modern ? 400 : 200, `${version} cursor ${String(cursor)}`);
+      assert.equal(body.id, 'tool-cursor');
+      assert.equal(body.error?.code, -32602, `${version} cursor ${String(cursor)}`);
+      assert.equal(body.result, undefined);
+    }
+  }
+});

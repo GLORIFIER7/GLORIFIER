@@ -66,8 +66,19 @@ function findPostgres() {
 
 async function startPostgres() {
   if (process.env.MISSION_E2E_DATABASE_URL) {
-    if (process.env.MISSION_E2E_DATABASE_URL === process.env.DATABASE_URL) throw new Error('MISSION_E2E_DATABASE_URL must not be the application database.');
-    return process.env.MISSION_E2E_DATABASE_URL;
+    const value = process.env.MISSION_E2E_DATABASE_URL;
+    if (value === process.env.DATABASE_URL) throw new Error('MISSION_E2E_DATABASE_URL must not be the application database.');
+    // This fixture creates schema and writes synthetic mission data. An empty
+    // remote database is not an authorized test target. Reject parameters that
+    // can override the connection destination before any SQL is sent.
+    let url;
+    try { url = new URL(value); } catch { throw new Error('Mission E2E requires a loopback PostgreSQL test database.'); }
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) ||
+        !['127.0.0.1', '[::1]'].includes(url.hostname) || !url.port ||
+        url.search || url.hash || !/^\/[a-zA-Z0-9_]+$/.test(url.pathname)) {
+      throw new Error('Mission E2E requires a loopback PostgreSQL test database.');
+    }
+    return value;
   }
   const bin = findPostgres();
   const data = path.join(work, 'pg');

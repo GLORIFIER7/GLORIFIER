@@ -10,6 +10,7 @@ from typing import Any
 
 _REQUIRED_READY_CHECKS = ("providers", "database", "authentication", "rate_limit")
 _REQUIRED_SAFE_MODE_CHECKS = ("database", "authentication", "rate_limit")
+_OPTIONAL_PERSISTENCE_STATES = ("NOT CONFIGURED (OPTIONAL)", "CONFIGURED (WRITE NOT VERIFIED)")
 _SAFE_MODE_PROVIDER_MESSAGE = "Provider readiness checks are disabled by configuration."
 
 
@@ -48,6 +49,19 @@ def classify_readiness(status_code: int, readiness: dict[str, Any]) -> str:
         raise ValueError("Readiness smoke check must not perform inference.")
     if any(checks.get(name) == "DEGRADED" for name in ("database", "authentication", "rate_limit", "audit", "task_runs")):
         raise ValueError("Neural readiness has a degraded production control.")
+
+    # The API reports explicit configuration status for both optional sinks.
+    # Missing, unrecognized, or claimed write-verification states cannot be
+    # treated as a successful production smoke result.
+    if status_code in (200, 503):
+        invalid_persistence = [
+            name for name in ("audit", "task_runs")
+            if checks.get(name) not in _OPTIONAL_PERSISTENCE_STATES
+        ]
+        if invalid_persistence:
+            raise ValueError(
+                f"Invalid or missing optional persistence evidence: {', '.join(invalid_persistence)}."
+            )
 
     if status_code == 200 and status == "READY":
         missing = [name for name in _REQUIRED_READY_CHECKS if checks.get(name) != "VERIFIED"]
@@ -97,12 +111,16 @@ def main() -> int:
         return 1
 
     if mode == "READY":
-        print("Neural production readiness verified; no inference was performed.")
+        print(
+            "Neural production read-only readiness and required configuration checks passed; "
+            "no inference was performed and optional persistence writes were not verified."
+        )
     else:
         print(
             "::warning::Neural Worker is deployed and security/database controls passed, "
             "but read-only provider readiness checks are disabled by configuration. "
-            "No inference was performed; service is NOT READY for provider-backed task execution."
+            "No inference was performed; optional persistence writes were not verified; "
+            "service is NOT READY for provider-backed task execution."
         )
     return 0
 
