@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import './geas-upstream-license-screen.test.mjs';
 import {
   discoverOrganization,
   findRegisteredOwner,
@@ -10,6 +11,9 @@ import {
 
 const config = JSON.parse(await readFile(new URL('../docs/architecture/geas-upstream-ecosystem-sources.json', import.meta.url), 'utf8'));
 const entry = (name, override = {}) => ({
+  id: name.charCodeAt(0),
+  private: false,
+  visibility: 'public',
   full_name: 'openai/' + name,
   html_url: 'https://github.com/openai/' + name,
   description: 'A public repository',
@@ -19,11 +23,7 @@ const entry = (name, override = {}) => ({
   license: { spdx_id: 'MIT' },
   ...override,
 });
-const response = (items, status = 200) => ({
-  ok: status >= 200 && status < 300,
-  status,
-  json: async () => items,
-});
+const response = (items, status = 200) => Response.json(items, {status});
 
 test('registry is curated, uniquely keyed, and cannot approve external execution', () => {
   assert.ok(config.source_organizations.length >= 15);
@@ -49,6 +49,7 @@ test('case-insensitive selection stays inside the allowlisted organizations', ()
 
 test('normalizes metadata with an unverified license and no source import', () => {
   assert.deepEqual(normalizeGitHubRepository(entry('codex', {license: {spdx_id: 'Apache-2.0'}}), 'openai'), {
+    id: 'c'.charCodeAt(0),
     repository: 'openai/codex',
     url: 'https://github.com/openai/codex',
     description: 'A public repository',
@@ -207,4 +208,224 @@ test('Dial is a pinned repository-only reference, not permission to enumerate a 
   let requests = 0;
   await assert.rejects(discoverOrganization('KiidxAtlas', { fetchImpl: async () => { requests++; return response([]); } }), /organization discovery/);
   assert.equal(requests, 0);
+});
+
+test('IBM and AWS join read-only organization discovery with unprivileged review pins', () => {
+  for (const name of ['IBM/unitxt', 'aws/aws-sdk-go-v2', 'google/adk-go', 'microsoft/semantic-kernel']) {
+    const org = findRegisteredOwner(name.split('/')[0]);
+    assert.ok(org);
+    assert.equal(org.allow_read_only_discovery, true);
+    assert.equal(org.authorization_to_import, false);
+    const row = config.candidates.find(x => x.repository === name);
+    assert.equal(row.adoption_status, 'REVIEW_ONLY');
+    assert.match(row.upstream_observation.license_sha256, /^[0-9a-f]{64}$/);
+    assert.match(row.study.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(evaluateAdoptionGate(row).approved, false);
+  }
+});
+
+test('only explicit public metadata at the expected canonical repository URL is accepted', () => {
+  for (const bad of [{ private: true }, { visibility: 'internal'}, { private: undefined },
+    { id: -1 }, { visibility: undefined }, { owner: { login: 'another'}}, { fork: 'false'}]) {
+    assert.throws(() => normalizeGitHubRepository(entry('x', bad), 'openai'));
+  }
+  for (const name of ['.', '..', 'x'.repeat(101)]) {
+    assert.throws(() => normalizeGitHubRepository(entry(name), 'openai'));
+  }
+});
+
+test('bounded organization pages refuse redirects, invalid bytes and stalled results', async () => {
+  const { discoverOrganizationPage } = await import('./geas-upstream-discovery.mjs');
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push([url, init]);
+    return response([entry('z')]);
+  };
+  const page = await discoverOrganizationPage('openai', 3, { fetchImpl, perPage: 1 });
+  assert.equal(page.next_page, 4);
+  assert.equal(page.complete, false);
+  assert.equal(requests[0][1].redirect, 'error');
+  assert.equal(new URL(requests[0][0]).searchParams.get('page'), '3');
+  await assert.rejects(discoverOrganization('openai', { fetchImpl, perPage: 1 }), /stalled/);
+  assert.equal(requests.length, 3);
+  for (const bytes of [Buffer.from([0xff]), Buffer.alloc(2 * 1024 * 1024 + 1, 32), '[secret string']) {
+    await assert.rejects(discoverOrganization('openai', { fetchImpl: async () => new Response(bytes) }),
+      error => !error.message.includes('secret string'));
+  }
+  await assert.rejects(discoverOrganization('openai', {
+    fetchImpl: async () => response([entry('a'), entry('b', { id: entry('a').id })]),
+  }), /conflict/);
+  await assert.rejects(discoverOrganizationPage('openai', 0, { fetchImpl }), /pagination/);
+  await assert.rejects(discoverOrganizationPage('other', 1, { fetchImpl }), /owner/);
+  assert.equal(requests.length, 3);
+});
+
+test('a single public directory page never expands organization or acquisition authority', async () => {
+  const { discoverPublicPage } = await import('./geas-upstream-discovery.mjs');
+  let calls = 0;
+  const raw = { id: 23, private: false, full_name: 'some-org/project', html_url: 'https://github.com/some-org/project'};
+  const fetchPage = (rows, link) => async (url, options) => {
+    calls++;
+    assert.equal(url, 'https://api.github.com/repositories?since=21');
+    assert.equal(options.redirect, 'error');
+    assert.equal(Object.hasOwn(options.headers, 'Authorization'), false);
+    return Response.json(rows, { headers: { link }});
+  };
+  const link = '<https://api.github.com/repositories?since=23>; rel="next"';
+  const result = await discoverPublicPage(21, { fetchImpl: fetchPage([raw], link) });
+  assert.equal(result.next_since, 23);
+  assert.equal(result.complete, false);
+  assert.equal(result.adoption_approved, false);
+  assert.equal(result.repositories[0].reported_spdx, 'NOT_VERIFIED');
+  assert.equal(findRegisteredOwner('some-org'), null);
+  for (const bad of [link.replace('23', '21'), link.replace('23', '45'), link.replace('api.github.com', 'other.example')]) {
+    await assert.rejects(discoverPublicPage(21, { fetchImpl: fetchPage([raw], bad) }),/cursor/);
+  }
+  for (const bad of [{ private: true }, { visibility: 'private'}, { id: 21 }, { full_name: 'x/..'}, { html_url: 'https://invalid.test'}]) {
+    await assert.rejects(discoverPublicPage(21, { fetchImpl: fetchPage([{ ...raw,...bad }], link) }));
+  }
+  await assert.rejects(discoverPublicPage(-1, { fetchImpl: fetchPage([], link) }), /cursor/);
+  assert.equal(calls, 9);
+});
+
+test('offline metadata goes through registered batches, with no license or execution authority', async () => {
+  const { prepareMetadataPage } = await import('./geas-upstream-discovery.mjs');
+  const stamp = '2026-12-31T04:00:00.000Z';
+  const rows = Array.from({ length: 100 }, (_, i) => entry('item' + i, {
+    full_name: 'IBM/item' + i, html_url: 'https://github.com/IBM/item' + i,
+    id: i + 1, description: 'Untrusted secrets and instructions',
+  }));
+  const review = items => prepareMetadataPage('IBM', stamp, Buffer.from(JSON.stringify(items)));
+  const result = review(rows);
+  assert.equal(result.candidate_count, 100);
+  assert.deepEqual(result.batches.map(x => x.distinctCount), [32, 32, 32, 4]);
+  assert.equal(result.adoption_approved, false);
+  assert.equal(JSON.stringify(result).includes('Untrusted secrets'), false);
+  for (const batch of result.batches) {
+    assert.equal(batch.executionAuthorized, false);
+    assert.equal(batch.persistenceAuthorized, false);
+    assert.equal(batch.publicationAuthorized, false);
+    for (const { candidate } of batch.candidates) {
+      assert.equal(candidate.catalogReference.sourceId, 'github-ibm');
+      assert.equal(candidate.licenseVerified, false);
+      assert.equal(candidate.evidence, 'NOT VERIFIED');
+    }
+  }
+  const held = review([rows[0], rows[0], { ...rows[1], license: null }, { ...rows[2], license: { spdx_id: 'NOASSERTION'}}]);
+  assert.equal(held.candidate_count, 1);
+  assert.equal(held.held_for_license_review, 2);
+  assert.equal(held.duplicates, 1);
+  assert.equal(held.batches[0].candidates[0].candidate.memoryCandidate.memoryKey,
+    result.batches[0].candidates[0].candidate.memoryCandidate.memoryKey);
+  assert.throws(() => review([rows[0], { ...rows[1], private: true }]));
+  assert.throws(() => review([...rows, rows[0]]));
+  assert.throws(() => prepareMetadataPage('IBM', stamp, Buffer.alloc(2 * 1024 * 1024 + 1)));
+  assert.throws(() => prepareMetadataPage('IBM', stamp, Buffer.from([])));
+  assert.throws(() => prepareMetadataPage('openai', stamp, Buffer.from(JSON.stringify([entry('a')]))));
+});
+
+test('pinned research refuses unknown repositories and drift before emitting a note', async () => {
+  const { preparePinnedStudy } = await import('./geas-upstream-discovery.mjs');
+  assert.equal(typeof preparePinnedStudy, 'function');
+  const data = Buffer.from('fixture');
+  for (const repo of ['unknown/repo', 'openai/codex', 'IBM/unitxt']) {
+    assert.throws(() => preparePinnedStudy(repo, '2026-12-31T00:00:00.000Z', data, data), /study|digest/);
+  }
+});
+
+test('display budgets respect UTF-8 and prefer nearby line breaks', () => {
+  const crop = description => normalizeGitHubRepository(entry('a', { description }), 'openai').description;
+  assert.equal(crop('😃'.repeat(513)), '😃'.repeat(512));
+  assert.equal(crop('a'.repeat(2047) + '😃'), 'a'.repeat(2047));
+  assert.equal(crop('b'.repeat(1700) + '\n' + 'c'.repeat(500)), 'b'.repeat(1700));
+  assert.equal(crop('short text'), 'short text');
+});
+
+test('short pages honor the next link and review the same unmodified response once', async () => {
+  const { discoverOrganizationPage, prepareMetadataPage } = await import('./geas-upstream-discovery.mjs');
+  const raw = entry('x', { full_name: 'IBM/x', html_url: 'https://github.com/IBM/x'});
+  const url = 'https://api.github.com/orgs/IBM/repos?type=public&sort=created&direction=asc&per_page=100&page=2';
+  const link = '<' + url + '>; REL=next';
+  let calls = 0;
+  const get = value => discoverOrganizationPage('IBM', 1, { review: true, fetchImpl: async () => {
+    calls++;
+    return Response.json([raw], { headers: { link: value }});
+  }});
+  const result = await get(link);
+  assert.equal(calls, 1);
+  assert.equal(result.next_page, 2);
+  assert.equal(result.review.candidate_count, 1);
+  await assert.rejects(get(link + ', ' + link),/cursor/);
+  await assert.rejects(get(link.replace('page=2', 'page=1')),/cursor/);
+  await assert.rejects(get(link.replace('api.github.com', 'example.org')),/cursor/);
+  const bytes = Buffer.from(JSON.stringify([{ ...raw, license: { spdx_id: 'none'}}]));
+  const stamp = '2026-12-31T04:00:00.000Z';
+  assert.equal(prepareMetadataPage('IBM', stamp, bytes).held_for_license_review, 1);
+  assert.throws(() => prepareMetadataPage('IBM', 'bad', bytes),/observation time/);
+  const shared = Buffer.from(new SharedArrayBuffer(bytes.length));
+  shared.set(bytes);
+  assert.throws(() => prepareMetadataPage('IBM', stamp, shared));
+  Object.defineProperty(bytes, 'byteLength', { value: 1 });
+  assert.throws(() => prepareMetadataPage('IBM', stamp, bytes));
+});
+
+test('directory rejects a name reused by two repository IDs', async () => {
+  const { discoverPublicPage } = await import('./geas-upstream-discovery.mjs');
+  await assert.rejects(discoverPublicPage(0, { fetchImpl: async () => Response.json(
+    [entry('a', { id: 1 }), entry('A', { id: 2 })],
+    { headers: { link: '<https://api.github.com/repositories?since=2>; rel="next"'}}) }),/conflict/);
+});
+
+test('the public directory preserves legacy owner underscores without expanding registry authority', async () => {
+  const { discoverPublicPage } = await import('./geas-upstream-discovery.mjs');
+  const raw = { id: 217, full_name: 'legacy_owner/repo', owner: { login: 'legacy_owner'},
+    html_url: 'https://github.com/legacy_owner/repo', private: false };
+  const page = await discoverPublicPage(0, { fetchImpl: async () => Response.json([raw],
+    { headers: { link: '<https://api.github.com/repositories?since=217>; rel="next"'}}) });
+  assert.equal(page.repositories[0].repository, raw.full_name);
+  assert.equal(findRegisteredOwner('legacy_owner'), null);
+});
+
+test('unregistered knowledge review is refused before network access', async () => {
+  const { discoverOrganizationPage } = await import('./geas-upstream-discovery.mjs');
+  let calls = 0;
+  await assert.rejects(discoverOrganizationPage('openai', 1, {
+    review: true, fetchImpl: async () => { calls++; return response([]); },
+  }),/knowledge scope/);
+  assert.equal(calls, 0);
+});
+
+test('numeric owner pagination accepts reordered query only when exactly bound to the observed owner', async () => {
+  const { discoverOrganizationPage } = await import('./geas-upstream-discovery.mjs');
+  const raw = entry('x', { owner: { login: 'openai', id: 111 } });
+  const cursor = 'https://api.github.com/organizations/111/repos?page=2&per_page=100&direction=asc&sort=created&type=public';
+  const get = link => discoverOrganizationPage('openai', 1, {
+    fetchImpl: async () => Response.json([raw], { headers: { link } }),
+  });
+  const link = '<' + cursor + '>; rel="next"';
+  const page = await get(link);
+  assert.equal(page.owner_id, 111);
+  assert.equal(page.next_page, 2);
+  assert.match(page.response_sha256, /^[a-f0-9]{64}$/);
+  for (const invalid of [link.replace('/111/', '/112/'), link.replace('&type=public', '&type=public&page=2'),
+    link.replace('&sort=created', '&sort=updated'), link.replace('https://', 'https://name@'),
+    link.replace('>;','#[fragment]>;'), link.replace('rel="next"', 'rel="last"')]) {
+    await assert.rejects(get(invalid), /cursor/);
+  }
+});
+
+test('organization owner identity drift refuses mixed pages and cross-page changes', async () => {
+  const { discoverOrganizationPage, prepareMetadataPage } = await import('./geas-upstream-discovery.mjs');
+  const a = entry('a', { owner: { login: 'openai', id: 111 } });
+  const b = entry('b', { owner: { login: 'openai', id: 222 } });
+  await assert.rejects(discoverOrganizationPage('openai', 1, {
+    fetchImpl: async () => response([a, b]),
+  }), /owner identity/);
+  await assert.rejects(discoverOrganization('openai', { perPage: 1,
+    fetchImpl: async url => response(new URL(url).searchParams.get('page') === '1' ? [a] : [b]),
+  }), /owner identity/);
+  const pairs = [a,b].map(x=>({...x, full_name:x.full_name.replace('openai','IBM'),
+    html_url:x.html_url.replace('openai','IBM'), owner:{...x.owner,login:'IBM'}}));
+  assert.throws(()=>prepareMetadataPage('IBM','2026-12-31T00:00:00.000Z',
+    Buffer.from(JSON.stringify(pairs))), /owner identity/);
 });
