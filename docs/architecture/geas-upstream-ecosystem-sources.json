@@ -218,6 +218,22 @@
       "source": "github_repository",
       "allow_read_only_discovery": false,
       "authorization_to_import": false
+    },
+    {
+      "owner": "IBM",
+      "ecosystem": "IBM",
+      "scope": "Data preparation, evaluation and public developer tools",
+      "source": "github_org",
+      "allow_read_only_discovery": true,
+      "authorization_to_import": false
+    },
+    {
+      "owner": "aws",
+      "ecosystem": "Amazon Web Services",
+      "scope": "Cloud SDKs, pagination, infrastructure and public developer tools",
+      "source": "github_org",
+      "allow_read_only_discovery": true,
+      "authorization_to_import": false
     }
   ],
   "candidates": [
@@ -359,7 +375,26 @@
       "adoption_status": "REVIEW_ONLY",
       "source_code_imported": false,
       "license_cleared": false,
-      "runtime_verified": false
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "f63e0ed87184485933684c2178660f161731f73e",
+        "commit_at": "2026-12-18T19:22:33Z",
+        "observed_on": "2026-12-31",
+        "archived": false,
+        "reported_spdx": "MIT",
+        "license_path": "LICENSE",
+        "license_sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+        "license_note": "Root license observed at the pinned revision. File-specific terms, notices and dependencies still require review.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED",
+        "github_signature_verified": true
+      },
+      "study": {
+        "path": "python/semantic_kernel/text/text_chunker.py",
+        "lines": "L187-L286",
+        "sha256": "421e805429478bc482b8faf848eee2cb0afaa89dab584700672bea941b82e487",
+        "note": "The splitter tries different break characters in order and rechecks pieces against a supplied size measure. A chunk that already fits stays together. For permitted text, prefer paragraph or line boundaries. Where those do not fit, advance by whole Unicode code points within a UTF-8 byte budget. Keep source offsets and revision with each piece."
+      }
     },
     {
       "repository": "microsoft/vscode",
@@ -811,6 +846,93 @@
         "license_note": "Root MIT notice (Copyright (c) 2025 KiidxAtlas) observed. No upstream code, bundles, assets or dependencies imported; file-specific and dependency review required before any reuse.",
         "dependency_review": "NOT_VERIFIED",
         "security_review": "NOT_VERIFIED"
+      }
+    },
+    {
+      "repository": "IBM/unitxt",
+      "capability": "data-deduplication",
+      "priority": "P1",
+      "glorifier_target": "GEAS public metadata discovery and Digital Me knowledge review",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "7f884cfa5251419a7423273795c2ce56eac4cbb9",
+        "commit_at": "2026-12-13T14:45:38Z",
+        "observed_on": "2026-12-31",
+        "archived": false,
+        "reported_spdx": "Apache-2.0",
+        "license_path": "LICENSE",
+        "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "license_note": "Root license observed at the pinned revision. File-specific terms, notices and dependencies still require review.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED",
+        "github_signature_verified": true
+      },
+      "study": {
+        "path": "src/unitxt/operators.py",
+        "lines": "L2129-L2150",
+        "sha256": "b375818e3c312c41159979320e1761a38c7aa83b3b14c42ac5887a0646d6def0",
+        "note": "A stream operator selects the fields that determine identity. The earliest record for a combination passes through and subsequent matches are suppressed. For a source revision, use a structured key of repository ID, commit and path. Keep the full key and compare conflicting metadata before treating a repeat as harmless. Track license changes separately."
+      }
+    },
+    {
+      "repository": "google/adk-go",
+      "capability": "agent-orchestration",
+      "priority": "P1",
+      "glorifier_target": "GEAS public metadata discovery and Digital Me knowledge review",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "a1febbfa2147edb91f0ac581960d9911c74f602e",
+        "commit_at": "2026-12-30T14:48:59Z",
+        "observed_on": "2026-12-31",
+        "archived": false,
+        "reported_spdx": "Apache-2.0",
+        "license_path": "LICENSE",
+        "license_sha256": "a3a9561796a2be6b18c2bd90272a776e8d060a8ace80a5bc0aa6fe93b5750515",
+        "license_note": "Root license observed at the pinned revision. File-specific terms, notices and dependencies still require review.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED",
+        "github_signature_verified": true
+      },
+      "study": {
+        "path": "agent/workflowagents/sequentialagent/agent.go",
+        "lines": "L108-L124",
+        "sha256": "c1d6954b1c7d6e08ba7c37520fb3a65e408942deb9be5665e2ef09208feb0dbf",
+        "note": "The sequential runner can begin at a supplied stage index. A failed step or a consumer that stops reading ends the run before the next step starts. Checkpoint the first unfinished step after each durable output. Bind it to the repository revision and policy version. Never advance from an unsuccessful eligibility check to extraction."
+      }
+    },
+    {
+      "repository": "aws/aws-sdk-go-v2",
+      "capability": "pagination",
+      "priority": "P1",
+      "glorifier_target": "GEAS public metadata discovery and Digital Me knowledge review",
+      "adoption_status": "REVIEW_ONLY",
+      "source_code_imported": false,
+      "license_cleared": false,
+      "runtime_verified": false,
+      "upstream_observation": {
+        "revision": "dabcc4e24717a8c090e1eec592b8bd892c35c0c3",
+        "commit_at": "2026-12-30T19:29:13Z",
+        "observed_on": "2026-12-31",
+        "archived": false,
+        "reported_spdx": "Apache-2.0",
+        "license_path": "LICENSE.txt",
+        "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "license_note": "Root license observed at the pinned revision. File-specific terms, notices and dependencies still require review.",
+        "dependency_review": "NOT_VERIFIED",
+        "security_review": "NOT_VERIFIED",
+        "github_signature_verified": false
+      },
+      "study": {
+        "path": "service/s3/api_op_ListObjectsV2.go",
+        "lines": "L591-L634",
+        "sha256": "72f49c4a7d8a853400c9c131c6306358365a3e042c22b497e83a540a63559b26",
+        "note": "The S3 iterator updates the continuation token only after a successful response. An optional safeguard terminates iteration when the next token equals its predecessor. For GitHub, validate the next page or cursor against the intended scope. Report a stalled cursor as incomplete. Keep the last good checkpoint and impose a request budget to bound longer cycles."
       }
     }
   ],

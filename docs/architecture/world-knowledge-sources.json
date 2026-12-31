@@ -1,9 +1,13 @@
 {
   "schema": "glorifier.world-knowledge-source-catalog.v1",
-  "version": "2026-12-22.3",
+  "version": "2026-12-22.4",
   "referenceCheckedOn": "2026-12-22",
-  "notice": "Curated public entry points for selective research only. No comprehensive coverage, license clearance, authentication, collection, ingestion or runtime activation is claimed. The baseline review date remains 2026-12-22; eighteen added public reference entry points were separately checked 2026-12-29.",
+  "notice": "Curated public entry points for selective research only. No comprehensive coverage, license clearance, authentication, collection, ingestion or runtime activation is claimed. The baseline review date remains 2026-12-22; eighteen added public reference entry points were separately checked 2026-12-29. Four GitHub organization references were checked on 2026-12-31.",
   "sources": [
+    {"id":"github-microsoft","organization":"Microsoft","name":"microsoft public GitHub repositories","entryPoint":"https://github.com/microsoft/","scope":"https://github.com/microsoft/","domains":["technology","research"]},
+    {"id":"github-ibm","organization":"IBM","name":"IBM public GitHub repositories","entryPoint":"https://github.com/IBM/","scope":"https://github.com/IBM/","domains":["technology","research"]},
+    {"id":"github-google","organization":"Google","name":"google public GitHub repositories","entryPoint":"https://github.com/google/","scope":"https://github.com/google/","domains":["technology","research"]},
+    {"id":"github-aws","organization":"Amazon","name":"aws public GitHub repositories","entryPoint":"https://github.com/aws/","scope":"https://github.com/aws/","domains":["technology","research"]},
     {"id":"google-developers","organization":"Google","name":"Google for Developers","entryPoint":"https://developers.google.com/products/","scope":"https://developers.google.com/","domains":["technology"]},
     {"id":"google-cloud","organization":"Google","name":"Google Cloud documentation","entryPoint":"https://docs.cloud.google.com/","scope":"https://docs.cloud.google.com/","domains":["technology"]},
     {"id":"google-research","organization":"Google","name":"Google Research","entryPoint":"https://research.google/","scope":"https://research.google/","domains":["technology","research"]},
