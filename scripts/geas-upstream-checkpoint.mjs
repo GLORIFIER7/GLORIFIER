@@ -23,15 +23,21 @@ const int = (value, min) => Number.isSafeInteger(value) && value >= min;
 const keys = (value, fields) => value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key));
 
+function trustedBufferView(bytes) {
+  return !types.isProxy(bytes) && Buffer.isBuffer(bytes) && Object.getPrototypeOf(bytes) === Buffer.prototype &&
+    !['length','byteLength','byteOffset','buffer'].some(key => Object.hasOwn(bytes,key)) &&
+    !types.isSharedArrayBuffer(backing.call(bytes));
+}
+
 function decode(bytes) {
   try {
-    if (types.isProxy(bytes) || !Buffer.isBuffer(bytes) || Object.getPrototypeOf(bytes) !== Buffer.prototype ||
-        Object.hasOwn(bytes,'length') || types.isSharedArrayBuffer(backing.call(bytes)) || bytes.length < 1 || bytes.length > LIMIT) refuse();
+    if (!trustedBufferView(bytes) || bytes.length < 1 || bytes.length > LIMIT) refuse();
     return JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes));
   } catch { refuse(); }
 }
 
 function scope(owner) {
+  // Checkpoints store only the adapter's canonical registry spelling, not caller aliases.
   const registered = findRegisteredOwner(owner);
   if (!registered || registered.owner !== owner || registered.source !== 'github_org' ||
       registered.allow_read_only_discovery !== true) refuse();
@@ -155,17 +161,25 @@ export function resumeUpstreamCheckpoint(directory, headSha256) {
   return {headSha256,...validateChain(chain)};
 }
 
+export async function readCheckpointInput(stream) {
+  let length=0; const chunks=[];
+  for await (const chunk of stream) {
+    if (typeof chunk !== 'string' && !trustedBufferView(chunk)) refuse();
+    const size = Buffer.byteLength(chunk);
+    if (size > LIMIT - length) refuse();
+    const bytes = Buffer.from(chunk);
+    if (bytes.length !== size) refuse();
+    length += bytes.length;
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks, length);
+}
+
 async function main() {
   const [mode, directory, head, ...rest] = process.argv.slice(2);
   if (rest.length || !directory || !head || !['append','resume'].includes(mode)) refuse();
   if (mode === 'resume') return resumeUpstreamCheckpoint(directory,head);
-  let length=0; const chunks=[];
-  for await (const chunk of process.stdin) {
-    length+=chunk.length;
-    if (length>LIMIT) refuse();
-    chunks.push(chunk);
-  }
-  return appendUpstreamCheckpoint(directory,head === '-' ? null : head,Buffer.concat(chunks));
+  return appendUpstreamCheckpoint(directory,head === '-' ? null : head,await readCheckpointInput(process.stdin));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

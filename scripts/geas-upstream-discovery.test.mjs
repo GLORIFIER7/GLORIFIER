@@ -429,3 +429,16 @@ test('organization owner identity drift refuses mixed pages and cross-page chang
   assert.throws(()=>prepareMetadataPage('IBM','2026-12-31T00:00:00.000Z',
     Buffer.from(JSON.stringify(pairs))), /owner identity/);
 });
+
+
+test('different observation times do not change metadata fingerprints or memory keys', async () => {
+  const { prepareMetadataPage } = await import('./geas-upstream-discovery.mjs');
+  const raw = Buffer.from(JSON.stringify([entry('x',{full_name:'IBM/x',html_url:'https://github.com/IBM/x'})]));
+  const first = prepareMetadataPage('ibm','2026-12-31T00:00:00.000Z',raw).batches[0].candidates[0].candidate;
+  const later = prepareMetadataPage('IBM','2026-12-31T01:00:00.000Z',raw).batches[0].candidates[0].candidate;
+  assert.notEqual(first.observedAt,later.observedAt);
+  assert.equal(first.memoryCandidate.memoryKey,later.memoryCandidate.memoryKey);
+  const firstHash = JSON.parse(first.memoryCandidate.content).sourceSha256;
+  assert.match(firstHash,/^[a-f0-9]{64}$/);
+  assert.equal(firstHash,JSON.parse(later.memoryCandidate.content).sourceSha256);
+});
