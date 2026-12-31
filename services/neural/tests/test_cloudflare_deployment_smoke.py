@@ -199,3 +199,53 @@ def test_deployment_smoke_accepts_current_provider_readiness_disabled_safe_mode(
     }
 
     assert classify_readiness(503, payload) == "SAFE_MODE_PROVIDER_READINESS_DISABLED"
+
+
+@pytest.mark.parametrize("status_code", [200, 503])
+@pytest.mark.parametrize("check", ["audit", "task_runs"])
+@pytest.mark.parametrize("invalid_state", [None, "NOT CHECKED", "UNKNOWN", "VERIFIED", False, {}])
+def test_deployment_smoke_rejects_missing_or_unrecognized_persistence_evidence(
+    status_code, check, invalid_state
+):
+    ready = status_code == 200
+    payload = {
+        "status": "READY" if ready else "NOT READY",
+        "checks": {
+            "providers": "VERIFIED" if ready else "NOT VERIFIED",
+            "database": "VERIFIED",
+            "authentication": "VERIFIED",
+            "rate_limit": "VERIFIED",
+            "audit": "NOT CONFIGURED (OPTIONAL)",
+            "task_runs": "CONFIGURED (WRITE NOT VERIFIED)",
+        },
+        "execution": {"inference_performed": False},
+        "message": "Provider readiness checks are disabled by configuration.",
+    }
+    if invalid_state is None:
+        del payload["checks"][check]
+    else:
+        payload["checks"][check] = invalid_state
+
+    with pytest.raises(ValueError, match="persistence"):
+        classify_readiness(status_code, payload)
+
+
+@pytest.mark.parametrize("status_code", [200, 503])
+def test_deployment_smoke_accepts_explicit_optional_persistence_configuration(status_code):
+    ready = status_code == 200
+    payload = {
+        "status": "READY" if ready else "NOT READY",
+        "checks": {
+            "providers": "VERIFIED" if ready else "NOT VERIFIED",
+            "database": "VERIFIED",
+            "authentication": "VERIFIED",
+            "rate_limit": "VERIFIED",
+            "audit": "CONFIGURED (WRITE NOT VERIFIED)",
+            "task_runs": "CONFIGURED (WRITE NOT VERIFIED)",
+        },
+        "execution": {"inference_performed": False},
+        "message": "Provider readiness checks are disabled by configuration.",
+    }
+
+    expected = "READY" if ready else "SAFE_MODE_PROVIDER_READINESS_DISABLED"
+    assert classify_readiness(status_code, payload) == expected
