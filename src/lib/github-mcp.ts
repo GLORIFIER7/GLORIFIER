@@ -739,6 +739,21 @@ const invalidParams = (id: JsonRpcId, message: string, modern: boolean): Respons
 const catalogResult = (id: JsonRpcId, value: JsonRecord, modern: boolean): Response =>
   protocolResult(id, modern ? { ...value, ttlMs: 3_600_000, cacheScope: 'public' } : value, modern);
 
+const handleToolList = (
+  message: McpMessage, id: JsonRpcId, modern: boolean, fixtures?: McpConformanceFixtures,
+): Response => {
+  const params = message.params;
+  if (params !== undefined && !isRecord(params)) {
+    return invalidParams(id, 'Invalid tools/list parameters.', modern);
+  }
+  // This bounded catalog is returned in one page and never issues a cursor.
+  // Echoing the first page for an unknown cursor can duplicate tool results.
+  if (isRecord(params) && Object.hasOwn(params, 'cursor')) {
+    return invalidParams(id, 'Invalid tool cursor.', modern);
+  }
+  return catalogResult(id, { tools: listedTools(fixtures) }, modern);
+};
+
 const handleResource = (
   message: McpMessage, id: JsonRpcId, modern: boolean, fixtures?: McpConformanceFixtures,
 ): Response => {
@@ -1094,7 +1109,7 @@ const handleLegacyJsonRpcMethod = (
     case 'ping':
       return jsonResponse({ jsonrpc: '2.0', id, result: {} });
     case 'tools/list':
-      return jsonResponse({ jsonrpc: '2.0', id, result: { tools: listedTools(fixtures) } });
+      return handleToolList(message, id, false, fixtures);
     case 'tools/call':
       return handleProgressToolCall(request, id, message.params, false, readToken, fixtures);
     case 'resources/list':
@@ -1122,15 +1137,7 @@ const handleModernJsonRpcMethod = (
     case 'server/discover':
       return handleServerDiscover(id);
     case 'tools/list':
-      return jsonResponse({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          ...modernCompleteResult({ tools: listedTools(fixtures) }),
-          ttlMs: 3_600_000,
-          cacheScope: 'public',
-        },
-      });
+      return handleToolList(message, id, true, fixtures);
     case 'resources/list':
     case 'resources/templates/list':
     case 'resources/read':
