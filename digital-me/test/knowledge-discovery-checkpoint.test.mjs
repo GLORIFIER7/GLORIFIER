@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {appendUpstreamCheckpoint as append,resumeUpstreamCheckpoint as resume} from '../../scripts/geas-upstream-checkpoint.mjs';
+import {appendUpstreamCheckpoint as append,resumeUpstreamCheckpoint as resume,readCheckpointInput} from '../../scripts/geas-upstream-checkpoint.mjs';
 import {discoverOrganizationPage,discoverPublicPage} from '../../scripts/geas-upstream-discovery.mjs';
 const script=fileURLToPath(new URL('../../scripts/geas-upstream-checkpoint.mjs',import.meta.url));
 function dir(t){
@@ -82,4 +82,24 @@ test('missing or corrupt predecessor, invalid start, unregistered scope and exce
   assert.throws(()=>resume(d,first.headSha256),/REFUSED/);
   assert.throws(()=>append(d,first.headSha256,bytes(org(2,null,[row(2,'two')]))),/REFUSED/);
   assert.equal(readdirSync(d).length,1);
+});
+
+
+test('checkpoint rejects forged Buffer view metadata and refuses noncanonical owner aliases',t=>{
+  const d=dir(t);
+  for(const key of ['length','byteLength','byteOffset','buffer']){
+    const tampered=bytes(org(1,null,[]));
+    Object.defineProperty(tampered,key,{value:0});
+    assert.throws(()=>append(d,null,tampered),/REFUSED/);
+  }
+  assert.throws(()=>append(d,null,bytes({...org(1,null,[]),organization:'ibm'})),/REFUSED/);
+  assert.equal(readdirSync(d).length,0);
+});
+
+test('checkpoint input enforces UTF-8 byte budget before buffering additional chunks',async()=>{
+  assert.equal((await readCheckpointInput([Buffer.from('a'),'😀','é'])).toString('utf8'),'a😀é');
+  let consumed=0;
+  async function* chunks(){consumed++;yield '😀'.repeat(2*1024*1024);consumed++;yield 'é';consumed++;yield 'unreachable';}
+  await assert.rejects(readCheckpointInput(chunks()),/REFUSED/);
+  assert.equal(consumed,2);
 });
