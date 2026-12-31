@@ -252,6 +252,9 @@ function assignment(id: string, overrides: Partial<WorkforceAssignment> = {}): W
 }
 
 test('workforce projection reports unknown telemetry and spend as unknown and never fabricates completion', () => {
+  // Heartbeat timestamps are meaningful only for a known agent in this tenant.
+  agent('wf-stale');
+  agent('wf-future');
   const missions = new Map<string, WorkforceMissionSnapshot>([
     ['m-done-unverified', { tenantId: 'acme', status: 'completed', verificationState: 'pending-external-evidence' }],
     ['m-verified', { tenantId: 'acme', status: 'completed', verificationState: 'verified' }],
@@ -268,6 +271,7 @@ test('workforce projection reports unknown telemetry and spend as unknown and ne
       ['wf-engineer', { lastHeartbeatAt: '2026-12-16T07:59:00.000Z', reportedSpendUsd: 0 }],
       ['wf-stale', { lastHeartbeatAt: '2026-12-16T06:00:00.000Z' }],
       ['wf-future', { lastHeartbeatAt: '2026-12-16T09:00:00.000Z', reportedSpendUsd: Number.NaN }],
+      ['wf-never-seen', { lastHeartbeatAt: NOW, reportedSpendUsd: 45 }],
     ]),
     assignments: [
       assignment('a-none'),
@@ -301,6 +305,7 @@ test('workforce projection reports unknown telemetry and spend as unknown and ne
   assert.deepEqual(byId.get('a-expired')?.heartbeat, { state: 'unknown', lastSeenAt: null });
   assert.deepEqual(byId.get('a-blocked')?.heartbeat, { state: 'unknown', lastSeenAt: null });
   assert.equal(byId.get('a-blocked')?.agentLifecycle, 'unknown');
+  assert.deepEqual(byId.get('a-blocked')?.spend, { state: 'unknown' }, 'an unregistered ID cannot supply tenant telemetry');
 
   assert.deepEqual(byId.get('a-none')?.spend, { state: 'reported', usd: 0, source: 'agent-reported' });
   assert.deepEqual(byId.get('a-running')?.spend, { state: 'unknown' });
@@ -318,4 +323,140 @@ test('projection flags work held by an agent that is no longer active', () => {
   });
   assert.equal(row.agentLifecycle, 'revoked');
   assert.equal(row.blockedReason, 'agent_revoked');
+});
+
+test('ambiguity is rejected on the selected tenant path without shadowing other tenants or branches', () => {
+  for (const original of goals.slice(0, 2)) {
+    const collision = { ...original, accountablePrincipalId: 'human:different' };
+    for (const rows of [[collision, ...goals], [...goals, collision]]) {
+      assert.deepEqual(resolveGoalAncestry(rows, 'g-child', 'acme'), { ok: false, reason: 'ambiguous_goal' });
+      assert.equal(planWorkforceDelegation(request(), { goals: rows, now: NOW }).ok, false);
+    }
+    const foreign = { ...collision, tenantId: 'globex' };
+    assert.deepEqual(resolveGoalAncestry([...goals, foreign], 'g-child', 'acme'), resolveGoalAncestry(goals, 'g-child', 'acme'));
+  }
+  assert.equal(resolveGoalAncestry([...goals, goals[1]], 'g-root', 'acme').ok, true);
+  assert.equal(resolveGoalAncestry([{ ...goals[0], goalId: ' ' }], ' ', 'acme').ok, false);
+});
+
+test('the registry identity must match the requested assignee and delegator exactly', () => {
+  const other = agent('wf-capable-other');
+  const lookupAgent = (id: string) => id.startsWith('wf-') ? other : null;
+  const result = planWorkforceDelegation(request(), { goals, now: NOW, lookupAgent });
+  assert.deepEqual(reasonsOf(result), ['assignee_identity_mismatch', 'delegator_identity_mismatch']);
+  assert.equal(admitWorkforceClaim(assignment('lookup'), 'wf-engineer', { lookupAgent }).admitted, false);
+  const foreign = agent('wf-outside', { lifecycle: 'paused', capabilities: [], scopes: ['tenant:globex'] });
+  const denied = planWorkforceDelegation(request({ assigneeAgentId: foreign.agentId }), { goals, now: NOW });
+  assert.deepEqual(reasonsOf(denied), ['assignee_tenant_scope_denied'], 'no lifecycle or capability information');
+});
+
+test('claim requires a bounded non-grant and rechecks the delegating agent at claim time', () => {
+  for (const changes of [{ capabilities: [] }, { capabilities: [''] }, { capabilities: Array(1) },
+    { grantsPermissions: true }, { dependsOn: ['claim'] }]) {
+    const claim = { ...assignment('claim'), ...changes } as WorkforceAssignment;
+    assert.equal(admitWorkforceClaim(claim, 'wf-engineer', { verifiedAssignmentIds: new Set(['claim']) }).admitted, false);
+  }
+  const delegate = agent('wf-source');
+  const planned = assignmentOf(planWorkforceDelegation(request({ delegator: { kind: 'agent', id: delegate.agentId } }), { goals, now: NOW }));
+  assert.equal(admitWorkforceClaim(planned, 'wf-engineer').admitted, true);
+  agent(delegate.agentId, { capabilities: [] });
+  assert.equal(admitWorkforceClaim(planned, 'wf-engineer').admitted, false);
+  revokeAgent(delegate.agentId);
+  assert.equal(admitWorkforceClaim(planned, 'wf-engineer').admitted, false);
+  const human = assignmentOf(planWorkforceDelegation(request({ delegator: { kind: 'human', id: 'human:founder' } }), { goals, now: NOW }));
+  assert.equal(admitWorkforceClaim(human, 'wf-engineer').admitted, true);
+  assert.equal(admitWorkforceClaim({ ...human, escalationOwnerId: 'wf-ceo' }, 'wf-engineer').admitted, false);
+  assert.equal(admitWorkforceClaim({ ...planned, delegatorId: 'wf-missing' }, 'wf-engineer').admitted, false);
+});
+
+test('lease decisions require an exact worker, positive version and a strictly future instant', () => {
+  const check = (workerId: string, version: number, expires: string) =>
+    checkWorkforceEffect({ leaseOwner: workerId, leaseExpiresAt: expires, version },
+      { workerId, observedVersion: version, effectKey: 'e' }, new Set(), NOW).accepted;
+  const expires = '2026-12-16T08:00:00.000000001Z';
+  assert.equal(check('w', 1, expires), true);
+  assert.equal(check('w', 1, '2026-12-16T09:00:00+01:00'), false);
+  for (const worker of [' ', ' w', 'w\u0000z', 'w'.repeat(257)]) assert.equal(check(worker, 1, '2027-01-01T00:00:00Z'), false);
+  for (const version of [0, -1, NaN, 1.5]) assert.equal(check('w', version, '2027-01-01T00:00:00Z'), false);
+});
+
+test('scheduling respects sub-millisecond due times, conflicting snapshots and zero backoff', () => {
+  const future = '2026-12-16T08:00:00.000000001Z';
+  const planned = assignmentOf(planWorkforceDelegation(request({ dueAt: '2026-12-16T09:00:00.000000001+01:00' }), { goals, now: NOW }));
+  assert.equal(planned.dueAt, future);
+  const pending = { assignmentId: 'a', dueAt: future, state: 'pending' as const, consecutiveFailures: 0 };
+  assert.deepEqual(planWorkforceWake([pending], NOW), { dueNow: [], nextWakeAt: future, invalid: [], escalate: [] });
+  assert.deepEqual(planWorkforceWake([pending], future).dueNow, ['a']);
+  assert.deepEqual(planWorkforceWake([pending, { ...pending, state: 'cancelled' }], future),
+    { dueNow: [], nextWakeAt: null, invalid: ['a'], escalate: [] });
+  assert.deepEqual(planWorkforceWake([{ ...pending, assignmentId: ' ' }], future).invalid, [' ']);
+  assert.deepEqual(planWorkforceWake([{ ...pending, lastFailureAt: NOW, consecutiveFailures: 1025 }], future,
+    { ...WORKFORCE_SCHEDULING_DEFAULTS, maxAttempts: 2000, baseBackoffMs: 0 }).dueNow, ['a']);
+  const epoch = '1969-12-31T23:59:59.999999999Z';
+  assert.equal(planWorkforceWake([{ ...pending, dueAt: epoch }], '1969-12-31T23:59:59.999Z').nextWakeAt, epoch);
+  assert.deepEqual(planWorkforceWake([{ ...pending, lastFailureAt: '9999-12-31T23:59:59Z', consecutiveFailures: 1 }], NOW).invalid, ['a']);
+});
+
+test('projection rejects foreign, ambiguous or mismatched telemetry and mission identities', () => {
+  const current = agent('wf-shared', { scopes: ['tenant:acme', 'tenant:globex'] });
+  const reading = { tenantId: 'acme', agentId: current.agentId, lastHeartbeatAt: NOW, reportedSpendUsd: 12 };
+  const project = (observation: Partial<typeof reading>, identity = current) => projectWorkforce({
+    tenantId: 'acme', now: NOW, assignments: [assignment('a', { assigneeAgentId: current.agentId, missionId: 'm' })],
+    lookupAgent: () => identity,
+    missions: new Map([['m', { id: 'different', tenantId: 'acme', status: 'completed' as const, verificationState: 'verified' as const }]]),
+    observations: new Map([[current.agentId, observation]]),
+  })[0];
+  const ok = project(reading);
+  assert.equal(ok.heartbeat.state, 'fresh');
+  assert.equal(ok.spend.state, 'reported');
+  assert.equal(ok.work, 'unknown');
+  assert.equal(ok.verified, false);
+  const foreign = project(reading, { ...current, lifecycle: 'paused', allowedDataScopes: ['tenant:globex'] });
+  const mismatch = project(reading, { ...current, agentId: 'wf-mismatch' });
+  for (const denied of [foreign, mismatch, project({ ...reading, tenantId: 'globex' }), project({ ...reading, agentId: 'wf-other' }),
+    project({ lastHeartbeatAt: NOW, reportedSpendUsd: 13 })]) {
+    assert.deepEqual(denied.heartbeat, { state: 'unknown', lastSeenAt: null });
+    assert.deepEqual(denied.spend, { state: 'unknown' });
+  }
+  for (const denied of [foreign, mismatch]) {
+    assert.equal(denied.agentLifecycle, 'unknown');
+    assert.equal(denied.blockedReason, null);
+  }
+  assert.equal(project({ ...reading, lastHeartbeatAt: '2026-12-16T08:00:00.000000001Z' }).heartbeat.state, 'unknown');
+  assert.throws(() => projectWorkforce({ tenantId: 'acme', now: NOW, assignments: [], missions: new Map(),
+    observations: new Map(), heartbeatStaleMs: Infinity }), /invalid heartbeat/);
+});
+
+test('an unresolved legacy source requires a trusted, assignment-specific human record', () => {
+  const legacyAgent = assignment('legacy-agent');
+  assert.equal(admitWorkforceClaim(legacyAgent, 'wf-engineer').admitted, true);
+  const missing = { ...legacyAgent, delegatorId: 'wf-disappeared' };
+  assert.equal(admitWorkforceClaim(missing, 'wf-engineer').admitted, false);
+
+  const legacyHuman = assignment('legacy-human', { delegatorId: 'human:owner' });
+  const records = {
+    resolveLegacyDelegatorKind: (tenantId: string, assignmentId: string, delegatorId: string) =>
+      tenantId === 'acme' && assignmentId === 'legacy-human' && delegatorId === 'human:owner' ? 'human' as const : null,
+  };
+  assert.equal(admitWorkforceClaim(legacyHuman, 'wf-engineer').admitted, false);
+  assert.equal(admitWorkforceClaim(legacyHuman, 'wf-engineer', records).admitted, true);
+  for (const different of [{ ...legacyHuman, assignmentId: 'other' }, { ...legacyHuman, delegatorId: 'human:other' },
+    { ...legacyHuman, delegatorKind: 'agent' as const }, { ...legacyHuman, tenantId: 'globex' }]) {
+    assert.equal(admitWorkforceClaim(different, 'wf-engineer', records).admitted, false);
+  }
+  assert.equal(admitWorkforceClaim(legacyAgent, 'wf-engineer', { resolveLegacyDelegatorKind: () => 'human' }).admitted, false);
+  assert.equal(admitWorkforceClaim(missing, 'wf-engineer', { resolveLegacyDelegatorKind: () => 'agent' }).admitted, false);
+});
+
+test('claim rechecks a deserialized mission ID and projection tolerates a missing assignee', () => {
+  for (const missionId of ['', ' ', ' mission', 'mission\u0000', 'x'.repeat(129)]) {
+    assert.equal(admitWorkforceClaim(assignment('bad-mission', { missionId }), 'wf-engineer').admitted, false);
+  }
+  assert.equal(admitWorkforceClaim(assignment('good-mission', { missionId: 'mission' }), 'wf-engineer').admitted, true);
+  const row = projectWorkforce({ tenantId: 'acme', now: NOW,
+    assignments: [assignment('no-worker', { assigneeAgentId: undefined })],
+    missions: new Map(), observations: new Map() })[0];
+  assert.equal(row.agentLifecycle, 'unknown');
+  assert.equal(row.heartbeat.state, 'unknown');
+  assert.equal(row.spend.state, 'unknown');
 });
