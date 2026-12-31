@@ -339,6 +339,45 @@ test('apply uses a repeatable snapshot and refuses a concurrent writer without r
   assert.deepEqual(await everything(), stateAfterWriter);
 });
 
+for (const [later, retry] of [['right', 'is applied'], ['left', 'no longer matches']] as const) {
+  test(`two reviewed imports at once: the later one, of ${later}, is refused whole, and sent again it ${retry}`, async () => {
+    // Both bundles hold the same statement. A second import of 'left' is one approval sent twice.
+    const bundles = new Map<string, Buffer>();
+    for (const memoryKey of ['left', 'right']) {
+      const record = await stored(draft(memoryKey, { content: 'the same statement' }));
+      bundles.set(memoryKey, formatMemoryBundle([record]));
+      assert.equal(await store.erase(mine, memoryKey, digest(record)), true);
+    }
+    const apply = async (importer: PostgresMemoryHistoryStore, key: string, sha: string) => importer.applyImport(mine, bundles.get(key)!, sha);
+    const firstPlan = await store.planImport(mine, bundles.get('left')!);
+    const laterPlan = await store.planImport(mine, bundles.get(later)!);
+    let refusal: Promise<unknown> | null = null;
+    const first = new PostgresMemoryHistoryStore(work => transaction(async query => {
+      const result = await work(query);
+      // The later import takes its snapshot now, then waits for this scope's import lock.
+      refusal = apply(store, later, laterPlan.planSha256).then(() => null, error => error);
+      for (let tries = 0; ; tries += 1) {
+        const { rows } = await pool.query("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+        if (rows.length === 1) return result;
+        assert.ok(tries < 500, 'the later import never waited for the first');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }));
+    await apply(first, 'left', firstPlan.planSha256);
+    const afterFirst = await everything();
+    assert.match(String(await refusal), /memory import refused: a record changed during the import/);
+    assert.deepEqual(await everything(), afterFirst, 'a refused import leaves no part of itself');
+    if (retry === 'no longer matches') {
+      await assert.rejects(apply(store, later, laterPlan.planSha256), /the reviewed plan no longer matches/);
+      assert.deepEqual(await everything(), afterFirst);
+      return;
+    }
+    // Its reviewed plan is still true, so the same approval works on a new snapshot.
+    await apply(store, later, laterPlan.planSha256);
+    assert.deepEqual((await everything()).heads.map(head => [head.memory_key, head.dedup_sha256 === null]), [['left', false], ['right', true]]);
+  });
+}
+
 test('a failure or lost connection halfway through a write leaves no part of it', async () => {
   const first = await stored(draft('note'));
   const contents = await everything();
@@ -627,6 +666,15 @@ test('duplicate lookup refuses tampered or dangling head instead of returning a 
   await refuse();
   await pool.query('UPDATE glorifier_memory_revisions SET line=$1 WHERE memory_key=$2', [firstLine, first.memoryKey]);
   assert.deepEqual(await store.create(copy), { outcome: 'duplicate', record: first });
+  // An imported copy has no indexed digest, so the statement itself is compared. Damaged bytes
+  // must be refused by name, and must never make the copy look like another statement.
+  await pool.query('UPDATE glorifier_memory_heads SET dedup_sha256=NULL WHERE memory_key=$1', [first.memoryKey]);
+  assert.deepEqual(await store.create(copy), { outcome: 'duplicate', record: first });
+  for (const damaged of ['not json', firstLine.replace('"category":"fact"', '"category":"decision"'), firstLine.replace('SECURITY.md', 'OTHER.md')]) {
+    assert.notEqual(damaged, firstLine);
+    await pool.query('UPDATE glorifier_memory_revisions SET line=$1 WHERE memory_key=$2', [damaged, first.memoryKey]);
+    await refuse();
+  }
   await pool.query('DELETE FROM glorifier_memory_revisions WHERE memory_key=$1', [first.memoryKey]);
   await refuse();
 });

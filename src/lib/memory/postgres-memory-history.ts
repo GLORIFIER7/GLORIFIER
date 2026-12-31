@@ -151,6 +151,8 @@ export class PostgresMemoryHistoryStore {
   private async duplicateOf(query: MemoryQuery, record: MemoryRecordV2): Promise<MemoryRecordV2 | null> {
     // Imports preserve repeated statements. If their indexed copy moved or was erased,
     // compare the current revision of unindexed copies in the same scope as well.
+    // Only a line that still has its head's digest may say that it is another statement;
+    // a missing or damaged one is returned, and refused below.
     const expected = dedupSha256(record);
     const { rows } = await query(`SELECT head.memory_key AS "memoryKey", head.version,
         head.revision_sha256 AS "headSha256", head.record_id AS "headRecordId",
@@ -159,8 +161,9 @@ export class PostgresMemoryHistoryStore {
       FROM glorifier_memory_heads head
       LEFT JOIN glorifier_memory_revisions revision USING (tenant_id, subject_id, memory_key, version)
       WHERE ${scopeFilter} AND memory_key <> $4
-        AND (head.dedup_sha256 = $3 OR (head.dedup_sha256 IS NULL AND head.content = $5
-          AND (revision.line IS NULL OR (revision.line::jsonb ->> 'category' = $6 AND revision.line::jsonb ->> 'sourceRef' = $7))))
+        AND (head.dedup_sha256 = $3 OR (head.dedup_sha256 IS NULL AND head.content = $5 AND CASE
+          WHEN encode(sha256(convert_to(revision.line, 'UTF8')), 'hex') IS DISTINCT FROM head.revision_sha256 THEN true
+          ELSE revision.line::jsonb ->> 'category' = $6 AND revision.line::jsonb ->> 'sourceRef' = $7 END))
       ORDER BY head.dedup_sha256 IS NULL, memory_key LIMIT 1`,
     [record.tenantId, record.subjectId, expected, record.memoryKey,
       record.content, record.category, record.sourceRef]);
@@ -555,6 +558,10 @@ export class PostgresMemoryHistoryStore {
         throw new Error('memory import refused: a record changed during the import');
       }
       return plan;
+    }).catch((error: unknown) => {
+      // An import that waited for the lock cannot see what the one before it stored: its snapshot
+      // is older. The unique indexes still stop it, so say what happened. Nothing was written.
+      throw isUniqueViolation(error) ? new Error('memory import refused: a record changed during the import', { cause: error }) : error;
     });
   }
 }
