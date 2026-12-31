@@ -339,3 +339,18 @@ test('a comment starts one workflow only, because the Actions rule turns each co
   assert.match(publisher, /\n  schedule:\n    - cron: "17 \* \* \* \*"\n  workflow_dispatch:\n/);
   assert.match(publisher, /\n    if: .*github\.event_name == 'schedule' && vars\.DIGITAL_ME_AUTO_DISPATCH == 'true'\)\)\n/);
 });
+
+test('scheduled readiness guards must prove the exact Neon probe and a safe count', () => {
+  const infrastructure = sliceBetweenMarkers(infrastructureHealth, '      - name: Check Worker, assets, and Neon', '      - name: Check unauthenticated');
+  const guardian = sliceBetweenMarkers(systemHealth, '      - name: Verify Cloudflare Worker and Neon', '      - name: Enforce diagnostic-only');
+  for (const step of [infrastructure, guardian]) {
+    assert.match(step, /worker\?\.ok !== true/);
+    assert.match(step, /assets\?\.ok !== true/);
+    assert.match(step, /database\.source !== "neon-hyperdrive"/);
+    assert.match(step, /database\.probe !== "fixed-operational-exact-count-query"/);
+    assert.match(step, /!Number\.isSafeInteger\(database\.connectionRegistryRows\)/);
+    assert.match(step, /database\.connectionRegistryRows < 0/);
+  }
+  const auth = sliceBetweenMarkers(infrastructureHealth, '      - name: Check unauthenticated access', '      - name: Check configured application');
+  assert.match(auth, /AUTHENTICATION_REQUIRED/);
+});

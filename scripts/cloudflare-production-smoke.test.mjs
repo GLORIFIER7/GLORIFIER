@@ -137,7 +137,7 @@ const runtime = {
   checks: {
     worker: { ok: true },
     assets: { ok: true },
-    database: { ok: true, source: 'neon-hyperdrive', connectionRegistryRows: 30, latencyMs: 100 },
+    database: { ok: true, source: 'neon-hyperdrive', probe: 'fixed-operational-exact-count-query', connectionRegistryRows: 30, latencyMs: 100 },
     neural: { ok: false, status: 'not-configured' },
     authentication: { ok: null, status: 'not-probed' },
     ai: { ok: null, executed: false, status: 'not-probed' },
@@ -188,6 +188,18 @@ test('production runtime must prove the live database source is Neon Hyperdrive'
     ...runtime,
     checks: { ...runtime.checks, database: { ok: true, source: 'supabase-postgrest' } },
   }), /Neon/);
+});
+
+test('readiness requires exact query evidence and a nonnegative, safe numerical count', () => {
+  for (const invalid of [
+    { probe: undefined }, { probe: 'select-1' },
+    ...[null, undefined, false, '31', -1, 0.5, Number.MAX_SAFE_INTEGER + 1].map(connectionRegistryRows => ({ connectionRegistryRows })),
+  ]) {
+    assert.throws(() => validateRuntimeVerification({
+      ...runtime,
+      checks: { ...runtime.checks, database: { ...runtime.checks.database, ...invalid } },
+    }));
+  }
 });
 
 test('production MCP initialization must advertise the approved protocol and server', () => {
@@ -628,6 +640,30 @@ test('production Neural bridge smoke uses GET-only public Pages routes and perfo
 
 
 
+test('production smoke requires an explicit Worker authentication rejection', async () => {
+  const { validateAuthenticationRejection } = await import('./cloudflare-production-smoke.mjs');
+  const denied = { ok: false, code: 'AUTHENTICATION_REQUIRED' };
+  assert.equal(validateAuthenticationRejection(denied, 401), denied);
+  for (const invalid of [{ ok: false }, { ...denied, ok: true }, { code: denied.code }, { ...denied, code: 'PROXY' }]) {
+    assert.throws(() => validateAuthenticationRejection(invalid, 401));
+  }
+  assert.throws(() => validateAuthenticationRejection(denied, 403));
+});
+
+test('production smoke only accepts ready identity on HTTP 200 and explicit deferral on HTTP 503', async () => {
+  const { validateIdentityResponse } = await import('./cloudflare-production-smoke.mjs');
+  const ready = { ok: true, status: 'ready', identity: { ready: true, domainConfigured: true, emailConfigured: true,
+    domainOwnedOrVerified: true, domainStatus: 'verified' } };
+  const deferred = { ok: false, status: 'not-ready', identity: { ready: false, domainConfigured: false, domainStatus: 'not-configured' } };
+  assert.equal(validateIdentityResponse(ready, 200), ready);
+  assert.equal(validateIdentityResponse(deferred, 503), deferred);
+  for (const [status, body] of [[200, {}], [503, {}], [200, deferred], [503, ready],
+    [200, { ...ready, identity: { ...ready.identity, emailConfigured: false } }],
+    [503, { ...deferred, identity: { ...deferred.identity, domainConfigured: true } }]]) {
+    assert.throws(() => validateIdentityResponse(body, status));
+  }
+});
+
 test('full-stack smoke sends every probe only to the fixed public Pages origin', () => {
   const smokePath = fileURLToPath(new URL('./full-stack-smoke.mjs', import.meta.url));
   const temporaryDirectory = mkdtempSync(join(tmpdir(), 'glorifier-smoke-targets-'));
@@ -638,8 +674,8 @@ test('full-stack smoke sends every probe only to the fixed public Pages origin',
     ['https://glorifier.pages.dev/api/health', { status: 200, type: 'application/json', body: { ok: true, status: 'worker-ready', layer: 'cloudflare-worker' } }],
     ['https://glorifier.pages.dev/api/app-state', { status: 401, type: 'application/json', body: { ok: false, code: 'AUTHENTICATION_REQUIRED' } }],
     ['https://glorifier.pages.dev/api/identity', { status: 503, type: 'application/json', body: { ok: false, status: 'not-ready', identity: { ready: false, domainConfigured: false, domainStatus: 'not-configured' } } }],
-    ['https://glorifier.pages.dev/api/reports/summary', { status: 200, type: 'application/json', body: { ok: true, status: 'operational-data-observed', evidence: { exactRowCounts: true } } }],
-    ['https://glorifier.pages.dev/api/runtime-verification', { status: 200, type: 'application/json', body: { ok: true, status: 'verified-for-probed-dependencies', checks: { database: { ok: true } } } }],
+    ['https://glorifier.pages.dev/api/reports/summary', { status: 200, type: 'application/json', body: reports }],
+    ['https://glorifier.pages.dev/api/runtime-verification', { status: 200, type: 'application/json', body: runtime }],
   ];
   try {
     writeFileSync(capturePath, '');
@@ -652,9 +688,17 @@ test('full-stack smoke sends every probe only to the fixed public Pages origin',
         appendFileSync(process.env.SMOKE_CAPTURE_FILE, JSON.stringify({
           target: target.href,
           method,
+          redirect: options.redirect,
         }) + '\\n');
         const result = responses.get(target.href);
         if (!result) throw new Error('unexpected probe URL: ' + target.href);
+        if (process.env.SMOKE_INVALID && target.pathname !== '/') {
+          result.body = { ...result.body, diagnostic: 'do-not-log' };
+          if (target.pathname === '/api/app-state') result.status = 403;
+          if (target.pathname === '/api/identity') result.status = 200;
+          if (target.pathname === '/api/runtime-verification') result.body.checks.database.source = 'supabase-postgrest';
+          if (target.pathname === '/api/reports/summary') delete result.body.summary.connectionEvents;
+        }
         const body = typeof result.body === 'string' ? result.body : JSON.stringify(result.body);
         return new Response(body, {
           status: result.status,
@@ -703,6 +747,16 @@ test('full-stack smoke sends every probe only to the fixed public Pages origin',
     assert.ok(requests.every(({ method }) => method === 'GET'),
       'production smoke probes must remain read-only');
     assert.match(execution.stdout, /CLOUDFLARE PRODUCTION VERIFICATION PASSED/);
+    const rejected = spawnSync(process.execPath, ['--import', preloadPath, smokePath], {
+      encoding: 'utf8', timeout: 20_000,
+      env: { ...process.env, SMOKE_CAPTURE_FILE: capturePath, SMOKE_INVALID: '1' },
+    });
+    assert.equal(rejected.status, 1);
+    for (const name of ['app-state-auth-boundary', 'identity-readiness', 'operational-reports', 'runtime-verification']) {
+      assert.ok(rejected.stderr.includes('cloudflare-' + name));
+    }
+    assert.doesNotMatch(rejected.stdout + rejected.stderr, /do-not-log/);
+    assert.ok(requests.every(({ redirect }) => redirect === 'error'));
     assert.throws(
       () => assertPublicProbeTargets(['https://glorifier.glorifier.workers.dev/api/health']),
       /internal Worker hostname/,

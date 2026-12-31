@@ -1,6 +1,9 @@
 'use strict';
 
-const DEFAULT_VERIFIER_ORIGIN = 'https://glorifier.glorifier.workers.dev';
+const DEFAULT_VERIFIER_ORIGIN = 'https://glorifier.pages.dev';
+// Explicit direct probes remain available to authorized operators behind
+// Cloudflare Access. Their results do not verify the public Pages route.
+const DIRECT_WORKER_ORIGIN = 'https://glorifier.glorifier.workers.dev';
 const PROBE_PATHS = [
   '/api/health',
   '/api/runtime-verification?probeAi=false',
@@ -11,7 +14,7 @@ const PROBE_PATHS = [
 ];
 
 const hasApprovedProtocolAndHost = (url) =>
-  url.protocol === 'https:' && url.origin === DEFAULT_VERIFIER_ORIGIN;
+  url.protocol === 'https:' && [DEFAULT_VERIFIER_ORIGIN, DIRECT_WORKER_ORIGIN].includes(url.origin);
 
 const hasRootPathWithoutQuery = (url) =>
   url.pathname === '/' && url.search === '' && url.hash === '';
@@ -62,17 +65,40 @@ const getResponseShape = async (response) => {
     return { contentType, responseShape: 'non-json' };
   }
   try {
-    await response.json();
-    return { contentType, responseShape: 'json' };
+    const body = await response.json();
+    return { contentType, responseShape: 'json', body };
   } catch {
     return { contentType, responseShape: 'invalid-json' };
   }
 };
 
-const isSuccessfulStatus = (status) =>
-  Number.isInteger(status) && status >= 200 && status < 300;
+const matchesContract = (path, body, validators) => {
+  try {
+    switch (path) {
+      case '/api/health':
+        return body?.ok === true && body.status === 'worker-ready' && body.layer === 'cloudflare-worker';
+      case '/api/runtime-verification?probeAi=false':
+        return Boolean(validators.validateRuntimeVerification(body));
+      case '/api/reports/summary':
+        return Boolean(validators.validateOperationalSummary(body));
+      case '/api/identity':
+        // executeProbe requires HTTP 200 here. Explicit 503 deferral is
+        // acceptable in a smoke run but never establishes identity readiness.
+        return Boolean(validators.validateIdentityResponse(body, 200));
+      case '/api/neural/health':
+        return Boolean(validators.validateNeuralHealth(body));
+      case '/api/neural/ready':
+        return Boolean(validators.validateNeuralReady(body));
+      default:
+        return false;
+    }
+  } catch {
+    // Assertion messages may quote a response. Never include them in evidence.
+    return false;
+  }
+};
 
-const executeProbe = async ({ path, target, fetchImpl, now }) => {
+const executeProbe = async ({ path, target, fetchImpl, now, validators }) => {
   const recordedAt = now().toISOString();
   try {
     const response = await fetchImpl(new URL(path, target), {
@@ -80,7 +106,7 @@ const executeProbe = async ({ path, target, fetchImpl, now }) => {
       redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     });
-    const { contentType, responseShape } = await getResponseShape(response);
+    const { contentType, responseShape, body } = await getResponseShape(response);
     return {
       recordedAt,
       target: target.origin,
@@ -89,7 +115,7 @@ const executeProbe = async ({ path, target, fetchImpl, now }) => {
       status: response.status,
       contentType,
       responseShape,
-      ok: isSuccessfulStatus(response.status) && responseShape === 'json',
+      ok: response.status === 200 && responseShape === 'json' && matchesContract(path, body, validators),
     };
   } catch (error) {
     return {
@@ -108,8 +134,9 @@ const run = async ({ base, fetchImpl = globalThis.fetch, now = () => new Date() 
   if (typeof fetchImpl !== 'function') {
     throw new TypeError('fetchImpl must be a function.');
   }
+  const validators = await import('./cloudflare-production-smoke.mjs');
   const results = await Promise.all(
-    PROBE_PATHS.map((path) => executeProbe({ path, target, fetchImpl, now })),
+    PROBE_PATHS.map((path) => executeProbe({ path, target, fetchImpl, now, validators })),
   );
   return { exitCode: results.every((item) => item.ok) ? 0 : 1, results };
 };
@@ -118,7 +145,7 @@ const main = async () => {
   const base = process.argv[2];
   if (!base) {
     process.stderr.write(
-      'Usage: node scripts/verify-issue-432-readonly.cjs https://glorifier.glorifier.workers.dev\n',
+      'Usage: node scripts/verify-issue-432-readonly.cjs https://glorifier.pages.dev\n',
     );
     process.exitCode = 2;
     return;

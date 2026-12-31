@@ -8,7 +8,23 @@ const {
   handleUnexpectedCliRejection,
 } = require('./verify-issue-432-readonly.cjs');
 
-const APPROVED_ORIGIN = 'https://glorifier.glorifier.workers.dev';
+const APPROVED_ORIGIN = 'https://glorifier.pages.dev';
+const healthy = [
+  { ok: true, status: 'worker-ready', layer: 'cloudflare-worker' },
+  { ok: true, status: 'verified-for-probed-dependencies', checks: {
+    worker: { ok: true }, assets: { ok: true }, database: { ok: true, source: 'neon-hyperdrive',
+      probe: 'fixed-operational-exact-count-query', connectionRegistryRows: 0 },
+  } },
+  { ok: true, status: 'operational-data-observed', evidence: { source: 'neon-hyperdrive', exactRowCounts: true },
+    summary: { connectionApprovals: 0, connectionEvents: 1, registeredConnections: 0,
+      intelligenceAnalyses: 2, intelligenceEvidence: 3, intelligenceReports: 4 } },
+  { ok: true, status: 'ready', identity: { ready: true, domainConfigured: true,
+    emailConfigured: true, domainOwnedOrVerified: true, domainStatus: 'verified' } },
+  { service: 'glorifier-neural', status: 'healthy', checks: { process: 'VERIFIED' } },
+  { status: 'READY', checks: { providers: 'VERIFIED', database: 'VERIFIED',
+    authentication: 'VERIFIED', rate_limit: 'VERIFIED' }, execution: { inference_performed: false } },
+];
+const validResponse = (index, status = 200) => response(status, JSON.stringify(healthy[index]));
 const RECORDED_AT = '2026-11-02T05:00:00.000Z';
 
 const response = (status = 200, body = JSON.stringify({ ok: true }), contentType = 'application/json') => {
@@ -18,7 +34,9 @@ const response = (status = 200, body = JSON.stringify({ ok: true }), contentType
   });
 }
 
-test('accepts only the exact HTTPS production Worker origin', () => {
+test('accepts the public Pages origin and preserves explicit direct Worker probes', () => {
+  const direct = 'https://glorifier.glorifier.workers.dev';
+  assert.equal(parseBase(direct).origin, direct);
   assert.equal(parseBase(APPROVED_ORIGIN).origin, APPROVED_ORIGIN);
 
   for (const rejected of [
@@ -34,6 +52,11 @@ test('accepts only the exact HTTPS production Worker origin', () => {
     'https://[fe80::1]',
     'https://[::ffff:127.0.0.1]',
     'https://external.example',
+    'https://glorifier.pages.dev.external.example',
+    'https://glorifier.pages.dev/path',
+    'https://glorifier.pages.dev:8443',
+    'https://user:pass@glorifier.pages.dev',
+    'https://glorifier.pages.dev?target=redirect',
     'https://glorifier.glorifier.workers.dev.evil.example',
     'https://user:pass@glorifier.glorifier.workers.dev',
     'https://glorifier.glorifier.workers.dev:444',
@@ -50,7 +73,7 @@ test('runs all six probes with injected fetch and requires HTTP 2xx', async () =
     base: APPROVED_ORIGIN,
     fetchImpl: (url, init) => {
       calls.push({ url: String(url), init });
-      return response(200);
+      return validResponse(calls.length - 1);
     },
     now: () => new Date(RECORDED_AT),
   });
@@ -75,7 +98,7 @@ test('treats unexpected 4xx and 5xx responses as verification failures', async (
   assert.equal(statuses.length, PROBE_PATHS.length, 'status fixtures must cover every probe');
   const result = await run({
     base: APPROVED_ORIGIN,
-    fetchImpl: () => response(statuses.shift()),
+    fetchImpl: () => validResponse(PROBE_PATHS.length - statuses.length, statuses.shift()),
     now: () => new Date(RECORDED_AT),
   });
 
@@ -89,7 +112,7 @@ test('rejects successful HTTP responses that do not contain valid JSON', async (
   const responses = [
     response(200, '<html>unexpected login page</html>', 'text/html'),
     response(200, 'not-json'),
-    ...PROBE_PATHS.slice(2).map(() => response(200)),
+    ...PROBE_PATHS.slice(2).map((_, index) => validResponse(index + 2)),
   ];
   const result = await run({
     base: APPROVED_ORIGIN,
@@ -204,4 +227,30 @@ test('unexpected non-Error rejection uses a generic message', () => {
 
   assert.deepEqual(writes, ['ERROR: verification failed\n']);
   assert.equal(processStub.exitCode, 1);
+});
+
+test('a generic HTTP 200 JSON envelope proves none of the six contracts', async () => {
+  const result = await run({
+    base: APPROVED_ORIGIN,
+    fetchImpl: () => response(200, JSON.stringify({ ok: true, details: 'private-fixture' })),
+  });
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.results.length, 6);
+  assert.ok(result.results.every(item => !item.ok && item.responseShape === 'json' && item.status === 200));
+  assert.doesNotMatch(JSON.stringify(result), /private-fixture/);
+});
+
+test('read-only acceptance requires complete identity evidence even when a probe claims readiness', async () => {
+  for (const identity of [{ ready: true }, { ...healthy[3].identity, domainOwnedOrVerified: false }]) {
+    let index = 0;
+    const result = await run({
+      base: APPROVED_ORIGIN,
+      fetchImpl: () => {
+        const probe = index++;
+        return probe === 3 ? response(200, JSON.stringify({ ...healthy[3], identity })) : validResponse(probe);
+      },
+    });
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(result.results.filter(item => !item.ok).map(item => item.path), ['/api/identity']);
+  }
 });
