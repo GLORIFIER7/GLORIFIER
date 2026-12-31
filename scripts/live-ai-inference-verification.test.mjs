@@ -191,6 +191,7 @@ test("Anthropic model catalogue preserves its query string and uses the Messages
     providerId: "anthropic",
     evidenceUrl: "https://platform.claude.com/docs/en/api/rate-limits",
     endpointUrl: "https://api.anthropic.com/v1",
+    // Historical fixture for receipt compatibility only. This retired model is not a live default.
     modelId: "claude-sonnet-4-5",
   };
   const calls = [];
@@ -541,4 +542,50 @@ test("a fixture-only scoped pass cannot claim full GATS runtime or independent a
   assert.equal(result.gatsRuntimeVerified, false);
   assert.equal(result.independentVerification, false);
   assert.equal(result.accountBillingIndependentlyReconciled, false);
+});
+
+test("NVIDIA prototype entitlement cannot replace explicit authorization or survive revocation", async () => {
+  const grant = { ...attestation, providerId: "nvidia", mode: "developer-program",
+    endpointUrl: "https://integrate.api.nvidia.com/v1", modelId: "test-prototype",
+    evidenceUrl: "https://docs.api.nvidia.com/nim/docs/product", planName: "NVIDIA Developer Program",
+    developerProgramActive: true, nonProduction: true };
+  const env = { ALLOW_FREE_INFERENCE: "true", NVIDIA_API_KEY: "unit-test-only",
+    GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([grant]) };
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls++;
+    env.NVIDIA_AUTHORIZED = "false";
+    return Response.json({ data: [{id:grant.modelId}] });
+  };
+  for (const value of [undefined,"false","1","TRUE"]) {
+    env.NVIDIA_AUTHORIZED = value;
+    const result = await verifySelectedLiveAiProvider("nvidia", env, {now,fetchImpl});
+    assert.equal(result.reason, "nvidia-explicit-authorization-required");
+    assert.equal(result.inferenceExecuted, false);
+    assert.equal(calls, 0);
+  }
+  env.NVIDIA_AUTHORIZED = "true";
+  const changed = await verifySelectedLiveAiProvider("nvidia", env, {now,fetchImpl});
+  assert.equal(calls, 1);
+  assert.equal(changed.reason, "local-probe-authorization-changed");
+  assert.equal(changed.inferenceExecuted, false);
+  assert.match(workflow, /NVIDIA_AUTHORIZED: .*vars\.NVIDIA_AUTHORIZED/);
+  assert.match(workflow, /NVIDIA_API_KEY: .*vars\.NVIDIA_AUTHORIZED == 'true' && secrets\.NVIDIA_API_KEY/);
+});
+
+test("authorization and quota errors never retry or fall back to another model", async () => {
+  const env = { ALLOW_FREE_INFERENCE:"true", OPENAI_API_KEY:"unit-test-only",
+    GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON:JSON.stringify([attestation]) };
+  for (const status of [401,402,429]) {
+    const methods = [];
+    const result = await verifySelectedLiveAiProvider("openai",env,{now,fetchImpl:async (_,init)=>{
+      methods.push(init.method);
+      if (init.method === "GET") return Response.json({data:[{id:attestation.modelId}]});
+      return Response.json({error:{message:"private response"}},{status});
+    }});
+    assert.equal(result.status,"FAILED");
+    assert.equal(result.reason,status === 401 ? "AUTHENTICATION_REJECTED" : "QUOTA_OR_RATE_LIMIT");
+    assert.equal(JSON.stringify(result).includes("private response"),false);
+    assert.deepEqual(methods,["GET","POST"]);
+  }
 });
