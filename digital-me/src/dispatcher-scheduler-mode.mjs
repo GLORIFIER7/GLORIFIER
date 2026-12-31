@@ -11,8 +11,16 @@ export function resolveSchedulerMode(env,pem){
   if(mode==='publish'&&!hasKey)fail('DISPATCHER_SIGNING_KEY_MISSING');
   return mode;
 }
-export function publicationOutput({mode,eligibleMissions}){
+// IDLE describes only the dispatcher's own (empty for routine mode) queue.
+// Report the separate approval handoff, without inferring approval or delivery.
+export function publicationHandoff({mode,eligibleMissions,failed}){
   if(mode!=='routine'&&mode!=='publish')fail('DISPATCHER_MODE_INVALID');
-  if(!Number.isSafeInteger(eligibleMissions)||eligibleMissions<0)fail('DISPATCHER_ELIGIBLE_COUNT_INVALID');
-  return 'publication_required='+(mode==='routine'&&eligibleMissions>0)+'\n';
+  if(!Number.isSafeInteger(eligibleMissions)||eligibleMissions<0||eligibleMissions>100)fail('DISPATCHER_ELIGIBLE_COUNT_INVALID');
+  if(failed!==false)return {publicationRequired:false,status:'TICK_FAILED'};
+  if(mode==='publish')return {publicationRequired:false,status:'PUBLISH_JOB'};
+  return eligibleMissions>0?{publicationRequired:true,status:'PUBLICATION_APPROVAL_REQUIRED'}
+    :{publicationRequired:false,status:'NO_ELIGIBLE_MISSION'};
+}
+export function publicationOutput({mode,eligibleMissions,failed=false}){
+  return 'publication_required='+publicationHandoff({mode,eligibleMissions,failed}).publicationRequired+'\n';
 }

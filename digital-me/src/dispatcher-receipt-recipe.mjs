@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { runRepairTests } from './repair-test-process.mjs';
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -21,7 +22,7 @@ const GIT_EXECUTABLE = process.platform === 'win32' ? 'C:\\Program Files\\Git\\c
 const gitEnv = {GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform === 'win32' ? 'NUL' : '/dev/null'};
 const companionTests = Object.freeze([ 'digital-me/test/mission-dispatcher.test.mjs', 'digital-me/test/mission-dispatcher-verification.test.mjs']);
 const auditedDependencies = ['dispatcher-codex-standing-scope.mjs','dispatcher-grant-plan.mjs',
-  'dispatcher-recipe-catalog.mjs','dispatcher-scheduler-evidence-recipe.mjs'].map(p=>'digital-me/src/'+p);
+  'dispatcher-recipe-catalog.mjs','dispatcher-scheduler-evidence-recipe.mjs','repair-test-process.mjs'].map(p=>'digital-me/src/'+p);
 const focusedTests = [recipePaths[1], ...companionTests];
 const sha256 = x=>createHash('sha256').update(x).digest('hex');
 // Git object IDs are repository identifiers, not security digests. SHA-256 above
@@ -66,15 +67,9 @@ export function readRepairFiles(cwd,sourceSha){
   assertCompanions(cwd,sourceSha);
   return recipePaths.map(path=>readCommittedFile(cwd,sourceSha,path));
 }
-function runTests(cwd,paths){
-  return new Promise((resolve,reject)=>execFile(process.execPath,['--test','--test-reporter=tap',...paths],{cwd,env:{CI:'true'},encoding:'utf8',timeout:90000,maxBuffer:1048576},(error,stdout)=>{
-    if(error&&(error.killed||error.signal||typeof error.code!=='number'))return reject(Error('REPAIR_TEST_PROCESS_FAILED'));
-    resolve({status:error?.code??0,stdout});
-  }));
-}
 export async function verifyCandidate(cwd,sourceSha){
   const files=readRepairFiles(cwd,sourceSha),state=repairStatus(files);
-  const baseline=await runTests(cwd,focusedTests);
+  const baseline=await runRepairTests(cwd,focusedTests);
   readRepairFiles(cwd,sourceSha);
   if(baseline.status!==0)throw Error('BASELINE_TESTS_FAILED');
   if(state==='already-applied')return {outcome:'already-applied'};
@@ -83,11 +78,11 @@ export async function verifyCandidate(cwd,sourceSha){
   try{
     write(1,Buffer.from(manifest.changes[1].contents,'base64'));
     assertCompanions(cwd,sourceSha);
-    const red=await runTests(cwd,[recipePaths[1]]);
+    const red=await runRepairTests(cwd,[recipePaths[1]]);
     assertCompanions(cwd,sourceSha);
     if(red.status!==1||!/^# fail 1$/m.test(red.stdout)||!/^not ok \d+ - each retry transition preserves only the newest five receipts/m.test(red.stdout)||!red.stdout.includes('prior-0'))throw Error('EXPECTED_REGRESSION_NOT_REPRODUCED');
     write(0,Buffer.from(manifest.changes[0].contents,'base64'));
-    const green=await runTests(cwd,focusedTests);
+    const green=await runRepairTests(cwd,focusedTests);
     assertCompanions(cwd,sourceSha);
     if(green.status!==0)throw Error('REPAIRED_TESTS_FAILED');
     git(cwd,['diff','--check','--',...recipePaths]);

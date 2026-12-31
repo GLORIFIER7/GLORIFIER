@@ -11,6 +11,7 @@
 //    and stays quarantined, unchanged.
 // Every write is a compare-and-set, so a worker that is still alive loses its claim instead
 // of racing. No grant is read or issued, and no attempt is added to the two a mission has.
+import {isDeepStrictEqual as same} from 'node:util';
 import {isReviewedDispatcherRecipe} from './dispatcher-recipe-catalog.mjs';
 
 const repo='GLORIFIER7/GLORIFIER',owner='github:32674233';
@@ -31,33 +32,61 @@ const PARTIAL=Object.freeze({ABSENT:'PUBLICATION_NOT_STARTED',BRANCH_ONLY:'PUBLI
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const positive=v=>Number.isSafeInteger(v)&&v>0;
-const same=(a,b)=>JSON.stringify(a??null)===JSON.stringify(b??null);
+const issuedAt=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)&&
+  Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value?Date.parse(value):NaN;
 
-const ownGrant=(grantId,mission)=>typeof grantId==='string'&&(grantId==='digital-me-grant-'+mission||
-  /^digital-me-standing-[a-f0-9]{32}-[a-f0-9]{64}$/.test(grantId)&&grantId.endsWith('-'+mission));
+// WorkerAutopilotMissionStore returns the actual payload from UPDATE ... RETURNING.
+// A version alone does not confirm that the quarantine or evidence was preserved.
+// JSONB keys may come back in a different order.
+export function recoveryAcknowledged(saved,next,version){
+  return saved?.version===version+1&&saved.id===next.id&&saved.requester===next.requester&&
+    saved.status===next.status&&saved.verificationState===next.verificationState&&
+    !saved.leaseOwner&&!saved.leaseExpiresAt&&!saved.nextRunAt&&
+    same(saved.dispatcher,next.dispatcher)&&same(saved.evidenceRefs,next.evidenceRefs);
+}
+
+const ownGrant=(grantId,mission,recipeId)=>typeof grantId==='string'&&(grantId==='digital-me-grant-'+mission||
+  recipeId==='dispatcher-receipt-limit'&&/^digital-me-standing-[a-f0-9]{32}-[a-f0-9]{64}$/.test(grantId)&&grantId.endsWith('-'+mission));
 
 /** What the ledger alone proves about a stopped mission, or null when the row is not one. */
 export function readInterruption(row,now){
   const d=row?.dispatcher;
-  if(!d||!/^mission-coding-[a-f0-9]{64}$/.test(row.id??'')||row.requester!==owner||row.title!=='GitHub fix #471'||
+  if(!positive(now)||!d||typeof row.id!=='string'||!/^mission-coding-[a-f0-9]{64}$/.test(row.id??'')||row.requester!==owner||row.title!=='GitHub fix #471'||
      !positive(row.version)||Object.hasOwn(d,'codexScope')||!isReviewedDispatcherRecipe(d.recipeId)||!sha(d.base)||
-     !ownGrant(d.grantId,row.id.slice(15))||
+     !ownGrant(d.grantId,row.id.slice(15),d.recipeId)||
      !Number.isSafeInteger(d.attempts)||d.attempts<1||d.attempts>MAX_ATTEMPTS||!Array.isArray(d.provenance)||d.provenance.length>5)return null;
   const spent=d.attempts===MAX_ATTEMPTS;
-  // A last attempt that ended by itself is over. It used to stay "retryable" without a retry left.
-  if(row.status==='blocked')return spent&&d.phase==='retryable'&&!row.leaseOwner?{kind:'exhausted',spent}:null;
+  // The current attempt is a contiguous suffix. Do not filter out contradictory
+  // receipts and turn a possible publication into a pre-publication retry.
+  const first=d.provenance.findIndex(e=>e?.attempt===d.attempts);
+  if(first<0||d.provenance.slice(0,first).some(e=>!positive(e?.attempt)||e.attempt>=d.attempts))return null;
+  const events=d.provenance.slice(first),claim=events[0];
+  if(!/^github-run-\d+$/.test(claim.workerId??'')||claim.phase!=='preparing'||claim.outcome!=='CLAIMED'||
+     Object.hasOwn(claim,'candidateDigest')||events.some((e,i)=>e?.schemaVersion!==1||e.repository!==repo||
+       e.missionId!==row.id||e.attempt!==d.attempts||e.workerId!==claim.workerId||e.maximumCostMicrousd!==0||
+       e.base!==d.base||e.recipeId!==d.recipeId||e.grantId!==d.grantId||!(issuedAt(e.at)<=now)||
+       (i>0&&issuedAt(e.at)<issuedAt(events[i-1].at))))return null;
+  if(row.status==='blocked'){
+    return spent&&d.phase==='retryable'&&!row.leaseOwner&&!row.leaseExpiresAt&&events.length===2&&
+      events[1].phase==='retryable'&&['DENIED','CANDIDATE_REJECTED'].includes(events[1].outcome)&&
+      !Object.hasOwn(d,'digest')&&!Object.hasOwn(events[1],'candidateDigest')?{kind:'exhausted',spent}:null;
+  }
   if(!['preparing','publishing','quarantined'].includes(d.phase))return null;
   if(row.status==='executing'){
-    if(d.phase==='quarantined'||!row.leaseOwner||!(Date.parse(row.leaseExpiresAt)<=now))return null;
+    if(d.phase==='quarantined'||row.leaseOwner!==claim.workerId||!(issuedAt(row.leaseExpiresAt)<=now))return null;
   }else if(row.status!=='reconciliation-required'||row.leaseOwner||row.leaseExpiresAt)return null;
-  const own=d.provenance.filter(event=>event?.attempt===d.attempts&&event.missionId===row.id&&event.base===d.base&&
-    event.recipeId===d.recipeId&&event.grantId===d.grantId);
-  const intent=own.filter(event=>event.outcome==='CANDIDATE_VERIFIED'&&event.phase==='publishing');
-  // The digest and the intent receipt are saved in one write. One without the other is not ours.
-  if(!Object.hasOwn(d,'digest')&&d.phase!=='publishing'&&!intent.length)
-    return own.some(event=>event.outcome==='CLAIMED')?{kind:'before-publication',spent}:null;
-  const at=Date.parse(intent[0]?.at);
-  if(intent.length!==1||!hash(d.digest)||intent[0].candidateDigest!==d.digest||!Number.isFinite(at)||at>now)return null;
+  if(d.phase==='quarantined'){
+    const last=events.pop();
+    if(last.phase!=='quarantined'||last.outcome!=='RECONCILIATION_REQUIRED'||last.candidateDigest!==d.digest)return null;
+  }
+  if(!Object.hasOwn(d,'digest')){
+    return d.phase!=='publishing'&&events.length===1?{kind:'before-publication',spent}:null;
+  }
+  const intent=events[1];
+  if(d.phase==='preparing'||events.length!==2||intent.phase!=='publishing'||intent.outcome!=='CANDIDATE_VERIFIED'||
+     !hash(d.digest)||intent.candidateDigest!==d.digest||
+     !['baselinePassed','redReproduced','greenPassed','independentVerifierPassed'].every(k=>intent.candidateVerification?.[k]===true))return null;
+  const at=issuedAt(intent.at);
   return {kind:'publication',spent,intentAt:at,settled:now-at>=PUBLICATION_SETTLE_MS};
 }
 
@@ -96,7 +125,10 @@ export async function recoverInterruptedMissions({rows,store,now,workerId,readIn
     settled++;
     try{
       const row=await store.get(observed.id);
-      if(!row||row.version!==observed.version||row.status!==observed.status||!same(row.dispatcher,observed.dispatcher)){out.raced++;continue;}
+      if(!row||row.id!==observed.id||row.version!==observed.version||row.status!==observed.status||
+         row.objective!==observed.objective||row.idempotencyKey!==observed.idempotencyKey||
+         row.leaseOwner!==observed.leaseOwner||row.leaseExpiresAt!==observed.leaseExpiresAt||
+         !same(row.dispatcher,observed.dispatcher)||!same(readInterruption(row,now),found)){out.raced++;continue;}
       const d=row.dispatcher,base={now,workerId};
       let next,counter;
       const retry=(outcome,details)=>{
@@ -125,7 +157,7 @@ export async function recoverInterruptedMissions({rows,store,now,workerId,readIn
         else throw Error('INTERRUPTED_PUBLICATION_UNCLEAR');
       }else next=retry(found.kind==='exhausted'?'RETRY_LIMIT_REACHED':'INTERRUPTED_BEFORE_PUBLICATION');
       const saved=await store.save(next,row.version);
-      if(!saved||saved.version!==row.version+1||saved.status!==next.status){out.raced++;continue;}
+      if(!recoveryAcknowledged(saved,next,row.version)){out.raced++;continue;}
       out[counter]++;
     }catch{out.unresolved++;}
   }

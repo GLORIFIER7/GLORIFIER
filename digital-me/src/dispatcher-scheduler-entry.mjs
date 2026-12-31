@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
 import {schedulerTriggerAllowed} from './dispatcher-scheduler-trigger.mjs';
-import {resolveSchedulerMode,publicationOutput} from './dispatcher-scheduler-mode.mjs';
+import {resolveSchedulerMode,publicationHandoff,publicationOutput} from './dispatcher-scheduler-mode.mjs';
 import {checkSchedulerStartup,runSchedulerTick,quarantineExpired} from './dispatcher-scheduler-runtime.mjs';
 import {createPublicationFence} from './dispatcher-publication-fence.mjs';
 import {createReceiptPublisher} from './dispatcher-receipt-publisher.mjs';
@@ -180,8 +180,10 @@ async function main(env){
   const grantPlan=await planDispatcherGrant({base,recipeInventory,eligibleMissions:eligible.length,
     verifyAgent:candidate=>verifyAgentGrantCandidate(candidate,api),
     readBlocked:()=>blockedForReview(false),readAgentBlocked:()=>blockedForReview(true)});
-  if(env.GITHUB_OUTPUT)appendFileSync(env.GITHUB_OUTPUT,publicationOutput({mode,eligibleMissions:eligible.length}));
-  console.log(JSON.stringify({sourceSha:base,mode,recipeInventory,grantPlan,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation,staleMissions,interrupted}));
+  const handoffInput={mode,eligibleMissions:eligible.length,failed:result.outcome?.failed!==false};
+  const handoff=publicationHandoff(handoffInput);
+  if(env.GITHUB_OUTPUT)appendFileSync(env.GITHUB_OUTPUT,publicationOutput(handoffInput));
+  console.log(JSON.stringify({sourceSha:base,mode,recipeInventory,grantPlan,handoff,eligibleMissions:eligible.length,reconciliation,...result,reconstruction,reviewRemediation,staleMissions,interrupted}));
   if(result.outcome?.failed!==false)process.exitCode=1;
 }
 try{await main(process.env);}catch(error){console.error(JSON.stringify({status:'DISPATCHER_RUNTIME_DENIED',fullyVerified:false,...dispatcherFailureReason(error)}));process.exitCode=1;}
