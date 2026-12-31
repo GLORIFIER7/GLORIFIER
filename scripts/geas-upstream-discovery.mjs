@@ -10,7 +10,7 @@
  *   node scripts/geas-upstream-discovery.mjs --org-review-page IBM 1
  *   node scripts/geas-upstream-discovery.mjs --public-page 0
  *   node scripts/geas-upstream-discovery.mjs --org openai
- *   node scripts/geas-upstream-discovery.mjs --all   (many GitHub API requests)
+ *   node scripts/geas-upstream-discovery.mjs --all   (refuses after 100 requests)
  */
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -146,13 +146,17 @@ function parsePage(bytes, limit) {
   return rows;
 }
 
+// The only request failure whose own message is shown. It never holds response data.
+class RequestBudgetError extends Error {}
+
 async function getPage(url, fetchImpl, token, limit) {
   const headers = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
   if (typeof token === 'string' && token !== '') headers.Authorization = 'Bearer ' + token;
   let response;
   try {
     response = await fetchImpl(url, { headers, redirect: 'error', signal: AbortSignal.timeout(30_000) });
-  } catch {
+  } catch (error) {
+    if (error instanceof RequestBudgetError) throw error;
     throw new Error('GitHub request failed, inventory incomplete');
   }
   if (response.status !== 200 || !response.body || response.redirected) {
@@ -204,15 +208,19 @@ function paginationLinks(header) {
 
 // GitHub can rewrite organization links to an immutable numeric ID, and
 // parameter ordering is not significant. Never follow the returned URL.
-function organizationCursor(value, expectedURL, ownerId) {
+// An empty page names no owner. Unless the caller already knows the ID, only
+// the shape of a numeric path can be checked there.
+function organizationCursor(value, expectedURL, ownerId, emptyPage) {
   let actual;
   try { actual = new URL(value); } catch { throw new Error('Invalid organization pagination cursor'); }
   const expected = new URL(expectedURL);
-  const numericPath = ownerId === null ? null : '/organizations/' + ownerId + '/repos';
+  const ownPath = actual.pathname === expected.pathname || (ownerId === null
+    ? emptyPage && /^\/organizations\/[1-9][0-9]{0,15}\/repos$/.test(actual.pathname)
+    : actual.pathname === '/organizations/' + ownerId + '/repos');
   const page = actual.searchParams.get('page');
   const names = [...actual.searchParams.keys()];
   if (actual.origin !== API_ORIGIN || actual.username || actual.password || actual.hash ||
-      (actual.pathname !== expected.pathname && actual.pathname !== numericPath) ||
+      !ownPath ||
       names.length !== expected.searchParams.size || new Set(names).size !== names.length ||
       !/^[1-9][0-9]{0,5}$/.test(page ?? '') ||
       [...expected.searchParams].some(([key, val]) => key !== 'page' && actual.searchParams.get(key) !== val)) {
@@ -237,7 +245,7 @@ function consistentOwnerIdentity(rows) {
 }
 
 export async function discoverOrganizationPage(owner, page, {
-  fetchImpl = globalThis.fetch, token = '', perPage = 100, review = false,
+  fetchImpl = globalThis.fetch, token = '', perPage = 100, review = false, knownOwnerId = null,
 } = {}) {
   const source = checkedOrganization(owner);
   if (review) checkedKnowledgeScope(source);
@@ -252,13 +260,18 @@ export async function discoverOrganizationPage(owner, page, {
   const byId = new Map();
   addRecords(byId, new Map(), rows.map(raw => normalizeGitHubRepository(raw, source.owner)));
   const links = paginationLinks(link);
-  const next = links.has('next') ? organizationCursor(links.get('next'), url, ownerId) : null;
-  const last = links.has('last') ? organizationCursor(links.get('last'), url, ownerId) : null;
+  const emptyPage = rows.length === 0;
+  const cursor = relation => links.has(relation)
+    ? organizationCursor(links.get(relation), url, ownerId ?? (emptyPage ? knownOwnerId : null), emptyPage) : null;
+  const next = cursor('next');
+  const last = cursor('last');
   if (next !== null && next !== page + 1) throw new Error('Unexpected organization pagination cursor');
-  if (last !== null && (last < page || (next === null && last > page) ||
+  // After a full final page the scan asks for one more. GitHub answers with no
+  // rows and a last link that points back, so only a page with rows contradicts it.
+  if (last !== null && ((last < page && !emptyPage) || (next === null && last > page) ||
       (next !== null && last < next))) throw new Error('Inconsistent organization pagination cursor');
   const more = rows.length === perPage || next !== null;
-  if (more && (page === 100 || rows.length === 0)) throw new Error('Inventory incomplete at page limit or empty page');
+  if (more && (page === 100 || emptyPage)) throw new Error('Inventory incomplete at page limit or empty page');
   return {
     schema: 'glorifier.geas.organization-page.v1', organization: source.owner, page, per_page: perPage,
     next_page: more ? page + 1 : null, complete: false, adoption_approved: false,
@@ -273,19 +286,19 @@ export async function discoverOrganization(owner, options = {}) {
   const { maxPages = 100 } = options;
   if (!Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 100) throw new Error('Invalid pagination bounds');
   const byId = new Map(), byName = new Map();
-  let page = 1;
   let ownerId = null;
   let observedOwner = false;
-  while (page !== null) {
-    if (page > maxPages) throw new Error('Inventory incomplete: maximum page count reached for ' + selected.owner);
-    const batch = await discoverOrganizationPage(selected.owner, page, options);
+  let complete = false;
+  for (let page = 1; page <= maxPages && !complete; page++) {
+    const batch = await discoverOrganizationPage(selected.owner, page, { ...options, knownOwnerId: ownerId });
     if (batch.repositories.length && observedOwner && batch.owner_id !== ownerId) {
       throw new Error('Organization owner identity changed, inventory incomplete');
     }
     if (batch.repositories.length) { ownerId = batch.owner_id; observedOwner = true; }
     addRecords(byId, byName, batch.repositories);
-    page = batch.next_page;
+    complete = batch.next_page === null;
   }
+  if (!complete) throw new Error('Inventory incomplete: maximum page count reached for ' + selected.owner);
   const sorted = [...byId.values()].sort((a, b) => a.repository.localeCompare(b.repository));
   return {
     organization: selected.owner, ecosystem: selected.ecosystem, complete: true, owner_id: ownerId,
@@ -527,7 +540,7 @@ async function main() {
   // retry, parallel fanout, persistent scheduler or rate-limit circumvention.
   let requests = 0;
   const boundedFetch = (url, options) => {
-    if (++requests > 100) throw new Error('Inventory request budget exhausted; use explicit page mode');
+    if (++requests > 100) throw new RequestBudgetError('Inventory request budget exhausted; use explicit page mode');
     return globalThis.fetch(url, options);
   };
   for (const source of selected) {

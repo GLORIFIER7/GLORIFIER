@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import './geas-upstream-license-screen.test.mjs';
 import {
   discoverOrganization,
@@ -441,4 +443,75 @@ test('different observation times do not change metadata fingerprints or memory 
   const firstHash = JSON.parse(first.memoryCandidate.content).sourceSha256;
   assert.match(firstHash,/^[a-f0-9]{64}$/);
   assert.equal(firstHash,JSON.parse(later.memoryCandidate.content).sourceSha256);
+});
+
+test('an exact multiple of the page size ends on the empty page whose links point back', async () => {
+  const { discoverOrganizationPage } = await import('./geas-upstream-discovery.mjs');
+  const link = (page, rel, id = 111) => '<https://api.github.com/organizations/' + id +
+    '/repos?type=public&sort=created&direction=asc&per_page=1&page=' + page + '>; rel="' + rel + '"';
+  const pages = [
+    [[entry('a', { owner: { login: 'openai', id: 111 } })], [link(2, 'next'), link(2, 'last')]],
+    [[entry('b', { owner: { login: 'openai', id: 111 } })], [link(1, 'prev'), link(1, 'first')]],
+    [[], [link(2, 'prev'), link(2, 'last'), link(1, 'first')]],
+  ];
+  const serve = (list, urls = []) => async url => {
+    urls.push(url);
+    const [rows, links] = list[new URL(url).searchParams.get('page') - 1];
+    return Response.json(rows, { headers: { link: links.join(', ') } });
+  };
+  const urls = [];
+  const inventory = await discoverOrganization('openai', { perPage: 1, fetchImpl: serve(pages, urls) });
+  assert.equal(inventory.complete, true);
+  assert.equal(inventory.owner_id, 111);
+  assert.deepEqual(inventory.repositories.map(x => x.repository), ['openai/a', 'openai/b']);
+  assert.equal(urls.length, 3);
+  assert.ok(urls.every(url => url.startsWith('https://api.github.com/orgs/openai/repos?')));
+
+  const page = await discoverOrganizationPage('openai', 3, { perPage: 1, fetchImpl: serve(pages) });
+  assert.equal(page.next_page, null);
+  assert.equal(page.complete, false);
+  assert.equal(page.owner_id, null);
+
+  // The scan already knows its owner, so an empty page of another one is refused.
+  const swapped = pages.with(2, [[], [link(2, 'last', 222)]]);
+  await assert.rejects(discoverOrganization('openai', { perPage: 1, fetchImpl: serve(swapped) }), /cursor/);
+  for (const links of [[link(4, 'last')], [link(2, 'last').replace('api.github.com', 'example.org')],
+    [link(2, 'last').replace('/111/', '/x/')], [link(2, 'last').replace('&sort=created', '')]]) {
+    await assert.rejects(discoverOrganizationPage('openai', 3, {
+      perPage: 1, fetchImpl: serve(pages.with(2, [[], links])),
+    }), /cursor/);
+  }
+  await assert.rejects(discoverOrganizationPage('openai', 3, {
+    perPage: 1, fetchImpl: serve(pages.with(2, [[], [link(4, 'next')]])),
+  }), /empty page/);
+  // Rows that name no owner cannot vouch for a numeric path.
+  await assert.rejects(discoverOrganizationPage('openai', 1, {
+    perPage: 1, fetchImpl: serve([[[entry('a')], [link(2, 'next')]]]),
+  }), /cursor/);
+  // A page that still has rows cannot lie past the last page.
+  await assert.rejects(discoverOrganizationPage('openai', 2, {
+    perPage: 1, fetchImpl: serve(pages.with(1, [pages[1][0], [link(1, 'last')]])),
+  }), /Inconsistent/);
+});
+
+test('the whole-inventory command says that its request budget ran out', () => {
+  const stub = `
+    let calls = 0;
+    globalThis.fetch = async url => {
+      calls++;
+      const { pathname, searchParams } = new URL(url);
+      const login = pathname.split('/')[2], page = Number(searchParams.get('page'));
+      return Response.json(Array.from({ length: page <= 40 ? 100 : 0 }, (_, i) => {
+        const id = (page - 1) * 100 + i + 1;
+        return { id, full_name: login + '/r' + id, html_url: 'https://github.com/' + login + '/r' + id,
+          private: false, visibility: 'public', archived: false, fork: false };
+      }));
+    };
+    process.on('exit', () => process.stderr.write('requests ' + calls));`;
+  const run = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(stub),
+    fileURLToPath(new URL('./geas-upstream-discovery.mjs', import.meta.url)), '--all'], { encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout, '');
+  assert.match(run.stderr, /request budget exhausted; use explicit page mode/);
+  assert.match(run.stderr, /requests 100$/);
 });

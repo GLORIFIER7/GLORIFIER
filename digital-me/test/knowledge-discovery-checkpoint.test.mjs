@@ -103,3 +103,13 @@ test('checkpoint input enforces UTF-8 byte budget before buffering additional ch
   await assert.rejects(readCheckpointInput(chunks()),/REFUSED/);
   assert.equal(consumed,2);
 });
+
+test('a scan whose last page is full ends on the empty page past the end',async t=>{
+  const d=dir(t), base='<https://api.github.com/organizations/100/repos?type=public&sort=created&direction=asc&per_page=1&page=1>; rel=';
+  const get=(page,rows,link)=>discoverOrganizationPage('IBM',page,{perPage:1,fetchImpl:async()=>new Response(bytes(rows),link?{headers:{link}}:{})});
+  const first=append(d,null,bytes(await get(1,[raw(1,'one')])));
+  assert.equal(first.nextCursor,2); assert.equal(first.scopeExhausted,false);
+  const done=append(d,first.headSha256,bytes(await get(2,[],base+'"prev", '+base+'"last", '+base+'"first"')));
+  assert.equal(done.scopeExhausted,true); assert.equal(done.uniqueRepositories,1); assert.equal(done.ownerId,100);
+  assert.equal(done.complete,false);
+});

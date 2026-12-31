@@ -40,7 +40,8 @@ node scripts/geas-upstream-discovery.mjs --list
 # Online, read only: fetch every available public page for one approved GitHub org
 node scripts/geas-upstream-discovery.mjs --org openai > /tmp/geas-openai-inventory.json
 
-# Online, read only: fetch every page for all configured orgs (not the default)
+# Online, read only: every page for all configured orgs, refused after 100 requests.
+# The registry now needs more than that, so use --org-page for full coverage.
 node scripts/geas-upstream-discovery.mjs --all > /tmp/geas-upstream-inventory.json
 
 # Offline: compare the committed registry with a previous trusted snapshot
