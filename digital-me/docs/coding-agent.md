@@ -21,7 +21,7 @@ Install only via an App-signed, reviewed PR; verify the issue_comment workflow i
 
 `selectCollaborators(intent, observations)` returns a routing proposal only. A collaborator is eligible only when it supports the intent, is source-integrated, and the caller supplies an own-property observation whose own fields are `credentialConfigured: true`, `paidInferenceRequired: false` and `evidence: 'VERIFIED'`. Missing or partial observations fail closed with a specific denial reason. Execution, paid inference, approval and merge are always `false`.
 
-`devinReviewLink()` builds the fixed `https://devinreview.com/GLORIFIER7/GLORIFIER/pull/<number>` URL and returns null for any invalid input. The URL is PR-scoped, not SHA-pinned; the returned `headSha` only records the head the caller observed. It performs no fetch, holds no credentials, and its findings are untrusted advisory input, never a GitHub approval.
+An owner `/glorifier review` can now include an optional Devin Review link in the target summary. Both repositories must explicitly be public in the authenticated GitHub pull request response. The internal `devinReviewLink(request, readback)` helper requires the current GitHub readback as its second argument. Missing visibility or mismatched repository, number or head returns null. The fixed URL `https://devinreview.com/GLORIFIER7/GLORIFIER/pull/<number>` follows the PR. Recheck `headSha` before using any finding and independently reproduce it. The link carries no credentials, makes no request to Devin and cannot approve a PR.
 
 Next gates: feed observations from provider discovery and live inference verification, attach routing proposals to the mission ledger, and route through the specialist council. Each needs its own reviewed PR and evidence.
 
