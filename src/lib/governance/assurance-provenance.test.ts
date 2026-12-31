@@ -69,3 +69,22 @@ test('revoked capacity or write authorization, corrupt row, and missing anchor f
   assert.equal(isReservedAssuranceReference(' Runtime-Assurance:V1:foo '), true);
   assert.equal(isReservedAssuranceReference('generic'), false);
 });
+
+test('a retained anchor must match the row returned by the once-only append', async () => {
+  for (const [complete, advance] of [[false, false], [false, true], [true, false]]) {
+    const f = fixture();
+    const first = await f.open()({ ...binding, complete });
+    const anchorRef = [...f.rows.keys()].find(ref => ref.endsWith(':' + first.phase))!;
+    const originalAppend = f.ledger.append;
+    f.ledger.append = async (ref, actorId, payload) => {
+      if (ref === anchorRef) {
+        const { eventHash: _oldHash, ...base } = f.rows.get(ref)!;
+        const replacement = { ...base, id: base.id + '-replacement' };
+        f.rows.set(ref, { ...replacement, eventHash: createHash('sha256').update(canonicalize(replacement)).digest('hex') });
+      }
+      return originalAppend(ref, actorId, payload);
+    };
+    await assert.rejects(f.open()({ ...binding, complete: complete || advance }, first), refused);
+    if (!complete) assert.equal(f.rows.size, 1, 'a changed monitor anchor must not create a pair');
+  }
+});

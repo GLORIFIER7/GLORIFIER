@@ -61,25 +61,29 @@ export function createAssuranceProvenance({
           canonicalize(event.payload) !== canonicalize(payload)) return deny();
       return event;
     }
-    if (anchor !== undefined) {
-      if (!['monitor', 'pair'].includes(anchor.phase) || !digest(anchor.eventHash) ||
-          (anchor.phase === 'pair' && !complete)) deny();
+    const retained = anchor === undefined ? undefined : Object.freeze({ ...anchor });
+    if (retained !== undefined) {
+      if (!['monitor', 'pair'].includes(retained.phase) || !digest(retained.eventHash) ||
+          (retained.phase === 'pair' && !complete)) deny();
       await permit();
-      const event = intact(await ledger.find(ref(anchor.phase)), anchor.phase,
-        anchor.phase === 'monitor' ? monitor : pair);
-      if (event.eventHash !== anchor.eventHash) deny();
+      const event = intact(await ledger.find(ref(retained.phase)), retained.phase,
+        retained.phase === 'monitor' ? monitor : pair);
+      if (event.eventHash !== retained.eventHash) deny();
     }
     await permit();
     const primary = intact(await ledger.append(ref('monitor'), actor, monitor), 'monitor', monitor);
+    // Recheck the exact row returned by the atomic append, not just the earlier lookup.
+    if (retained?.phase === 'monitor' && primary.eventHash !== retained.eventHash) deny();
     if (!complete) {
       await permit();
       // A pending receipt cannot replace a final pair. A concurrent final
       // append may linearize after this lookup; neither result authorizes work.
       if (await ledger.find(ref('pair'))) deny();
-      return { phase: 'monitor' as const, eventHash: primary.eventHash, retainedAnchorMatched: anchor?.phase === 'monitor' };
+      return { phase: 'monitor' as const, eventHash: primary.eventHash, retainedAnchorMatched: retained?.phase === 'monitor' && primary.eventHash === retained.eventHash };
     }
     await permit();
     const final = intact(await ledger.append(ref('pair'), actor, pair), 'pair', pair);
-    return { phase: 'pair' as const, eventHash: final.eventHash, retainedAnchorMatched: anchor?.phase === 'pair' };
+    if (retained?.phase === 'pair' && final.eventHash !== retained.eventHash) deny();
+    return { phase: 'pair' as const, eventHash: final.eventHash, retainedAnchorMatched: retained?.phase === 'pair' && final.eventHash === retained.eventHash };
   };
 }
