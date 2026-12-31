@@ -63,6 +63,15 @@ function attestation(providerId, mode, overrides = {}) {
   };
 }
 
+test('MiMo cannot self-attest promotional credit into a free repository route', () => {
+  const result = evaluateRepositoryProviderAttestation('mimo', {
+    ...BASE, providerId: 'mimo', modelId: 'mimo-v2.6-flash', mode: 'promotional-credits',
+    endpoint: 'https://api.xiaomimimo.com/v1', evidenceUrl: 'https://mimo.mi.com/docs/en-US/pricing',
+  }, NOW);
+  assert.equal(result.eligible, false);
+  assert.deepEqual(result.reasons, ['unsupported-provider']);
+});
+
 test('normalizes common provider aliases without inventing unknown providers', () => {
   assert.equal(normalizeRepositoryProviderId('GPT'), 'openai');
   assert.equal(normalizeRepositoryProviderId('Grok'), 'xai');

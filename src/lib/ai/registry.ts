@@ -1,3 +1,4 @@
+import { MIMO_BASE, mimoProvider } from './providers/mimo.ts';
 import { GeminiProvider } from './providers/gemini';
 import { AnthropicProvider } from './providers/anthropic';
 import { OpenAICompatibleProvider } from './providers/openai-compatible';
@@ -29,6 +30,7 @@ const providers: AIProvider[] = [
   new GeminiProvider(),
   new AnthropicProvider(),
   ...compatibleProviders.map((config) => new OpenAICompatibleProvider(config)),
+  mimoProvider,
 ];
 
 /**
@@ -36,6 +38,7 @@ const providers: AIProvider[] = [
  * their own configured defaults. Explicit model IDs remain exact and strict.
  */
 export function getProviderEndpointUrl(providerId: string): string | null {
+  if (providerId === mimoProvider.id) return MIMO_BASE;
   if (providerId === 'gemini') return 'https://generativelanguage.googleapis.com';
   if (providerId === 'anthropic') return 'https://api.anthropic.com';
   const provider = providers.find((entry) => entry.id === providerId);
@@ -57,6 +60,7 @@ export function isProviderModelEligible(
   requestedModel?: string,
   discoveredModels?: readonly string[],
 ): boolean {
+  if (provider.id === mimoProvider.id) return false;
   const model = normalizeRequestedModel(requestedModel);
   if (!model) return true;
   // Only Gemini catalog identifiers use this resource prefix. The same
@@ -95,6 +99,7 @@ const isProviderEligible = (provider: AIProvider, discovery: Map<string, Discove
 
 /** Recheck the effective credential configuration and model at the dispatch boundary. */
 export function isProviderReadyForInference(provider: AIProvider, model: string, capability?: string): boolean {
+  if (provider.id === mimoProvider.id) return false;
   const discovery = new Map(getGlobalProviderDiscoverySnapshot().map(entry => [entry.id, entry]));
   return provider.status() === 'connected'
     && isProviderEligible(provider, discovery, capability)
@@ -391,7 +396,7 @@ const createProviderExecutionState = (): ProviderExecutionState => ({
 });
 
 const TRACE_PROVIDER_IDS = new Set([
-  'gemini', 'anthropic', ...compatibleProviders.map((provider) => provider.id),
+  'gemini', 'anthropic', mimoProvider.id, ...compatibleProviders.map((provider) => provider.id),
 ]);
 
 const safeTraceProviderId = (value: string): string => TRACE_PROVIDER_IDS.has(value) ? value : 'unknown';
@@ -466,7 +471,7 @@ const requiredProviderUnavailableReason = (
 };
 
 /** Select before dispatch, then permit at most one inference per invocation. */
-export const executeThroughProviderRegistry = async (
+const executeEnabledProviderRegistry = async (
   request: ProviderExecutionRequest,
 ): Promise<ProviderExecutionResult> => withProviderRegistryTrace(request, async () => {
   const executionRequest = { ...request, model: normalizeRequestedModel(request.model) };
@@ -506,6 +511,23 @@ export const executeThroughProviderRegistry = async (
   if (response) return buildExecutionResult(response.provider, response, state);
   return state.incomplete ? buildExecutionResult(state.incomplete.provider, undefined, state) : noResponse();
 });
+
+/** Refuse disabled MiMo before prompt inspection, tracing, discovery or credentials. */
+export const executeThroughProviderRegistry = async (
+  request: ProviderExecutionRequest,
+): Promise<ProviderExecutionResult> => {
+  if ((request.requiredProvider ?? request.preferredProvider) !== mimoProvider.id) {
+    return executeEnabledProviderRegistry(request);
+  }
+  const policy = resolveExecutionPolicy(request);
+  assertGovernedFallbackPolicy(policy);
+  const state = createProviderExecutionState();
+  if (!request.signal?.aborted && policy.maxAttempts > 0) {
+    state.providerStatuses[mimoProvider.id] = 'unavailable';
+    state.errors.push('mimo: required provider is disabled pending verified zero-cost access; alternate providers and independent compute are disabled for this request.');
+  }
+  return buildExecutionResult('provider-registry-exhausted', undefined, state);
+};
 
 /** Why the standing jobs can't use free Gemini right now, or null. */
 const standingGeminiProblem = (): string | null => {
