@@ -72,3 +72,20 @@ test('a source refusal never prints upstream text or unknown codes', () => {
     assert.deepEqual(dispatcherFailureReason(new Error('SCHEDULER_SOURCE_DENIED', { cause })), { reason: 'source_check' });
   }
 });
+
+test('a dropped, hanging or slow database is named, though pg gives no code', () => {
+  for (const [message, check] of [
+    ['Connection terminated unexpectedly', 'CONNECTION_LOST'],
+    ['Connection terminated', 'CONNECTION_LOST'],
+    ['Client has encountered a connection error and is not queryable', 'CONNECTION_LOST'],
+    ['timeout expired', 'CONNECT_TIMEOUT'],
+    ['Query read timeout', 'QUERY_TIMEOUT'],
+  ]) assert.deepEqual(dispatcherFailureReason(new Error(message)), { reason: 'database', check });
+  // Anything around a known message may be private, so only the whole message counts.
+  assert.deepEqual(dispatcherFailureReason(new Error('timeout expired for role:secret@host')), { reason: 'unexpected' });
+});
+
+test('a temporary DNS failure is a network error', () => {
+  const error = Object.assign(new Error('getaddrinfo EAI_AGAIN private-host'), { code: 'EAI_AGAIN' });
+  assert.deepEqual(dispatcherFailureReason(error), { reason: 'network', code: 'EAI_AGAIN' });
+});
