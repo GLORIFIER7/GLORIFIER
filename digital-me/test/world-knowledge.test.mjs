@@ -204,3 +204,21 @@ test('new multidisciplinary references are non-executing scoped candidates', () 
     assert.throws(() => prepareRegisteredKnowledgeCandidate(observation({sourceId:id,sourceUrl:'https://unrelated.example.org/'})));
   }
 });
+
+test('shared-memory sources cannot supply mutable provenance or bypass batch stability', () => {
+  const shared = Buffer.from(new SharedArrayBuffer(8));
+  shared.fill(42);
+  for (const sourceBytes of [shared, shared.subarray(1)]) {
+    const input = observation({sourceBytes});
+    assert.throws(() => prepareInternetKnowledgeCandidate(input), /invalid source bytes/);
+    assert.throws(() => prepareRegisteredKnowledgeCandidate(input), /invalid source bytes/);
+    assert.throws(() => prepareRegisteredKnowledgeBatch([observation(), input]), /invalid source bytes/);
+  }
+  let invoked = false;
+  const disguised = Buffer.from(new SharedArrayBuffer(8));
+  Object.defineProperty(disguised, 'buffer', {get() { invoked = true; return new ArrayBuffer(8); }});
+  assert.throws(() => prepareRegisteredKnowledgeBatch([observation({sourceBytes: disguised})]), /invalid source bytes/);
+  assert.equal(invoked, false);
+  const ordinary = observation({sourceBytes: Buffer.from(shared)});
+  assert.equal(prepareRegisteredKnowledgeBatch([ordinary]).totalSourceBytes, 8);
+});
