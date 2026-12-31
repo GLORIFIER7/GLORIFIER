@@ -139,3 +139,32 @@ test('distinguishes absent impact classification from a malformed null list', as
   assert.deepEqual(out.issueInventory.findings[0].impacts, []);
   await assert.rejects(fixture({ issue: issuePage(1, [{ ...finding, impacts: null }]) }).run(), { message: 'Malformed Sonar finding impacts' });
 });
+
+test('a gate with no evaluated metric cannot verify a pass', async () => {
+  const gate = { status: 'OK', ignoredConditions: false, conditions: [{ metricKey: 'new_coverage', status: 'NO_VALUE' }] };
+  await assert.rejects(fixture({ gate }).run(), /Inconsistent Sonar gate/);
+});
+
+test('CLI returns a failing exit code for missing evidence or a failed gate and emits only bounded evidence', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const script = fileURLToPath(new URL('./sonar-exact-evidence.mjs', import.meta.url));
+  for (const status of ['OK', 'ERROR', 'NO_VALUE']) {
+    const gate = { status: status === 'ERROR' ? 'ERROR' : 'OK', ignoredConditions: false, conditions: [{ ...condition, status }] };
+    const responses = [{ analyses: [analysis] }, { projectStatus: gate }, issuePage(1, [finding]), { analyses: [analysis] }];
+    const fixtureModule = 'const responses = ' + JSON.stringify(responses) +
+      '; globalThis.fetch = async () => Response.json(responses.shift());';
+    const result = spawnSync(process.execPath, [
+      '--import', 'data:text/javascript,' + encodeURIComponent(fixtureModule), script, project, revision,
+    ], { encoding: 'utf8', timeout: 10_000 });
+    assert.equal(result.status, status === 'OK' ? 0 : 1);
+    assert.doesNotMatch(result.stdout + result.stderr, /untrusted instructions/);
+    if (status === 'NO_VALUE') {
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, /Inconsistent Sonar gate/);
+    } else {
+      assert.equal(JSON.parse(result.stdout).qualityGate.status, status);
+      assert.equal(result.stderr, '');
+    }
+  }
+});
