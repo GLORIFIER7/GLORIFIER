@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { verifyCodingTarget } from '../src/coding-target.mjs';
 const R='GLORIFIER7/GLORIFIER', API='https://api.github.com', SHA='a'.repeat(40), HEAD='b'.repeat(40);
 const env={GITHUB_REPOSITORY:R,GITHUB_EVENT_NAME:'issue_comment',GITHUB_REF:'refs/heads/main',GITHUB_ACTOR_ID:'32674233',GITHUB_TRIGGERING_ACTOR:'GLORIFIER7',GITHUB_SHA:SHA};
@@ -29,14 +30,23 @@ test('owner target refuses an invalid immutable comment timestamp',async()=>{
   }
 });
 
-test('owner target checks actual process TLS setting even with a supplied context',async()=>{
-  const m=mock(), prior=process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-  try {
-    process.env.NODE_TLS_REJECT_UNAUTHORIZED='0';
-    await assert.rejects(run(m),/TLS verification/);
-    assert.equal(m.calls.length,0);
-  } finally {
-    if(prior===undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-    else process.env.NODE_TLS_REJECT_UNAUTHORIZED=prior;
-  }
+test('owner target checks actual process TLS setting even with a supplied context',()=>{
+  // Exercise the actual inherited setting only inside a credential-free child.
+  // No real request is possible through either the injected or global fetch.
+  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    let calls = 0;
+    const denyFetch = async () => { calls++; throw new Error('Fixture must not make a request'); };
+    globalThis.fetch = denyFetch;
+    const { verifyCodingTarget } = await import(${JSON.stringify(new URL('../src/coding-target.mjs', import.meta.url).href)});
+    await assert.rejects(verifyCodingTarget({ env: ${JSON.stringify(env)}, event: ${JSON.stringify(event)},
+      token: 'fake-token', fetcher: denyFetch }), /TLS verification/);
+    assert.equal(calls, 0);
+  `], {
+    env: { NODE_TLS_REJECT_UNAUTHORIZED: '0' },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
 });
