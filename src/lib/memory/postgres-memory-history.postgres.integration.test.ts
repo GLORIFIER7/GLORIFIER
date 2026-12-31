@@ -270,6 +270,8 @@ test('a linked import cannot start with a missing predecessor, but a migrated an
   const anchor = formatMemoryBundle([legacy]);
   await store.applyImport(mine, anchor, (await store.planImport(mine, anchor)).planSha256);
   assert.deepEqual(await store.history(mine, 'note'), [legacy]);
+  assert.deepEqual(await store.history(mine, 'note', 1, 2), []);
+  assert.deepEqual(await store.history(mine, 'note', 1, 1), []);
   assert.deepEqual(await store.get(mine, 'unrelated'), unrelated);
 });
 
@@ -377,6 +379,20 @@ for (const [later, retry] of [['right', 'is applied'], ['left', 'no longer match
     assert.deepEqual((await everything()).heads.map(head => [head.memory_key, head.dedup_sha256 === null]), [['left', false], ['right', true]]);
   });
 }
+
+test('an aborted transaction never reports its callback result as committed', async () => {
+  const first = await stored(draft('transaction'));
+  const before = await everything();
+  await assert.rejects(transaction(async query => {
+    await query('UPDATE glorifier_memory_heads SET content=$1', ['pending change']);
+    // Catching a statement error leaves PostgreSQL in the aborted state. COMMIT
+    // then succeeds on the wire with a ROLLBACK command tag.
+    await assert.rejects(query('SELECT 1 / 0'), { code: '22012' });
+    return 'stored';
+  }), /memory transaction did not commit/);
+  assert.deepEqual(await everything(), before);
+  assert.deepEqual(await store.get(mine, first.memoryKey), first);
+});
 
 test('a failure or lost connection halfway through a write leaves no part of it', async () => {
   const first = await stored(draft('note'));
@@ -648,6 +664,84 @@ test('historical read and selective restore reject corrupted scoped data without
   assert.deepEqual(await everything(), original);
   const restored = await store.revert(mine, first.memoryKey, 1, digest(second));
   assert.deepEqual([restored.outcome, restored.record?.version, restored.record?.content], ['stored', 3, first.content]);
+});
+
+test('single-revision history and restore verify the link across the page boundary', async () => {
+  const key = 'history-page';
+  const first = await stored(draft(key));
+  const second = (await store.revise(draft(key, { content: 'second' }), digest(first))).record!;
+  const third = (await store.revise(draft(key, { content: 'third' }), digest(second))).record!;
+  assert.deepEqual(await store.history(mine, key, 1), [third]);
+  assert.deepEqual(await store.history(mine, key, 1, 3), [second]);
+  assert.deepEqual(await store.history(mine, key, 1, 2), [first]);
+  assert.deepEqual(await store.history(mine, key, 1, 1), []);
+
+  // A valid row and its matching digest can still belong to a different history.
+  const fork = { ...first, content: 'different revision' };
+  await pool.query('UPDATE glorifier_memory_revisions SET line=$1, revision_sha256=$2 WHERE version=1',
+    [formatMemoryBundle([fork]).toString('utf8').slice(0, -1), digest(fork)]);
+  const before = await everything();
+  await assert.rejects(store.history(mine, key, 1, 2), /stored memory history integrity/);
+  await assert.rejects(store.revert(mine, key, 1, digest(third)), /stored memory history integrity/);
+  assert.deepEqual(await everything(), before);
+
+  // Two individually valid rows can agree with one another but not with the head.
+  const detached = { ...second, supersedesSha256: digest(fork) };
+  await pool.query('UPDATE glorifier_memory_revisions SET line=$1, revision_sha256=$2 WHERE version=2',
+    [formatMemoryBundle([detached]).toString('utf8').slice(0, -1), digest(detached)]);
+  const changed = await everything();
+  await assert.rejects(store.history(mine, key), /stored memory history integrity/);
+  await assert.rejects(store.revert(mine, key, 1, digest(third)), /stored memory history integrity/);
+  assert.deepEqual(await everything(), changed);
+});
+
+test('selective restore verifies each page against the preceding read and tolerates a lost reply', async () => {
+  const key = 'restore-pages';
+  const first = await stored(draft(key));
+  const chain = [first];
+  while (chain.length < 103) {
+    const previous = chain.at(-1)!;
+    chain.push({ ...previous, version: previous.version + 1, content: `revision ${previous.version + 1}`,
+      supersedesSha256: digest(previous) });
+  }
+  const bundle = formatMemoryBundle(chain);
+  await store.applyImport(mine, bundle, (await store.planImport(mine, bundle)).planSha256);
+  const head = chain.at(-1)!;
+  const fork = { ...first, content: 'unrelated history' };
+  const second = { ...chain[1], supersedesSha256: digest(fork) };
+  const third = { ...chain[2], supersedesSha256: digest(second) };
+  const replace = async (rows: MemoryRecordV2[]) => {
+    for (const record of rows) {
+      await pool.query('UPDATE glorifier_memory_revisions SET line=$1, revision_sha256=$2 WHERE version=$3',
+        [formatMemoryBundle([record]).toString('utf8').slice(0, -1), digest(record), record.version]);
+    }
+  };
+  // Simulate the cursor revision changing after the first 100 predecessors were read.
+  const changingStore = new PostgresMemoryHistoryStore(work => transaction(query => work(async (sql, values) => {
+    if (values?.[3] === 3 && sql.includes('FROM glorifier_memory_revisions')) {
+      await replace([fork, second, third]);
+    }
+    return query(sql, values);
+  })));
+  await assert.rejects(changingStore.revert(mine, key, 1, digest(head)), /stored memory history integrity/);
+  assert.deepEqual(await store.get(mine, key), head);
+  await replace(chain.slice(0, 3));
+  const back = await store.revert(mine, key, 1, digest(head));
+  assert.deepEqual([back.outcome, back.record?.version, back.record?.content], ['stored', 104, first.content]);
+  assert.deepEqual(await store.revert(mine, key, 1, digest(head)), { outcome: 'unchanged', record: back.record });
+});
+
+test('history refuses a missing successor, stale pointer or orphaned revision', async () => {
+  const key = 'history-pointer';
+  const first = await stored(draft(key));
+  const second = (await store.revise(draft(key, { content: 'second' }), digest(first))).record!;
+  await store.revise(draft(key, { content: 'third' }), digest(second));
+  await pool.query('DELETE FROM glorifier_memory_revisions WHERE version=2');
+  await assert.rejects(store.history(mine, key, 1, 2), /stored memory history integrity/);
+  await pool.query('UPDATE glorifier_memory_heads SET revision_sha256=$1', [digest(first)]);
+  await assert.rejects(store.history(mine, key, 1), /stored memory history integrity/);
+  await pool.query('DELETE FROM glorifier_memory_heads');
+  await assert.rejects(store.history(mine, key, 1), /stored memory history integrity/);
 });
 
 test('duplicate lookup refuses tampered or dangling head instead of returning a false duplicate', async () => {

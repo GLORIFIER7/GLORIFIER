@@ -317,8 +317,11 @@ test('v2 history and revert refuse tampered or foreign revision rows', async () 
       calls.push(sql);
       assert.match(sql, /^SELECT /, 'invalid history must never reach a write');
       assert.match(sql, /FROM glorifier_memory_revisions/);
+      assert.match(sql, /FROM glorifier_memory_heads/);
+      assert.match(sql, /version <= \$4 ORDER BY version DESC LIMIT \$5/);
       assert.deepEqual(values.slice(0, 3), [good.tenantId, good.subjectId, good.memoryKey]);
-      return { rows };
+      const head = { headRecordId: record.recordId, headVersion: rows[0]?.version, headSha256: rows[0]?.revisionSha256 };
+      return { rows: rows.map(value => ({ ...head, ...value })) };
     };
     return { calls, store: new PostgresMemoryHistoryStore(async work => work(query)) };
   };
@@ -328,6 +331,8 @@ test('v2 history and revert refuse tampered or foreign revision rows', async () 
     { ...row, version: '2' },
     { ...row, memoryKey: 'foreign-key' },
     { ...row, revisionSha256: 'f'.repeat(64) },
+    { ...row, headRecordId: 'mem_' + 'b'.repeat(32) },
+    { ...row, headSha256: 'f'.repeat(64) },
     { ...row, line: null },
   ]) {
     const mocked = subject([corrupt]);
