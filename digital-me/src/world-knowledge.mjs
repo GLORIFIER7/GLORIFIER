@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
-import { LIMITS, prepareInternetKnowledgeCandidate } from './knowledge-compute.mjs';
+import { LIMITS, checkedKnowledgeSourceByteLength, prepareInternetKnowledgeCandidate } from './knowledge-compute.mjs';
 
 const DOMAINS = new Set(['technology', 'research', 'standards', 'economics', 'health',
   'education', 'agriculture', 'general-knowledge', 'public-data', 'business', 'law-policy', 'environment']);
@@ -83,10 +83,7 @@ export function listWorldKnowledgeSources(domain) {
 
 function sourceByteLength(input) {
   if (!exactDataRecord(input, INPUT_KEYS) || typeof input.sourceId !== 'string') fail('invalid registered source observation');
-  const bytes = input.sourceBytes;
-  if (types.isProxy(bytes) || !Buffer.isBuffer(bytes) || Object.getPrototypeOf(bytes) !== Buffer.prototype ||
-      Object.hasOwn(bytes, 'byteLength') || bytes.byteLength < 1 || bytes.byteLength > LIMITS.maxSourceBytes) fail('invalid source bytes');
-  return bytes.byteLength;
+  return checkedKnowledgeSourceByteLength(input.sourceBytes);
 }
 
 /**
