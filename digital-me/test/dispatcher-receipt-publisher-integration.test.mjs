@@ -6,8 +6,12 @@ import {createReceiptPublisher} from '../src/dispatcher-receipt-publisher.mjs';
 import {recipeId,recipePaths,repairStatus,deriveRepair} from '../src/dispatcher-receipt-recipe.mjs';
 const repo='GLORIFIER7/GLORIFIER',root='/repos/'+repo,bot='glorifier-digital-me[bot]';
 const base='a'.repeat(40),head='d'.repeat(40),missionId='mission-coding-'+'c'.repeat(64);
-const source=recipePaths.map(path=>readFileSync(new URL('../../'+path,import.meta.url)));
-const state=repairStatus(source);
+// The fix has landed. Use exact historical inputs as data, including on
+// shallow CI checkouts. The production recipe checks both Git and SHA-256
+// identities before deriving the manifest. No historical code is executed.
+const source=['mission-dispatcher','dispatcher-provenance'].map(name=>
+  readFileSync(new URL('./fixtures/'+name+'.pre-repair.txt',import.meta.url)));
+assert.equal(repairStatus(source),'repair-required');
 function fixture(failAt=0){
   const manifest=deriveRepair(source), candidate={missionId,base,recipeId,status:'candidate-created',baselinePassed:true,redReproduced:true,greenPassed:true,...manifest};
   const fence={missionId,base,recipeId,digest:manifest.digest};
@@ -31,10 +35,10 @@ function fixture(failAt=0){
   const publish=createReceiptPublisher({api,assertFence:async()=>++guards!==failAt});
   return {publish,candidate,fence,writes,branch};
 }
-test('real recipe preimages yield only a fenced signed branch and draft', {skip:state==='already-applied'},async()=>{
+test('real recipe preimages yield only a fenced signed branch and draft',async()=>{
   const f=fixture();assert.deepEqual(await f.publish(f.candidate,f.fence),{pr:7,head});
   assert.equal(f.writes.length,3);assert.equal(f.writes[1].body.variables.input.expectedHeadOid,base);assert.equal(f.writes[2].body.draft,true);assert.equal(f.writes[2].body.head,f.branch);
 });
-test('each mutation has its own authorization fence', {skip:state==='already-applied'},async()=>{
+test('each mutation has its own authorization fence',async()=>{
   for(const n of [1,2,3]){const f=fixture(n);await assert.rejects(()=>f.publish(f.candidate,f.fence),/SIGNED_RECEIPT_PUBLICATION_DENIED/);assert.equal(f.writes.length,n-1);}
 });
