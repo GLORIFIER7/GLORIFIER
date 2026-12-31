@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {
   authorizeAgentAction,
+  authorizeAgentRequest,
+  registerAgentRequest,
   getAgent,
   listControlledAgents,
   pauseAgent,
@@ -289,4 +291,47 @@ test('revocation is terminal: a revoked agent cannot be paused, resumed or re-re
   assert.equal(authorizeAgentAction('agent-revoked-terminal', { capability: 'read.repository' }).reason, 'agent_revoked');
   assert.equal(revokeAgent('agent-revoked-terminal')?.lifecycle, 'revoked');
   assert.equal(revokeAgent('missing-agent'), null);
+});
+
+test('malformed optional scopes, approvals and risk flags cannot authorize an action', () => {
+  const id = 'agent-strict-runtime-inputs';
+  registerTestAgent(id);
+  const read = { capability: 'read.repository' };
+  for (const input of [null, [], { ...read, tool: '' }, { ...read, dataScope: null },
+    { ...read, risk: ['low'] }, { ...read, externallyIrreversible: 'true' }, { ...read, humanAuthorized: 1 },
+    Object.assign(Object.create({humanAuthorized: true}), {capability: 'deploy.production'}),
+    { capability: 'deploy.production', get humanAuthorized() { throw new Error('untrusted accessor'); } },
+  ]) {
+    assert.equal(authorizeAgentAction(id, input as Parameters<typeof authorizeAgentAction>[1]).allowed, false);
+  }
+  assert.equal(authorizeAgentAction(id, read).allowed, true);
+});
+
+test('invalid control-plane lists never overwrite a paused identity', () => {
+  const paused = registerTestAgent('agent-invalid-updates', {lifecycle:'paused'});
+  for (const key of ['allowedTools','allowedDataScopes','capabilities']) {
+    for (const malformed of ['browser', [null], [' '], [' untrimmed'], Array(1)]) {
+      assert.throws(() => registerAgent({...paused, lifecycle:'active', [key]:malformed}));
+      assert.deepEqual(getAgent(paused.agentId), paused);
+    }
+  }
+});
+
+test('HTTP adapters default only missing data and require a literal approval from the verified owner', () => {
+  const id = 'agent-http-boundary';
+  const valid = { agentId:id, role:'reader', capabilities:['read.repository'], lifecycle:'active' };
+  const agent = registerAgentRequest(valid);
+  assert.equal(agent.humanApprovalRequired, true);
+  for (const update of [{agentId:[id]}, {role:1}, {capabilities:[['read.repository']]},
+    {allowedTools:0}, {allowedDataScopes:null}, {riskLevel:false}, {humanApprovalRequired:'false'}]) {
+    assert.throws(() => registerAgentRequest({...valid, ...update}));
+    assert.deepEqual(getAgent(id), agent);
+  }
+  const action = {capability:'read.repository', humanAuthorized:true};
+  assert.equal(authorizeAgentRequest(id, action, true).allowed, true);
+  assert.equal(authorizeAgentRequest(id, action, false).allowed, false);
+  for (const field of [{humanAuthorized:'false'}, {humanAuthorized:[true]}, {humanAuthorized:false},
+    {dataScope:''}, {tool:0}, {risk:false}, {capability:['read.repository']}, {externallyIrreversible:0}]) {
+    assert.equal(authorizeAgentRequest(id, {...action, ...field}, true).allowed, false);
+  }
 });

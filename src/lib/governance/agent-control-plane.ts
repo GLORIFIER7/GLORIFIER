@@ -1,3 +1,4 @@
+import { policyData } from './geas-policy-engine';
 import { getCapabilityPolicy } from '../capability-authorization';
 
 export type AgentLifecycle = 'registered' | 'active' | 'paused' | 'quarantined' | 'revoked';
@@ -20,7 +21,20 @@ function cloneAgent(agent: AgentIdentity): AgentIdentity {
 const AGENT_RISK_LEVELS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'critical']);
 const AGENT_LIFECYCLES: ReadonlySet<string> = new Set(['registered', 'active', 'paused', 'quarantined', 'revoked']);
 
-export function registerAgent(input: Omit<AgentIdentity, 'registeredAt' | 'updatedAt'>): AgentIdentity {
+function copyScopeList(input: string[]): string[] {
+  if (!Array.isArray(input)) throw new Error('invalid agent policy list');
+  const result: string[] = [];
+  for (let i = 0; i < input.length; i++) {
+    const item = Object.getOwnPropertyDescriptor(input, i)?.value;
+    if (typeof item !== 'string' || !item || item !== item.trim()) throw new Error('invalid agent policy entry');
+    result.push(item);
+  }
+  return result;
+}
+
+export function registerAgent(request: Omit<AgentIdentity, 'registeredAt' | 'updatedAt'>): AgentIdentity {
+  const input = policyData(request);
+  if (!input) throw new Error('invalid agent registration');
   // An unknown risk level would otherwise be ignored when the effective risk is computed,
   // and an unknown lifecycle would be stored as-is. Reject both before anything is stored.
   if (typeof input.agentId !== 'string' || !input.agentId.trim()) throw new Error('agentId is required');
@@ -37,9 +51,9 @@ export function registerAgent(input: Omit<AgentIdentity, 'registeredAt' | 'updat
   if (existing?.lifecycle === 'revoked') throw new Error('agent is revoked; register a new agent identity instead');
   const value: AgentIdentity = {
     ...input,
-    capabilities: [...input.capabilities],
-    allowedTools: [...input.allowedTools],
-    allowedDataScopes: [...input.allowedDataScopes],
+    capabilities: copyScopeList(input.capabilities),
+    allowedTools: copyScopeList(input.allowedTools),
+    allowedDataScopes: copyScopeList(input.allowedDataScopes),
     registeredAt: existing?.registeredAt || now,
     updatedAt: now,
   };
@@ -53,23 +67,29 @@ export function getAgent(agentId: string): AgentIdentity | null {
 export function listControlledAgents(): AgentIdentity[] {
   return Array.from(agents.values(), cloneAgent);
 }
-export function authorizeAgentAction(agentId: string, action: {
+export function authorizeAgentAction(agentId: string, request: {
   capability: string; tool?: string; dataScope?: string; risk?: AgentActionRisk;
   externallyIrreversible?: boolean; humanAuthorized?: boolean;
 }) {
   const agent = agents.get(agentId);
   if (!agent) return { allowed: false, reason: 'agent_not_registered' as const };
   if (agent.lifecycle !== 'active') return { allowed: false, reason: `agent_${agent.lifecycle}` };
+  const action = policyData(request);
+  if (!action || typeof action.capability !== 'string' ||
+      (action.humanAuthorized !== undefined && typeof action.humanAuthorized !== 'boolean') ||
+      (action.externallyIrreversible !== undefined && typeof action.externallyIrreversible !== 'boolean')) {
+    return { allowed: false, reason: 'invalid_action' as const };
+  }
   if (!agent.capabilities.includes(action.capability)) return { allowed: false, reason: 'capability_denied' as const };
-  if (action.tool && !agent.allowedTools.includes(action.tool)) return { allowed: false, reason: 'tool_denied' as const };
-  if (action.dataScope && !agent.allowedDataScopes.includes(action.dataScope)) return { allowed: false, reason: 'data_scope_denied' as const };
+  if (action.tool !== undefined && !agent.allowedTools.includes(action.tool)) return { allowed: false, reason: 'tool_denied' as const };
+  if (action.dataScope !== undefined && !agent.allowedDataScopes.includes(action.dataScope)) return { allowed: false, reason: 'data_scope_denied' as const };
 
   // Capabilities must resolve to the central policy; client-supplied risk cannot lower that policy.
   const policy = getCapabilityPolicy(action.capability);
   if (!policy) return { allowed: false, reason: 'capability_policy_missing' as const };
 
   const riskRank: Record<AgentActionRisk, number> = { low: 0, medium: 1, high: 2, critical: 3 };
-  if (action.risk !== undefined && !Object.prototype.hasOwnProperty.call(riskRank, action.risk)) {
+  if (action.risk !== undefined && !AGENT_RISK_LEVELS.has(action.risk)) {
     return { allowed: false, reason: 'invalid_action_risk' as const };
   }
   const risks: AgentActionRisk[] = [agent.riskLevel, policy.risk];
@@ -119,4 +139,26 @@ export function resumeAgent(agentId: string) {
 /** Revocation is terminal and idempotent. */
 export function revokeAgent(agentId: string) {
   return transitionAgent(agentId, 'revoked');
+}
+
+/** Owner-only HTTP boundary. Default missing fields without converting
+ * malformed input into permissions or silently replacing the registry. */
+export function registerAgentRequest(body: unknown) {
+  const data = policyData(body as Parameters<typeof registerAgent>[0]);
+  if (!data) throw new Error('invalid agent registration');
+  const { agentId, role, capabilities = [], allowedTools = [], allowedDataScopes = [],
+    riskLevel = 'medium', lifecycle = 'registered', humanApprovalRequired = true } = data;
+  return registerAgent({agentId, role, capabilities, allowedTools, allowedDataScopes,
+    riskLevel, lifecycle, humanApprovalRequired});
+}
+
+export function authorizeAgentRequest(agentId: string, body: unknown, verifiedOwner: boolean) {
+  const data = policyData(body as Parameters<typeof authorizeAgentAction>[1]);
+  if (!data) return {allowed: false, reason: 'invalid_action' as const};
+  const {capability, tool, dataScope, risk = 'medium', externallyIrreversible, humanAuthorized} = data;
+  if (humanAuthorized !== undefined && typeof humanAuthorized !== 'boolean') {
+    return {allowed: false, reason: 'invalid_action' as const};
+  }
+  return authorizeAgentAction(agentId, {capability, tool, dataScope, risk, externallyIrreversible,
+    humanAuthorized: verifiedOwner === true && humanAuthorized === true});
 }

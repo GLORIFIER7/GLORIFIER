@@ -9,7 +9,37 @@ export interface PolicyResult { decision: PolicyDecision; reasons: string[]; }
 const ACTOR_TYPES: ReadonlySet<string> = new Set(['human', 'agent', 'system']);
 const RISK_LEVELS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'critical']);
 
-export function evaluateGeasPolicy(ctx: PolicyContext): PolicyResult {
+/** Authorization inputs are plain data. Never read approval or evidence from
+ * a prototype or execute an accessor while evaluating a decision. */
+export function policyData<T extends object>(input: T): T | null {
+  try {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const prototype = Object.getPrototypeOf(input);
+    if (prototype !== null && prototype !== Object.prototype) return null;
+    const snapshot = Object.create(null);
+    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input))) {
+      if (!Object.hasOwn(descriptor, 'value')) return null;
+      snapshot[key] = descriptor.value;
+    }
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function evaluateGeasPolicy(input: PolicyContext): PolicyResult {
+  const ctx = policyData(input);
+  if (!ctx) return { decision: 'deny', reasons: ['invalid policy context'] };
+  if ([ctx.hasEvidence, ctx.evidenceVerified, ctx.externallyIrreversible, ctx.estimatedRevenue, ctx.verifiedRevenue]
+    .some(flag => flag !== undefined && typeof flag !== 'boolean')) {
+    return { decision: 'deny', reasons: ['invalid policy evidence or action flag'] };
+  }
+  if (ctx.estimatedRevenue && ctx.verifiedRevenue) {
+    return { decision: 'deny', reasons: ['estimated value cannot be treated as verified revenue'] };
+  }
+  if (ctx.evidenceVerified && ctx.hasEvidence === false) {
+    return { decision: 'deny', reasons: ['verified evidence cannot be absent'] };
+  }
   const reasons: string[] = [];
   // Callers (including HTTP request bodies) can send values outside the declared types.
   // An unrecognised actor or risk level must never fall through to 'allow'.
@@ -45,6 +75,14 @@ export function getGeasPolicy() {
  * establish identity or grant approval. The preview never authorizes execution.
  */
 export function evaluateGeasPolicyPreview(input: unknown): PolicyResult & { executionAuthorized: false } {
+  try {
+    return previewPolicyData(input);
+  } catch {
+    return {decision: 'deny', reasons: ['invalid policy preview input'], executionAuthorized: false};
+  }
+}
+
+function previewPolicyData(input: unknown): PolicyResult & { executionAuthorized: false } {
   const deny = (reason: string) => ({
     decision: 'deny' as const, reasons: [reason], executionAuthorized: false as const,
   });
