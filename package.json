@@ -232,7 +232,7 @@
     "uuid": "^11.1.1",
     "rimraf": {
       ".": "$rimraf",
-      "glob": "14.0.6"
+      "glob": "15.0.14"
     },
     "picomatch": "file:vendor/picomatch",
     "@capacitor/cli": {
