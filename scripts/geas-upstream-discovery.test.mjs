@@ -515,3 +515,15 @@ test('the whole-inventory command says that its request budget ran out', () => {
   assert.match(run.stderr, /request budget exhausted; use explicit page mode/);
   assert.match(run.stderr, /requests 100$/);
 });
+
+test('SQLite remains a pinned repository without enumerating a personal account', async () => {
+  let calls = 0;
+  await assert.rejects(discoverOrganization('sqlite', {
+    fetchImpl: async () => { calls++; return response([]); },
+  }), /organization discovery/);
+  assert.equal(calls, 0);
+  const source = findRegisteredOwner('sqlite');
+  assert.equal(source.source, 'github_repository');
+  assert.equal(source.allow_read_only_discovery, false);
+  assert.ok(config.candidates.some(c => c.repository === 'sqlite/sqlite' && c.upstream_observation));
+});
