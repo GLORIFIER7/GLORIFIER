@@ -26,7 +26,7 @@ const checks = ['enabled', 'ownerAuthorized', 'isolationVerified', 'integrityVer
 const fields = [...checks, 'packageVersion', 'sourceSha', 'observedAt', 'artifactFormat',
   'artifactBytes', 'artifactSha256', 'recordSha256'];
 
-function readHost(input) {
+function copyHostFields(input) {
   check(!types.isProxy(input) && plain(input) && Object.getPrototypeOf(input) === Object.prototype);
   check(Reflect.ownKeys(input).length === fields.length);
   const host = Object.create(null);
@@ -35,14 +35,23 @@ function readHost(input) {
     check(descriptor && Object.hasOwn(descriptor, 'value'));
     host[key] = descriptor.value;
   }
+  return host;
+}
+
+function checkCaptureTime(observedAt) {
+  check(typeof observedAt === 'string' && observedAt.length === 24);
+  const time = new Date(observedAt);
+  check(time.getTime() <= Date.now() && time.toISOString() === observedAt);
+}
+
+function readHost(input) {
+  const host = copyHostFields(input);
   check(checks.every(key => host[key] === true));
   check(pins.has(host.packageVersion) && pins.get(host.packageVersion) === host.sourceSha);
   check(['asar', 'directory'].includes(host.artifactFormat));
   check(count(host.artifactBytes) && host.artifactBytes > 0 && host.artifactBytes <= maxArtifact);
   check(digest(host.recordSha256) && digest(host.artifactSha256));
-  check(typeof host.observedAt === 'string' && host.observedAt.length === 24);
-  const time = new Date(host.observedAt);
-  check(time.getTime() <= Date.now() && time.toISOString() === host.observedAt);
+  checkCaptureTime(host.observedAt);
   return host;
 }
 
@@ -56,31 +65,44 @@ function snapshot(bytes, limit) {
   return new Uint8Array(bytes);
 }
 
-// Bound nesting before JSON.parse. Count key separators outside strings and
-// compare with parsed keys so duplicate names (including escapes) cannot vanish.
+function countToken(token, totals) {
+  if ('{['.includes(token)) check(++totals.depth <= 40);
+  else if ('}]'.includes(token)) totals.depth--;
+  else if (token === ':') check(++totals.members <= 60_000);
+  else if (token === ',') check(++totals.separators < 100_000);
+}
+
+// Bound nesting before JSON.parse. Only count punctuation outside strings.
+function countMembers(text) {
+  const totals = { depth: 0, members: 0, separators: 0 };
+  let quoted = false;
+  for (let index = 0; index < text.length; index++) {
+    const token = text[index];
+    if (token === '"') quoted = !quoted;
+    else if (!quoted) countToken(token, totals);
+    else if (token === '\\') index++;
+  }
+  return totals.members;
+}
+
+function checkToken(key, value, context) {
+  check(key.isWellFormed() && key !== '__proto__');
+  if (typeof value === 'string') check(value.isWellFormed());
+  // Check the spelling before accepting a rounded or underflowed Number.
+  if (typeof value === 'number') {
+    check(Math.abs(value) <= Number.MAX_SAFE_INTEGER);
+    check(context.source === JSON.stringify(value));
+  }
+}
+
 function parseReport(bytes) {
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  let quoted = false, depth = 0, members = 0, separators = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quoted && c === '\\') i++;
-    else if (c === '"') quoted = !quoted;
-    else if (!quoted) {
-      if (c === '{' || c === '[') check(++depth <= 40);
-      if (c === '}' || c === ']') depth--;
-      if (c === ':') check(++members <= 60_000);
-      if (c === ',') check(++separators < 100_000);
-    }
-  }
+  let members = countMembers(text);
   let remaining = 100_000;
   const record = JSON.parse(text, (key, value, context) => {
     check(--remaining >= 0);
-    // Check the spelling before accepting a rounded or underflowed Number.
-    if (typeof value === 'number') {
-      check(Math.abs(value) <= Number.MAX_SAFE_INTEGER && context.source === JSON.stringify(value));
-    }
-    if (typeof value === 'string') check(value.isWellFormed());
-    check(key.isWellFormed() && key !== '__proto__');
+    checkToken(key, value, context);
+    // A duplicate key, including an escaped alias, would leave an extra colon.
     if (plain(value)) members -= Object.keys(value).length;
     return value;
   });
@@ -96,11 +118,12 @@ function compareKeys(left, right) {
 
 // Sort even integer-like keys lexically. Arrays retain order.
 function canonical(value) {
-  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (!plain(value)) return JSON.stringify(value);
-  return '{' + Object.keys(value).sort(compareKeys).map(k => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}';
+  const entries = Object.keys(value).sort(compareKeys).map(key => `${JSON.stringify(key)}:${canonical(value[key])}`);
+  return `{${entries.join(',')}}`;
 }
-const tag = (prefix, value) => prefix + '_' + hash(canonical(value));
+const tag = (prefix, value) => `${prefix}_${hash(canonical(value))}`;
 const matches = (a, b) => canonical(a) === canonical(b);
 
 function exact(input, required, optional = []) {
@@ -112,10 +135,10 @@ const semantics = ['subject', 'provider', 'analysis_profile', 'predicate_type', 
   'raw_result', 'normalized_result', 'confidence', 'authority', 'environment', 'limitations',
   'relationship_coverage', 'locations', 'evidence_links'];
 
-function checkRecord(record, host) {
+function checkEnvelope(record) {
   exact(record, ['evidence_id', 'evidence_format', ...semantics], ['caller_input_path', 'caller_input_paths']);
-  check(record.evidence_format === 2 && record.operation === REA.tool &&
-    record.predicate_type === 'rea.javascript-application-analysis');
+  check(record.evidence_format === 2);
+  check(record.operation === REA.tool && record.predicate_type === 'rea.javascript-application-analysis');
   check(matches(record.provider, {
     id: 'rea-javascript-application', name: 'REA JavaScript application analyzer', version: '1',
   }));
@@ -123,38 +146,55 @@ function checkRecord(record, host) {
   for (const key of ['raw_result', 'environment', 'analysis_profile', 'relationship_coverage']) {
     check(record[key] === null);
   }
-  check(matches(record.evidence_links, []) &&
-    matches(record.locations, [{ kind: 'artifact-path', path: 'artifact-root' }]));
+  check(matches(record.evidence_links, []));
+  check(matches(record.locations, [{ kind: 'artifact-path', path: 'artifact-root' }]));
+}
+
+function checkCallerPaths(record) {
+  if (Object.hasOwn(record, 'caller_input_path')) check(nonempty(record.caller_input_path));
+  if (!Object.hasOwn(record, 'caller_input_paths')) return;
+  check(plain(record.caller_input_paths));
+  for (const [key, paths] of Object.entries(record.caller_input_paths)) {
+    check(nonempty(key));
+    check(Array.isArray(paths) ? paths.every(nonempty) : nonempty(paths));
+  }
+}
+
+function checkIdentity(record, host) {
   exact(record.subject, ['identity', 'name', 'local_path']);
   const { identity, name, local_path: path } = record.subject;
   check(nonempty(name) && nonempty(path));
-  check(!Object.hasOwn(record, 'caller_input_path') || nonempty(record.caller_input_path));
-  if (Object.hasOwn(record, 'caller_input_paths')) {
-    check(plain(record.caller_input_paths));
-    for (const [key, paths] of Object.entries(record.caller_input_paths)) {
-      check(nonempty(key) && (nonempty(paths) || (Array.isArray(paths) && paths.every(nonempty))));
-    }
-  }
   check(matches(identity, { kind: 'file', format: host.artifactFormat, sha256: host.artifactSha256,
     architecture: null, selection: null }));
   const semantic = Object.fromEntries(semantics.map(k => [k, record[k]]));
   semantic.subject = identity;
   check(record.evidence_id === tag('ev', semantic));
+}
 
-  const result = record.normalized_result;
-  exact(result, ['input_path', 'format', 'root_artifact_sha256', 'inventory_manifest_id',
-    'inventory_graph_sha256', 'integrity_contradictions', 'graph', 'summary', 'statistics',
-    'limitations', 'semantic_graph'], ['source_selection', 'route_inventory']);
+function checkInvocation(record, result, host) {
   const parameters = record.parameters;
   exact(parameters, ['input_path', 'format', 'integrity_policy'], ['semantic_precision',
     'semantic_analysis', 'max_semantic_nodes', 'max_semantic_nodes_per_file', 'max_semantic_unknowns',
     'max_semantic_unknowns_per_file', 'source_paths', 'max_heap_mb', 'analysis_timeout_ms']);
   check(parameters.integrity_policy === 'fail' && ['auto', host.artifactFormat].includes(parameters.format));
-  check(nonempty(parameters.input_path) && result.input_path === path && result.format === host.artifactFormat);
+  // REA records the caller's original spelling but resolves the subject and result paths.
+  check(nonempty(parameters.input_path));
+  check(result.input_path === record.subject.local_path && result.format === host.artifactFormat);
   check(Object.hasOwn(parameters, 'source_paths') === Object.hasOwn(result, 'source_selection'));
   if (result.source_selection !== undefined) {
     check(matches(parameters.source_paths, result.source_selection.requested_paths));
   }
+}
+
+function checkRecord(record, host) {
+  checkEnvelope(record);
+  checkCallerPaths(record);
+  checkIdentity(record, host);
+  const result = record.normalized_result;
+  exact(result, ['input_path', 'format', 'root_artifact_sha256', 'inventory_manifest_id',
+    'inventory_graph_sha256', 'integrity_contradictions', 'graph', 'summary', 'statistics',
+    'limitations', 'semantic_graph'], ['source_selection', 'route_inventory']);
+  checkInvocation(record, result, host);
   check(result.root_artifact_sha256 === host.artifactSha256 && digest(result.inventory_graph_sha256));
   check(typeof result.inventory_manifest_id === 'string' && /^agm_[a-f0-9]{64}$/u.test(result.inventory_manifest_id));
   check(matches(result.integrity_contradictions, []) && matches(record.limitations, result.limitations));
@@ -162,23 +202,33 @@ function checkRecord(record, host) {
   return result;
 }
 
-function graphNodes(graph, prefix, schema) {
-  const { graph_id: id, ...content } = graph;
-  check(graph.schema === schema && id === tag(prefix, content));
-  check(Array.isArray(graph.nodes) && graph.nodes.length > 0);
+function collectNodeIds(nodes, prefix) {
+  check(Array.isArray(nodes) && nodes.length > 0);
   const ids = new Set();
-  for (const { node_id, kind, identity } of graph.nodes) {
+  for (const { node_id, kind, identity } of nodes) {
     check(nonempty(kind) && plain(identity) && !ids.has(node_id));
-    check(node_id === tag(prefix + '_node', { kind, identity }));
+    check(node_id === tag(`${prefix}_node`, { kind, identity }));
     ids.add(node_id);
   }
-  check(Array.isArray(graph.root_node_ids) && graph.root_node_ids.length > 0 &&
-    new Set(graph.root_node_ids).size === graph.root_node_ids.length && graph.root_node_ids.every(key => ids.has(key)));
+  return ids;
+}
+
+function checkGraphMetadata(graph) {
   const { status, truncated, limits } = graph.coverage;
   check(['complete', 'partial', 'unknown', 'unavailable'].includes(status));
   check(typeof truncated === 'boolean' && Array.isArray(limits));
   if (truncated) check(status === 'partial' && limits.length > 0);
   check(Array.isArray(graph.limitations) && graph.limitations.every(nonempty));
+}
+
+function graphNodes(graph, prefix, schema) {
+  const { graph_id: id, ...content } = graph;
+  check(graph.schema === schema && id === tag(prefix, content));
+  const ids = collectNodeIds(graph.nodes, prefix);
+  const roots = graph.root_node_ids;
+  check(Array.isArray(roots) && roots.length > 0);
+  check(new Set(roots).size === roots.length && roots.every(key => ids.has(key)));
+  checkGraphMetadata(graph);
   return ids;
 }
 
@@ -213,11 +263,21 @@ const familyOf = new Map(families.flatMap(name => relationTypes[name].map(type =
 function checkCoverage(coverage, limitations) {
   const { status, truncated, omitted_count: omitted, limits } = coverage;
   check(['complete', 'partial', 'unknown', 'unavailable'].includes(status));
-  check(typeof truncated === 'boolean' && Array.isArray(limits) && (omitted === null || count(omitted)));
-  if (truncated) check(status === 'partial' && limits.length > 0 && omitted !== 0);
+  check(typeof truncated === 'boolean');
+  check(Array.isArray(limits));
+  check(nullableCount(omitted));
+  if (truncated) {
+    check(status === 'partial');
+    check(limits.length > 0);
+    check(omitted !== 0);
+  }
   if (status === 'complete') check(omitted === 0);
   else check(limitations.length > 0);
-  if (status === 'unknown' || status === 'unavailable') check(omitted === null);
+  if (['unknown', 'unavailable'].includes(status)) check(omitted === null);
+}
+
+function nullableCount(value) {
+  return value === null || count(value);
 }
 
 function unavailable(value) {
@@ -236,73 +296,117 @@ function checkLocation(location, state) {
   }
 }
 
+function checkArtifact(artifact) {
+  if (artifact.available === true) {
+    exact(artifact, ['available', 'artifact_id', 'sha256']);
+    check(digest(artifact.sha256));
+    check(artifact.artifact_id === `art_${artifact.sha256}`);
+  } else unavailable(artifact);
+}
+
+const artifactAuthorities = ['artifact-bytes', 'ast-static-analysis', 'controlled-replay',
+  'native-analysis-provider', 'managed-static-analysis'];
+const inferredAuthorities = ['static-relationship-inference', 'cross-layer-reconciliation', 'cross-version-comparison'];
+const uncertainStates = ['unknown', 'unavailable'];
+
+function checkAuthority({ authority, state, artifact }) {
+  if (artifactAuthorities.includes(authority)) check(state === 'unavailable' || artifact.available);
+  else if (inferredAuthorities.includes(authority)) check(state === 'inferred');
+  else if (authority === 'unknown') check(uncertainStates.includes(state));
+  else check(['historical-reference', 'passive-cdp-runtime', 'user-assertion'].includes(authority));
+}
+
+function checkConfidence({ state, confidence, limitations }) {
+  if (state !== 'observed') check(limitations.length > 0);
+  if (uncertainStates.includes(state)) check(confidence === 'unknown');
+  else if (state === 'inferred') check(['high', 'medium', 'low'].includes(confidence));
+  else {
+    check(state === 'observed');
+    check(['exact', 'high', 'medium', 'low'].includes(confidence));
+  }
+}
+
 function checkContext(context) {
   exact(context, ['artifact', 'authority', 'state', 'confidence', 'extractor', 'coverage', 'limitations', 'evidence_ids']);
-  const { artifact, authority, state, confidence, extractor, limitations, evidence_ids } = context;
-  check(Array.isArray(limitations) && limitations.every(nonempty));
+  const { artifact, extractor, limitations, evidence_ids } = context;
+  check(Array.isArray(limitations));
+  check(limitations.every(nonempty));
   checkCoverage(context.coverage, limitations);
-  check(Array.isArray(evidence_ids) && evidence_ids.every(id => nonempty(id) && /^ev_[a-f0-9]{64}$/u.test(id)));
+  check(Array.isArray(evidence_ids));
+  check(evidence_ids.every(id => nonempty(id) && /^ev_[a-f0-9]{64}$/u.test(id)));
   exact(extractor, ['name', 'version', 'operation', 'executable_sha256']);
   check([extractor.name, extractor.version, extractor.operation].every(nonempty));
   check(extractor.executable_sha256 === null || digest(extractor.executable_sha256));
-  if (artifact.available === true) {
-    exact(artifact, ['available', 'artifact_id', 'sha256']);
-    check(digest(artifact.sha256) && artifact.artifact_id === 'art_' + artifact.sha256);
-  } else unavailable(artifact);
-  const backed = ['artifact-bytes', 'ast-static-analysis', 'controlled-replay', 'native-analysis-provider',
-    'managed-static-analysis'];
-  const inferred = ['static-relationship-inference', 'cross-layer-reconciliation', 'cross-version-comparison'];
-  const uncertain = state === 'unknown' || state === 'unavailable';
-  if (backed.includes(authority)) check(state === 'unavailable' || artifact.available);
-  else if (inferred.includes(authority)) check(state === 'inferred');
-  else if (authority === 'unknown') check(uncertain);
-  else check(['historical-reference', 'passive-cdp-runtime', 'user-assertion'].includes(authority));
-  if (state !== 'observed') check(limitations.length > 0);
-  if (uncertain) check(confidence === 'unknown');
-  else if (state === 'inferred') check(['high', 'medium', 'low'].includes(confidence));
-  else check(state === 'observed' && ['exact', 'high', 'medium', 'low'].includes(confidence));
+  checkArtifact(artifact);
+  checkAuthority(context);
+  checkConfidence(context);
+}
+
+function checkObservation(observation, nodeId, ids) {
+  const { observation_id: id, ...content } = observation;
+  check(!ids.has(id));
+  check(id === tag('jag_observation', { ...content, node_id: nodeId }));
+  ids.add(id);
+  const { location, ...context } = content.evidence;
+  checkContext(context);
+  checkLocation(location, context.state);
+}
+
+function checkInventoryRoot(node, { evidence, properties }, inventory) {
+  check(node.kind === 'artifact');
+  check(node.identity.strategy === 'content-digest');
+  check(node.identity.sha256 === inventory.root);
+  check(evidence.artifact.available === true);
+  check(evidence.artifact.sha256 === inventory.root);
+  check(evidence.artifact.artifact_id === `art_${inventory.root}`);
+  check(evidence.state === 'observed');
+  check(evidence.authority === 'artifact-bytes');
+  check(evidence.confidence === 'exact');
+  check(properties.format === inventory.format);
+  check(properties.bytes === inventory.bytes);
+  check(properties.inventory_artifact_id === inventory.inventoryId);
+  check(properties.inventory_manifest_id === inventory.manifest);
+  check(properties.inventory_graph_sha256 === inventory.graphSha);
 }
 
 function checkInventory(result, host) {
   const { graph, root_artifact_sha256: root, inventory_graph_sha256: graphSha } = result;
   const inventoryId = tag('art', { sha256: root });
   const manifest = tag('agm', { graph_sha256: graphSha, root_artifact_id: inventoryId });
-  check(result.inventory_manifest_id === manifest && matches(result.limitations, graph.limitations));
+  check(result.inventory_manifest_id === manifest);
+  check(matches(result.limitations, graph.limitations));
+  const inventory = { root, graphSha, inventoryId, manifest, format: host.artifactFormat,
+    bytes: host.artifactFormat === 'asar' ? host.artifactBytes : 0 };
   let found = false;
   const ids = new Set();
   for (const node of graph.nodes) {
-    check(Array.isArray(node.observations) && node.observations.length > 0);
-    for (const { observation_id: id, ...obs } of node.observations) {
-      check(!ids.has(id) && id === tag('jag_observation', { ...obs, node_id: node.node_id }));
-      ids.add(id);
-      const { evidence: e, properties: p } = obs;
-      const { location, ...context } = e;
-      checkContext(context);
-      checkLocation(location, e.state);
-      if (e.extractor.operation !== 'inventory-root') continue;
+    check(Array.isArray(node.observations));
+    check(node.observations.length > 0);
+    for (const observation of node.observations) {
+      checkObservation(observation, node.node_id, ids);
       // Package entry points may be the graph roots. Locate the inventory by observation.
-      check(!found && node.kind === 'artifact' && node.identity.strategy === 'content-digest');
-      check(node.identity.sha256 === root && e.artifact.available === true &&
-        e.artifact.sha256 === root && e.artifact.artifact_id === 'art_' + root);
-      check(e.state === 'observed' && e.authority === 'artifact-bytes' && e.confidence === 'exact');
-      check(p.format === host.artifactFormat && p.bytes === (p.format === 'asar' ? host.artifactBytes : 0));
-      check(p.inventory_artifact_id === inventoryId && p.inventory_manifest_id === manifest &&
-        p.inventory_graph_sha256 === graphSha);
-      found = true;
+      if (observation.evidence.extractor.operation === 'inventory-root') {
+        check(!found);
+        checkInventoryRoot(node, observation, inventory);
+        found = true;
+      }
     }
   }
   check(found);
 }
 
-function checkReferences(graph, nodes) {
-  const contexts = new Map(), used = new Set(), unknowns = new Map();
-  check(Array.isArray(graph.evidence_contexts) && Array.isArray(graph.unknowns) &&
-    Array.isArray(graph.fingerprints));
+function collectContextStates(graph) {
+  const contexts = new Map();
+  check(Array.isArray(graph.evidence_contexts));
+  check(Array.isArray(graph.unknowns));
+  check(Array.isArray(graph.fingerprints));
   for (const { context_id: id, ...context } of graph.evidence_contexts) {
-    check(!contexts.has(id) && id === tag('jsrg_evidence', context));
+    check(!contexts.has(id));
+    check(id === tag('jsrg_evidence', context));
     checkContext(context);
     contexts.set(id, context.state);
   }
+  const used = new Set();
   for (const list of [graph.nodes, graph.relations, graph.unknowns, graph.fingerprints]) {
     for (const { evidence } of list) {
       exact(evidence, ['context_id', 'location']);
@@ -312,99 +416,165 @@ function checkReferences(graph, nodes) {
     }
   }
   check(used.size === contexts.size);
-  const functions = new Set(graph.nodes.filter(n => n.kind === 'function').map(n => n.node_id));
+  return contexts;
+}
+
+function checkUnknowns(facts, nodes, contexts) {
+  const unknowns = new Map();
+  for (const { unknown_id: id, ...fact } of facts) {
+    check(!unknowns.has(id));
+    check(id === tag('jsrg_unknown', fact));
+    check(families.includes(fact.family));
+    check(fact.node_id === null || nodes.has(fact.node_id));
+    check(Array.isArray(fact.candidate_node_ids));
+    check(fact.candidate_node_ids.every(candidate => nodes.has(candidate)));
+    check(uncertainStates.includes(contexts.get(fact.evidence.context_id)));
+    check(nonempty(fact.reason));
+    check(nonempty(fact.detail));
+    check(Array.isArray(fact.relation_kinds));
+    check(fact.relation_kinds.length > 0);
+    check(fact.relation_kinds.every(kind => familyOf.get(kind) === fact.family));
+    unknowns.set(id, fact.family);
+  }
+  return unknowns;
+}
+
+function checkFingerprints(fingerprints, functions) {
+  const fingerprintIds = new Set();
+  for (const fingerprint of fingerprints) {
+    const { function_node_id, algorithm, fingerprint_sha256, fingerprint_id, components, status, limitations } = fingerprint;
+    check(functions.has(function_node_id));
+    check(algorithm === 'rea.javascript-semantic-function');
+    check(!fingerprintIds.has(fingerprint_id));
+    fingerprintIds.add(fingerprint_id);
+    check(plain(components));
+    check(hash(canonical(components)) === fingerprint_sha256);
+    check(fingerprint_id === tag('jsrg_fingerprint', { function_node_id, algorithm, fingerprint_sha256 }));
+    // Both pinned producer schemas require an explicit coverage state and
+    // limitations for an incomplete fingerprint, even when its digest matches.
+    check(['complete', 'partial', 'unavailable'].includes(status));
+    check(Array.isArray(limitations));
+    check(limitations.every(nonempty));
+    if (status !== 'complete') check(limitations.length > 0);
+  }
+}
+
+function checkReferences(graph, nodes) {
+  const contexts = collectContextStates(graph);
+  const functions = new Set(graph.nodes.filter(node => node.kind === 'function').map(node => node.node_id));
   for (const node of graph.nodes) check(node.function_node_id === null || functions.has(node.function_node_id));
   for (const relation of graph.relations) {
     check(relation.source_node_id !== relation.target_node_id);
     check(['resolved', 'candidate'].includes(relation.resolution));
     if (relation.resolution === 'candidate') check(contexts.get(relation.evidence.context_id) !== 'observed');
   }
-  for (const { unknown_id: id, ...fact } of graph.unknowns) {
-    check(!unknowns.has(id) && id === tag('jsrg_unknown', fact) && families.includes(fact.family));
-    check(fact.node_id === null || nodes.has(fact.node_id));
-    check(Array.isArray(fact.candidate_node_ids) && fact.candidate_node_ids.every(n => nodes.has(n)));
-    check(['unknown', 'unavailable'].includes(contexts.get(fact.evidence.context_id)));
-    check(nonempty(fact.reason) && nonempty(fact.detail) && Array.isArray(fact.relation_kinds) &&
-      fact.relation_kinds.length > 0 && fact.relation_kinds.every(kind => familyOf.get(kind) === fact.family));
-    unknowns.set(id, fact.family);
-  }
-  const fingerprintIds = new Set();
-  for (const f of graph.fingerprints) {
-    const { function_node_id, algorithm, fingerprint_sha256 } = f;
-    check(functions.has(function_node_id) && algorithm === 'rea.javascript-semantic-function');
-    check(!fingerprintIds.has(f.fingerprint_id));
-    fingerprintIds.add(f.fingerprint_id);
-    check(plain(f.components) && hash(canonical(f.components)) === fingerprint_sha256);
-    check(f.fingerprint_id === tag('jsrg_fingerprint', { function_node_id, algorithm, fingerprint_sha256 }));
-    // Both pinned producer schemas require an explicit coverage state and
-    // limitations for an incomplete fingerprint, even when its digest matches.
-    check(['complete', 'partial', 'unavailable'].includes(f.status) &&
-      Array.isArray(f.limitations) && f.limitations.every(nonempty));
-    if (f.status !== 'complete') check(f.limitations.length > 0);
-  }
+  const unknowns = checkUnknowns(graph.unknowns, nodes, contexts);
+  checkFingerprints(graph.fingerprints, functions);
   return unknowns;
 }
 
-function checkFamilies(graph, unknowns) {
-  const coverage = graph.coverage;
-  check(Array.isArray(coverage.families) && coverage.families.length === families.length);
-  const omitted = coverage.omitted_unknown_occurrences;
+function incompleteFamilies(coverage, unknowns) {
   const incomplete = new Set(unknowns.values());
+  const omitted = coverage.omitted_unknown_occurrences;
   if (omitted !== undefined) {
-    check(Array.isArray(omitted) && omitted.length > 0 && coverage.truncated);
+    check(Array.isArray(omitted));
+    check(omitted.length > 0);
+    check(coverage.truncated);
     for (const entry of omitted) {
-      check(families.includes(entry.family) && nonempty(entry.reason) && count(entry.occurrences) && entry.occurrences > 0);
+      check(families.includes(entry.family));
+      check(nonempty(entry.reason));
+      check(count(entry.occurrences));
+      check(entry.occurrences > 0);
       incomplete.add(entry.family);
     }
   }
-  if (coverage.truncated) check(coverage.omitted_nodes !== 0 || coverage.omitted_relations !== 0 || omitted);
-  const pending = new Map(unknowns);
-  let omittedTotal = 0, allKnown = true;
+  return incomplete;
+}
+
+function retainedRelations(relations) {
   const retained = new Map(families.map(name => [name, 0]));
-  for (const { relation } of graph.relations) {
+  for (const { relation } of relations) {
     const family = familyOf.get(relation);
     check(family !== undefined);
     retained.set(family, retained.get(family) + 1);
   }
+  return retained;
+}
+
+function checkFamily(family, pending, incomplete, retained) {
+  check(['complete', 'partial', 'unknown', 'unsupported'].includes(family.status));
+  check(count(family.retained_relations));
+  check(nullableCount(family.omitted_relations));
+  check(Array.isArray(family.unknown_ids));
+  for (const id of family.unknown_ids) {
+    check(pending.get(id) === family.family);
+    check(pending.delete(id));
+  }
+  if (family.status === 'complete') {
+    check(family.omitted_relations === 0);
+    check(!incomplete.has(family.family));
+  }
+  check(family.retained_relations === retained.get(family.family));
+}
+
+function checkFamilies(graph, unknowns) {
+  const { coverage } = graph;
+  check(Array.isArray(coverage.families));
+  check(coverage.families.length === families.length);
+  const incomplete = incompleteFamilies(coverage, unknowns);
+  const retained = retainedRelations(graph.relations);
+  const pending = new Map(unknowns);
+  let omittedTotal = 0;
+  let allKnown = true;
   for (const [index, family] of coverage.families.entries()) {
-    check(family.family === families[index] && ['complete', 'partial', 'unknown', 'unsupported'].includes(family.status));
-    check(count(family.retained_relations) && (family.omitted_relations === null || count(family.omitted_relations)));
+    check(family.family === families[index]);
+    checkFamily(family, pending, incomplete, retained);
     if (family.omitted_relations === null) allKnown = false;
     else omittedTotal += family.omitted_relations;
-    check(Array.isArray(family.unknown_ids));
-    for (const id of family.unknown_ids) check(pending.get(id) === family.family && pending.delete(id));
-    if (family.status === 'complete') check(family.omitted_relations === 0 && !incomplete.has(family.family));
-    check(family.retained_relations === retained.get(family.family));
   }
-  check(pending.size === 0 && count(omittedTotal));
+  check(pending.size === 0);
+  check(count(omittedTotal));
   if (coverage.omitted_relations !== null) {
     check(allKnown ? omittedTotal === coverage.omitted_relations : omittedTotal <= coverage.omitted_relations);
   }
 }
 
+function checkSemanticCoverage(semantic) {
+  const { coverage, limitations } = semantic;
+  check(nullableCount(coverage.omitted_nodes));
+  check(nullableCount(coverage.omitted_relations));
+  if (coverage.truncated) {
+    check(coverage.omitted_nodes !== 0 || coverage.omitted_relations !== 0 || coverage.omitted_unknown_occurrences);
+  }
+  if (coverage.status !== 'complete') check(limitations.length > 0);
+  else {
+    check(coverage.omitted_nodes === 0);
+    check(coverage.omitted_relations === 0);
+    check(!coverage.omitted_unknown_occurrences);
+    check(coverage.families.every(family => family.status === 'complete'));
+  }
+}
+
 function checkGraphs(result, host) {
   const { graph, semantic_graph: semantic, root_artifact_sha256: root } = result;
-  const app = graphNodes(graph, 'jag', 'JavaScriptApplicationGraph');
-  check(semantic.application_graph_id === graph.graph_id && semantic.root_artifact_sha256 === root);
+  const applicationNodes = graphNodes(graph, 'jag', 'JavaScriptApplicationGraph');
+  check(semantic.application_graph_id === graph.graph_id);
+  check(semantic.root_artifact_sha256 === root);
   const nodes = graphNodes(semantic, 'jsrg', 'JavaScriptSemanticRelationGraph');
-  edges(graph.edges, 'edge_id', 'jag_edge', app);
+  edges(graph.edges, 'edge_id', 'jag_edge', applicationNodes);
   edges(semantic.relations, 'relation_id', 'jsrg_relation', nodes);
   checkInventory(result, host);
   for (const node of semantic.nodes) {
-    check(Array.isArray(node.application_node_ids) && node.application_node_ids.every(id => app.has(id)));
+    check(Array.isArray(node.application_node_ids));
+    check(node.application_node_ids.every(id => applicationNodes.has(id)));
   }
-  const a = graph.coverage, b = semantic.coverage;
-  checkCoverage(a, graph.limitations);
-  if (b.status !== 'complete') check(semantic.limitations.length > 0);
-  check([b.omitted_nodes, b.omitted_relations].every(n => n === null || count(n)));
+  checkCoverage(graph.coverage, graph.limitations);
   checkFamilies(semantic, checkReferences(semantic, nodes));
-  if (b.status === 'complete') {
-    check(b.omitted_nodes === 0 && b.omitted_relations === 0 && !b.omitted_unknown_occurrences);
-    check(b.families.every(f => f.status === 'complete'));
-  }
+  checkSemanticCoverage(semantic);
   // Even complete static graphs cannot establish runtime behavior or full coverage.
-  const statuses = [a.status, b.status, ...b.families.map(f => f.status)];
-  return statuses.some(s => !['complete', 'partial'].includes(s)) ? 'unknown' : 'partial';
+  const { coverage } = semantic;
+  const statuses = [graph.coverage.status, coverage.status, ...coverage.families.map(family => family.status)];
+  return statuses.some(status => !['complete', 'partial'].includes(status)) ? 'unknown' : 'partial';
 }
 
 const statKeys = ['relevant_files', 'nested_asar_containers', 'text_bytes_read', 'invalid_utf8_files',
@@ -416,39 +586,53 @@ const ipcKeys = ['operations', 'literal_channels', 'dynamic_channel_operations',
   'renderer_listeners', 'main_handlers', 'paired_renderer_transmissions',
   'ambiguous_renderer_transmissions', 'unpaired_literal_renderer_transmissions'];
 
-function project(result, host) {
-  const { graph, semantic_graph: semantic, statistics: s, summary } = result;
-  const coverage = checkGraphs(result, host);
-  exact(s, statKeys);
+function checkStatistics(stats) {
+  exact(stats, statKeys);
+  check(statKeys.every(key => count(stats[key])));
+  check(stats.parsed_javascript_files <= stats.relevant_files);
+  check(stats.skipped_javascript_files <= stats.relevant_files);
+  check(stats.invalid_utf8_files <= stats.relevant_files);
+}
+
+function checkSummary(summary) {
   exact(summary, [...summaryKeys, 'ipc'], ['v8_cached_data_compilations', 'electron_semantics', 'unproven']);
   exact(summary.ipc, ipcKeys);
-  check(statKeys.every(key => count(s[key])) && summaryKeys.every(key => count(summary[key])) &&
-    ipcKeys.every(key => count(summary.ipc[key])));
+  check(summaryKeys.every(key => count(summary[key])));
+  check(ipcKeys.every(key => count(summary.ipc[key])));
   const ipc = summary.ipc;
   check([ipc.literal_channels, ipc.dynamic_channel_operations, ipc.renderer_transmissions,
     ipc.renderer_listeners, ipc.main_handlers].every(n => n <= ipc.operations));
   check([ipc.paired_renderer_transmissions, ipc.ambiguous_renderer_transmissions,
     ipc.unpaired_literal_renderer_transmissions].every(n => n <= ipc.renderer_transmissions));
-  check(s.parsed_javascript_files <= s.relevant_files && s.skipped_javascript_files <= s.relevant_files &&
-    s.invalid_utf8_files <= s.relevant_files);
   const electron = summary.electron_semantics;
   check(electron === undefined || ['recovered', 'partial', 'empty'].includes(electron));
-  const unselected = result.source_selection;
-  if (unselected !== undefined) {
-    check(count(unselected.unselected_files) && unselected.unselected_files <= s.relevant_files && Array.isArray(unselected.requested_paths) &&
-      unselected.requested_paths.length > 0 && unselected.requested_paths.every(nonempty));
-  }
+}
 
+function unselectedFileCount(selection, relevant) {
+  if (selection === undefined) return null;
+  check(count(selection.unselected_files) && selection.unselected_files <= relevant);
+  const paths = selection.requested_paths;
+  check(Array.isArray(paths) && paths.length > 0 && paths.every(nonempty));
+  return selection.unselected_files;
+}
+
+function project(result, host) {
+  const { graph, semantic_graph: semantic, statistics: stats, summary } = result;
+  const coverage = checkGraphs(result, host);
+  checkStatistics(stats);
+  checkSummary(summary);
+  const electron = summary.electron_semantics;
+  const hasIpcCoverage = electron === 'recovered' || electron === 'partial';
   return {
     coverage,
     observed: { applicationNodes: graph.nodes.length, applicationEdges: graph.edges.length,
       semanticNodes: semantic.nodes.length, semanticRelations: semantic.relations.length,
       semanticUnknowns: semantic.unknowns.length, limitationCount: result.limitations.length },
-    analysis: { modules: s.modules, parsedFiles: s.parsed_javascript_files, skippedFiles: s.skipped_javascript_files,
-      parseFailures: s.parse_failures, invalidUtf8Files: s.invalid_utf8_files,
-      unselectedFiles: unselected?.unselected_files ?? null,
+    analysis: { modules: stats.modules, parsedFiles: stats.parsed_javascript_files, skippedFiles: stats.skipped_javascript_files,
+      parseFailures: stats.parse_failures, invalidUtf8Files: stats.invalid_utf8_files,
+      unselectedFiles: unselectedFileCount(result.source_selection, stats.relevant_files),
       electronCoverage: electron ?? 'unknown',
-      ipcOperations: electron === 'recovered' || electron === 'partial' ? summary.ipc.operations : null },
+      ipcOperations: hasIpcCoverage ? summary.ipc.operations : null },
     limitations: ['STATIC_PROJECTION_ONLY', 'PRODUCER_NOT_AUTHENTICATED', 'NO_RUNTIME_EVIDENCE',
       'SOURCE_TEXT_AND_PATHS_OMITTED', 'FULL_PROVIDER_SCHEMA_NOT_VALIDATED',
       ...(host.artifactFormat === 'asar' ? ['UNPACKED_COMPANIONS_NOT_VERIFIED'] : [])],
@@ -475,7 +659,7 @@ function review(host, bytes, artifact) {
       binding: file ? 'archive-bytes' : 'host-inventory-only' },
     ...project(result, host), ...boundary,
   };
-  const ref = 'rea:' + hash(canonical(payload));
+  const ref = `rea:${hash(canonical(payload))}`;
   const node = readEvidenceNodeInput({ type: 'observation', ref, payload });
   const observation = { source: 'integration', sourceEventId: ref, severity: 'low',
     observedAt: host.observedAt, evidenceRefs: [ref],
@@ -483,10 +667,14 @@ function review(host, bytes, artifact) {
   return { status: 'REVIEW_ONLY', node, observation, ...boundary };
 }
 
+function validatedHost(host) {
+  try { return readHost(host); }
+  catch { return null; }
+}
+
 export function reviewReaEvidence(host, reportBytes, archiveBytes) {
-  let input;
-  try { input = readHost(host); }
-  catch { return { status: 'DISABLED', ...boundary }; }
+  const input = validatedHost(host);
+  if (input === null) return { status: 'DISABLED', ...boundary };
   try { return review(input, reportBytes, archiveBytes); }
   catch { return { status: 'REJECTED', ...boundary }; }
 }
