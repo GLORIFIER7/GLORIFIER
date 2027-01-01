@@ -31,7 +31,7 @@ const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'appli
 
 test('CLI uses existing governed mission routes; plan admits but cannot grant approval', async t => {
   const f = await fixture(t, (req, res) => json(res, req.method === 'POST' ? 201 : 200, { ok: true, accepted: true, executionStarted: false, duplicate: false, mission: { id: 'mission-test', idempotencyKey: 'key-1', objective: 'Inspect fixture' }, report: { missionId: 'mission-test' } }));
-  for (const args of [['status'], ['missions'], ['report', 'mission-test'], ['plan', 'key-1', 'Inspect fixture'], ['cancel', 'mission-test', 'Stop test']]) {
+  for (const args of [['status'], ['missions'], ['report', 'mission-test'], ['plan', 'key-1', 'Inspect fixture'], ['cancel', 'mission-test', '  Stop test  ']]) {
     const result = await f.invoke(args);
     assert.equal(result.exit, 0);
     assert.equal(JSON.parse(result.out[0]).result.ok, true);
@@ -50,7 +50,7 @@ test('CLI rejects external origins, missing auth, path traversal and unsupported
   const f = await fixture(t, (_req, res) => json(res, 200, { ok: true }));
   for (const [args, settings] of [
     [['status'], { ...f.env, GLORIFIER_CLI_ORIGIN: 'https://example.invalid' }],
-    [['status'], { ...f.env, GLORIFIER_CLI_ORIGIN: 'http://127.0.0.1:80@other.invalid' }],
+    [['status'], { ...f.env, GLORIFIER_CLI_ORIGIN: `${f.env.GLORIFIER_CLI_ORIGIN}@other.invalid` }],
     [['status'], {}], [['report', '../secret'], f.env], [['run', 'command'], f.env], [['plan', 'key', ''], f.env], [['plan', 'k'.repeat(129), 'objective'], f.env],
   ]) assert.equal((await f.invoke(args, settings)).exit, 1);
   assert.equal((await f.invoke(['--help'], {})).exit, 0);
@@ -75,6 +75,17 @@ test('CLI refuses redirects, failure bodies, false JSON and echoed credentials w
   assert.equal(f.calls.length, 5);
 });
 
+test('CLI reads a full page of large missions, and still bounds every other answer', async t => {
+  // One page of the server: 50 missions, each with the longest objective in a three-byte script.
+  const missions = Array.from({ length: 50 }, (_, index) => ({ id: `mission-${index}`, objective: 'ກ'.repeat(20_000) }));
+  const f = await fixture(t, (_req, res) => json(res, 200, { ok: true, missions }));
+  const listed = await f.invoke(['missions']);
+  assert.equal(listed.exit, 0, listed.err.join(''));
+  assert.deepEqual(JSON.parse(listed.out[0]).result.missions, missions);
+  const refused = await f.invoke(['status']);
+  assert.equal(refused.exit, 1);
+  assert.match(refused.err[0], /exceeded the size limit/);
+});
 
 test('CLI rejects a misleading admission receipt and is runnable through an npm-bin symlink', async t => {
   const f = await fixture(t, (_req, res) => json(res, 201, { ok: true, accepted: true, executionStarted: true, mission: { id: 'mission-test' } }));

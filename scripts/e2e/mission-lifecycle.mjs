@@ -272,10 +272,13 @@ async function main() {
     assert.equal(fixtures.counts.modelCalls, 0);
   });
   await check('final-outcome', 'an unwanted mission is cancelled, with a receipt', async () => {
-    const { status, body } = await call('POST', `/api/autopilot/missions/${unwanted.id}/cancel`, { body: { reason: 'Not needed.' } });
-    assert.equal(status, 200);
-    assert.equal(body.report.status, 'cancelled');
-    assert.equal(stageState(body.report, 'durable-receipt'), 'complete');
+    assert.equal((await cli(['cancel', unwanted.id, 'Not mine.'], 'e2e-stranger')).exit, 1);
+    assert.equal((await missionState(unwanted.id)).status, 'queued');
+    const cancelled = await cli(['cancel', unwanted.id, 'Not needed.']);
+    assert.equal(cancelled.exit, 0, 'CLI must use the real cancellation route');
+    const { report: closed } = cancelled.value.result;
+    assert.equal(closed.status, 'cancelled');
+    assert.equal(stageState(closed, 'durable-receipt'), 'complete');
   });
   await check('policy-evaluation', 'a task on a high-risk connection waits, and the owner decides on it exactly once', async () => {
     const connection = await call('POST', '/api/connections', { body: { provider: 'fixture', displayName: 'Fixture CRM', status: 'authorized', risk: 'high', scopes: ['research'] } });
