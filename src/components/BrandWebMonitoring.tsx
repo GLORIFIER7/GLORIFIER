@@ -116,7 +116,7 @@ export const BrandWebMonitoring: React.FC = () => {
               aria-invalid={invalidPhrase} aria-describedby={invalidPhrase || atCapacity ? 'brand-phrase-help' : undefined}
               className="mt-1 block min-h-11 w-full rounded-lg border border-slate-700 bg-slate-950 px-3" />
           </label>
-          <button disabled={busy || atCapacity || !validPhrase} className="min-h-11 rounded-lg bg-slate-800 px-4 text-white disabled:opacity-60">Add term</button>
+          <button type="submit" disabled={busy || atCapacity || !validPhrase} className="min-h-11 rounded-lg bg-slate-800 px-4 text-white disabled:opacity-60">Add term</button>
           {(invalidPhrase || atCapacity) && <p id="brand-phrase-help" role="status" className="w-full text-sm text-amber-200">
             {atCapacity ? `The registry has reached the limit of ${MAX_MONITORED_TERMS} monitored terms.`
               : `Enter a phrase of up to ${MAX_BRAND_PHRASE_LENGTH} characters without double quotes, backslashes or control characters.`}
