@@ -599,7 +599,7 @@
       "id": "otel-genai-agents",
       "authority": "OpenTelemetry",
       "domain": "observability",
-      "url": "https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/gen-ai-agent-spans.md",
+      "url": "https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/invoke-agent.md",
       "claimsAllowed": [
         "genai-agent-telemetry"
       ],
