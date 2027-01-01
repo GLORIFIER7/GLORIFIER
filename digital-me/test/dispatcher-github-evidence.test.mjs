@@ -244,8 +244,8 @@ test('merge receipt refuses review and CI evidence predating the verified final 
 
 const reviewerLane=s=>{s.reviews=[{id:1,state:'APPROVED',user:{login:'zernaeus',id:362188814},commit_id:head,submitted_at:'2026-11-28T16:13:47Z'}];};
 test('the independent reviewer\'s approval counts when the Founder\'s own account merged the exact head',async()=>{
- const f=mergeFixture();reviewerLane(f.state);
- const receipt=await f.read();
+ const approved=mergeFixture();reviewerLane(approved.state);
+ const receipt=await approved.read();
  assert.equal(receipt.status,'MERGED');
  // The receipt names who approved and who merged; it never credits the Founder with a review.
  assert.equal(receipt.reviewerId,362188814);assert.equal(receipt.mergedById,32674233);
@@ -276,8 +276,8 @@ test('without the Founder\'s approval, anything short of independent approval pl
   'Founder asked for changes':s=>{s.reviews.push({...s.reviews[0],id:2,state:'CHANGES_REQUESTED',user:{login:'GLORIFIER7',id:32674233}});},
   'no review':s=>{s.reviews=[];},
  })){
-  const f=mergeFixture();reviewerLane(f.state);alter(f.state);
-  await assert.rejects(f.read,{message:'DISPATCHER_GITHUB_EVIDENCE_DENIED',code:'MERGE_APPROVAL_NOT_PROVEN'},label);
+  const refused=mergeFixture();reviewerLane(refused.state);alter(refused.state);
+  await assert.rejects(refused.read,{message:'DISPATCHER_GITHUB_EVIDENCE_DENIED',code:'MERGE_APPROVAL_NOT_PROVEN'},label);
  }
 });
 test('a refused receipt names the proof that is missing',async()=>{

@@ -377,7 +377,14 @@ export function createGithubEvidence({api,resolveManifest}={}){
   requireThat(approval,'MERGE_APPROVAL_NOT_PROVEN');
   const checks=await api(ROOT+'/commits/'+mergedHead+'/check-runs?per_page=100');
   requireThat(Array.isArray(checks?.check_runs)&&checks.total_count===checks.check_runs.length&&checks.total_count<100);
-  const checkIds=CHECKS.map(name=>{const matching=checks.check_runs.filter(c=>c?.name===name&&c.app?.id===15368&&c.head_sha===mergedHead);requireThat(matching.length===1,'MERGE_CHECKS_NOT_PROVEN');const c=matching[0];requireThat(positive(c.id)&&c.status==='completed'&&c.conclusion==='success'&&Number.isFinite(Date.parse(c.completed_at))&&Date.parse(c.completed_at)>finalHeadLowerBound&&Date.parse(c.completed_at)<=stamp,'MERGE_CHECKS_NOT_PROVEN');return c.id;});
+  const checkIds=CHECKS.map(name=>{
+   const matching=checks.check_runs.filter(run=>run?.name===name&&run.app?.id===15368&&run.head_sha===mergedHead);
+   requireThat(matching.length===1,'MERGE_CHECKS_NOT_PROVEN');
+   const [check]=matching,completed=Date.parse(check.completed_at);
+   requireThat(positive(check.id)&&check.status==='completed'&&check.conclusion==='success'&&
+     Number.isFinite(completed)&&completed>finalHeadLowerBound&&completed<=stamp,'MERGE_CHECKS_NOT_PROVEN');
+   return check.id;
+  });
   requireThat(new Set(checkIds).size===CHECKS.length);
   await verifyProtectedSource(sourceSha,expected);
   const after=await api(ROOT+'/pulls/'+pr);requireThat(match(after)&&after.head.sha===mergedHead&&after.merged===true&&after.state==='closed'&&after.draft===false&&after.merge_commit_sha===mergeSha&&after.merged_at===mergedAt&&(await readMain()).sha===sourceSha);

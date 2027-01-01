@@ -8,7 +8,7 @@ import {BOT,OWNER,REVIEWER} from './fake-github.mjs';
 import {reviewedRepairs} from '../src/dispatcher-recipe-catalog.mjs';
 
 const skip = pgBin ? false : 'PostgreSQL server binaries are not installed';
-let suite;
+let suite = null;
 before(async()=>{if(!skip)suite = await prepareSuite({repair:reviewedRepairs.at(-1)});});
 after(()=>suite?.close());
 
@@ -42,7 +42,7 @@ describe('Digital Me merge receipt',{concurrency:4,skip,timeout:240_000},()=>{
   }));
   for(const [name,people] of [['the reviewer also merges',{approver:REVIEWER,merger:REVIEWER}],['the App merges',{approver:REVIEWER,merger:BOT}],
     ['a stranger approves',{approver:{login:'stranger',id:7,type:'User'}}]]) {
-    test(name+': no receipt, and the log says why',merged(people,async({world,id,reconcile})=>{
+    test(`${name}: no receipt, and the log says why`,merged(people,async({world,id,reconcile})=>{
       assert.deepEqual(await reconcile(),REFUSED);assert.deepEqual(await reconcile(),REFUSED);
       const {status,payload} = await world.mission(id);
       assert.equal(status,'blocked');assert.equal(payload.dispatcher.phase,'awaiting-review');

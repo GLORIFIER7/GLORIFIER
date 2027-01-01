@@ -10,11 +10,10 @@ const DECISIONS=['APPROVED','CHANGES_REQUESTED','DISMISSED'];
 /** The approval behind a merge, or null. `after` and `until` are exclusive and inclusive epoch limits. */
 export function mergeApproval({reviews,mergedBy,head,after,until}){
   const latest=person=>reviews.filter(r=>is(r?.user,person)&&DECISIONS.includes(r.state)).sort((a,b)=>a.id-b.id).at(-1);
-  const approves=review=>{
-    const at=Date.parse(review?.submitted_at);
-    return review?.state==='APPROVED'&&Number.isSafeInteger(review.id)&&review.id>0&&review.commit_id===head&&
-      Number.isFinite(at)&&at>after&&at<=until;
-  };
+  // A missing or unreadable time is NaN, which is never inside the limits.
+  const inTime=stamp=>{const at=Date.parse(stamp);return at>after&&at<=until;};
+  const approves=review=>review?.state==='APPROVED'&&Number.isSafeInteger(review.id)&&review.id>0&&
+    review.commit_id===head&&inTime(review.submitted_at);
   const founder=latest(FOUNDER);
   if(approves(founder))return {reviewerId:FOUNDER.id};
   // The Founder's objection always stands, whoever else approved.

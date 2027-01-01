@@ -101,21 +101,21 @@ test('the merge receipt names the updated branch head that was reviewed and merg
   for(const bad of [head,'short',null]){const g=fixture();g.deps.readMerge=async()=>({...proof,mergedHead:bad});assert.equal((await reconcileMergedMissions(g.deps)).pending,1);}
 });
 test('an independent approval with the Founder\'s merge writes a receipt that names both',async()=>{
-  const f=fixture();f.deps.readMerge=async()=>({...proof,reviewerId:362188814,mergedById:32674233});
-  assert.equal((await reconcileMergedMissions(f.deps)).reconciled,1);
-  const receipt=f.row.dispatcher.provenance.at(-1);
+  const mission=fixture();mission.deps.readMerge=()=>Promise.resolve({...proof,reviewerId:362188814,mergedById:32674233});
+  assert.equal((await reconcileMergedMissions(mission.deps)).reconciled,1);
+  const receipt=mission.row.dispatcher.provenance.at(-1);
   assert.equal(receipt.reviewerId,362188814);assert.equal(receipt.mergedById,32674233);
   for(const bad of [{reviewerId:362188814},{reviewerId:362188814,mergedById:362188814},{reviewerId:7,mergedById:32674233}]){
-    const g=fixture();g.deps.readMerge=async()=>({...proof,...bad});
-    const result=await reconcileMergedMissions(g.deps);
-    assert.equal(result.reconciled,0,JSON.stringify(bad));assert.equal(g.writes,0);
+    const other=fixture();other.deps.readMerge=()=>Promise.resolve({...proof,...bad});
+    const result=await reconcileMergedMissions(other.deps);
+    assert.equal(result.reconciled,0,JSON.stringify(bad));assert.equal(other.writes,0);
   }
 });
 test('a refusal is counted under a known reason; anything else stays generic',async()=>{
   for(const [code,reason] of [['MERGE_APPROVAL_NOT_PROVEN','MERGE_APPROVAL_NOT_PROVEN'],['MERGED_SOURCE_CHANGED','MERGED_SOURCE_CHANGED'],
     ['MERGE_CHECKS_NOT_PROVEN','MERGE_CHECKS_NOT_PROVEN'],['secret detail','RECEIPT_EVIDENCE_DENIED'],[undefined,'RECEIPT_EVIDENCE_DENIED'],['constructor','RECEIPT_EVIDENCE_DENIED']]){
-    const f=fixture();f.deps.readMerge=async()=>{throw Object.assign(Error('untrusted response'),{code});};
-    assert.deepEqual(await reconcileMergedMissions(f.deps),{reconciled:0,pending:0,rejected:1,closed:0,rejections:{[reason]:1}});
-    assert.equal(f.writes,0);
+    const mission=fixture();mission.deps.readMerge=()=>Promise.reject(Object.assign(Error('untrusted response'),{code}));
+    assert.deepEqual(await reconcileMergedMissions(mission.deps),{reconciled:0,pending:0,rejected:1,closed:0,rejections:{[reason]:1}});
+    assert.equal(mission.writes,0);
   }
 });
