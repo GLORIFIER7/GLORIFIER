@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import { DatabaseError, type PoolClient } from 'pg';
 import { getPostgresPool } from './db/postgres';
 import { applySchema } from './db/schema-setup';
+import { isBrandPhrase, isBrandTermId, MAX_MONITORED_TERMS } from './brand-monitor-contract.mjs';
 
 export type BrandTermType = 'brand' | 'phrase' | 'slogan' | 'product' | 'domain' | 'social_handle';
 export type BrandObservationClassification = 'owned_or_authorized' | 'likely_unrelated' | 'possible_confusion_or_infringement' | 'needs_review';
@@ -69,13 +71,56 @@ export async function listBrandTerms(): Promise<BrandTerm[]> {
   return r.rows.map(x=>({id:x.id,term:x.term,termType:x.term_type,status:x.status,jurisdictions:x.jurisdictions||[],ownershipEvidence:x.ownership_evidence||[],notes:x.notes}));
 }
 
-export async function addBrandTerm(input: Partial<BrandTerm> & { term: string }) {
+export class InvalidBrandTerm extends Error {}
+export class BrandTermLimitReached extends Error {}
+export class BrandTermConflict extends Error {}
+
+type BrandTermInput = Partial<BrandTerm> & { term: string };
+const BRAND_TERM_UNIQUE_CONSTRAINTS = new Set(['brand_terms_pkey', 'brand_terms_term_key']);
+
+/** Only the two registry uniqueness constraints indicate a caller conflict.
+ * Keep unrelated database failures out of the public 409 contract. */
+const isBrandTermConflict = (error: unknown): boolean => {
+  return error instanceof DatabaseError && error.code === '23505' && error.table === 'brand_terms' &&
+    BRAND_TERM_UNIQUE_CONSTRAINTS.has(error.constraint ?? '');
+};
+
+/** One transaction: the row is returned only after PostgreSQL confirms the commit. */
+const storeBrandTerm = async (db: PoolClient, id: string, term: string, input: BrandTermInput) => {
+  await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+  await db.query("SET LOCAL lock_timeout = '5s'");
+  // Serialize changes to this small registry. A fresh statement after the
+  // lock sees the last writer, including a race for the final scan slot.
+  await db.query('LOCK TABLE brand_terms IN SHARE ROW EXCLUSIVE MODE');
+  const { rows } = await db.query(`INSERT INTO brand_terms(id,term,term_type,status,jurisdictions,ownership_evidence,notes)
+    SELECT $1,$2,$3,'monitored',$4,$5,$6
+    WHERE (SELECT count(*) FROM brand_terms WHERE status='monitored') < $7
+    RETURNING id,term,term_type,status,jurisdictions,ownership_evidence,notes`,
+  [id, term, input.termType || 'phrase', JSON.stringify(input.jurisdictions || []),
+    JSON.stringify(input.ownershipEvidence || []), input.notes || null, MAX_MONITORED_TERMS]);
+  if (!rows.length) throw new BrandTermLimitReached('Monitored term limit reached');
+  if ((await db.query('COMMIT')).command !== 'COMMIT') throw new Error('Brand term was not committed');
+  const stored = rows[0];
+  return { id: stored.id, term: stored.term, termType: stored.term_type, status: stored.status,
+    jurisdictions: stored.jurisdictions, ownershipEvidence: stored.ownership_evidence, notes: stored.notes };
+};
+
+export async function addBrandTerm(input: BrandTermInput) {
+  const id = input?.id ?? `term-${crypto.randomUUID()}`;
+  const term = input?.term;
+  if (!isBrandTermId(id) || !isBrandPhrase(term)) throw new InvalidBrandTerm('Invalid brand term or ID');
   await initializeBrandMonitorTables();
-  const id = input.id || `term-${crypto.randomUUID()}`;
-  const r = await getPostgresPool().query(`INSERT INTO brand_terms(id,term,term_type,status,jurisdictions,ownership_evidence,notes)
-    VALUES($1,$2,$3,'monitored',$4,$5,$6) RETURNING id,term,term_type,status,jurisdictions,ownership_evidence,notes`,
-    [id,input.term.trim(),input.termType||'phrase',JSON.stringify(input.jurisdictions||[]),JSON.stringify(input.ownershipEvidence||[]),input.notes||null]);
-  const x=r.rows[0]; return {id:x.id,term:x.term,termType:x.term_type,status:x.status,jurisdictions:x.jurisdictions||[],ownershipEvidence:x.ownership_evidence||[],notes:x.notes};
+  const db = await getPostgresPool().connect();
+  let discard = false;
+  try {
+    return await storeBrandTerm(db, id, term.trim(), input);
+  } catch (error) {
+    try { await db.query('ROLLBACK'); } catch { discard = true; }
+    if (isBrandTermConflict(error)) throw new BrandTermConflict('Brand term or ID already exists');
+    throw error;
+  } finally {
+    db.release(discard);
+  }
 }
 
 /** PostgreSQL-compatible RFC 3339 subset: a real calendar date, known
@@ -185,9 +230,39 @@ export async function listBrandAlerts(limit=100) {
   return r.rows.map(x=>({...x,createdAt:new Date(x.created_at).toISOString(),acknowledgedAt:x.acknowledged_at?new Date(x.acknowledged_at).toISOString():null}));
 }
 
-export function classifyBrandMatch(term:string, matchedText:string, sourceUrl:string): BrandObservationClassification {
+const OWN_GITHUB_ACCOUNTS: ReadonlySet<string> = new Set(['glorifier7', 'glorifier3890']);
+
+/** owner/name of a canonical GitHub repository page that is not ours, or null. */
+const thirdPartyRepository = (sourceUrl: string): string | null => {
+  let url: URL;
+  try { url = new URL(sourceUrl); } catch { return null; }
+  if (url.origin !== 'https://github.com' || url.username || url.password || url.search || url.hash) return null;
+  const repository = /^\/([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+)\/?$/.exec(url.pathname);
+  if (!repository || OWN_GITHUB_ACCOUNTS.has(repository[1].toLowerCase())) return null;
+  return `${repository[1]}/${repository[2]}`;
+};
+
+/** A narrow possible-confusion signal, not a finding of infringement or ownership.
+ * The scanner provides the public repository full_name followed by its description.
+ * Issue titles, negated or incidental mentions, and noncanonical URLs do not qualify.
+ */
+function claimsOfficialBrand(term: string, sourceUrl: string, context: string): boolean {
+  const repository = thirdPartyRepository(sourceUrl);
+  if (!repository || !context.toLowerCase().startsWith(`${repository.toLowerCase()} `)) return false;
+  const description = context.slice(repository.length + 1).trimStart();
+  const claim = /^official\s+/i.exec(description);
+  if (!claim) return false;
+  const rest = description.slice(claim[0].length).toLowerCase();
+  const brand = term.toLowerCase();
+  return brand.length > 0 && rest.startsWith(brand) &&
+    !/^[\p{L}\p{N}_]/u.test(rest.slice(brand.length));
+}
+
+export function classifyBrandMatch(term:string, matchedText:string, sourceUrl:string, context = ''): BrandObservationClassification {
   const lower=matchedText.toLowerCase();
-  if (lower === term.toLowerCase()) return 'needs_review';
+  if (lower === term.toLowerCase()) {
+    return claimsOfficialBrand(term, sourceUrl, context) ? 'possible_confusion_or_infringement' : 'needs_review';
+  }
   // A page's self-description cannot prove official status, authorization or ownership.
   if (/official|authorized|partner|owned by glorifier/i.test(lower)) return 'needs_review';
   if (/github\.com\/glorifier7/i.test(sourceUrl) || /glorifier/i.test(sourceUrl)) return 'needs_review';

@@ -262,6 +262,10 @@ async function performSelectedProviderProbe(providerId, env, options) {
     return { status: "BLOCKED_BY_POLICY", providerId, providerName: config.name, observedAt, reason: "explicit-free-inference-opt-in-required" };
   }
 
+  if (providerId === "nvidia" && env.NVIDIA_AUTHORIZED !== "true") {
+    return blocked("nvidia-explicit-authorization-required");
+  }
+
   const attestationSnapshot = env.GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON;
   const attestations = parseAttestations(attestationSnapshot);
   const attestation = findAttestation(providerId, attestations);
@@ -302,6 +306,7 @@ async function performSelectedProviderProbe(providerId, env, options) {
   const checkAuthority = () => {
     if (options.signal?.aborted) return "probe-cancelled";
     if (env.ALLOW_FREE_INFERENCE !== "true"
+      || (providerId === "nvidia" && env.NVIDIA_AUTHORIZED !== "true")
       || env.LIVE_AI_PROBE_ENABLED !== releaseSwitch
       || env.GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON !== attestationSnapshot
       || String(env[config.keyEnv] || "").trim() !== key

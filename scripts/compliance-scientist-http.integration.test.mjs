@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,8 +9,10 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
-const internalToken = 'glorifier-compliance-http-test-token';
-const brandScanSecret = 'glorifier-brand-scan-http-test-secret';
+// Distinct ephemeral test-only values; the child receives only these canaries,
+// never credentials inherited from the parent environment.
+const internalToken = randomBytes(32).toString('hex');
+const brandScanSecret = randomBytes(32).toString('hex');
 
 async function reservePort() {
   const server = createServer();
@@ -219,6 +222,13 @@ test('compliance endpoint enforces authentication and fails closed over HTTP whe
     assert.equal(await send(scan, { 'x-brand-monitor-secret': `${brandScanSecret}x` }), 401);
     assert.equal(await send(scan, {}), 401);
     assert.equal(await send('/api/brand-monitor/terms', { 'x-brand-monitor-secret': brandScanSecret }), 401);
+    for (const term of ['a"b', 'a\\b', 'a\tb', 'x'.repeat(255), 42]) {
+      const added = await fetch(baseUrl + '/api/brand-monitor/terms', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-glorifier-internal-token': internalToken },
+        body: JSON.stringify({ term }), signal: AbortSignal.timeout(5_000),
+      });
+      assert.equal(added.status, 400, 'an authorized writer must not store an unscannable phrase');
+    }
     const ingest = await fetch(`${baseUrl}${scan}`, { method:'POST', headers:{'content-type':'application/json','x-brand-monitor-secret':brandScanSecret}, body:'{"observations":[]}' });
     const receipt = await ingest.json();
     assert.equal(receipt.status, 'observations_ingested');

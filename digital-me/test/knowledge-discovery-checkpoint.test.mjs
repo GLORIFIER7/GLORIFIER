@@ -113,3 +113,49 @@ test('a scan whose last page is full ends on the empty page past the end',async 
   assert.equal(done.scopeExhausted,true); assert.equal(done.uniqueRepositories,1); assert.equal(done.ownerId,100);
   assert.equal(done.complete,false);
 });
+
+test('refresh processes one approved page per call and resumes from a trusted digest after failure',async t=>{
+  const {refreshOrganizationCheckpoint:step}=await import('../../scripts/geas-upstream-checkpoint.mjs');
+  const d=dir(t), calls=[];
+  const fetchImpl=async (url,options)=>{
+    calls.push(url);
+    assert.equal(options.redirect,'error');
+    assert.equal(options.headers.Authorization,undefined);
+    if(calls.length===2) return new Response('',{status:503});
+    return new Response(bytes(calls.length===1?[raw(1,'one')]:[]));
+  };
+  const first=await step(d,null,'IBM',{fetchImpl,perPage:1});
+  assert.equal(first.nextCursor,2);
+  await assert.rejects(step(d,first.headSha256,'google',{fetchImpl}),/REFUSED/);
+  await assert.rejects(step(d,first.headSha256,'IBM',{fetchImpl}),/503/);
+  assert.deepEqual(resume(d,first.headSha256),first);
+  const last=await step(d,first.headSha256,'IBM',{fetchImpl});
+  assert.equal(last.scopeExhausted,true);
+  await assert.rejects(step(d,last.headSha256,'IBM',{fetchImpl}),/REFUSED/);
+  assert.equal(calls.length,3);
+  assert.equal(calls[1],calls[2]);
+  assert.match(calls[1],/per_page=1&page=2$/);
+});
+
+test('snapshot delta distinguishes changed license, archive, missing and unchanged rows, never grants authority',async t=>{
+  const {compareOrganizationCheckpoints:diff}=await import('../../scripts/geas-upstream-checkpoint.mjs');
+  const d=dir(t), snapshot=rows=>append(d,null,bytes(org(1,null,rows))).headSha256;
+  const before=snapshot([row(1,'one'),row(2,'two'),row(3,'three'),row(4,'four')]);
+  const after=snapshot([row(1,'one'),row(2,'two','Apache-2.0'),{...row(3,'three'),archived:true},row(5,'five')]);
+  const result=diff(d,before,after);
+  assert.equal(result.unchanged,1);
+  assert.deepEqual(result.changes.map(c=>[c.id,c.change]),[[2,'changed'],[3,'changed'],[4,'not_observed'],[5,'added']]);
+  assert.equal(result.changes[0].prior.reported_spdx,'MIT');
+  assert.equal(result.changes[0].current.reported_spdx,'Apache-2.0');
+  assert.equal(result.memoryAdmissionAuthorized,false);
+  assert.equal(result.complete,false);
+  assert.equal(JSON.stringify(result).includes('untrusted'),false);
+  assert.equal(diff(d,after,after).changes.length,0);
+  for(const bad of [
+    snapshot([row(1,'renamed')]),snapshot([row(9,'ONE')]),
+    append(d,null,bytes(org(1,2,[row(1,'one')]))).headSha256,
+    append(d,null,bytes({...org(1,null,[row(1,'one')]),owner_id:101})).headSha256,
+    append(d,null,bytes({...org(1,null,[row(1,'one')]),owner_id:null})).headSha256,
+    append(d,null,bytes(publicPage(0,1,[row(1,'one')]))).headSha256,
+  ]) assert.throws(()=>diff(d,before,bad),/REFUSED/);
+});

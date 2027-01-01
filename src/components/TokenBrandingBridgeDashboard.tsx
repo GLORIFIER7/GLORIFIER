@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { BrandWebMonitoring } from './BrandWebMonitoring';
 import {
   buildTokenBrandingInspection,
   type BrandingProvider
@@ -152,6 +153,7 @@ export const TokenBrandingBridgeDashboard: React.FC = () => {
         ))}
       </div>
       <p className="text-xs text-slate-500">Inspection mode: {inspection.mode}. Last local evaluation: {inspection.generatedAt}. No provider submission or blockchain write was performed.</p>
+      <BrandWebMonitoring />
     </section>
   );
 };
