@@ -9,6 +9,7 @@ import {execFileSync} from 'node:child_process';
 export const REPO = 'GLORIFIER7/GLORIFIER';
 export const BOT = Object.freeze({login:'glorifier-digital-me[bot]',id:359913464,type:'Bot'});
 export const OWNER = Object.freeze({login:'GLORIFIER7',id:32674233,type:'User'});
+export const REVIEWER = Object.freeze({login:'zernaeus',id:362188814,type:'User'});
 const ROOT = '/repos/' + REPO, WEB_FLOW = Object.freeze({login:'web-flow',id:19864447});
 const APP_ID = 5876036, INSTALLATION = 184709765, REPOSITORY_ID = 1377237797, RULESET = 28293483;
 const CHECKS = ['Required CI','CodeQL (python, none)','CodeQL (javascript-typescript, none)','npm-security','Dependency Review','validate-and-build'];
@@ -70,7 +71,7 @@ export async function startFakeGithub({gitDir,publicKey}) {
   const association = pr => ({number:pr.number,base:{ref:'main',sha:pr.baseSha,repo:repoRef},head:{ref:pr.branch,sha:resolve('refs/heads/'+pr.branch)??pr.headSha,repo:repoRef}});
   function pullJson(pr) {
     const link = association(pr);
-    return {number:pr.number,state:pr.state,draft:pr.draft,merged:pr.merged,merged_at:pr.mergedAt??null,merge_commit_sha:pr.mergeSha,
+    return {number:pr.number,state:pr.state,draft:pr.draft,merged:pr.merged,merged_at:pr.mergedAt??null,merged_by:pr.mergedBy??null,merge_commit_sha:pr.mergeSha,
       user:pr.user,title:pr.title,body:pr.body,base:link.base,head:{...link.head,sha:pr.state==='closed'?pr.headSha:link.head.sha}};
   }
   function startCi(pr) {
@@ -185,8 +186,8 @@ export async function startFakeGithub({gitDir,publicKey}) {
   return {state,effects,port:server.address().port,resolve,ruleset,
     close:()=>new Promise(done=>{server.closeAllConnections();server.close(done);}),
     comment(body,sha) {const number = id();state.comments.set(number,{id:number,body,user:OWNER,issue_url:'https://api.github.com'+ROOT+'/issues/471',created_at:'2026-12-28T00:00:00Z',updated_at:'2026-12-28T00:00:00Z'});return {id:number,sha};},
-    /** A reviewer's work: CI finishes, the owner approves the exact head, and main takes a squash merge. */
-    reviewAndMerge(number,{at=Date.now(),approver=OWNER}={}) {
+    /** A reviewer's work: CI finishes, someone approves the exact head, and someone squash-merges it into main. */
+    reviewAndMerge(number,{at=Date.now(),approver=OWNER,merger=OWNER}={}) {
       const pr = state.pulls.get(number);
       pr.headSha = resolve('refs/heads/'+pr.branch);
       // Synthetic review/check times must strictly follow the final commit.
@@ -197,7 +198,7 @@ export async function startFakeGithub({gitDir,publicKey}) {
       const main = resolve('refs/heads/main');
       if (text('merge-base',main,pr.headSha)!==main) throw Error('Branch is not up to date with main');
       pr.mergeSha = writeCommit({parents:[main],treeSource:pr.headSha,message:pr.title,author:OWNER,ref:'refs/heads/main',expected:main});
-      Object.assign(pr,{state:'closed',draft:false,merged:true,mergedAt:new Date(observedAt).toISOString()});
+      Object.assign(pr,{state:'closed',draft:false,merged:true,mergedBy:merger,mergedAt:new Date(observedAt).toISOString()});
       return pr.mergeSha;
     },
     /** Something other than Digital Me writes to a branch. */
