@@ -2,12 +2,18 @@
 // is used here: a completed historic repair is not a new execution request.
 import {readCodexMissionBinding,validCodexGrantBinding} from './dispatcher-codex-standing-scope.mjs';
 import {isReviewedDispatcherRecipe} from './dispatcher-recipe-catalog.mjs';
+import {acceptedApproval} from './merge-approval.mjs';
 const repo='GLORIFIER7/GLORIFIER',owner='github:32674233';
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const positive=v=>Number.isSafeInteger(v)&&v>0;
 const deny=()=>{throw Error('MERGE_RECONCILIATION_DENIED');};
 const requireThat=v=>{if(!v)deny();};
+// Only these fixed labels reach the log. A refusal without one says no more than that.
+const REFUSALS=['MERGE_APPROVAL_NOT_PROVEN','MERGE_CHECKS_NOT_PROVEN','MERGED_SOURCE_CHANGED'];
+const refusalReason=error=>REFUSALS.includes(error?.code)?error.code:'RECEIPT_EVIDENCE_DENIED';
+// Present only when the independent reviewer approved and the Founder merged.
+const mergedBy=proof=>proof.mergedById?{mergedById:proof.mergedById}:{};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 function historicGrantMatches(row,p){
   const missionSuffix=row.id.slice(15);
@@ -45,10 +51,10 @@ async function readVerifiedMerge(row,p,{now,sourceSha,readMerge,verifyRuntime}){
   // recovery observation, never the verified publication intent or its exact merge.
   if(observed&&(proof?.mergeSha!==last.mergeSha||proof.mergedAt!==last.mergedAt))return null;
   if(proof?.status==='CLOSED_UNMERGED')return observed?null:{closed:true};
-  if(proof?.status!=='MERGED'||proof.recipeId!==p.recipeId||proof.pr!==p.pr||proof.head!==p.head||proof.base!==p.base||proof.digest!==p.digest||proof.mainSha!==sourceSha||!sha(proof.mergeSha)||proof.reviewerId!==32674233||proof.protectedSourceVerified!==true||!Array.isArray(proof.checkIds)||proof.checkIds.length!==6||!proof.checkIds.every(positive)||new Set(proof.checkIds).size!==6||!Number.isFinite(Date.parse(proof.mergedAt))||(!observed&&Date.parse(proof.mergedAt)<Date.parse(last.at))||Date.parse(proof.mergedAt)>now)return null;
+  if(proof?.status!=='MERGED'||proof.recipeId!==p.recipeId||proof.pr!==p.pr||proof.head!==p.head||proof.base!==p.base||proof.digest!==p.digest||proof.mainSha!==sourceSha||!sha(proof.mergeSha)||!acceptedApproval(proof,{founderOnly:Boolean(p.codexScope)})||proof.protectedSourceVerified!==true||!Array.isArray(proof.checkIds)||proof.checkIds.length!==6||!proof.checkIds.every(positive)||new Set(proof.checkIds).size!==6||!Number.isFinite(Date.parse(proof.mergedAt))||(!observed&&Date.parse(proof.mergedAt)<Date.parse(last.at))||Date.parse(proof.mergedAt)>now)return null;
   if(Object.hasOwn(proof,'mergedHead')&&!(sha(proof.mergedHead)&&proof.mergedHead!==p.head))return null;
   const bounded=Object.freeze({mergeSha:proof.mergeSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,
-    ...(proof.mergedHead?{mergedHead:proof.mergedHead}:{}),checkIds:Object.freeze([...proof.checkIds])});
+    ...mergedBy(proof),...(proof.mergedHead?{mergedHead:proof.mergedHead}:{}),checkIds:Object.freeze([...proof.checkIds])});
   if(await verifyRuntime({sourceSha,recipeId:p.recipeId})!==true)return null;
   return bounded;
 }
@@ -96,7 +102,7 @@ async function endClosedMission(row,p,{store,now,workerId}){
 
 export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId,readMerge,verifyRuntime}){
   requireThat(Array.isArray(rows)&&rows.length<=100&&Number.isSafeInteger(now)&&now>0&&sha(sourceSha)&&/^github-run-\d+$/.test(workerId)&&typeof store?.get==='function'&&typeof store?.save==='function'&&typeof readMerge==='function'&&typeof verifyRuntime==='function');
-  let reconciled=0,pending=0,rejected=0,closed=0;
+  let reconciled=0,pending=0,rejected=0,closed=0;const rejections={};
   for(const observed of rows){
     // A denied historic receipt must not starve unrelated missions. No raw
     // error, API payload, or unvalidated identifier is emitted.
@@ -110,13 +116,13 @@ export async function reconcileMergedMissions({rows,store,now,sourceSha,workerId
       const proof=await readVerifiedMerge(row,p,{now,sourceSha,readMerge,verifyRuntime});
       if(!proof){pending++;continue;}
       if(proof.closed){if(await endClosedMission(row,p,{store,now,workerId}))closed++;else pending++;continue;}
-      const at=new Date(now).toISOString(),event={schemaVersion:1,missionId:row.id,repository:repo,base:p.base,recipeId:p.recipeId,grantId:p.grantId,workerId,attempt:p.attempts,maximumCostMicrousd:0,phase:'merged-reconciled',outcome:'PROTECTED_MERGE_RECONCILED',at,candidateDigest:p.digest,pr:p.pr,head:p.head,mergeSha:proof.mergeSha,...(proof.mergedHead?{mergedHead:proof.mergedHead}:{}),mainSha:sourceSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,checkIds:proof.checkIds,protectedSourceVerified:true,repairRuntimeVerified:true};
+      const at=new Date(now).toISOString(),event={schemaVersion:1,missionId:row.id,repository:repo,base:p.base,recipeId:p.recipeId,grantId:p.grantId,workerId,attempt:p.attempts,maximumCostMicrousd:0,phase:'merged-reconciled',outcome:'PROTECTED_MERGE_RECONCILED',at,candidateDigest:p.digest,pr:p.pr,head:p.head,mergeSha:proof.mergeSha,...(proof.mergedHead?{mergedHead:proof.mergedHead}:{}),mainSha:sourceSha,mergedAt:proof.mergedAt,reviewerId:proof.reviewerId,...mergedBy(proof),checkIds:proof.checkIds,protectedSourceVerified:true,repairRuntimeVerified:true};
       const next={...row,status:'completed',verificationState:'pending-external-evidence',updatedAt:at,dispatcher:{...p,phase:'merged-reconciled',mergeSha:proof.mergeSha,provenance:[...p.provenance.slice(-4),event]},evidenceRefs:[...new Set([...(Array.isArray(row.evidenceRefs)?row.evidenceRefs:[]),'https://github.com/'+repo+'/pull/'+p.pr,'https://github.com/'+repo+'/commit/'+proof.mergeSha])]};
       delete next.lastError;delete next.nextRunAt;delete next.leaseOwner;delete next.leaseExpiresAt;
       const saved=await store.save(next,row.version);
       if(!saved){pending++;continue;}
       requireThat(saved.version===row.version+1&&saved.status==='completed'&&saved.dispatcher?.mergeSha===proof.mergeSha);reconciled++;
-    }catch{rejected++;}
+    }catch(error){rejected++;const reason=refusalReason(error);rejections[reason]=(rejections[reason]??0)+1;}
   }
-  return {reconciled,pending,rejected,closed};
+  return {reconciled,pending,rejected,closed,...(rejected?{rejections}:{})};
 }

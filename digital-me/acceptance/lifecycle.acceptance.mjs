@@ -49,6 +49,9 @@ describe('Digital Me governed mission lifecycle',{concurrency:4,skip,timeout:240
   test('the scheduler finds, proves, publishes and reconciles one granted mission by itself',granted(async(world,id)=>{
     const {routine,publish} = await world.tick();
     assert.equal(routine.report.eligibleMissions,1);assert.deepEqual(kinds(world),ONCE);
+    assert.equal(routine.report.outcome.status,'IDLE');
+    assert.deepEqual(routine.report.handoff,{publicationRequired:true,status:'PUBLICATION_APPROVAL_REQUIRED'});
+    assert.equal(routine.report.handoff.publicationRequired,routine.publicationRequired);
     assert.equal(publish.report.outcome.status,'PUBLISHED',publish.log);
     // More runs before the merge change nothing outside and nothing in the ledger.
     const {version} = await world.mission(id);
@@ -96,6 +99,7 @@ describe('Digital Me governed mission lifecycle',{concurrency:4,skip,timeout:240
   test('a mission without a grant is reported and never claimed',t=>scenario(t,async(world,id)=>{
     const {routine,publish} = await world.tick();
     assert.equal(routine.report.eligibleMissions,0);assert.equal(publish,null);
+    assert.deepEqual(routine.report.handoff,{publicationRequired:false,status:'NO_ELIGIBLE_MISSION'});
     const {status,missionId,recipeId} = routine.report.grantPlan;
     assert.deepEqual({status,missionId,recipeId},{status:'OWNER_GRANT_REQUIRED',missionId:id,recipeId:repair.recipeId});
     assert.equal((await world.mission(id)).version,1);assert.deepEqual(kinds(world),[]);
