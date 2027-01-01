@@ -57,6 +57,8 @@ export interface WorkforceAssignment {
   role: string;
   assigneeAgentId: string;
   delegatorId: string;
+  /** Older assignments did not record the principal kind. */
+  delegatorKind?: WorkforcePrincipal['kind'];
   capabilities: string[];
   escalationOwnerId: string;
   accountablePrincipalId: string;
@@ -70,29 +72,66 @@ export interface WorkforceAssignment {
 
 const tenantScope = (tenantId: string) => `tenant:${tenantId}`;
 
-function isExactId(value: unknown, max = MAX_ID_CHARS): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= max && value === value.trim();
-}
+/** Reject ASCII controls and unpaired UTF-16 surrogates without rejecting valid astral characters. */
+const isSafeIdentifierCharacter = (character: string): boolean => {
+  const code = character.codePointAt(0) ?? 0;
+  return code >= 0x20 && code !== 0x7f && (code < 0xd800 || code > 0xdfff);
+};
+
+const isExactId = (value: unknown, max = MAX_ID_CHARS): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= max && value === value.trim() &&
+  Array.from(value).every(isSafeIdentifierCharacter);
+
+const validDependencies = (ids: string[], assignmentId: string): boolean =>
+  Array.isArray(ids) && ids.length <= MAX_WORKFORCE_DEPENDENCIES &&
+  [...ids].every(id => isExactId(id) && id !== assignmentId) && new Set(ids).size === ids.length;
+
+const hasTenantScope = (agent: AgentIdentity, scope: string): boolean =>
+  Array.isArray(agent.allowedDataScopes) && agent.allowedDataScopes.includes(scope);
+
+const holds = (agent: AgentIdentity, capability: string): boolean =>
+  Array.isArray(agent.capabilities) && agent.capabilities.includes(capability);
 
 const ISO_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 
-/** Strict ISO-8601 timestamp: impossible calendar dates are rejected rather than normalized by Date.parse. */
-function isTimestamp(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  const match = ISO_TIMESTAMP.exec(value);
-  if (!match || !Number.isFinite(Date.parse(value))) return false;
+const isCalendarTimestamp = (match: RegExpExecArray): boolean => {
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
   // setUTCFullYear keeps years 0-99 as written; Date.UTC would map them to 1900-1999.
   const calendar = new Date(0);
   calendar.setUTCFullYear(year, month - 1, day);
   return calendar.getUTCFullYear() === year && calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day &&
     hour <= 23 && minute <= 59 && second <= 59;
-}
+};
 
-function requireNow(now: string): number {
+/** Strict ISO-8601 timestamp: impossible calendar dates are rejected rather than normalized by Date.parse. */
+const isTimestamp = (value: unknown): value is string => {
+  if (typeof value !== 'string' || value.length > 35) return false;
+  const match = ISO_TIMESTAMP.exec(value);
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  // The normalized UTC year must also be representable by this wire format.
+  const utcYear = new Date(value).getUTCFullYear();
+  return utcYear >= 0 && utcYear <= 9999 && isCalendarTimestamp(match);
+};
+
+// Date.parse truncates the last six digits accepted by ISO_TIMESTAMP. Keep
+// them when comparing leases, scheduling and deciding whether a heartbeat is in the future.
+const NS_PER_MS = 1_000_000n;
+const instant = (value: string): bigint => {
+  const remainder = /\.\d{3}(\d+)/.exec(value)?.[1] ?? '';
+  return BigInt(Date.parse(value)) * NS_PER_MS + BigInt(remainder.padEnd(6, '0'));
+};
+
+const timestamp = (value: bigint): string => {
+  // Modulo, including for instants before the Unix epoch.
+  const remainder = ((value % NS_PER_MS) + NS_PER_MS) % NS_PER_MS;
+  const iso = new Date(Number((value - remainder) / NS_PER_MS)).toISOString();
+  return remainder ? `${iso.slice(0, -1)}${String(remainder).padStart(6, '0')}Z` : iso;
+};
+
+const requireNow = (now: string): bigint => {
   if (!isTimestamp(now)) throw new Error('now must be an ISO-8601 timestamp');
-  return Date.parse(now);
-}
+  return instant(now);
+};
 
 export function resolveGoalAncestry(
   goals: readonly WorkforceGoal[],
@@ -100,14 +139,22 @@ export function resolveGoalAncestry(
   tenantId: string,
   lookupAgent: AgentLookup = getAgent,
 ): { ok: true; ancestry: string[]; accountablePrincipalId: string } | { ok: false; reason: string } {
-  const byId = new Map(goals.map(goal => [goal.goalId, goal]));
+  if (!isExactId(tenantId)) return { ok: false, reason: 'invalid_tenant_id' };
+  // A foreign ID must not shadow a local goal. Refuse duplicates only on the
+  // requested path, independently of the order of the supplied snapshot.
+  const byId = new Map<string, WorkforceGoal | null>();
+  for (const goal of goals) {
+    if (goal.tenantId === tenantId) byId.set(goal.goalId, byId.has(goal.goalId) ? null : goal);
+  }
   const chain: WorkforceGoal[] = [];
   const seen = new Set<string>();
-  let current = byId.get(goalId);
-  if (!current) return { ok: false, reason: 'goal_not_found' };
+  let id = goalId;
   for (;;) {
-    if (seen.has(current.goalId)) return { ok: false, reason: 'goal_cycle' };
-    if (current.tenantId !== tenantId) return { ok: false, reason: 'goal_tenant_mismatch' };
+    if (!isExactId(id)) return { ok: false, reason: 'invalid_goal_id' };
+    if (seen.has(id)) return { ok: false, reason: 'goal_cycle' };
+    const current = byId.get(id);
+    if (current === null) return { ok: false, reason: 'ambiguous_goal' };
+    if (!current) return { ok: false, reason: goals.some(goal => goal.goalId === id) ? 'goal_tenant_mismatch' : 'goal_not_found' };
     if (!isExactId(current.accountablePrincipalId)) return { ok: false, reason: 'goal_accountable_principal_missing' };
     // Accountability belongs to a human; a registered agent identity cannot hold it.
     if (lookupAgent(current.accountablePrincipalId) !== null) return { ok: false, reason: 'goal_accountable_principal_not_human' };
@@ -115,9 +162,7 @@ export function resolveGoalAncestry(
     chain.push(current);
     if (chain.length > MAX_WORKFORCE_GOAL_DEPTH) return { ok: false, reason: 'goal_depth_exceeded' };
     if (current.parentGoalId === undefined) break;
-    const parent = byId.get(current.parentGoalId);
-    if (!parent) return { ok: false, reason: 'goal_not_found' };
-    current = parent;
+    id = current.parentGoalId;
   }
   return { ok: true, ancestry: chain.map(goal => goal.goalId).reverse(), accountablePrincipalId: chain[0].accountablePrincipalId };
 }
@@ -132,7 +177,7 @@ export function planWorkforceDelegation(
   options: { goals: readonly WorkforceGoal[]; now: string; lookupAgent?: AgentLookup },
 ): { ok: true; assignment: WorkforceAssignment } | { ok: false; reasons: string[] } {
   const lookupAgent = options.lookupAgent ?? getAgent;
-  const createdAt = new Date(requireNow(options.now)).toISOString();
+  const createdAt = timestamp(requireNow(options.now));
   const reasons: string[] = [];
 
   if (!isExactId(request.assignmentId)) reasons.push('invalid_assignment_id');
@@ -142,15 +187,11 @@ export function planWorkforceDelegation(
   if (request.dueAt !== undefined && !isTimestamp(request.dueAt)) reasons.push('invalid_due_at');
 
   const dependsOn = request.dependsOn ?? [];
-  if (!Array.isArray(dependsOn) || dependsOn.length > MAX_WORKFORCE_DEPENDENCIES ||
-      dependsOn.some(id => !isExactId(id) || id === request.assignmentId) ||
-      new Set(dependsOn).size !== dependsOn.length) {
-    reasons.push('invalid_dependencies');
-  }
+  if (!validDependencies(dependsOn, request.assignmentId)) reasons.push('invalid_dependencies');
 
-  const capabilities = Array.isArray(request.capabilities) ? request.capabilities : [];
+  const capabilities = Array.isArray(request.capabilities) ? request.capabilities.slice(0, MAX_WORKFORCE_CAPABILITIES + 1) : [];
   if (capabilities.length === 0) reasons.push('capabilities_required');
-  if (capabilities.length > MAX_WORKFORCE_CAPABILITIES || capabilities.some(capability => !isExactId(capability))) {
+  if (capabilities.length > MAX_WORKFORCE_CAPABILITIES || [...capabilities].some(capability => !isExactId(capability))) {
     reasons.push('invalid_capabilities');
   }
   if (new Set(capabilities).size !== capabilities.length) reasons.push('duplicate_capabilities');
@@ -163,11 +204,14 @@ export function planWorkforceDelegation(
   const assignee = isExactId(request.assigneeAgentId) ? lookupAgent(request.assigneeAgentId) : null;
   if (!assignee) {
     reasons.push('assignee_not_registered');
+  } else if (assignee.agentId !== request.assigneeAgentId) {
+    reasons.push('assignee_identity_mismatch');
+  } else if (!hasTenantScope(assignee, tenantScope(request.tenantId))) {
+    reasons.push('assignee_tenant_scope_denied');
   } else {
     if (assignee.lifecycle !== 'active') reasons.push(`assignee_${assignee.lifecycle}`);
-    if (!assignee.allowedDataScopes.includes(tenantScope(request.tenantId))) reasons.push('assignee_tenant_scope_denied');
     for (const capability of capabilities) {
-      if (!assignee.capabilities.includes(capability)) reasons.push(`capability_not_held_by_assignee:${capability}`);
+      if (!holds(assignee, capability)) reasons.push(`capability_not_held_by_assignee:${capability}`);
     }
   }
 
@@ -180,12 +224,15 @@ export function planWorkforceDelegation(
     const delegatingAgent = lookupAgent(delegator.id);
     if (!delegatingAgent) {
       reasons.push('delegator_not_registered');
+    } else if (delegatingAgent.agentId !== delegator.id) {
+      reasons.push('delegator_identity_mismatch');
+    } else if (!hasTenantScope(delegatingAgent, tenantScope(request.tenantId))) {
+      reasons.push('delegator_tenant_scope_denied');
     } else {
       if (delegatingAgent.lifecycle !== 'active') reasons.push(`delegator_${delegatingAgent.lifecycle}`);
-      if (!delegatingAgent.allowedDataScopes.includes(tenantScope(request.tenantId))) reasons.push('delegator_tenant_scope_denied');
       // Delegation can only narrow authority: an agent cannot hand out what it does not itself hold.
       for (const capability of capabilities) {
-        if (!delegatingAgent.capabilities.includes(capability)) reasons.push(`delegator_lacks_capability:${capability}`);
+        if (!holds(delegatingAgent, capability)) reasons.push(`delegator_lacks_capability:${capability}`);
       }
     }
   }
@@ -199,12 +246,13 @@ export function planWorkforceDelegation(
     role: request.role,
     assigneeAgentId: request.assigneeAgentId,
     delegatorId: delegator.id,
+    delegatorKind: delegator.kind,
     capabilities: Object.freeze([...capabilities]) as string[],
     escalationOwnerId: request.escalationOwner.id,
     accountablePrincipalId: goal.accountablePrincipalId,
     ...(request.missionId !== undefined ? { missionId: request.missionId } : {}),
     dependsOn: Object.freeze([...dependsOn]) as string[],
-    ...(request.dueAt !== undefined ? { dueAt: new Date(Date.parse(request.dueAt)).toISOString() } : {}),
+    ...(request.dueAt !== undefined ? { dueAt: timestamp(instant(request.dueAt)) } : {}),
     grantsPermissions: false,
     createdAt,
   };
@@ -220,19 +268,49 @@ export function admitWorkforceClaim(
   assignment: WorkforceAssignment,
   agentId: string,
   options: {
-    /** Assignments whose work is completed with verified evidence. Required when the assignment has dependencies. */
+    /** Only assignments from this tenant completed with verified evidence. Required for dependencies. */
     verifiedAssignmentIds?: ReadonlySet<string>;
+    /** For older records only. Resolve from an authenticated tenant ledger,
+     * never from a caller-supplied principal label. Null refuses the claim. */
+    resolveLegacyDelegatorKind?: (tenantId: string, assignmentId: string, delegatorId: string) => WorkforcePrincipal['kind'] | null;
     lookupAgent?: AgentLookup;
   } = {},
 ): { admitted: boolean; reason: string } {
   const lookupAgent = options.lookupAgent ?? getAgent;
   if (agentId !== assignment.assigneeAgentId) return { admitted: false, reason: 'not_assignee' };
+  // A deserialized assignment lacks the planner's frozen arrays.
+  const { capabilities, dependsOn, delegatorId, delegatorKind } = assignment;
+  if (assignment.grantsPermissions !== false || !isExactId(agentId) || !isExactId(assignment.tenantId) ||
+      !isExactId(assignment.assignmentId) || !isExactId(delegatorId) ||
+      (assignment.missionId !== undefined && !isExactId(assignment.missionId)) ||
+      (delegatorKind !== undefined && delegatorKind !== 'agent' && delegatorKind !== 'human') ||
+      !Array.isArray(capabilities) || !capabilities.length || capabilities.length > MAX_WORKFORCE_CAPABILITIES ||
+      [...capabilities].some(id => !isExactId(id)) || new Set(capabilities).size !== capabilities.length ||
+      !validDependencies(dependsOn, assignment.assignmentId)) {
+    return { admitted: false, reason: 'invalid_assignment' };
+  }
   const agent = lookupAgent(agentId);
   if (!agent) return { admitted: false, reason: 'agent_not_registered' };
+  if (agent.agentId !== agentId) return { admitted: false, reason: 'agent_identity_mismatch' };
+  const scope = tenantScope(assignment.tenantId);
+  if (!hasTenantScope(agent, scope)) return { admitted: false, reason: 'tenant_scope_revoked' };
   if (agent.lifecycle !== 'active') return { admitted: false, reason: `agent_${agent.lifecycle}` };
-  if (!agent.allowedDataScopes.includes(tenantScope(assignment.tenantId))) return { admitted: false, reason: 'tenant_scope_revoked' };
-  const missing = assignment.capabilities.find(capability => !agent.capabilities.includes(capability));
+  const missing = capabilities.find(capability => !holds(agent, capability));
   if (missing) return { admitted: false, reason: `capability_revoked:${missing}` };
+  const source = lookupAgent(delegatorId);
+  // A missing agent may have left the registry. Its absence cannot identify
+  // a human. Existing legacy agents still undergo the full current checks.
+  const kind = delegatorKind ?? (options.resolveLegacyDelegatorKind
+    ? options.resolveLegacyDelegatorKind(assignment.tenantId, assignment.assignmentId, delegatorId)
+    : source ? 'agent' : null);
+  const validSource = source
+    ? kind === 'agent' && source.agentId === delegatorId && hasTenantScope(source, scope) &&
+      source.lifecycle === 'active' && capabilities.every(capability => holds(source, capability))
+    : source === null && kind === 'human';
+  if (!validSource || !isHumanPrincipal({ kind: 'human', id: assignment.accountablePrincipalId }, lookupAgent) ||
+      !isHumanPrincipal({ kind: 'human', id: assignment.escalationOwnerId }, lookupAgent)) {
+    return { admitted: false, reason: 'delegation_no_longer_valid' };
+  }
   // Prerequisites must be verified, not merely reported complete; unknown state fails closed.
   const verified = options.verifiedAssignmentIds;
   if (assignment.dependsOn.some(dependency => !verified?.has(dependency))) {
@@ -265,11 +343,11 @@ export function checkWorkforceEffect(
 ): { accepted: boolean; reason: string } {
   const currentTime = requireNow(now);
   if (!isExactId(attempt.effectKey, 256)) return { accepted: false, reason: 'invalid_effect_key' };
-  if (!lease.leaseOwner || lease.leaseOwner !== attempt.workerId) return { accepted: false, reason: 'lease_not_held' };
-  if (!isTimestamp(lease.leaseExpiresAt) || Date.parse(lease.leaseExpiresAt) <= currentTime) {
+  if (!isExactId(lease.leaseOwner, 256) || lease.leaseOwner !== attempt.workerId) return { accepted: false, reason: 'lease_not_held' };
+  if (!isTimestamp(lease.leaseExpiresAt) || instant(lease.leaseExpiresAt) <= currentTime) {
     return { accepted: false, reason: 'lease_expired' };
   }
-  if (!Number.isSafeInteger(lease.version) || attempt.observedVersion !== lease.version) {
+  if (!Number.isSafeInteger(lease.version) || lease.version < 1 || attempt.observedVersion !== lease.version) {
     return { accepted: false, reason: 'stale_version' };
   }
   if (appliedEffectKeys.has(attempt.effectKey)) return { accepted: false, reason: 'duplicate_effect' };
@@ -319,15 +397,20 @@ export function planWorkforceWake(
       !Number.isSafeInteger(policy.maxBatch) || policy.maxBatch < 1) {
     throw new Error('invalid workforce scheduling policy');
   }
-  const due: Array<{ id: string; at: number }> = [];
+  const due: Array<{ id: string; at: bigint }> = [];
   const escalate: string[] = [];
   const invalid: string[] = [];
-  let nextWake: number | null = null;
-
+  let nextWake: bigint | null = null;
+  const counts = new Map<string, number>();
+  for (const { assignmentId } of items) counts.set(assignmentId, (counts.get(assignmentId) ?? 0) + 1);
   for (const item of items) {
     if (item.state !== 'pending') continue;
+    if (counts.get(item.assignmentId) !== 1) {
+      if (counts.delete(item.assignmentId)) invalid.push(item.assignmentId);
+      continue;
+    }
     const failures = item.consecutiveFailures;
-    if (!isTimestamp(item.dueAt) || !Number.isSafeInteger(failures) || failures < 0 ||
+    if (!isExactId(item.assignmentId) || !isTimestamp(item.dueAt) || !Number.isSafeInteger(failures) || failures < 0 ||
         (failures > 0 && !isTimestamp(item.lastFailureAt))) {
       invalid.push(item.assignmentId);
       continue;
@@ -336,10 +419,16 @@ export function planWorkforceWake(
       escalate.push(item.assignmentId);
       continue;
     }
-    let effective = Date.parse(item.dueAt);
+    let effective = instant(item.dueAt);
     if (failures > 0) {
-      const backoff = Math.min(policy.baseBackoffMs * 2 ** (failures - 1), policy.maxBackoffMs);
-      effective = Math.max(effective, Date.parse(item.lastFailureAt as string) + backoff);
+      // Avoid 0 * Infinity for long failure histories with zero backoff.
+      const backoff = policy.baseBackoffMs === 0 ? 0 : Math.min(policy.baseBackoffMs * 2 ** (failures - 1), policy.maxBackoffMs);
+      const retry = instant(item.lastFailureAt as string) + BigInt(Math.ceil(backoff * 1_000_000));
+      if (retry > effective) effective = retry;
+      if (!isTimestamp(timestamp(effective))) {
+        invalid.push(item.assignmentId);
+        continue;
+      }
     }
     if (effective <= currentTime) {
       due.push({ id: item.assignmentId, at: effective });
@@ -348,19 +437,22 @@ export function planWorkforceWake(
     }
   }
 
-  due.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+  due.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0) || a.id.localeCompare(b.id));
   const dueNow = due.slice(0, policy.maxBatch).map(entry => entry.id);
   if (due.length > policy.maxBatch) nextWake = currentTime;
-  return { dueNow, nextWakeAt: nextWake === null ? null : new Date(nextWake).toISOString(), escalate, invalid };
+  return { dueNow, nextWakeAt: nextWake === null ? null : timestamp(nextWake), escalate, invalid };
 }
 
 export type WorkforceMissionSnapshot = Pick<AutopilotMission, 'status' | 'verificationState'> &
-  Partial<Pick<AutopilotMission, 'leaseOwner' | 'leaseExpiresAt' | 'lastError'>> & {
+  Partial<Pick<AutopilotMission, 'id' | 'leaseOwner' | 'leaseExpiresAt' | 'lastError'>> & {
     /** Tenant that owns the mission. A snapshot from another tenant is never projected. */
     tenantId: string;
   };
 
 export interface WorkforceObservation {
+  /** Legacy untagged readings are usable only for a known, single-tenant agent. */
+  tenantId?: string;
+  agentId?: string;
   lastHeartbeatAt?: string;
   reportedSpendUsd?: number;
 }
@@ -384,13 +476,13 @@ export interface WorkforceProjectionRow {
   spend: { state: 'unknown' } | { state: 'reported'; usd: number; source: 'agent-reported' };
 }
 
-function projectWork(mission: WorkforceMissionSnapshot | undefined, currentTime: number): WorkforceWorkState {
+function projectWork(mission: WorkforceMissionSnapshot | undefined, currentTime: bigint): WorkforceWorkState {
   if (!mission) return 'unknown';
   switch (mission.status) {
     case 'queued': return 'queued';
     case 'planning':
     case 'executing':
-      return mission.leaseOwner && isTimestamp(mission.leaseExpiresAt) && Date.parse(mission.leaseExpiresAt) > currentTime
+      return isExactId(mission.leaseOwner, 256) && isTimestamp(mission.leaseExpiresAt) && instant(mission.leaseExpiresAt) > currentTime
         ? 'running' : 'lease-expired';
     case 'blocked': return 'blocked';
     case 'failed': return 'failed';
@@ -400,6 +492,33 @@ function projectWork(mission: WorkforceMissionSnapshot | undefined, currentTime:
     default: return 'unknown';
   }
 }
+
+/** Observations cannot cross tenant or agent boundaries. */
+const scopedObservation = (
+  reading: WorkforceObservation | undefined, agent: AgentIdentity | null,
+  tenantId: string, scope: string, id: string,
+): WorkforceObservation | undefined => {
+  if (!reading || !agent) return undefined;
+  const scoped = reading.tenantId === undefined
+    ? !agent.allowedDataScopes.some(other => other.startsWith('tenant:') && other !== scope)
+    : reading.tenantId === tenantId;
+  return scoped && (reading.agentId === undefined || reading.agentId === id) ? reading : undefined;
+};
+
+const projectHeartbeat = (
+  seen: string | undefined, currentTime: bigint, staleMs: number,
+): WorkforceProjectionRow['heartbeat'] => {
+  if (!isTimestamp(seen)) return { state: 'unknown', lastSeenAt: null };
+  const observed = instant(seen);
+  // A heartbeat from the future is not trusted as evidence of liveness.
+  if (observed > currentTime) return { state: 'unknown', lastSeenAt: null };
+  return { state: currentTime - observed <= BigInt(staleMs) * NS_PER_MS ? 'fresh' : 'stale', lastSeenAt: seen };
+};
+
+const projectSpend = (usd: number | undefined): WorkforceProjectionRow['spend'] =>
+  typeof usd === 'number' && Number.isFinite(usd) && usd >= 0
+    ? { state: 'reported', usd, source: 'agent-reported' }
+    : { state: 'unknown' };
 
 /**
  * Read-only workforce view for one tenant, sourced from the mission ledger,
@@ -418,29 +537,27 @@ export function projectWorkforce(input: {
 }): WorkforceProjectionRow[] {
   const currentTime = requireNow(input.now);
   const staleMs = input.heartbeatStaleMs ?? 15 * 60_000;
+  if (!Number.isSafeInteger(staleMs) || staleMs < 0) throw new Error('invalid heartbeat threshold');
+  if (!isExactId(input.tenantId)) return [];
+  const scope = tenantScope(input.tenantId);
   const lookupAgent = input.lookupAgent ?? getAgent;
 
   return input.assignments
     .filter(assignment => assignment.tenantId === input.tenantId)
     .map((assignment) => {
-      const agent = lookupAgent(assignment.assigneeAgentId);
-      const observation = input.observations.get(assignment.assigneeAgentId);
-      const candidate = assignment.missionId === undefined ? undefined : input.missions.get(assignment.missionId);
+      const id = assignment.assigneeAgentId;
+      const registered = isExactId(id) ? lookupAgent(id) : null;
+      const agent = registered && registered.agentId === id && hasTenantScope(registered, scope) ? registered : null;
+      const reading = agent ? input.observations.get(id) : undefined;
+      const observation = scopedObservation(reading, agent, input.tenantId, scope, id);
+      const candidate = isExactId(assignment.missionId) ? input.missions.get(assignment.missionId) : undefined;
       // A mission that belongs to another tenant is treated as unknown; its status and errors are not shown.
-      const mission = candidate?.tenantId === input.tenantId ? candidate : undefined;
+      const mission = candidate?.tenantId === input.tenantId &&
+        (candidate.id === undefined || candidate.id === assignment.missionId) ? candidate : undefined;
       const work = assignment.missionId === undefined ? 'not-started' : projectWork(mission, currentTime);
 
-      const seen = observation?.lastHeartbeatAt;
-      let heartbeat: WorkforceProjectionRow['heartbeat'] = { state: 'unknown', lastSeenAt: null };
-      // A heartbeat from the future is not trusted as evidence of liveness.
-      if (isTimestamp(seen) && Date.parse(seen) <= currentTime) {
-        heartbeat = { state: currentTime - Date.parse(seen) <= staleMs ? 'fresh' : 'stale', lastSeenAt: seen };
-      }
-
-      const usd = observation?.reportedSpendUsd;
-      const spend: WorkforceProjectionRow['spend'] = typeof usd === 'number' && Number.isFinite(usd) && usd >= 0
-        ? { state: 'reported', usd, source: 'agent-reported' }
-        : { state: 'unknown' };
+      const heartbeat = projectHeartbeat(observation?.lastHeartbeatAt, currentTime, staleMs);
+      const spend = projectSpend(observation?.reportedSpendUsd);
 
       const lifecycle = agent?.lifecycle ?? 'unknown';
       let blockedReason: string | null = null;
