@@ -3,36 +3,79 @@ import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 
-const HELP = `GLORIFIER governed mission CLI\n\nUsage:\n  glorifier status\n  glorifier missions\n  glorifier report <mission-id>\n  glorifier plan <idempotency-key> <objective>\n  glorifier cancel <mission-id> <reason>\n\nPlan admits an objective only. It does not start coding, approve execution,\ninvoke a provider, or publish changes. The existing server enforces authority.\nSet GLORIFIER_CLI_ORIGIN to the trusted local http://127.0.0.1:<port> server\nand GLORIFIER_CLI_TOKEN to a currently authorized owner bearer token.\nNo remote origins, implicit login, credential discovery, or automatic retries.\n`;
+const HELP = 'GLORIFIER governed mission CLI\n\nUsage:\n  glorifier status\n  glorifier missions\n  glorifier report <mission-id>\n  glorifier plan <idempotency-key> <objective>\n  glorifier cancel <mission-id> <reason>\n\nPlan admits an objective only. It does not start coding, approve execution,\ninvoke a provider, or publish changes. The existing server enforces authority.\nSet GLORIFIER_CLI_ORIGIN to the trusted local http://127.0.0.1:<port> server\nand GLORIFIER_CLI_TOKEN to a currently authorized owner bearer token.\nNo remote origins, implicit login, credential discovery, or automatic retries.\n';
 const PREFIX = '/api/autopilot';
 const LIMIT = 1024 * 1024;
 const identifier = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(value);
 const boundedText = (value, limit) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit;
 
+const simpleCommand = (args, path) => args.length === 1 ? { path } : null;
+function reportCommand(args) {
+  const id = args[1];
+  if (args.length !== 2 || !identifier(id)) return null;
+  return { path: `${PREFIX}/missions/${id}/report`, missionId: id };
+}
+function planCommand(args) {
+  const [, key, objective] = args;
+  if (args.length !== 3 || !identifier(key) || key.length > 128 || !boundedText(objective, 20_000)) return null;
+  return { path: `${PREFIX}/missions`, admission: true, body: { idempotencyKey: key, objective: objective.trim() } };
+}
+function cancelCommand(args) {
+  const [, id, reason] = args;
+  if (args.length !== 3 || !identifier(id) || !boundedText(reason, 1000)) return null;
+  return { path: `${PREFIX}/missions/${id}/cancel`, missionId: id, body: { reason: reason.trim() } };
+}
+const commands = new Map([
+  ['status', args => simpleCommand(args, `${PREFIX}/status`)],
+  ['missions', args => simpleCommand(args, `${PREFIX}/missions`)],
+  ['report', reportCommand],
+  ['plan', planCommand],
+  ['cancel', cancelCommand],
+]);
 function command(args) {
-  const [name, first, second] = args;
-  if (args.length === 1 && name === 'status') return { path: `${PREFIX}/status` };
-  if (args.length === 1 && name === 'missions') return { path: `${PREFIX}/missions` };
-  if (name === 'report' && args.length === 2 && identifier(first)) return { path: `${PREFIX}/missions/${first}/report`, missionId: first };
-  if (name === 'plan' && args.length === 3 && identifier(first) && first.length <= 128 && boundedText(second, 20_000)) {
-    return { path: `${PREFIX}/missions`, admission: true, body: { idempotencyKey: first, objective: second.trim() } };
-  }
-  if (name === 'cancel' && args.length === 3 && identifier(first) && boundedText(second, 1000)) {
-    return { path: `${PREFIX}/missions/${first}/cancel`, missionId: first, body: { reason: second } };
-  }
-  throw new Error('Unsupported command or invalid arguments. Use --help.');
+  const action = commands.get(args[0])?.(args);
+  if (!action) throw new Error('Unsupported command or invalid arguments. Use --help.');
+  return action;
 }
 
-function connection(env) {
-  const origin = env.GLORIFIER_CLI_ORIGIN;
-  const token = env.GLORIFIER_CLI_TOKEN;
-  // Literal IPv4 loopback only: avoid DNS, proxy configuration and forwarding
-  // credentials to arbitrary hosts. No implicit origin or token discovery.
+// Literal IPv4 loopback only: avoid DNS, proxy configuration and forwarding
+// credentials to arbitrary hosts. No implicit origin or token discovery.
+function loopbackPort(origin) {
   if (typeof origin !== 'string' || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin)) throw new Error('An explicit loopback origin is required.');
   const port = Number(origin.slice(origin.lastIndexOf(':') + 1));
   if (port > 65535) throw new Error('Invalid loopback port.');
-  if (typeof token !== 'string' || !/^[A-Za-z0-9._~+\/-]{16,8192}={0,2}$/.test(token)) throw new Error('An authorized bearer token is required.');
-  return { port, token };
+  return port;
+}
+function bearerToken(token) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9._~+/-]{16,8192}={0,2}$/.test(token)) throw new Error('An authorized bearer token is required.');
+  return token;
+}
+function connection(env) {
+  return { port: loopbackPort(env.GLORIFIER_CLI_ORIGIN), token: bearerToken(env.GLORIFIER_CLI_TOKEN) };
+}
+
+function matchesAdmission(status, result, body) {
+  if (![200, 201].includes(status) || !identifier(result.mission?.id)) return false;
+  const expected = { accepted: true, executionStarted: false, duplicate: status === 200 };
+  return Object.entries(expected).every(([key, value]) => result[key] === value) &&
+    result.mission.idempotencyKey === body.idempotencyKey && result.mission.objective === body.objective;
+}
+function validateReportReceipt(result, missionId) {
+  if (result.report?.missionId !== missionId) throw new Error();
+}
+function validateAdmissionReceipt(status, result, body) {
+  if (!matchesAdmission(status, result, body)) throw new Error();
+}
+function validateActionReceipt(status, result, { admission, body, missionId }) {
+  if (result?.ok !== true) throw new Error();
+  if (admission) validateAdmissionReceipt(status, result, body);
+  if (missionId) validateReportReceipt(result, missionId);
+}
+function confirmedResponse(status, result, action, token) {
+  validateActionReceipt(status, result, action);
+  const output = JSON.stringify({ status, result });
+  if (output.includes(token)) throw new Error();
+  return output;
 }
 
 // Requests are limited to fixed existing routes. No arbitrary URL, shell,
@@ -62,14 +105,7 @@ function send({ port, token }, { path, body, admission, missionId }) {
       res.on('end', () => {
         try {
           const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-          if (result?.ok !== true) throw new Error();
-          if (admission && (![200, 201].includes(status) || result.accepted !== true || result.executionStarted !== false ||
-            result.duplicate !== (status === 200) || !identifier(result.mission?.id) ||
-            result.mission.idempotencyKey !== body.idempotencyKey || result.mission.objective !== body.objective)) throw new Error();
-          if (missionId && result.report?.missionId !== missionId) throw new Error();
-          const output = JSON.stringify({ status, result });
-          if (output.includes(token)) throw new Error();
-          resolve(output);
+          resolve(confirmedResponse(status, result, { admission, body, missionId }, token));
         } catch { reject(new Error('Server did not return a confirmed, safe JSON response.')); }
       });
     });
