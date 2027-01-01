@@ -59,6 +59,22 @@ function modelTrustId(provider: string, model: string): string {
   return `model-${crypto.createHash('sha256').update(`${provider}:${model}`).digest('hex').slice(0, 24)}`;
 }
 
+/**
+ * Runs one registry statement, again when it lost a race. ON CONFLICT(provider,model)
+ * watches one unique index, and the id is a second one over the same identity. While
+ * another writer replaces the row, PostgreSQL can miss it there and then report the
+ * id as a duplicate. The refused statement changed nothing, so repeating it is safe.
+ */
+async function queryRegistry(sql: string, values: unknown[]) {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await getPostgresPool().query(sql, values); }
+    catch (error) {
+      const { code, constraint } = (error ?? {}) as { code?: unknown; constraint?: unknown };
+      if (attempt >= 5 || code !== '23505' || constraint !== 'ai_model_trust_registry_pkey') throw error;
+    }
+  }
+}
+
 export async function registerOrObserveModel(input: {
   provider: string;
   model: string;
@@ -67,7 +83,7 @@ export async function registerOrObserveModel(input: {
 }) {
   const id = modelTrustId(input.provider, input.model);
   await initializeModelTrustRegistry();
-  const r = await getPostgresPool().query(
+  const r = await queryRegistry(
     `INSERT INTO ai_model_trust_registry(id,provider,model,status,capability_score,metadata,last_seen_at)
      VALUES($1,$2,$3,'probation',COALESCE($4::integer,50),$5,NOW())
      ON CONFLICT(provider,model) DO UPDATE SET
@@ -118,7 +134,7 @@ export async function recordModelSecurityEvent(input: {
   // Row-locked UPSERT computes incident thresholds from current database state.
   // Event and state are part of the same statement/transaction: no lost
   // concurrent increments or receipt for a state transition that did not commit.
-  const r = await getPostgresPool().query(
+  const r = await queryRegistry(
     `WITH changed AS (
        INSERT INTO ai_model_trust_registry AS existing(id,provider,model,status,risk_score,violation_count)
        VALUES($1,$2,$3,'probation',$4,$5)
