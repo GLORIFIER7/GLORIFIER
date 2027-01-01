@@ -460,3 +460,26 @@ test('claim rechecks a deserialized mission ID and projection tolerates a missin
   assert.equal(row.heartbeat.state, 'unknown');
   assert.equal(row.spend.state, 'unknown');
 });
+
+test('identifier admission rejects every ASCII control and lone surrogate without rejecting valid astral code points', () => {
+  const invalid = [...Array.from({ length: 32 }, (_, value) => value), 0x7f,
+    ...Array.from({ length: 0x800 }, (_, value) => value + 0xd800)];
+  for (const code of invalid) {
+    const assignmentId = `left${String.fromCharCode(code)}right`;
+    const result = planWorkforceDelegation(request({ assignmentId }), { goals, now: NOW });
+    assert.ok(reasonsOf(result).includes('invalid_assignment_id'), `U+${code.toString(16)}`);
+  }
+  for (const assignmentId of ['left💡right', 'leftéright', 'left中right', 'a'.repeat(128)]) {
+    assert.equal(assignmentOf(planWorkforceDelegation(request({ assignmentId }), { goals, now: NOW })).assignmentId, assignmentId);
+  }
+});
+
+test('far-separated nanosecond due times sort exactly, with deterministic equal-instant ties', () => {
+  const items = [
+    { assignmentId: 'z-earliest', dueAt: '2020-01-01T00:00:00.000000001Z' },
+    { assignmentId: 'b-tied', dueAt: '2026-12-15T07:59:59.999999999Z' },
+    { assignmentId: 'a-tied', dueAt: '2026-12-15T08:59:59.999999999+01:00' },
+    { assignmentId: 'a-later', dueAt: '2026-12-16T07:59:59.999999999Z' },
+  ].map(item => ({ ...item, state: 'pending' as const, consecutiveFailures: 0 }));
+  assert.deepEqual(planWorkforceWake(items.reverse(), NOW).dueNow, ['z-earliest', 'a-tied', 'b-tied', 'a-later']);
+});

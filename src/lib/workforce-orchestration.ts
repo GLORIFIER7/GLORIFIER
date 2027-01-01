@@ -72,61 +72,66 @@ export interface WorkforceAssignment {
 
 const tenantScope = (tenantId: string) => `tenant:${tenantId}`;
 
-function isExactId(value: unknown, max = MAX_ID_CHARS): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= max && value === value.trim() &&
-    !/[\x00-\x1f\x7f\p{Surrogate}]/u.test(value);
-}
+/** Reject ASCII controls and unpaired UTF-16 surrogates without rejecting valid astral characters. */
+const isSafeIdentifierCharacter = (character: string): boolean => {
+  const code = character.codePointAt(0) ?? 0;
+  return code >= 0x20 && code !== 0x7f && (code < 0xd800 || code > 0xdfff);
+};
 
-function validDependencies(ids: string[], assignmentId: string): boolean {
-  return Array.isArray(ids) && ids.length <= MAX_WORKFORCE_DEPENDENCIES &&
-    [...ids].every(id => isExactId(id) && id !== assignmentId) && new Set(ids).size === ids.length;
-}
+const isExactId = (value: unknown, max = MAX_ID_CHARS): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= max && value === value.trim() &&
+  Array.from(value).every(isSafeIdentifierCharacter);
 
-function hasTenantScope(agent: AgentIdentity, scope: string): boolean {
-  return Array.isArray(agent.allowedDataScopes) && agent.allowedDataScopes.includes(scope);
-}
+const validDependencies = (ids: string[], assignmentId: string): boolean =>
+  Array.isArray(ids) && ids.length <= MAX_WORKFORCE_DEPENDENCIES &&
+  [...ids].every(id => isExactId(id) && id !== assignmentId) && new Set(ids).size === ids.length;
 
-function holds(agent: AgentIdentity, capability: string): boolean {
-  return Array.isArray(agent.capabilities) && agent.capabilities.includes(capability);
-}
+const hasTenantScope = (agent: AgentIdentity, scope: string): boolean =>
+  Array.isArray(agent.allowedDataScopes) && agent.allowedDataScopes.includes(scope);
+
+const holds = (agent: AgentIdentity, capability: string): boolean =>
+  Array.isArray(agent.capabilities) && agent.capabilities.includes(capability);
 
 const ISO_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 
-/** Strict ISO-8601 timestamp: impossible calendar dates are rejected rather than normalized by Date.parse. */
-function isTimestamp(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length > 35) return false;
-  const match = ISO_TIMESTAMP.exec(value);
-  if (!match || !Number.isFinite(Date.parse(value))) return false;
-  // The normalized UTC year must also be representable by this wire format.
-  const utcYear = new Date(value).getUTCFullYear();
-  if (utcYear < 0 || utcYear > 9999) return false;
+const isCalendarTimestamp = (match: RegExpExecArray): boolean => {
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
   // setUTCFullYear keeps years 0-99 as written; Date.UTC would map them to 1900-1999.
   const calendar = new Date(0);
   calendar.setUTCFullYear(year, month - 1, day);
   return calendar.getUTCFullYear() === year && calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day &&
     hour <= 23 && minute <= 59 && second <= 59;
-}
+};
+
+/** Strict ISO-8601 timestamp: impossible calendar dates are rejected rather than normalized by Date.parse. */
+const isTimestamp = (value: unknown): value is string => {
+  if (typeof value !== 'string' || value.length > 35) return false;
+  const match = ISO_TIMESTAMP.exec(value);
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  // The normalized UTC year must also be representable by this wire format.
+  const utcYear = new Date(value).getUTCFullYear();
+  return utcYear >= 0 && utcYear <= 9999 && isCalendarTimestamp(match);
+};
 
 // Date.parse truncates the last six digits accepted by ISO_TIMESTAMP. Keep
 // them when comparing leases, scheduling and deciding whether a heartbeat is in the future.
 const NS_PER_MS = 1_000_000n;
-function instant(value: string): bigint {
+const instant = (value: string): bigint => {
   const remainder = /\.\d{3}(\d+)/.exec(value)?.[1] ?? '';
   return BigInt(Date.parse(value)) * NS_PER_MS + BigInt(remainder.padEnd(6, '0'));
-}
+};
 
-function timestamp(value: bigint): string {
+const timestamp = (value: bigint): string => {
   // Modulo, including for instants before the Unix epoch.
   const remainder = ((value % NS_PER_MS) + NS_PER_MS) % NS_PER_MS;
   const iso = new Date(Number((value - remainder) / NS_PER_MS)).toISOString();
-  return remainder ? iso.slice(0, -1) + String(remainder).padStart(6, '0') + 'Z' : iso;
-}
+  return remainder ? `${iso.slice(0, -1)}${String(remainder).padStart(6, '0')}Z` : iso;
+};
 
-function requireNow(now: string): bigint {
+const requireNow = (now: string): bigint => {
   if (!isTimestamp(now)) throw new Error('now must be an ISO-8601 timestamp');
   return instant(now);
-}
+};
 
 export function resolveGoalAncestry(
   goals: readonly WorkforceGoal[],
@@ -488,6 +493,33 @@ function projectWork(mission: WorkforceMissionSnapshot | undefined, currentTime:
   }
 }
 
+/** Observations cannot cross tenant or agent boundaries. */
+const scopedObservation = (
+  reading: WorkforceObservation | undefined, agent: AgentIdentity | null,
+  tenantId: string, scope: string, id: string,
+): WorkforceObservation | undefined => {
+  if (!reading || !agent) return undefined;
+  const scoped = reading.tenantId === undefined
+    ? !agent.allowedDataScopes.some(other => other.startsWith('tenant:') && other !== scope)
+    : reading.tenantId === tenantId;
+  return scoped && (reading.agentId === undefined || reading.agentId === id) ? reading : undefined;
+};
+
+const projectHeartbeat = (
+  seen: string | undefined, currentTime: bigint, staleMs: number,
+): WorkforceProjectionRow['heartbeat'] => {
+  if (!isTimestamp(seen)) return { state: 'unknown', lastSeenAt: null };
+  const observed = instant(seen);
+  // A heartbeat from the future is not trusted as evidence of liveness.
+  if (observed > currentTime) return { state: 'unknown', lastSeenAt: null };
+  return { state: currentTime - observed <= BigInt(staleMs) * NS_PER_MS ? 'fresh' : 'stale', lastSeenAt: seen };
+};
+
+const projectSpend = (usd: number | undefined): WorkforceProjectionRow['spend'] =>
+  typeof usd === 'number' && Number.isFinite(usd) && usd >= 0
+    ? { state: 'reported', usd, source: 'agent-reported' }
+    : { state: 'unknown' };
+
 /**
  * Read-only workforce view for one tenant, sourced from the mission ledger,
  * the control plane and recorded observations. Missing telemetry is reported
@@ -517,27 +549,15 @@ export function projectWorkforce(input: {
       const registered = isExactId(id) ? lookupAgent(id) : null;
       const agent = registered && registered.agentId === id && hasTenantScope(registered, scope) ? registered : null;
       const reading = agent ? input.observations.get(id) : undefined;
-      const scoped = reading?.tenantId === undefined
-        ? agent && !agent.allowedDataScopes.some(other => other.startsWith('tenant:') && other !== scope)
-        : reading.tenantId === input.tenantId;
-      const observation = scoped && (reading?.agentId === undefined || reading.agentId === id) ? reading : undefined;
+      const observation = scopedObservation(reading, agent, input.tenantId, scope, id);
       const candidate = isExactId(assignment.missionId) ? input.missions.get(assignment.missionId) : undefined;
       // A mission that belongs to another tenant is treated as unknown; its status and errors are not shown.
       const mission = candidate?.tenantId === input.tenantId &&
         (candidate.id === undefined || candidate.id === assignment.missionId) ? candidate : undefined;
       const work = assignment.missionId === undefined ? 'not-started' : projectWork(mission, currentTime);
 
-      const seen = observation?.lastHeartbeatAt;
-      let heartbeat: WorkforceProjectionRow['heartbeat'] = { state: 'unknown', lastSeenAt: null };
-      // A heartbeat from the future is not trusted as evidence of liveness.
-      if (isTimestamp(seen) && instant(seen) <= currentTime) {
-        heartbeat = { state: currentTime - instant(seen) <= BigInt(staleMs) * NS_PER_MS ? 'fresh' : 'stale', lastSeenAt: seen };
-      }
-
-      const usd = observation?.reportedSpendUsd;
-      const spend: WorkforceProjectionRow['spend'] = typeof usd === 'number' && Number.isFinite(usd) && usd >= 0
-        ? { state: 'reported', usd, source: 'agent-reported' }
-        : { state: 'unknown' };
+      const heartbeat = projectHeartbeat(observation?.lastHeartbeatAt, currentTime, staleMs);
+      const spend = projectSpend(observation?.reportedSpendUsd);
 
       const lifecycle = agent?.lifecycle ?? 'unknown';
       let blockedReason: string | null = null;
