@@ -4,11 +4,15 @@ Status: **recommendation / analysis only**. The OpenTelemetry GenAI agent-span c
 
 ## Authoritative sources
 
-- [OpenTelemetry GenAI agent and framework spans](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-agent-spans.md)
+- [OpenTelemetry GenAI agent invocations](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/invoke-agent.md)
+- [OpenTelemetry GenAI client agent creation](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/client-create-agent.md)
+- [OpenTelemetry GenAI client agent invocations](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/client-invoke-agent.md)
+- [OpenTelemetry GenAI agent planning](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/plan.md)
+- [OpenTelemetry GenAI tool execution](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/execute-tool.md)
 - [OpenTelemetry GenAI attribute registry notice](https://opentelemetry.io/docs/specs/semconv/registry/attributes/gen-ai/)
 - [OpenTelemetry semantic-conventions repository](https://github.com/open-telemetry/semantic-conventions-genai)
 
-The core OpenTelemetry attribute registry states that GenAI attributes have moved to the dedicated GenAI semantic-conventions repository. The agent-span document describes create-agent, invoke-agent client/internal, planning, and tool-execution spans. Its current status is Development, so the source content hash and observation time must be retained and the conventions must not be represented as stable without a later release/status check.
+The core OpenTelemetry attribute registry states that GenAI attributes have moved to the dedicated GenAI semantic-conventions repository. That repository has since split its agent-span document into the separate pages above for create-agent, invoke-agent client/internal, planning, and tool-execution spans. Each page is marked Development, so the source content hash and observation time must be retained and the conventions must not be represented as stable without a later release/status check.
 
 ## Proposed GEAS mapping
 
