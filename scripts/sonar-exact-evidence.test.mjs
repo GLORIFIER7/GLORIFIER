@@ -152,10 +152,9 @@ test('CLI returns a failing exit code for missing evidence or a failed gate and 
   for (const status of ['OK', 'ERROR', 'NO_VALUE']) {
     const gate = { status: status === 'ERROR' ? 'ERROR' : 'OK', ignoredConditions: false, conditions: [{ ...condition, status }] };
     const responses = [{ analyses: [analysis] }, { projectStatus: gate }, issuePage(1, [finding]), { analyses: [analysis] }];
-    const fixtureModule = 'const responses = ' + JSON.stringify(responses) +
-      '; globalThis.fetch = async () => Response.json(responses.shift());';
+    const fixtureModule = `const responses = ${JSON.stringify(responses)}; globalThis.fetch = async () => Response.json(responses.shift());`;
     const result = spawnSync(process.execPath, [
-      '--import', 'data:text/javascript,' + encodeURIComponent(fixtureModule), script, project, revision,
+      '--import', `data:text/javascript,${encodeURIComponent(fixtureModule)}`, script, project, revision,
     ], { encoding: 'utf8', timeout: 10_000 });
     assert.equal(result.status, status === 'OK' ? 0 : 1);
     assert.doesNotMatch(result.stdout + result.stderr, /untrusted instructions/);
