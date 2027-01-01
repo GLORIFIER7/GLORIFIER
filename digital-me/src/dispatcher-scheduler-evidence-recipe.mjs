@@ -1,7 +1,8 @@
 // Deterministic, digest-pinned recipe. The checked-in catalog does not grant
 // execution authority; the exact Codex standing grant is checked separately.
 import { createHash } from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { runRepairTests } from './repair-test-process.mjs';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -90,9 +91,7 @@ function readInputs(cwd,sourceSha) {
   return {files,assets:[['package.json',manifest],...assets]};
 }
 export function readRepairFiles(cwd,sourceSha){return readInputs(cwd,sourceSha).files;}
-const runTests = cwd => new Promise((resolve,reject)=>execFile(process.execPath,
-  ['--test','--test-reporter=tap',recipePaths[1]],{cwd,env:{CI:'true'},encoding:'utf8',timeout:30000,maxBuffer:1048576},
-  (err,out)=>err&&(err.killed||err.signal||typeof err.code!=='number')?reject(Error('REPAIR_TEST_PROCESS_FAILED')):resolve([err?.code??0,out])));
+const runTests = cwd => runRepairTests(cwd, [recipePaths[1]], { timeout: 30_000 });
 export async function verifyCandidate(cwd,sourceSha) {
   const {files,assets}=readInputs(cwd,sourceSha),state=repairStatus(files);
   const temp=mkdtempSync(join(tmpdir(),'scheduler-evidence-recipe-'));
@@ -100,15 +99,15 @@ export async function verifyCandidate(cwd,sourceSha) {
   try{
     assets.forEach(([path,bytes])=>write(path,bytes));
     files.forEach((bytes,i)=>write(recipePaths[i],bytes));
-    if((await runTests(temp))[0]!==0)throw Error('BASELINE_TESTS_FAILED');
+    if((await runTests(temp)).status!==0)throw Error('BASELINE_TESTS_FAILED');
     if(state==='already-applied')return {outcome:'already-applied'};
     const manifest=deriveRepair(files);
     write(recipePaths[1],Buffer.from(manifest.changes[1].contents,'base64'));
-    const [red,tap]=await runTests(temp);
+    const {status:red,stdout:tap}=await runTests(temp);
     if(red!==1||!/^# fail 1$/m.test(tap)||!/^not ok \d+ - recognizes only the exact governed scheduler title/m.test(tap)||
       !tap.includes('official-scheduler-title-missing'))throw Error('EXPECTED_REGRESSION_NOT_REPRODUCED');
     write(recipePaths[0],Buffer.from(manifest.changes[0].contents,'base64'));
-    if((await runTests(temp))[0]!==0)throw Error('REPAIRED_TESTS_FAILED');
+    if((await runTests(temp)).status!==0)throw Error('REPAIRED_TESTS_FAILED');
     if(repairStatus(recipePaths.map(path=>readFileSync(join(temp,path))))!=='already-applied')throw Error('CANDIDATE_BYTES_CHANGED');
     return {outcome:'candidate-created',candidateDigest:manifest.digest};
   }finally{rmSync(temp,{recursive:true,force:true});}
