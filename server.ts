@@ -658,7 +658,7 @@ app.post('/api/connections/:id/approval', requireOwner, async (req: Request, res
       String(req.body?.action || 'use-connection'),
       Array.isArray(req.body?.scope) ? req.body.scope.map(String) : []
     );
-    res.status(201).json({ ok: true, approval, humanApprovalRequired: true });
+    return res.status(201).json({ ok: true, approval, humanApprovalRequired: true });
   } catch (error) { return callerError(res, 400, 'Unable to request approval', error); }
 });
 
@@ -701,7 +701,7 @@ app.post('/api/collaboration/:provider/event', requireOwnerOrInternalService, as
     const provider = String(req.params.provider);
     const action = String(req.body?.action || 'collaboration_requested');
     const event = await recordGlobalCollaboration(provider, action, String(req.body?.actor || 'human-owner'));
-    res.status(201).json({ ok: true, event });
+    return res.status(201).json({ ok: true, event });
   } catch (error) {
     return callerError(res, 400, 'Unable to record collaboration event', error);
   }
@@ -1722,9 +1722,9 @@ Return a valid JSON object with:
       jsonMode: true
     });
 
-    return sendModelJson(res, execution, { executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic score or verdict was generated.' });
+    sendModelJson(res, execution, { executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic score or verdict was generated.' });
   } catch (err) {
-    return unexpectedError(res, 500, 'Evaluation failed', err);
+    unexpectedError(res, 500, 'Evaluation failed', err);
   }
 });
 
@@ -1757,9 +1757,9 @@ Format as JSON with keys:
       jsonMode: true
     });
 
-    return sendModelJson(res, execution, { executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic metrics were generated.' });
+    sendModelJson(res, execution, { executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic metrics were generated.' });
   } catch (err) {
-    return unexpectedError(res, 500, 'Audit failed', err);
+    unexpectedError(res, 500, 'Audit failed', err);
   }
 });
 
@@ -1793,9 +1793,9 @@ app.post('/api/ai/generate-clawback', async (req: Request, res: Response) => {
       jsonMode: true
     });
 
-    return sendModelJson(res, execution, { providerStatus: 'No live legal-drafting response was returned; no synthetic statutory notice was generated.' });
+    sendModelJson(res, execution, { providerStatus: 'No live legal-drafting response was returned; no synthetic statutory notice was generated.' });
   } catch (err) {
-    return unexpectedError(res, 500, 'Notice generation failed', err);
+    unexpectedError(res, 500, 'Notice generation failed', err);
   }
 });
 
@@ -3437,7 +3437,7 @@ app.post('/api/sync/global', requireOwnerOrInternalService, async (req: Request,
       runSynthesisModel: runIntelligenceModel
     });
     const integrationControl = await reconcileIntegrationControlPlane(String(req.body?.actor || (req as any).auth?.uid || (isInternalServiceRequest(req) ? 'ai-ceo' : 'human-owner')));
-    res.json({ ok: true, manifest, integrationControl: integrationControl.snapshot, status: 'synchronized' });
+    return res.json({ ok: true, manifest, integrationControl: integrationControl.snapshot, status: 'synchronized' });
   } catch (error) {
     return unexpectedError(res, 500, 'Global synchronization failed', error);
   }
@@ -3460,7 +3460,7 @@ app.post('/api/agents/synchronize', requireOwner, async (req: Request, res: Resp
   try {
     const actor = (req as any).auth?.uid || 'human-owner';
     const results = await synchronizeRegisteredAgents(actor);
-    res.json({ ok: true, agentCount: results.length, results });
+    return res.json({ ok: true, agentCount: results.length, results });
   } catch (error) {
     return unexpectedError(res, 500, 'Agent synchronization failed', error);
   }
