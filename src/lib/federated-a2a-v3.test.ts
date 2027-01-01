@@ -18,11 +18,12 @@ if (initialAdminPage.length !== 1 || initialAdminPage[0].id !== t.id) {
 }
 if(t.state!=='DISCOVERED'||t.attempt!==0||t.evidenceRefs.length!==0) throw new Error('task');
 
-const aliceTask = await createFederatedA2ATask({ requesterAgentId: 'alice-uid', capability: 'research', objective: 'older private task' }, async () => {});
+const aliceTask = await createFederatedA2ATask({ requesterAgentId: 'alice-uid', capability: 'research', objective: 'older private task', maxAttempts: 'many' as unknown as number }, () => Promise.resolve());
 await new Promise((resolve) => setTimeout(resolve, 2));
 for (let index = 0; index < 55; index += 1) {
   await createFederatedA2ATask({ requesterAgentId: 'bob-uid', capability: 'research', objective: 'newer task ' + index }, async () => {});
 }
+if (aliceTask.maxAttempts !== 3) throw new Error('an attempt count that is not a number must fall back to the default');
 const alicePage = listFederatedA2ATasks(1, 'alice-uid');
 if (alicePage.length !== 1 || alicePage[0].id !== aliceTask.id) {
   throw new Error('requester filtering must run before Federated A2A list pagination');

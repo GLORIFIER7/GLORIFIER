@@ -2,6 +2,8 @@ import { strict as assert } from 'node:assert';
 import { DatabaseSync } from 'node:sqlite';
 import { decideConnectionApprovalAtomically, persistConnectionApprovalAtomically, createMemoizedAsyncInitializer, isConnectionAuthorizationCurrent, connectionRequiresHumanApproval, matchesAgentTaskApprovalScope } from './connection-approval.ts';
 import { test } from 'node:test';
+import './api-failure.test.ts';
+import './connection-request.test.ts';
 
 test('persists connection approvals atomically and memoizes initialization safely', async () => {
   const approval = {

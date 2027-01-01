@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { apiError, unexpectedError } from '../api-failure';
 import { executeComputeTask } from '../compute/orchestrator';
 import { PaymentRefusedError } from '../payments/paypal';
 import { matchesSecret } from './backend-auth';
@@ -378,6 +379,7 @@ void test('only the owner can read the text of an unexpected failure', () => {
   const uses = shared.split('\n').map((line) => line.trim()).filter((line) => !/\bconsole\.\w+\(/.test(line)
     && /\b(?:err|error|e|cause)\??\.message\b|\bString\((?:err|error|e|cause)\)/.test(line));
   assert.deepEqual(uses, usesOfErrorText);
+  assert.doesNotMatch(shared, /\bcallerError\(/, 'it answers with the text of an error, so only the owner may reach it');
 });
 
 void test('a mission request that the database refuses leaves its reason in the log', () => {
@@ -388,8 +390,9 @@ void test('a mission request that the database refuses leaves its reason in the 
 
 void test('a customer reads why a payment was refused, not the text of a database, network or code failure', (t) => {
   const log = t.mock.method(console, 'error', () => {});
-  const testEnvironment = { NODE_ENV: 'production' };
-  const { paymentError } = serverHelpers(['apiError', 'unexpectedError', 'paymentError'], { PaymentRefusedError, process: { env: testEnvironment } });
+  const mode = process.env.NODE_ENV;
+  t.after(() => { if (mode === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = mode; });
+  const { paymentError } = serverHelpers(['paymentError'], { PaymentRefusedError, apiError, unexpectedError });
   const answer = (error: unknown) => {
     const sent: unknown[] = [];
     const response = { status: (code: number) => { sent.push(code); return response; }, json: (body: object) => { sent.push({ ...body }); } };
@@ -404,10 +407,10 @@ void test('a customer reads why a payment was refused, not the text of a databas
     new TypeError('fetch failed'),
   ];
   for (const env of ['production', 'development', 'test']) {
-    testEnvironment.NODE_ENV = env;
+    process.env.NODE_ENV = env;
     for (const failure of failures) assert.deepEqual(answer(failure), [503, { ok: false, error: 'Unable to create checkout' }]);
   }
-  assert.deepEqual(log.mock.calls.map((call) => call.arguments[1]), [...failures, ...failures, ...failures], 'the log has the reason');
+  assert.deepEqual(log.mock.calls.map((call) => call.arguments.at(-1)), [...failures, ...failures, ...failures], 'the log has the reason');
 });
 
 void test('only the owner and the internal service see the account behind a connection', () => {

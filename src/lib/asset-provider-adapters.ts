@@ -310,9 +310,11 @@ async function binancePublicGet<T>(path: string): Promise<T> {
   throw new Error(lastError);
 }
 
+export const isBinanceSymbol = (symbol: string): boolean => /^[A-Z0-9]{5,20}$/i.test(symbol.trim());
+
 export async function getBinancePublicQuote(symbol: string) {
+  if (!isBinanceSymbol(symbol)) throw new Error('Invalid Binance symbol');
   const clean = symbol.trim().toUpperCase();
-  if (!/^[A-Z0-9]{5,20}$/.test(clean)) throw new Error('Invalid Binance symbol');
   const ticker = await binancePublicGet<{ symbol: string; price: string }>(
     `/api/v3/ticker/price?symbol=${encodeURIComponent(clean)}`
   );

@@ -83,7 +83,7 @@ async function verifyOneHolding(holding: any, account: any, evidence: any[], fre
   const accountAuthorized = account?.status === 'authorized' && !!account?.connectionId;
   const sourceBacked = holdingEvidence.some(e => !!e.source && !!e.source_ref);
   const hashed = holdingEvidence.some(e => !!e.payload_hash);
-  const fresh = holdingEvidence.some(e => ageHours(e.observed_at) <= FRESHNESS_HOURS);
+  const fresh = holdingEvidence.some(e => ageHours(e.observed_at) <= freshnessHours);
   const valuationConsistent = holding.market_value == null ||
     (holding.quantity != null && holding.market_price != null &&
       Math.abs(Number(holding.market_value) - Number(holding.quantity) * Number(holding.market_price)) <= Math.max(0.01, Math.abs(Number(holding.market_value)) * 0.01));

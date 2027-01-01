@@ -552,7 +552,8 @@ export async function getAutopilotMission(
   requester?: string,
   allowAll = false,
 ): Promise<AutopilotMission | null> {
-  const normalizedId = requireNonEmpty(id, 'mission id', 256);
+  const normalizedId = id.trim();
+  if (!normalizedId || normalizedId.length > 256) return null;
   if (!allowAll && (!requester || !requester.trim())) return null;
   const mission = await store.get(normalizedId);
   if (!mission || (!allowAll && mission.requester !== requester!.trim())) return null;

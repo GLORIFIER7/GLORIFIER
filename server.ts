@@ -1,4 +1,4 @@
-import { extractGreedyBracedText } from './src/lib/linear-string.js';
+import { parseResearchJsonObject } from './src/lib/linear-string.js';
 import express, { Request, Response } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { isIP } from 'node:net';
@@ -8,6 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import OpenAI from 'openai';
 import { createHash, randomUUID } from 'node:crypto';
+import { answerUnhandledError, apiError, boundedInteger, callerError, defaultApiBody, requireObject, unexpectedError } from './src/lib/api-failure';
 import { buildGLRAIServiceQuote, GLR_AI_SUMMARY_SERVICE } from './src/lib/glr-commerce';
 import { verifyEthereumGLRTransfer } from './src/lib/glr-ethereum-verifier';
 import { verifyBnbGLRTransfer } from './src/lib/glr-bnb-verifier';
@@ -46,7 +47,7 @@ import { initializeAgentHarnessPersistence, getAgentHarnessPersistenceStatus } f
 import { initializeAgentStateFallbackWhenDatabaseMissing } from './src/lib/agent-persistence-bootstrap';
 import { initializeGLREconomicLayer, glrEconomicPolicy, createGLRPaymentIntent, authorizeGLRPaymentIntent, commitGLRPaymentIntent, recordGLRSettlementEvidence, getGLRPaymentIntent, listGLRPaymentIntents, getGLREconomicSnapshot } from './src/lib/glr-economic-layer';
 import { addBrandTerm, BrandTermLimitReached, BrandTermConflict, InvalidBrandTerm, listBrandTerms, listBrandObservations, listBrandAlerts, recordBrandObservation, classifyBrandMatch, isBrandObservationTimestamp } from './src/lib/brand-monitor';
-import { initializeConnectionRegistry, registerConnection, listConnections, getConnection, recordConnectionEvent, requestConnectionApproval, listPendingConnectionApprovals, getConnectionApproval, decideConnectionApproval, verifyConnection, type ConnectionRecord } from './src/lib/connection-registry';
+import { initializeConnectionRegistry, readConnectionRequest, registerConnection, listConnections, getConnection, recordConnectionEvent, requestConnectionApproval, listPendingConnectionApprovals, getConnectionApproval, decideConnectionApproval, verifyConnection, type ConnectionRecord } from './src/lib/connection-registry';
 import { isConnectionAuthorizationCurrent, connectionRequiresHumanApproval, matchesAgentTaskApprovalScope } from './src/lib/connection-approval';
 import { ensureGlobalProviderConnections, getGlobalCollaborationStatus, recordGlobalCollaboration } from './src/lib/global-collaboration';
 import { performGlobalGlorifierSync, getLatestGlobalSyncManifest } from './src/lib/global-sync';
@@ -60,7 +61,7 @@ import { buildMonetizationDashboard } from './src/lib/monetization-engine';
 import { buildRevenueControlPlaneSnapshot, getRevenueControlPlanePolicy, listRevenueGovernanceEvents } from './src/lib/revenue-control-plane';
 import { listEconomicOperatingSnapshot, getEconomicOperatingSystemPolicy } from './src/lib/economic-operating-system';
 import { calculateGlorifierValuation } from './src/lib/valuation-engine';
-import { getBinancePublicQuote } from './src/lib/asset-provider-adapters';
+import { getBinancePublicQuote, isBinanceSymbol } from './src/lib/asset-provider-adapters';
 import { getAlpacaBrokerStatus, buildAlpacaAuthorizationUrl, handleAlpacaCallback, verifyAlpacaBrokerAccount, revokeAlpacaBrokerConnection, initializeAlpacaBrokerOAuth, brokerCallbackSuccessUrl } from './src/lib/alpaca-broker-oauth';
 import { verifyBinanceReadOnlyConnection } from './src/lib/binance-readonly';
 import { initialize24x7OpportunityDiscovery, get24x7OpportunityDiscoveryStatus, run24x7OpportunityDiscoveryCycle, start24x7OpportunityDiscoveryDaemon } from './src/lib/24x7-opportunity-discovery';
@@ -240,6 +241,7 @@ app.use('/api/webhooks/paypal', express.text({ type: 'application/json' }));
 // Install the same bounded parser and JSON-RPC error mapping used by HTTP contract tests.
 configureA2AJsonRpcBodyParsing(app);
 app.use(express.json({ limit: '10mb' }));
+app.use('/api', defaultApiBody);
 
 app.use((req: Request, res: Response, next) => {
   const configured = String(process.env.GLORIFIER_ALLOWED_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean);
@@ -386,18 +388,6 @@ registerApiAsset({
   evidenceRefs: [],
 });
 
-function apiError(res: Response, status: number, error: string, details?: unknown) {
-  const payload: Record<string, unknown> = { ok: false, error };
-  if (process.env.NODE_ENV !== 'production' && details) payload.details = details instanceof Error ? details.message : details;
-  return res.status(status).json(payload);
-}
-
-/** For a failure whose text can name hosts, database users or code: only the log gets it. */
-function unexpectedError(res: Response, status: number, error: string, cause: unknown) {
-  console.error(`[API] ${error}:`, cause);
-  return apiError(res, status, error);
-}
-
 // Public integration/control registry. Secrets are never returned to clients.
 type DataTruthStatus = 'verified' | 'not-verified';
 type ConfigurationStatus = 'configured' | 'needs-configuration' | 'available' | 'optional';
@@ -461,7 +451,7 @@ app.post('/api/monetization/capture', requireAuthentication, async (req: Request
 // message again. Neither the response nor the logs include the incoming payload.
 app.post('/api/webhooks/paypal', async (req: Request, res: Response) => {
   try {
-    res.json({ ok: true, ...await recordPayPalReversal(req.headers, String(req.body ?? '')) });
+    res.json({ ok: true, ...await recordPayPalReversal(req.headers, typeof req.body === 'string' ? req.body : '') });
   } catch {
     console.warn('[PayPal] webhook not booked. Check verification and reconciliation status.');
     return apiError(res, 503, 'The PayPal message was not booked');
@@ -477,8 +467,8 @@ app.get('/api/monetization/subscription', requireAuthentication, async (req: Req
     }
     const [subscription, aiRequests] = await Promise.all([getSubscription(customerReference), aiRequestsLeft(customerReference)]);
     res.json({ ok: true, subscription, aiRequests });
-  } catch (error: any) {
-    res.status(503).json({ ok: false, error: 'Subscription lookup unavailable' });
+  } catch (error) {
+    return unexpectedError(res, 503, 'Subscription lookup unavailable', error);
   }
 });
 
@@ -496,8 +486,8 @@ app.get('/api/payouts', requireOwner, async (req: Request, res: Response) => {
       getFundingStatus(),
     ]);
     res.json({ ok: true, balance, requests, growth, funding });
-  } catch (error: any) {
-    res.status(503).json({ ok: false, error: 'Payout data unavailable' });
+  } catch (error) {
+    return unexpectedError(res, 503, 'Payout data unavailable', error);
   }
 });
 
@@ -516,8 +506,8 @@ app.post('/api/payouts/request', requireOwner, async (req: Request, res: Respons
       actor: req.body?.actor ? String(req.body.actor) : undefined,
     });
     res.status(201).json({ ok: true, payout: result });
-  } catch (error: any) {
-    res.status(400).json({ ok: false, error: error?.message || 'Unable to create payout request' });
+  } catch (error) {
+    return callerError(res, 400, 'Unable to create payout request', error);
   }
 });
 
@@ -533,8 +523,8 @@ app.post('/api/ai/finance-scientists', async (req: Request, res: Response) => {
     const findings = result.result?.findings || [];
     if (!findings.length) return res.status(503).json({ ok: false, error: 'No verified finance-scientist provider response was available.' });
     res.json({ ok: true, result });
-  } catch (error: any) {
-    res.status(503).json({ ok: false, error: 'Finance scientist execution unavailable' });
+  } catch (error) {
+    unexpectedError(res, 503, 'Finance scientist execution unavailable', error);
   }
 });
 
@@ -646,30 +636,18 @@ app.get('/api/connections/:id', async (req: Request, res: Response) => {
 
 app.post('/api/connections', requireOwner, async (req: Request, res: Response) => {
   try {
-    const connection = await registerConnection({
-      provider: String(req.body?.provider || '').trim(),
-      displayName: String(req.body?.displayName || '').trim(),
-      authType: req.body?.authType || 'oauth2',
-      status: req.body?.status || 'pending_authorization',
-      scopes: Array.isArray(req.body?.scopes) ? req.body.scopes.map(String) : [],
-      risk: req.body?.risk || 'medium',
-      accountRef: req.body?.accountRef ? String(req.body.accountRef) : null,
-      expiresAt: req.body?.expiresAt || null,
-      lastVerifiedAt: null,
-      requiresHumanApproval: req.body?.requiresHumanApproval !== false,
-      metadata: req.body?.metadata && typeof req.body.metadata === 'object' ? req.body.metadata : {}
-    });
+    const connection = await registerConnection(readConnectionRequest(req.body));
     await recordConnectionEvent(connection.id,'registered',String(req.body?.actor || 'human-owner'),{authType:connection.authType,scopes:connection.scopes});
-    res.status(201).json({ ok: true, connection });
-  } catch (error: any) { res.status(400).json({ error: 'Unable to register connection', details: error?.message }); }
+    return res.status(201).json({ ok: true, connection });
+  } catch (error) { return callerError(res, 400, 'Unable to register connection', error); }
 });
 
 app.post('/api/connections/:id/verify', requireOwner, async (req: Request, res: Response) => {
   try {
     const connection = await verifyConnection(String(req.params.id), String(req.body?.actor || 'connection-manager'));
     if (!connection) return res.status(404).json({ error: 'Connection not found' });
-    res.json({ ok: true, connection });
-  } catch (error: any) { res.status(503).json({ error: 'Connection verification failed', details: error?.message }); }
+    return res.json({ ok: true, connection });
+  } catch (error) { return unexpectedError(res, 503, 'Connection verification failed', error); }
 });
 
 app.post('/api/connections/:id/approval', requireOwner, async (req: Request, res: Response) => {
@@ -680,8 +658,8 @@ app.post('/api/connections/:id/approval', requireOwner, async (req: Request, res
       String(req.body?.action || 'use-connection'),
       Array.isArray(req.body?.scope) ? req.body.scope.map(String) : []
     );
-    res.status(201).json({ ok: true, approval, humanApprovalRequired: true });
-  } catch (error: any) { res.status(400).json({ error: 'Unable to request approval', details: error?.message }); }
+    return res.status(201).json({ ok: true, approval, humanApprovalRequired: true });
+  } catch (error) { return callerError(res, 400, 'Unable to request approval', error); }
 });
 
 // ============================================================================
@@ -723,9 +701,9 @@ app.post('/api/collaboration/:provider/event', requireOwnerOrInternalService, as
     const provider = String(req.params.provider);
     const action = String(req.body?.action || 'collaboration_requested');
     const event = await recordGlobalCollaboration(provider, action, String(req.body?.actor || 'human-owner'));
-    res.status(201).json({ ok: true, event });
-  } catch (error: any) {
-    res.status(400).json({ error: 'Unable to record collaboration event', details: error?.message });
+    return res.status(201).json({ ok: true, event });
+  } catch (error) {
+    return callerError(res, 400, 'Unable to record collaboration event', error);
   }
 });
 
@@ -796,7 +774,7 @@ app.post('/api/brand-monitor/scan', requireBrandScanOrOwner, async (req: Request
 
 app.get('/api/economic-os/verified-revenue', async (req: Request, res: Response) => {
   try {
-    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+    const limit = boundedInteger(req.query.limit, 100, 500);
     const [revenue, summary] = await Promise.all([listRevenueEvents(limit), getRevenueSummary()]);
     res.json({ ok: true, generatedAt: new Date().toISOString(), revenue, summary, truth: 'verified',
       evidenceRule: 'Only qualifying externally evidenced settlement events with authoritative ledger records are included.' });
@@ -951,6 +929,15 @@ function incompleteExecutionFields(execution: { executionStatus: string; partial
 }
 
 type ModelExecutionResult = Awaited<ReturnType<typeof runModelExecution>>;
+
+/** Answers with the JSON object that the model wrote and the model that wrote it, or says that there is none. */
+function sendModelJson(res: Response, execution: ModelExecutionResult, unavailable: Record<string, unknown>) {
+  const answer = parseResearchJsonObject(execution.text);
+  if (!Object.keys(answer).length) {
+    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', ...unavailable, ...incompleteExecutionFields(execution) });
+  }
+  return res.json({ ...answer, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
+}
 
 /**
  * How to run a standing job on free Gemini: undefined when this is any other request, null when the
@@ -1472,6 +1459,7 @@ app.post('/api/ai/collaborate', async (req: Request, res: Response) => {
     if (!messages || !Array.isArray(messages)) {
       return res.status(400).json({ error: 'messages array is required' });
     }
+    if (messages.some(message => typeof message?.content !== 'string')) return apiError(res, 400, 'Each message needs text content');
     if (!await reserveAiRequest(req, res)) return;
     const responses = await aiOrchestrator.collaborate(messages, providerIds);
     if (!responses.length) return res.status(503).json({ responses, error: 'No AI provider answered.' });
@@ -1703,14 +1691,14 @@ Provider identity, execution, terms, data retention, and training policy are NOT
 });
 
 // 3. AI Offer Evaluator endpoint
-app.post('/api/ai/evaluate-offer', async (req: Request, res: Response) => {
+app.post('/api/ai/evaluate-offer', requireObject('offer'), async (req: Request, res: Response) => {
   try {
     const { offer, userPolicy, model } = req.body;
     const chosenModel = model || userPolicy?.aiModel || 'auto';
 
     const prompt = `Evaluate this data purchase offer for a user who owns their digital footprint:
 Buyer: ${offer.buyerName} (${offer.buyerCategory})
-Data categories requested: ${offer.dataCategoriesNeeded?.join(', ')}
+Data categories requested: ${[offer.dataCategoriesNeeded].flat().join(', ')}
 Compensation offered: $${offer.offeredCompUsd} ${offer.pricingCadence}
 Retention period: ${offer.retentionWindowDays} days
 Requested Epsilon \u03b5: ${offer.maxEpsilonAllowed}
@@ -1734,33 +1722,9 @@ Return a valid JSON object with:
       jsonMode: true
     });
 
-    if (execution.text) {
-      try {
-        const parsed = JSON.parse(execution.text);
-        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-      } catch {
-        // Try extracting JSON block if wrapped
-        const jsonMatch = extractGreedyBracedText(execution.text);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch);
-          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-        }
-      }
-    }
-
-    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic score or verdict was generated.' , ...incompleteExecutionFields(execution) });
-    /* const isRisky = offer.offeredCompUsd < (userPolicy?.minimumMonthlyFloorUsd || 30) || (offer.maxEpsilonAllowed || 0) > 1.0;
-    res.json({
-      score: isRisky ? 35 : 92,
-      verdict: isRisky ? 'CAUTION' : 'RECOMMEND',
-      reasoning: isRisky 
-        ? `Offer falls below user floor ($${offer.offeredCompUsd} vs $${userPolicy?.minimumMonthlyFloorUsd}) or requests excessive leakage epsilon (${offer.maxEpsilonAllowed}).`
-        : `Audited buyer with strict retention boundaries (${offer.retentionWindowDays} days) and fair market compensation.`,
-      modelUsed: chosenModel,
-      provider: 'GPT Valuation Engine'
-    }); */
+    sendModelJson(res, execution, { executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic score or verdict was generated.' });
   } catch (err) {
-    return unexpectedError(res, 500, 'Evaluation failed', err);
+    unexpectedError(res, 500, 'Evaluation failed', err);
   }
 });
 
@@ -1793,42 +1757,15 @@ Format as JSON with keys:
       jsonMode: true
     });
 
-    if (execution.text) {
-      try {
-        const parsed = JSON.parse(execution.text);
-        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-      } catch {
-        const match = extractGreedyBracedText(execution.text);
-        if (match) {
-          const parsed = JSON.parse(match);
-          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-        }
-      }
-    }
-
-    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic metrics were generated.' , ...incompleteExecutionFields(execution) });
-    /* res.json({
-      reidentificationRisk: 'Moderate (28%)',
-      recommendedEpsilon: 0.35,
-      kAnonymityMin: 50,
-      fairMarketMonthlyUsd: 42.50,
-      sanitizationReport: 'High-entropy identifiers detected (IP, timestamp offsets). Recommend Laplacian noise perturbation on temporal features and postal code 3-digit aggregation.',
-      modelUsed: chosenModel,
-      provider: 'GPT Privacy Pipeline'
-    }); */
-  } catch (err: any) {
-    console.error('Audit footprint error:', err);
-    res.status(500).json({ error: 'Audit failed' });
+    sendModelJson(res, execution, { executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic metrics were generated.' });
+  } catch (err) {
+    unexpectedError(res, 500, 'Audit failed', err);
   }
 });
 
 // 5. Statutory Clawback Notice Generator
-app.post('/api/ai/generate-clawback', async (req: Request, res: Response) => {
-  try {
-    const { brokerName, complianceStatute, recordCount, model } = req.body;
-    const chosenModel = model || 'gpt-4o';
-
-    const prompt = `Draft an authoritative, legally binding statutory demand letter for personal data deletion and accounting of unauthorized monetization profits:
+function clawbackPrompt({ brokerName, complianceStatute, recordCount }: Record<string, unknown>): string {
+  return `Draft an authoritative, legally binding statutory demand letter for personal data deletion and accounting of unauthorized monetization profits:
 Target Data Broker: ${brokerName}
 Statutes: ${complianceStatute || 'CCPA § 1798.105, GDPR Art. 17, CPRA, and California SB 362'}
 Estimated records held: ${recordCount || 400}
@@ -1837,6 +1774,13 @@ Include:
 - Demand for cryptographic Proof of Deletion
 - Prohibition of future re-ingestion
 Return JSON with { documentTitle: string, legalNotice: string }`;
+}
+
+app.post('/api/ai/generate-clawback', async (req: Request, res: Response) => {
+  try {
+    const chosenModel = req.body.model || 'gpt-4o';
+
+    const prompt = clawbackPrompt(req.body);
 
     const systemPrompt = `You are a Senior Privacy Attorney & Sovereign Data Agent using ${chosenModel}. Draft formal statutory notices with unyielding legal authority. Return strictly in JSON format.`;
 
@@ -1849,29 +1793,9 @@ Return JSON with { documentTitle: string, legalNotice: string }`;
       jsonMode: true
     });
 
-    if (execution.text) {
-      try {
-        const parsed = JSON.parse(execution.text);
-        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-      } catch {
-        const match = extractGreedyBracedText(execution.text);
-        if (match) {
-          const parsed = JSON.parse(match);
-          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-        }
-      }
-    }
-
-    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', providerStatus: 'No live legal-drafting response was returned; no synthetic statutory notice was generated.' , ...incompleteExecutionFields(execution) });
-    /* res.json({
-      documentTitle: `STATUTORY NOTICE OF DATA ERASURE & ACCOUNTING OF PROFITS`,
-      legalNotice: `DEMAND FOR IMMEDIATE EXPUNGEMENT AND STATUTORY ACCOUNTING\n\nTo: Compliance Officer, ${brokerName}\n\nPursuant to ${complianceStatute || 'CCPA § 1798.105, GDPR Art. 17, and the California Delete Act'}:\n\n1. You are hereby formally notified to immediately purge, delete, and cease commercial syndication of all consumer profiles, device telemetry, and identity graphs associated with the undersigned (estimated ${recordCount || 350} records held).\n2. Provide a cryptographic Certificate of Deletion within thirty (30) calendar days.\n3. Disclose all third-party downstream licensees who received telemetry for financial gain.`,
-      modelUsed: chosenModel,
-      provider: 'GPT Legal Synthesis'
-    }); */
-  } catch (err: any) {
-    console.error('Clawback error:', err);
-    res.status(500).json({ error: 'Notice generation failed' });
+    sendModelJson(res, execution, { providerStatus: 'No live legal-drafting response was returned; no synthetic statutory notice was generated.' });
+  } catch (err) {
+    unexpectedError(res, 500, 'Notice generation failed', err);
   }
 });
 
@@ -1966,11 +1890,12 @@ app.post('/api/ai/work-together-gpt', async (req: Request, res: Response) => {
       taskPrompt, 
       domain, 
       codeOrContext, 
-      conversationHistory = [] 
+      conversationHistory 
     } = req.body;
 
     const chosenDomain = domain || 'code_engineering';
-    const userGoal = taskPrompt || taskTitle || 'Collaborative task with GPT';
+    const userGoal = String(taskPrompt || taskTitle || 'Collaborative task with GPT');
+    const priorNotes = Array.isArray(conversationHistory) ? conversationHistory.slice(-3) : [];
 
     // System prompt for the OpenAI provider (Lead Co-Worker & Solution Architect)
     let gptSystem = `You are an OpenAI provider model working directly in a collaborative pair-programming and strategic co-working session with the user and Google Gemini.
@@ -2008,7 +1933,7 @@ Your responsibility:
 
     const contextualUserPrompt = `Collaborative User Goal: ${userGoal}
 ${codeOrContext ? `\nCode / System Context:\n\`\`\`\n${codeOrContext}\n\`\`\`` : ''}
-${conversationHistory.length > 0 ? `\nPrior Session Notes:\n${JSON.stringify(conversationHistory.slice(-3))}` : ''}`;
+${priorNotes.length > 0 ? `\nPrior Session Notes:\n${JSON.stringify(priorNotes)}` : ''}`;
 
     if (!await reserveAiRequest(req, res)) return;
     const runOnFreeGemini = await standingGeminiRun('gpt-coworking', req, res);
@@ -2259,8 +2184,8 @@ app.post('/api/sentinel/crud', requireOwnerOrInternalService, async (req: Reques
       recentLogs: serverSentinelLogs.slice(0, 10),
       timestamp: new Date().toISOString()
     });
-  } catch (err: any) {
-    res.status(500).json({ error: 'Sentinel CRUD operation failed', details: err.message });
+  } catch (err) {
+    return unexpectedError(res, 500, 'Sentinel CRUD operation failed', err);
   }
 });
 
@@ -2444,9 +2369,8 @@ app.post('/api/intelligence/report', requireOwnerOrInternalService, async (req: 
     }
     const report = await refreshIntelligenceReport();
     res.json(report);
-  } catch (err: any) {
-    console.error('[Intelligence] scheduled refresh failed:', err);
-    res.status(500).json({ error: 'Scheduled intelligence refresh failed', details: err?.message || String(err) });
+  } catch (err) {
+    return unexpectedError(res, 500, 'Scheduled intelligence refresh failed', err);
   }
 });
 
@@ -2528,7 +2452,7 @@ app.get('/api/economy/glr/snapshot', async (_req: Request, res: Response) => {
 
 app.get('/api/economy/glr/intents', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
-    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 100));
+    const limit = boundedInteger(req.query.limit, 100, 500);
     res.json({ ok: true, intents: await listGLRPaymentIntents(limit), truth: 'Per-intent truthStatus is authoritative.' });
   } catch (error) { return apiError(res, 503, 'GLR economic layer unavailable', error); }
 });
@@ -2743,7 +2667,8 @@ app.post('/api/glr-commerce/ai-summary', requireAuthentication, async (req: Requ
         userPrompt: prompt,
         temperature: 0.2
       });
-    } catch {
+    } catch (error) {
+      console.error('[GLR] paid summary failed with an unknown outcome:', error);
       await pool.query(
         `UPDATE glorifier_glr_service_redemptions SET status='FAILED',updated_at=NOW() WHERE intent_id=$1 AND status='PROCESSING'`,
         [intent.id]
@@ -3004,7 +2929,7 @@ app.get('/api/a2a/tasks/:id', async (req: Request, res: Response) => {
   }
   try {
     const id = String(req.params.id);
-    // A request made a moment ago may still be on its way to the database.
+    // Without a database the task is only in memory.
     const task = await getA2ATaskForProtocol(id) ?? getA2ATask(id);
     if (!task || !canAccessAgentTask(task, requesterUid, mayReadAllTasks)) {
       return res.status(404).json({ ok: false, error: 'A2A task not found' });
@@ -3038,15 +2963,19 @@ app.post('/api/a2a/tasks', async (req: Request, res: Response) => {
     || typeof body.objective !== 'string' || !body.objective.trim()) {
     return res.status(400).json({ ok: false, error: 'capability and objective are required' });
   }
-  const task = createA2ATask({
-    requesterAgentId,
-    targetAgentId: body.targetAgentId ? String(body.targetAgentId) : undefined,
-    capability: body.capability,
-    objective: body.objective,
-    input: body.input,
-    parentTaskId: body.parentTaskId ? String(body.parentTaskId) : undefined,
-    maxAttempts: body.maxAttempts
-  });
+  let task: A2ATask;
+  try {
+    // Accepted means kept: the owner decides on a waiting request later, from the stored row.
+    task = await (process.env.DATABASE_URL ? createA2ATaskForProtocol : createA2ATask)({
+      requesterAgentId,
+      targetAgentId: body.targetAgentId ? String(body.targetAgentId) : undefined,
+      capability: body.capability,
+      objective: body.objective,
+      input: body.input,
+      parentTaskId: body.parentTaskId ? String(body.parentTaskId) : undefined,
+      maxAttempts: body.maxAttempts
+    });
+  } catch (error) { return unexpectedError(res, 503, 'The request could not be stored', error); }
   // The approval string is not a credential: the verified owner identity is
   // checked independently before any provider execution is authorized.
   const humanApproved = isAuthorizedA2AExecution(Boolean(auth && isOwner(auth)), body.approval);
@@ -3497,7 +3426,6 @@ app.get('/api/sync/global', async (_req: Request, res: Response) => {
     }
     res.json({ ok: true, manifest });
   } catch (error) {
-    console.error('[GlobalSync] retrieval error:', error);
     apiError(res, 500, 'Failed to retrieve global sync manifest', error);
   }
 });
@@ -3509,10 +3437,9 @@ app.post('/api/sync/global', requireOwnerOrInternalService, async (req: Request,
       runSynthesisModel: runIntelligenceModel
     });
     const integrationControl = await reconcileIntegrationControlPlane(String(req.body?.actor || (req as any).auth?.uid || (isInternalServiceRequest(req) ? 'ai-ceo' : 'human-owner')));
-    res.json({ ok: true, manifest, integrationControl: integrationControl.snapshot, status: 'synchronized' });
-  } catch (error: any) {
-    console.error('[GlobalSync] execution failed:', error);
-    res.status(500).json({ ok: false, error: 'Global synchronization failed', details: error?.message });
+    return res.json({ ok: true, manifest, integrationControl: integrationControl.snapshot, status: 'synchronized' });
+  } catch (error) {
+    return unexpectedError(res, 500, 'Global synchronization failed', error);
   }
 });
 
@@ -3533,9 +3460,9 @@ app.post('/api/agents/synchronize', requireOwner, async (req: Request, res: Resp
   try {
     const actor = (req as any).auth?.uid || 'human-owner';
     const results = await synchronizeRegisteredAgents(actor);
-    res.json({ ok: true, agentCount: results.length, results });
-  } catch (error: any) {
-    res.status(500).json({ ok: false, error: 'Agent synchronization failed', details: error?.message });
+    return res.json({ ok: true, agentCount: results.length, results });
+  } catch (error) {
+    return unexpectedError(res, 500, 'Agent synchronization failed', error);
   }
 });
 
@@ -3786,7 +3713,7 @@ app.get('/api/global-collaboration/status', async (_req: Request, res: Response)
 app.get('/api/global-collaboration/policy', (_req: Request, res: Response) => res.json({ok:true,policy:getGlobalCollaborationPolicy()}));
 
 app.post('/api/global-collaboration/run', requireOwnerOrInternalService, async (req: Request, res: Response) => {
-  try { return res.json({ok:true,result:await runGlobalCollaborationCycle(String(req.body?.actor || 'human-owner-command-center'),Number(req.body?.limit || 100))}); }
+  try { return res.json({ok:true,result:await runGlobalCollaborationCycle(String(req.body?.actor || 'human-owner-command-center'),boundedInteger(req.body?.limit, 100, 500))}); }
   catch (error) { return apiError(res,503,'Global collaboration cycle unavailable',error); }
 });
 
@@ -3801,7 +3728,7 @@ app.post('/api/opportunities/24x7/run', requireOwnerOrInternalService, async (re
 });
 
 app.get('/api/opportunities/github-bounties', async (req: Request, res: Response) => {
-  try { return res.json({ok:true,opportunities:await listGithubBountyOpportunities(req.query.stage as any,Number(req.query.limit || 100)),policy:getGithubBountyPipelinePolicy()}); }
+  try { return res.json({ok:true,opportunities:await listGithubBountyOpportunities(req.query.stage as any,boundedInteger(req.query.limit, 100, 500)),policy:getGithubBountyPipelinePolicy()}); }
   catch (error) { return apiError(res,503,'GitHub bounty registry unavailable',error); }
 });
 
@@ -3811,12 +3738,12 @@ app.post('/api/opportunities/github-bounties/discover', requireOwnerOrInternalSe
 });
 
 app.get('/api/global-resolution/cases', async (req: Request, res: Response) => {
-  try { return res.json({ok:true,cases:await listGlobalResolutionCases(req.query.stage as any,Number(req.query.limit || 100)),policy:getGlobalResolutionPolicy()}); }
+  try { return res.json({ok:true,cases:await listGlobalResolutionCases(req.query.stage as any,boundedInteger(req.query.limit, 100, 500)),policy:getGlobalResolutionPolicy()}); }
   catch (error) { return apiError(res,503,'Global resolution cases unavailable',error); }
 });
 
 app.post('/api/global-resolution/run', requireOwnerOrInternalService, async (req: Request, res: Response) => {
-  try { return res.json({ok:true,result:await runGlobalResolutionCycle(String(req.body?.actor || 'human-owner'),Number(req.body?.limit || 100))}); }
+  try { return res.json({ok:true,result:await runGlobalResolutionCycle(String(req.body?.actor || 'human-owner'),boundedInteger(req.body?.limit, 100, 500))}); }
   catch (error) { return apiError(res,503,'Global resolution cycle unavailable',error); }
 });
 
@@ -3843,7 +3770,9 @@ app.get('/api/valuation', async (_req: Request, res: Response) => {
 
 app.get('/api/assets/providers/binance-public/quote/:symbol', async (req: Request, res: Response) => {
   try {
-    const quote = await getBinancePublicQuote(String(req.params.symbol));
+    const symbol = String(req.params.symbol);
+    if (!isBinanceSymbol(symbol)) return apiError(res, 400, 'Invalid Binance symbol');
+    const quote = await getBinancePublicQuote(symbol);
     return res.json({ ok: true, ...quote });
   } catch (error) { return apiError(res, 502, 'Binance public quote unavailable', error); }
 });
@@ -3862,21 +3791,22 @@ app.post('/api/assets/verification/crypto/challenge', requireOwnerOrInternalServ
     assetAccountId: typeof req.body?.assetAccountId === 'string' ? req.body.assetAccountId : undefined,
     ttlSeconds: typeof req.body?.ttlSeconds === 'number' ? req.body.ttlSeconds : undefined
   }).then(result => res.json({ ok: true, challenge: result }))
-    .catch(error => res.status(503).json({ ok: false, error: error?.message || 'Challenge issuance failed.' }));
+    .catch(error => unexpectedError(res, 503, 'Challenge issuance failed', error));
 });
 
 app.post('/api/assets/verification/crypto/proof', requireOwnerOrInternalService, (req: Request, res: Response) => {
   verifyAssetCryptographicProof(req.body || {}).then(result => {
     res.status(result.ok ? 200 : 400).json(result);
-  }).catch(error => res.status(503).json({ ok: false, error: error?.message || 'Cryptographic verification failed.' }));
+  }).catch(error => unexpectedError(res, 503, 'Cryptographic verification failed', error));
 });
-;
+
+const queryText = (value: unknown): string | undefined => String(value || '').trim() || undefined;
 
 app.get('/api/assets/verification', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
-    const assetAccountId = String(req.query.assetAccountId || '').trim() || undefined;
-    const holdingId = String(req.query.holdingId || '').trim() || undefined;
-    const freshnessHours = Number(req.query.freshnessHours || 24);
+    const assetAccountId = queryText(req.query.assetAccountId);
+    const holdingId = queryText(req.query.holdingId);
+    const freshnessHours = boundedInteger(req.query.freshnessHours, 24, 168);
     return res.json(await verifyAllAssets({ assetAccountId, holdingId, freshnessHours }));
   } catch (error) {
     return apiError(res, 503, 'Asset verification unavailable', error);
@@ -3897,8 +3827,8 @@ app.get('/api/assets/verification/internet-sweep', requireOwnerOrInternalService
 
 app.get('/api/assets/verification/attestation', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
-    const assetAccountId = String(req.query.assetAccountId || '').trim() || undefined;
-    const holdingId = String(req.query.holdingId || '').trim() || undefined;
+    const assetAccountId = queryText(req.query.assetAccountId);
+    const holdingId = queryText(req.query.holdingId);
     return res.json({ ok: true, ...await buildAssetVerificationAttestation({ assetAccountId, holdingId }) });
   } catch (error) {
     return apiError(res, 503, 'Asset verification attestation unavailable', error);
@@ -4077,8 +4007,7 @@ app.get('/api/governance/provenance/architecture', (_req: Request, res: Response
 // privileged write boundary; they are not scoped to a requesting user.
 app.get('/api/governance/provenance/events', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
-    const limit = Number(req.query.limit || 100);
-    return res.json({ ok: true, events: await listProvenanceEvents(Number.isFinite(limit) ? limit : 100) });
+    return res.json({ ok: true, events: await listProvenanceEvents(boundedInteger(req.query.limit, 100, 1000)) });
   } catch (error) {
     return apiError(res, 503, 'Provenance event store unavailable', error);
   }
@@ -4222,13 +4151,16 @@ app.get('/api/governance/geas/reconciliation/degraded-modes', (_req: Request, re
   return res.json({ ok: true, contracts: getGeasDegradedModeContracts() });
 });
 
+/** Reads `[{ id, state }]`, as a reconciliation request lists what is deployed, observed or excepted. */
+const stateById = (entries: unknown): Map<string, Record<string, unknown>> =>
+  new Map((Array.isArray(entries) ? entries : []).map((entry) => [String(entry?.id), entry?.state || {}]));
+
 app.post('/api/governance/geas/reconciliation/run', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const manifest = req.body?.manifest || getGeasArchitectureManifest();
-    const deployed = new Map<string, Record<string, unknown>>(Array.isArray(req.body?.deployed) ? req.body.deployed.map((x: any) => [String(x.id), x.state || {}]) : []);
-    const observed = new Map<string, Record<string, unknown>>(Array.isArray(req.body?.observed) ? req.body.observed.map((x: any) => [String(x.id), x.state || {}]) : []);
-    const exceptions = new Map<string, Record<string, unknown>>(Array.isArray(req.body?.exceptions) ? req.body.exceptions.map((x: any) => [String(x.id), x.state || {}]) : []);
-    const result = reconcileGeasArchitecture(manifest, deployed, observed, exceptions);
+    let result: ReturnType<typeof reconcileGeasArchitecture>;
+    try { result = reconcileGeasArchitecture(manifest, stateById(req.body?.deployed), stateById(req.body?.observed), stateById(req.body?.exceptions)); }
+    catch (error) { return callerError(res, 400, 'Invalid GEAS architecture manifest', error); }
     await persistGeasReconciliation(result);
     return res.status(201).json({ ok: true, reconciliation: result });
   } catch (error) { return apiError(res, 503, 'GEAS reconciliation unavailable', error); }
@@ -4259,6 +4191,7 @@ app.post('/api/governance/geas/reconciliation/authority', requireOwner, async (r
 
 app.post('/api/governance/geas/reconciliation/telemetry', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
+    if (!req.body?.contextId) return apiError(res, 400, 'contextId is required');
     const envelope = createTelemetryEnvelope(req.body);
     await persistGeasTelemetryEnvelope(envelope);
     return res.status(201).json({ ok: true, telemetry: envelope });
@@ -4519,14 +4452,14 @@ app.post('/api/agent-miner/control', requireOwner, async (req: Request, res: Res
       return res.status(503).json({ ok: false, error: miner.actionError, miner });
     }
     return res.json({ ok: true, miner });
-  } catch (error) { return apiError(res, 400, 'Unable to change Agent Miner state', error); }
+  } catch (error) { return apiError(res, 503, 'Unable to change Agent Miner state', error); }
 });
 
 app.post('/api/agent-miner/compute-authorization', requireOwner, async (req: Request, res: Response) => {
   try {
     const enabled = Boolean(req.body?.enabled);
     return res.json({ ok: true, miner: await setComputeWorkerAuthorization(enabled) });
-  } catch (error) { return apiError(res, 400, 'Unable to change compute authorization', error); }
+  } catch (error) { return apiError(res, 503, 'Unable to change compute authorization', error); }
 });
 
 app.post('/api/agent-miner/run', requireOwner, async (_req: Request, res: Response) => {
@@ -4638,6 +4571,7 @@ app.post('/api/linux/agent/:runtimeId/tasks/:taskId/result', async (req: Request
 });
 
 app.use('/api', (_req: Request, res: Response) => { apiError(res, 404, 'API endpoint not found'); });
+app.use('/api', answerUnhandledError);
 
 async function initializeBackend(): Promise<void> {
   if (!process.env.DATABASE_URL) {
