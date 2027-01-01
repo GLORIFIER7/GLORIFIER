@@ -8,7 +8,7 @@ export const MAX_BRAND_PHRASE_LENGTH = 256 - 2;
 
 export function isBrandTermId(value) {
   return typeof value === 'string' && value.length <= 128 && value.trim().length > 0 &&
-    !/[\x00\p{Surrogate}]/u.test(value);
+    !value.includes(String.fromCharCode(0)) && !/\p{Surrogate}/u.test(value);
 }
 
 export function isBrandPhrase(value) {

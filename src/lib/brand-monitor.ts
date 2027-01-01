@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { DatabaseError } from 'pg';
 import { getPostgresPool } from './db/postgres';
 import { applySchema } from './db/schema-setup';
 import { isBrandPhrase, isBrandTermId, MAX_MONITORED_TERMS } from './brand-monitor-contract.mjs';
@@ -72,6 +73,7 @@ export async function listBrandTerms(): Promise<BrandTerm[]> {
 
 export class InvalidBrandTerm extends Error {}
 export class BrandTermLimitReached extends Error {}
+export class BrandTermConflict extends Error {}
 
 export async function addBrandTerm(input: Partial<BrandTerm> & { term: string }) {
   const id = input?.id ?? `term-${crypto.randomUUID()}`;
@@ -99,6 +101,12 @@ export async function addBrandTerm(input: Partial<BrandTerm> & { term: string })
       jurisdictions: x.jurisdictions, ownershipEvidence: x.ownership_evidence, notes: x.notes };
   } catch (error) {
     try { await db.query('ROLLBACK'); } catch { discard = true; }
+    // Only the two registry uniqueness constraints indicate a caller conflict.
+    // Keep unrelated database failures out of the public 409 contract.
+    if (error instanceof DatabaseError && error.code === '23505' && error.table === 'brand_terms'
+      && ['brand_terms_pkey', 'brand_terms_term_key'].includes(error.constraint ?? '')) {
+      throw new BrandTermConflict('Brand term or ID already exists');
+    }
     throw error;
   } finally {
     db.release(discard);

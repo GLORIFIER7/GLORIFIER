@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Pool } from 'pg';
 import { getPostgresPool } from './db/postgres';
-import { addBrandTerm, classifyBrandMatch, initializeBrandMonitorTables, recordBrandObservation, isBrandObservationTimestamp } from './brand-monitor';
+import { addBrandTerm, BrandTermConflict, classifyBrandMatch, initializeBrandMonitorTables, recordBrandObservation, isBrandObservationTimestamp } from './brand-monitor';
 // CI runs this suite on PostgreSQL 18, the version of the production database. The restore tests
 // come along because its runner has a matching pg_dump for this version only.
 import './database-restore.postgres.integration.test.ts';
@@ -84,6 +84,19 @@ test('the registry refuses unscannable phrases and IDs before storage', async ()
   }
   assert.deepEqual(await terms(), before);
   assert.equal((await addBrandTerm({ term: '  Mémoire 🚀  ' })).term, 'Mémoire 🚀');
+});
+
+test('duplicate term or ID produces a typed conflict without replacing stored evidence', async () => {
+  const db = getPostgresPool();
+  const terms = async () => (await db.query('SELECT id, term FROM brand_terms ORDER BY id')).rows;
+  const before = await terms();
+  await assert.rejects(addBrandTerm({ id: 'glorifier', term: 'Different Phrase' }), BrandTermConflict);
+  await assert.rejects(addBrandTerm({ id: 'different-id', term: ' GLORIFIER ' }), BrandTermConflict);
+  await assert.rejects(addBrandTerm({ id: 'glorifier', term: 'GLORIFIER' }), BrandTermConflict);
+  assert.deepEqual(await terms(), before);
+  // The conflict rolls back and releases its DB client without poisoning the pool.
+  const added = await addBrandTerm({ id: 'post-conflict', term: 'Post Conflict Phrase' });
+  assert.equal(added.id, 'post-conflict');
 });
 
 test('concurrent term additions cannot exceed the public scan bound', async () => {
