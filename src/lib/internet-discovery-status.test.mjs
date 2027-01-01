@@ -153,6 +153,8 @@ test('provider observations separate configured credentials, authentication, and
     { ...base, id: 'unreachable', authenticated: false, availability: 'unreachable' },
     { ...base, id: 'unconfigured', configured: false, authenticated: false,
       authorization: 'not-configured', availability: 'unconfigured' },
+    { ...base, id: 'mimo', name: 'Xiaomi MiMo', configured: false, authenticated: false,
+      authorization: 'not-configured', availability: 'unconfigured', lastCheckedAt: null },
     { ...base, id: 'missing-observation', lastCheckedAt: null },
     { ...base, id: 'invalid-observation', lastCheckedAt: 'not-a-time' },
     { ...base, id: 'future-observation', lastCheckedAt: '9999-01-01T00:00:00.000Z' }
