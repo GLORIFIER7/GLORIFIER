@@ -1250,8 +1250,8 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "No reviewed repair waits, so the scheduler has nothing to do. A live unattended mission needs a new entry on the reviewed list, then the Founder's admission, grant and publication approval, and an independent review. The independent reviewer has not accepted or rejected the recomputed manual receipt.",
-      "next_executable_action": "Review and merge a new entry for the repair list, and leave its diff to the scheduler instead of applying it by hand. Do not duplicate the request for the receipt decision.",
+      "remaining_blocker": "All five reviewed recipes are applied; the latest scheduled tick has zero eligible missions. #1667 demonstrated unattended discovery and signed draft publication, but durable post-merge reconciliation rejects the receipt under the existing premerge Founder exact-head approval requirement. Recovery is not enabled in the production workflow. The independent decision on the separately recomputed #1452 manual receipt remains pending.",
+      "next_executable_action": "Preserve the existing policy; obtain the applicable Founder decision for the historical receipt gate without backdating approval. Admit a genuinely outstanding scoped repair with verified zero-cost resources, explicit grant and independent review before a new full scheduled recovery and reconciliation test. Do not duplicate the request for the receipt decision.",
       "scope": "one owner-authorized mission; not unattended lifecycle verification",
       "later_observation": {
         "observation_time_utc": "2026-12-28T06:01:37Z",
@@ -1302,6 +1302,30 @@
           "unit_passed": 700,
           "unit_skipped": 2,
           "failed": 0
+        }
+      },
+      "scheduled_publication_observation": {
+        "observation_time_utc": "2027-01-01T02:53:34Z",
+        "origin": "SCHEDULED_WORKFLOW_READBACK",
+        "commit_sha": "05a85bd05a2779e02f19badf4ed5f4c81e4dd32f",
+        "observation": "The Dec 31 scheduled run discovered exactly one granted mission and Digital Me published signed #1667 (head b20175650e647394328204e29de199ee56cb1e19). Zernaeus approved and the Founder performed the protected merge to signed main 7fb45b6749ad40ab05ca8576afe832027a6b035a. The current main routine scheduler reports IDLE, all five recipes already applied, no eligible missions, one rejected historical reconciliation, and interruption recovery not authorized. The existing premerge Founder review gate was not satisfied for #1667; the owner merge does not substitute for it. This does not establish a fully reconciled unattended lifecycle.",
+        "evidence": [
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52990589607",
+          "https://github.com/GLORIFIER7/GLORIFIER/pull/1667",
+          "https://github.com/GLORIFIER7/GLORIFIER/commit/7fb45b6749ad40ab05ca8576afe832027a6b035a",
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/53078504852/job/164362576520"
+        ],
+        "tests": {
+          "scheduled_missions_admitted_in_prior_run": 1,
+          "signed_drafts_published_in_prior_run": 1,
+          "repairs_already_applied": 5,
+          "eligible_missions": 0,
+          "reconciled": 0,
+          "rejected": 1,
+          "publication_jobs_skipped": 4,
+          "execution_authorized": false,
+          "publication_authorized": false,
+          "fully_verified": false
         }
       }
     },
@@ -1776,9 +1800,24 @@
         "amount": "0.00",
         "scope": "this checkpoint only; historical provider charges not audited"
       },
-      "remaining_blocker": "No staging or production mission. In production no free model route is authorized for missions, each mission ID needs the owner's approval in the server's settings, and an independent review needs a second administrator. No hosted job runs this test.",
-      "next_executable_action": "Add the test to CI through the owner-controlled workflow path. The owner decides on a model route at $0 and on a second administrator before one harmless read-only production mission.",
-      "scope": "local simulation only"
+      "remaining_blocker": "No independently verified live staging or production mission. The exact-main hosted lifecycle fixture uses a real isolated PostgreSQL database but simulated external model, sign-in and GitHub services. No approved live zero-cost model route or isolated target for a full mission is established. Independent human review and runtime receipts remain required.",
+      "next_executable_action": "Retain the hosted isolated PostgreSQL acceptance job. Independently identify and authorize an isolated nonproduction target with enforced zero-cost controls, applicable model and mission grants, and a distinct eligible reviewer before full live multi-agent acceptance.",
+      "scope": "local simulation only",
+      "hosted_acceptance": {
+        "observation_time_utc": "2027-01-01T01:52:32Z",
+        "origin": "HOSTED_ISOLATED_SIMULATION",
+        "commit_sha": "05a85bd05a2779e02f19badf4ed5f4c81e4dd32f",
+        "observation": "The hosted Linux job used disposable PostgreSQL 18.7 and passed all 18 lifecycle checks in 11 seconds. Four durable missions exercised owner admission/hold, AI CEO and Specialist Council read-only execution, provenance, separate administration review, restart and ambiguous-write no-replay, A2A request survival and isolation. The companion nonfixture remote-host refusal also passed. External model, sign-in and GitHub remain simulated; no live cross-provider or production acceptance is implied.",
+        "evidence": [
+          "https://github.com/GLORIFIER7/GLORIFIER/actions/runs/53071785115/job/164340730369"
+        ],
+        "tests": {
+          "lifecycle_checks_passed": 18,
+          "failed": 0,
+          "elapsed_seconds": 11,
+          "remote_nonfixture_safety_passed": 1
+        }
+      }
     },
     {
       "id": "database-and-task-recovery",
