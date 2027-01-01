@@ -4,9 +4,12 @@ import { applySchema } from './db/schema-setup';
 import { getPostgresPool } from './db/postgres';
 import { decideConnectionApprovalAtomically, persistConnectionApprovalAtomically, createMemoizedAsyncInitializer, type ConnectionApprovalDecision } from './connection-approval';
 
-export type ConnectionAuthType = 'oauth2' | 'oidc' | 'api_key' | 'service_account' | 'webhook' | 'public';
-export type ConnectionStatus = 'discovered' | 'pending_authorization' | 'authorized' | 'degraded' | 'revoked' | 'expired' | 'disabled';
-export type ConnectionRisk = 'low' | 'medium' | 'high' | 'critical';
+const CONNECTION_AUTH_TYPES = ['oauth2', 'oidc', 'api_key', 'service_account', 'webhook', 'public'] as const;
+const CONNECTION_STATUSES = ['discovered', 'pending_authorization', 'authorized', 'degraded', 'revoked', 'expired', 'disabled'] as const;
+const CONNECTION_RISKS = ['low', 'medium', 'high', 'critical'] as const;
+export type ConnectionAuthType = typeof CONNECTION_AUTH_TYPES[number];
+export type ConnectionStatus = typeof CONNECTION_STATUSES[number];
+export type ConnectionRisk = typeof CONNECTION_RISKS[number];
 
 export interface ConnectionRecord {
   id: string;
@@ -74,6 +77,36 @@ export function initializeConnectionRegistry(): Promise<void> {
 }
 
 type ConnectionInput = Omit<ConnectionRecord, 'id'> & { id?: string };
+
+function requiredText(body: Record<string, unknown>, field: string): string {
+  const text = String(body[field] ?? '').trim();
+  if (!text) throw new Error(`${field} is required`);
+  return text;
+}
+
+function oneOf<T extends string>(body: Record<string, unknown>, field: string, allowed: readonly T[], fallback: T): T {
+  const value = body[field] || fallback;
+  if (!allowed.includes(value as T)) throw new Error(`${field} must be one of: ${allowed.join(', ')}`);
+  return value as T;
+}
+
+/** What an owner sends to register a connection. Throws the reason when it names no service or holds an unknown state. */
+export function readConnectionRequest(body: Record<string, any>): ConnectionInput {
+  if (body.expiresAt && !Number.isFinite(Date.parse(body.expiresAt))) throw new Error('expiresAt must be a date');
+  return {
+    provider: requiredText(body, 'provider'),
+    displayName: requiredText(body, 'displayName'),
+    authType: oneOf(body, 'authType', CONNECTION_AUTH_TYPES, 'oauth2'),
+    status: oneOf(body, 'status', CONNECTION_STATUSES, 'pending_authorization'),
+    risk: oneOf(body, 'risk', CONNECTION_RISKS, 'medium'),
+    scopes: Array.isArray(body.scopes) ? body.scopes.map(String) : [],
+    accountRef: body.accountRef ? String(body.accountRef) : null,
+    expiresAt: body.expiresAt || null,
+    lastVerifiedAt: null,
+    requiresHumanApproval: body.requiresHumanApproval !== false,
+    metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : {},
+  };
+}
 
 const UPSERT_CONNECTION_SQL = `INSERT INTO connection_registry
       (id,provider,display_name,auth_type,status,scopes,risk,account_ref,expires_at,last_verified_at,requires_human_approval,metadata)

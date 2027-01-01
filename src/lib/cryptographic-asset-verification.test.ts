@@ -4,6 +4,7 @@ import { test, type TestContext } from 'node:test';
 import type { PoolClient } from 'pg';
 import { verifyAssetCryptographicProof, type CryptographicAssetProof } from './cryptographic-asset-verification';
 import { getPostgresPool } from './db/postgres';
+import './asset-verification.test.ts';
 
 // The pool is stubbed before any query; no network, database or real credential is used.
 process.env.DATABASE_URL = 'postgresql://test:test@127.0.0.1:1/test';

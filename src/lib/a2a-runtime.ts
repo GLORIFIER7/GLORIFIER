@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { AmbiguousProviderExecutionError, completionEvidence, describeCompletion, isIncompleteProviderResponseError, servedModelEvidence, type AICompletion } from './ai/completion';
+import { boundedInteger } from './api-failure';
 import { getPostgresPool } from './db/postgres';
 import type { AIResponse } from './ai/types';
 import { listAgentCards, routeAgentCapability } from './agent-runtime';
@@ -259,7 +260,7 @@ function buildA2ATask(input: CreateA2ATaskInput): A2ATask {
     input: input.input ?? null,
     status: 'queued',
     attempts: 0,
-    maxAttempts: Math.max(1, Math.min(5, input.maxAttempts || 3)),
+    maxAttempts: boundedInteger(input.maxAttempts, 3, 5),
     createdAt: now,
     updatedAt: now
   };
@@ -390,7 +391,7 @@ function a2aTaskRequestFingerprint(input: CreateA2ATaskInput): string {
     objective: canonicalizeA2ADataObjective(input),
     input: input.input ?? null,
     parentTaskId: input.parentTaskId || null,
-    maxAttempts: Math.max(1, Math.min(5, input.maxAttempts || 3)),
+    maxAttempts: boundedInteger(input.maxAttempts, 3, 5),
   };
   return crypto.createHash('sha256')
     .update(JSON.stringify(canonicalizeIdempotencyValue(semanticRequest)))

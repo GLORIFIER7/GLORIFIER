@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { boundedInteger } from './api-failure';
 import { getPostgresPool } from './db/postgres';
 import { applySchema } from './db/schema-setup';
 import { routeAgentCapability } from './agent-runtime';
@@ -179,7 +180,7 @@ export async function createFederatedA2ATask(
   persistTask?: (task:FederatedA2ATask) => Promise<void>,
 ): Promise<FederatedA2ATask> {
   const now=new Date().toISOString(), capability=input.capability.trim().toLowerCase();
-  const task:FederatedA2ATask={id:'fa2a-'+crypto.randomUUID(),requesterAgentId:input.requesterAgentId,targetAgentId:input.targetAgentId||null,capability,objective:input.objective,input:input.input??null,state:'DISCOVERED',attempt:0,maxAttempts:Math.max(1,Math.min(5,input.maxAttempts||3)),parentTaskId:input.parentTaskId||null,createdAt:now,updatedAt:now,evidenceRefs:[],auditRefs:[]};
+  const task:FederatedA2ATask={id:'fa2a-'+crypto.randomUUID(),requesterAgentId:input.requesterAgentId,targetAgentId:input.targetAgentId||null,capability,objective:input.objective,input:input.input??null,state:'DISCOVERED',attempt:0,maxAttempts:boundedInteger(input.maxAttempts,3,5),parentTaskId:input.parentTaskId||null,createdAt:now,updatedAt:now,evidenceRefs:[],auditRefs:[]};
   if (persistTask) await persistTask(task);
   else if (process.env.DATABASE_URL) await persist(task);
   memory.set(task.id,task);

@@ -60,6 +60,14 @@ await test('A2A task listing is requester-scoped unless an explicit all-task gra
   });
 });
 
+await test('an attempt count that is not a whole number cannot reach the database', async () => {
+  await withA2ATestEnvironment(async () => {
+    const attempts = (maxAttempts: unknown) =>
+      createA2ATask({ requesterAgentId: 'a2a-runtime-test', capability: 'research', objective: 'x', maxAttempts: maxAttempts as number }).maxAttempts;
+    assert.deepEqual([undefined, 'many', 1.5, 2, 99].map(attempts), [3, 3, 1, 2, 5]);
+  });
+});
+
 await test('A2A executor prompts use real line boundaries', async () => {
   await withA2ATestEnvironment(async () => {
     const promptTask = createA2ATask({

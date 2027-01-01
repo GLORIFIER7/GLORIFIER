@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { normalizeBrokerPolicyContext } from '../src/lib/ai/broker-policy-context.mjs';
 import * as completion from '../src/lib/ai/completion.ts';
+import { apiError, unexpectedError } from '../src/lib/api-failure.ts';
 import { connectionRequiresHumanApproval, isConnectionAuthorizationCurrent, matchesAgentTaskApprovalScope } from '../src/lib/connection-approval.ts';
 import { isIndependentComputeFallbackAllowed, normalizeSavedModelPreference } from '../src/lib/ai/model-selection.ts';
 import { readPublicRepairList } from '../src/lib/ai/public-repair-list.ts';
@@ -32,8 +33,6 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
   };
   const source = [
     ...[
-      'function apiError(',
-      'function unexpectedError(',
       'function incompleteExecutionFields(',
       'function settledExecutionDiagnostics(',
       'function unavailableOrIncompleteLabel(',
@@ -73,6 +72,11 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
     matchesAgentTaskApprovalScope,
     app: { get: register, post: register },
     console: { error: (...entry) => errors.push(entry), warn() {} },
+    apiError,
+    unexpectedError: (...answer) => {
+      errors.push(answer.at(-1));
+      return unexpectedError(...answer);
+    },
     process: { env: standing.runtime?.env ?? {} },
     extractGreedyBracedText,
     isIndependentComputeFallbackAllowed,

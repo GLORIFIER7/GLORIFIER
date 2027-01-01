@@ -191,6 +191,7 @@ test('a claim limited to specific missions leaves every other mission queued and
   assert.equal((await claim([newer.id]))?.id, newer.id, 'an older mission outside the list does not block it');
   assert.equal(await claim([newer.id]), null);
   assert.deepEqual(await getAutopilotMission(store, older.id, 'owner'), older);
+  for (const id of ['', ' ', 'x'.repeat(257)]) assert.equal(await getAutopilotMission(store, id, 'owner'), null, 'no mission has such an id');
   assert.equal((await claim([newer.id, older.id], '06'))?.id, older.id);
 });
 
