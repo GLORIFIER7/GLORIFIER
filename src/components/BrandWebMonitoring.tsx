@@ -1,48 +1,135 @@
-import React, { useEffect, useState } from 'react';
-import { Globe2, ShieldCheck, Search, Bell, Plus, RefreshCw, ExternalLink } from 'lucide-react';
-import { authenticatedFetch } from '../lib/firebase';
+import React, { useState } from 'react';
+import { ExternalLink, RefreshCw } from 'lucide-react';
+import { getSafeExternalUrl } from '../lib/safe-external-url';
+import { isBrandPhrase, isBrandTermId, MAX_BRAND_PHRASE_LENGTH, MAX_MONITORED_TERMS } from '../lib/brand-monitor-contract.mjs';
 
-type Term={id:string;term:string;termType:string;status:string};
-type Observation={id:string;term_id:string;source_name:string;source_url:string;observedAt:string;matched_text:string;classification:string;confidence:number;review_status:string};
-type Alert={id:string;severity:string;reason:string;createdAt:string;action_status:string};
+function text(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('Invalid brand record');
+  return value;
+}
+
+// Each endpoint supplies part of a single display. No counts are available
+// until all three have responded with usable records.
+export async function loadBrandRecords(fetcher: typeof fetch = fetch) {
+  const read = async (path: string): Promise<Record<string, unknown>[]> => {
+    const response = await fetcher(path, {
+      redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000),
+    });
+    if (response.status !== 200) throw new Error('Brand records unavailable');
+    const rows = await response.json();
+    if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+      throw new Error('Invalid brand records');
+    }
+    return rows;
+  };
+  const [terms, observations, alerts] = await Promise.all([
+    '/api/brand-monitor/terms', '/api/brand-monitor/observations', '/api/brand-monitor/alerts',
+  ].map(read));
+  return {
+    terms: terms.flatMap(row => {
+      if (!isBrandPhrase(row.term) || !isBrandTermId(row.id)) throw new Error('Invalid brand term');
+      if (row.status === 'archived') return [];
+      if (row.status !== 'monitored') throw new Error('Invalid brand term status');
+      return [text(row.term)];
+    }),
+    openAlerts: alerts.filter(row => text(row.action_status) === 'pending').length,
+    observations: observations.map(row => {
+      const date = new Date(text(row.observedAt));
+      if (!Number.isFinite(date.getTime()) || typeof row.confidence !== 'number' ||
+          !Number.isFinite(row.confidence) || row.confidence < 0 || row.confidence > 1) {
+        throw new Error('Invalid observation');
+      }
+      return {
+        id: text(row.id), match: text(row.matched_text), source: text(row.source_name),
+        url: getSafeExternalUrl(row.source_url), classification: text(row.classification),
+        confidence: Math.round(row.confidence * 100), date: date.toLocaleString(),
+      };
+    }),
+  };
+}
 
 export const BrandWebMonitoring: React.FC = () => {
-  const [terms,setTerms]=useState<Term[]>([]);
-  const [observations,setObservations]=useState<Observation[]>([]);
-  const [alerts,setAlerts]=useState<Alert[]>([]);
-  const [loading,setLoading]=useState(false);
-  const [newTerm,setNewTerm]=useState('');
+  const [records, setRecords] = useState<Awaited<ReturnType<typeof loadBrandRecords>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [newTerm, setNewTerm] = useState('');
+  const atCapacity = (records?.terms.length ?? 0) >= MAX_MONITORED_TERMS;
+  const validPhrase = isBrandPhrase(newTerm);
+  const invalidPhrase = newTerm.length > 0 && !validPhrase;
 
-  const load=async()=>{setLoading(true);try{
-    const [t,o,a]=await Promise.all([fetch('/api/brand-monitor/terms'),fetch('/api/brand-monitor/observations'),fetch('/api/brand-monitor/alerts')]);
-    if(t.ok)setTerms(await t.json()); if(o.ok)setObservations(await o.json()); if(a.ok)setAlerts(await a.json());
-  }finally{setLoading(false)}};
-  useEffect(()=>{void load()},[]);
+  async function refresh() {
+    setBusy(true);
+    setMessage('');
+    try {
+      setRecords(await loadBrandRecords());
+    } catch {
+      setRecords(null);
+      setMessage('Monitoring records are unavailable. Try loading them again.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
-  const add=async()=>{if(!newTerm.trim())return; const r=await authenticatedFetch('/api/brand-monitor/terms',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({term:newTerm.trim(),termType:'phrase'})}); if(r.ok){setNewTerm('');void load()}};
-  const scan=async()=>{await authenticatedFetch('/api/brand-monitor/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});void load()};
+  async function add(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy || !records || atCapacity || !validPhrase) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      const { authenticatedFetch } = await import('../lib/firebase');
+      const response = await authenticatedFetch('/api/brand-monitor/terms', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error',
+        signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({ term: newTerm.trim(), termType: 'phrase' }),
+      });
+      if (response.status !== 201) throw new Error('Term not confirmed');
+      const saved = await response.json();
+      if (saved?.term !== newTerm.trim() || saved.status !== 'monitored') throw new Error('Invalid term receipt');
+      setNewTerm('');
+      await refresh();
+    } catch {
+      setRecords(null);
+      setMessage('The new term could not be confirmed. Check access and reload the registry before retrying.');
+      setBusy(false);
+    }
+  }
 
-  return <div className="space-y-6">
-    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-      <div><div className="flex items-center gap-2"><Globe2 className="w-6 h-6 text-cyan-400"/><h2 className="text-2xl font-bold text-white">GLORIFIER Brand/Web Monitoring Bot</h2><span className="px-2 py-1 rounded-full text-[10px] font-bold bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">24/7 WATCH</span></div>
-      <p className="text-sm text-slate-400 mt-1">Public-source monitoring, evidence preservation, and human review routing.</p></div>
-      <button onClick={scan} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 text-slate-950 font-semibold"><Search className="w-4 h-4"/>Run scan</button>
-    </div>
-    <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-4 text-xs text-amber-200"><ShieldCheck className="inline w-4 h-4 mr-1"/> The bot records public observations; it does not automatically claim ownership, send legal threats, or issue takedowns. Potential infringement is routed for human/legal review.</div>
-    <div className="grid md:grid-cols-3 gap-4">
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4"><div className="text-xs text-slate-500">Monitored terms</div><div className="text-3xl font-bold">{terms.length}</div></div>
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4"><div className="text-xs text-slate-500">Evidence observations</div><div className="text-3xl font-bold">{observations.length}</div></div>
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4"><div className="text-xs text-slate-500">Open alerts</div><div className="text-3xl font-bold">{alerts.filter(a=>a.action_status==='pending').length}</div></div>
-    </div>
-    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-      <div className="flex items-center gap-2 mb-3"><Plus className="w-4 h-4"/><h3 className="font-semibold">Brand / phrase registry</h3></div>
-      <div className="flex gap-2"><input value={newTerm} onChange={e=>setNewTerm(e.target.value)} placeholder="Add a phrase, product, domain, or handle" className="flex-1 rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-sm"/><button onClick={add} className="px-3 rounded-lg bg-slate-800 hover:bg-slate-700">Add</button></div>
-      <div className="flex flex-wrap gap-2 mt-3">{terms.map(t=><span key={t.id} className="px-2.5 py-1 rounded-full bg-slate-800 text-xs">{t.term}</span>)}</div>
-    </div>
-    <div className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
-      <div className="p-4 flex items-center justify-between"><h3 className="font-semibold flex items-center gap-2"><Bell className="w-4 h-4"/>Recent evidence</h3><button onClick={load} className="text-slate-400 hover:text-white"><RefreshCw className={loading?'w-4 h-4 animate-spin':'w-4 h-4'}/></button></div>
-      {observations.length===0?<div className="p-8 text-center text-sm text-slate-500">No observations yet. The scheduled worker will populate evidence from permitted public sources when connectors are configured.</div>:
-      <div className="divide-y divide-slate-800">{observations.map(o=><div key={o.id} className="p-4 flex items-start justify-between gap-4"><div><div className="text-sm font-semibold">{o.matched_text}</div><div className="text-xs text-slate-500">{o.source_name} · {new Date(o.observedAt).toLocaleString()}</div><div className="text-xs text-slate-400 mt-1">{o.classification} · {Math.round(o.confidence*100)}% confidence</div></div><a href={o.source_url} target="_blank" rel="noreferrer" className="text-cyan-400"><ExternalLink className="w-4 h-4"/></a></div>)}</div>}
-    </div>
-  </div>;
+  return (
+    <section aria-labelledby="brand-monitor-title" className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+      <h2 id="brand-monitor-title" className="text-lg font-semibold text-white">Brand monitoring</h2>
+      <p className="text-sm text-slate-300">Review stored public observations. Check the workflow for scan times and coverage. Matches require human review.</p>
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" disabled={busy} onClick={refresh} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-cyan-400 px-3 font-semibold text-slate-950 disabled:opacity-60">
+          <RefreshCw aria-hidden="true" className="h-4 w-4" />
+          {records ? 'Refresh records' : 'Load monitoring records'}
+        </button>
+        <a href="https://github.com/GLORIFIER7/GLORIFIER/actions/workflows/brand-web-monitor.yml" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 text-cyan-300 underline">
+          View scan workflow <ExternalLink aria-hidden="true" className="h-4 w-4" />
+        </a>
+      </div>
+      <p role="status" className="text-sm text-amber-200">{busy ? 'Updating monitoring records…' : message}</p>
+      {records && <>
+        <p className="break-words text-sm text-slate-200">Monitored terms ({records.terms.length}) · {records.terms.join(', ') || 'None'}</p>
+        <form onSubmit={add} className="flex flex-wrap items-end gap-2">
+          <label className="grow text-sm text-slate-300">Add a phrase as the owner
+            <input disabled={busy || atCapacity} value={newTerm} onChange={event => setNewTerm(event.target.value)}
+              aria-invalid={invalidPhrase} aria-describedby={invalidPhrase || atCapacity ? 'brand-phrase-help' : undefined}
+              className="mt-1 block min-h-11 w-full rounded-lg border border-slate-700 bg-slate-950 px-3" />
+          </label>
+          <button type="submit" disabled={busy || atCapacity || !validPhrase} className="min-h-11 rounded-lg bg-slate-800 px-4 text-white disabled:opacity-60">Add term</button>
+          {(invalidPhrase || atCapacity) && <p id="brand-phrase-help" role="status" className="w-full text-sm text-amber-200">
+            {atCapacity ? `The registry has reached the limit of ${MAX_MONITORED_TERMS} monitored terms.`
+              : `Enter a phrase of up to ${MAX_BRAND_PHRASE_LENGTH} characters without double quotes, backslashes or control characters.`}
+          </p>}
+        </form>
+        <p className="text-sm text-slate-300">Recent observations ({records.observations.length}) · Pending alerts in recent records ({records.openAlerts})</p>
+        <ul className="divide-y divide-slate-800">
+          {records.observations.map(item => <li key={item.id} className="break-words py-3 text-sm text-slate-300">
+            <span className="text-white">{item.match}</span> · {item.date} · {item.classification} · {item.confidence}% confidence
+            {item.url ? <a href={item.url} target="_blank" rel="noopener noreferrer" className="ml-2 text-cyan-300 underline">{item.source}</a> : ' · Source link unavailable'}
+          </li>)}
+        </ul>
+      </>}
+    </section>
+  );
 };

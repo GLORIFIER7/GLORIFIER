@@ -1,9 +1,9 @@
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { getBrandTermsUnavailableMessage } from './brand-monitor-status.mjs';
+import { isBrandPhrase, isBrandTermId, MAX_MONITORED_TERMS } from '../src/lib/brand-monitor-contract.mjs';
 
 const RESULT_LIMIT = 10;
-const TERM_LIMIT = 50;
 const OBSERVATION_LIMIT = 500;
 const TIMEOUT_MS = 15000;
 const MAX_SEARCH_RETRIES = 2;
@@ -78,10 +78,15 @@ async function githubSearch(url, search) {
  * claim that no other matches exist.
  */
 export async function runBrandMonitor({ env = process.env, fetcher = fetch, pause = sleep, now = Date.now } = {}) {
-  const base = env.BRAND_MONITOR_BASE_URL || env.RAILWAY_PUBLIC_DOMAIN || 'https://glorifier-artificial-intelligence-production.up.railway.app';
+  const base = env.BRAND_MONITOR_BASE_URL;
   const secret = env.BRAND_MONITOR_WEBHOOK_SECRET;
   if (typeof secret !== 'string' || !secret.trim()) {
     throw new Error('Brand monitor is NOT OBSERVABLE: BRAND_MONITOR_WEBHOOK_SECRET is not configured; no scan was attempted.');
+  }
+  // The destination receives a write credential. Neither a hosting provider's
+  // public domain nor a formerly used backend is authorization to send it.
+  if (typeof base !== 'string' || !base.trim()) {
+    throw new Error('Brand monitor is NOT OBSERVABLE: BRAND_MONITOR_BASE_URL is not configured. No scan was attempted.');
   }
   const root = validatedIngestionOrigin(base);
   // A fetch error may echo a header or endpoint and a JSON error may quote
@@ -99,12 +104,12 @@ export async function runBrandMonitor({ env = process.env, fetcher = fetch, paus
     throw new Error(message || `Brand monitor is NOT OBSERVABLE: unable to load terms (HTTP ${termsResponse.status})`);
   }
   const terms = await termsResponse.json().catch(() => null);
-  if (!Array.isArray(terms) || terms.some(term => !term || typeof term.id !== 'string' || !term.id.trim()
-      || typeof term.term !== 'string' || !term.term.trim() || /["\\\x00-\x1f\x7f]/.test(term.term) || !['monitored', 'archived'].includes(term.status))) {
+  if (!Array.isArray(terms) || terms.some(term => !isBrandTermId(term?.id)
+      || !isBrandPhrase(term.term) || !['monitored', 'archived'].includes(term.status))) {
     throw new Error('Brand monitor is NOT OBSERVABLE: malformed brand terms');
   }
   const monitored = terms.filter(term => term.status === 'monitored');
-  if (monitored.length === 0 || monitored.length > TERM_LIMIT || new Set(monitored.map(term => term.id)).size !== monitored.length) {
+  if (monitored.length === 0 || monitored.length > MAX_MONITORED_TERMS || new Set(monitored.map(term => term.id)).size !== monitored.length) {
     throw new Error('Brand monitor is NOT OBSERVABLE: monitored term scope is empty, exceeds the bound, or contains duplicate IDs');
   }
 

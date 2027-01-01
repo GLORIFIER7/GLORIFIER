@@ -18,6 +18,7 @@ export function createPostgresMemoryTransaction(pool: Pick<Pool, 'connect'>): Me
   return async work => {
     const client = await pool.connect();
     let broken: Error | undefined;
+    let rolledBack = false;
     // The pool listens only to idle clients. Without this, a connection lost during
     // the work is an unhandled 'error' event, which stops the whole Node process.
     const onLost = (failure: Error): void => { broken = failure; };
@@ -28,10 +29,14 @@ export function createPostgresMemoryTransaction(pool: Pick<Pool, 'connect'>): Me
         const { rows, rowCount } = await client.query(sql, values);
         return { rows: rows as Array<Record<string, unknown>>, rowCount };
       });
-      await client.query('COMMIT');
+      // A statement error caught by work can leave the transaction aborted.
+      // PostgreSQL acknowledges COMMIT in that state with a ROLLBACK tag.
+      const { command } = await client.query('COMMIT');
+      rolledBack = command === 'ROLLBACK';
+      if (command !== 'COMMIT') throw new Error('memory transaction did not commit');
       return result;
     } catch (error) {
-      await client.query('ROLLBACK').catch(onLost);
+      if (!rolledBack) await client.query('ROLLBACK').catch(onLost);
       throw error;
     } finally {
       client.off('error', onLost);

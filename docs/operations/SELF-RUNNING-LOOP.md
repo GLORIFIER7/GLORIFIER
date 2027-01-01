@@ -128,15 +128,25 @@ The workflow proves itself with a shared secret. On December 25, 2026 that was n
 Until the owner switches it on, the timed run is skipped and shows grey. The repair list still shows the
 last failure, under "Changed and then skipped, not proven fixed". It can't see why GitHub skipped a run.
 
-The secret is any long random text that the owner makes up. It costs nothing. To switch it on:
+Only an owner-approved HTTPS origin serving both Express routes can receive the webhook credential.
+A public Worker health check alone does not establish either route. No hosting-provider domain is
+selected automatically.
 
-1. On GitHub: Settings, Secrets and variables, Actions, New repository secret. Name it
-   `BRAND_MONITOR_WEBHOOK_SECRET`.
-2. On Railway: the service `glorifier-artificial-intelligence`, Variables, the same name and the same value.
-   Then deploy the change.
-3. On GitHub: Actions, GLORIFIER Brand Web Monitoring, Run workflow. It fails when something is missing.
-4. When it passes: Settings, Secrets and variables, Actions, Variables, New repository variable
-   `BRAND_MONITOR_ENABLED` with the value `true`.
+Keep phrases within 254 Unicode code points. The scanner reserves two characters for literal
+quotes within the [GitHub REST search limit](https://docs.github.com/en/rest/search/search#limitations-on-query-length).
+Search qualifiers are excluded. Review oversized legacy terms before enabling the schedule.
+The scanner stops before searching if any stored phrase is invalid and never truncates a phrase.
+
+1. Confirm the existing server exposes public `GET /api/brand-monitor/terms` and protects
+   `POST /api/brand-monitor/scan`. Configure the reviewed origin as the Actions secret
+   `BRAND_MONITOR_BASE_URL` without a path, credentials, query or fragment.
+2. Have the owner provision a dedicated high-entropy `BRAND_MONITOR_WEBHOOK_SECRET` in both
+   the server and Actions secret stores. Keep this value out of logs and browser builds.
+3. After authorization, run GLORIFIER Brand Web Monitoring manually on reviewed main.
+   Check the successful search count and ingestion receipt. A skipped job, partial search or
+   zero findings cannot establish continuous coverage or clearance.
+4. Enable the schedule with repository variable `BRAND_MONITOR_ENABLED=true` only after this
+   succeeds. Disable the variable to stop scheduled scans.
 
 ## Income
 

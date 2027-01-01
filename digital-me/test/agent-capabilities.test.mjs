@@ -86,7 +86,8 @@ test('requires own observation fields, never inherited ones', () => {
 });
 
 test('Devin Review link is advisory, canonical and strictly validated', () => {
-  assert.deepEqual(devinReviewLink({ repository: 'GLORIFIER7/GLORIFIER', pullNumber: 1071, headSha: sha }), {
+  const current = { repository: 'GLORIFIER7/GLORIFIER', pullNumber: 1071, headSha: sha, visibility: 'public' };
+  assert.deepEqual(devinReviewLink({ repository: 'GLORIFIER7/GLORIFIER', pullNumber: 1071, headSha: sha }, current), {
     url: 'https://devinreview.com/GLORIFIER7/GLORIFIER/pull/1071', pullNumber: 1071, headSha: sha, advisory: true, approval: false, evidence: 'NOT VERIFIED',
   });
   for (const input of [
@@ -98,7 +99,10 @@ test('Devin Review link is advisory, canonical and strictly validated', () => {
     { repository: 'GLORIFIER7/GLORIFIER', pullNumber: 1, headSha: 'A'.repeat(40) },
     { repository: 'GLORIFIER7/GLORIFIER', pullNumber: 1, headSha: 'abc' },
     undefined, null, 'GLORIFIER7/GLORIFIER', 1071, [],
-  ]) assert.equal(devinReviewLink(input), null);
+  ]) {
+    assert.equal(devinReviewLink(input), null);
+    assert.equal(devinReviewLink(input, { ...input, visibility: 'public' }), null);
+  }
   assert.equal(devinReviewLink(), null);
   assert.equal(getCollaborator('devin').integration, 'advisory-link-only');
   assert.equal(getCollaborator('unknown'), null);
@@ -282,4 +286,20 @@ test('multiple verified instances of the same driver stay distinct; the registry
   const denied = selectScopedCollaborators('explain', executionScope, [instance({ intent: 'explain' })]);
   assert.deepEqual(denied.selected, []);
   assert.equal(denied.denied[0].reason, 'intent-unsupported');
+});
+
+test('Devin links reject private, stale, absent or executable GitHub readbacks', () => {
+  const request = { repository: 'GLORIFIER7/GLORIFIER', pullNumber: 1071, headSha: sha };
+  const current = { ...request, visibility: 'public' };
+  for (const change of [
+    { visibility: 'private' }, { visibility: 'internal' }, { visibility: undefined },
+    { headSha: 'f'.repeat(40) }, { repository: 'fork/GLORIFIER' }, { pullNumber: 1072 },
+    { private: true }, { token: 'not-allowed' },
+  ]) assert.equal(devinReviewLink(request, { ...current, ...change }), null);
+  assert.equal(devinReviewLink(request), null);
+  assert.equal(devinReviewLink(Object.create(request), current), null);
+  assert.equal(devinReviewLink(request, Object.create(current)), null);
+  const unsafe = { ...current, get visibility() { assert.fail('getter executed'); } };
+  assert.equal(devinReviewLink(request, unsafe), null);
+  assert.equal(devinReviewLink(request, new Proxy(current, { get() { assert.fail('proxy executed'); } })), null);
 });

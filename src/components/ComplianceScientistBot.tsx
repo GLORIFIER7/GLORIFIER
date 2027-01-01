@@ -634,18 +634,19 @@ AI-generated responses, when available, are advisory and require human review.`
 
         {/* Input Form & Query Controls */}
         <form onSubmit={(e) => handleAskComplianceAi(undefined, e)} className="space-y-3">
-          <div className="flex gap-2">
+          <div className="flex flex-col gap-2 sm:flex-row">
             <input
               type="text"
+              aria-label="Question for the Compliance Scientist"
               value={aiQuestion}
               onChange={(e) => setAiQuestion(e.target.value)}
               placeholder={`Ask the Compliance Scientist (${specialtyMode.replace(/_/g, ' ')}) regarding GDPR, CCPA/CPRA, EU AI Act, or statistical privacy bounds...`}
-              className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-amber-500 transition-colors placeholder:text-slate-500"
+              className="min-w-0 flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-amber-500 transition-colors placeholder:text-slate-500"
             />
             <button
               type="submit"
               disabled={isAiLoading || !aiQuestion.trim()}
-              className="px-6 py-3 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 disabled:opacity-50 text-white font-semibold text-xs sm:text-sm flex items-center gap-2 transition-all shadow-lg shadow-amber-950/50 flex-shrink-0"
+              className="px-6 py-3 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 disabled:opacity-50 text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-amber-950/50 flex-shrink-0"
             >
               <Send className="w-4 h-4" />
               <span className="hidden sm:inline">Consult Compliance Scientist</span>

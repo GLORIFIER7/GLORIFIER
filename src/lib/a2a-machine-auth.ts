@@ -35,10 +35,14 @@ export interface A2AMachineClientRecord {
   expiresAt: string | null;
 }
 
-function isActiveClient(client: A2AMachineClientRecord, now: number): boolean {
+function activeUntilMs(client: A2AMachineClientRecord): number {
   return client.revokedAt === null &&
     (client.authMethod === 'client_secret_basic' || client.authMethod === 'client_secret_post') &&
-    client.expiresAt !== null && Date.parse(client.expiresAt) > now * 1000;
+    client.expiresAt !== null ? Date.parse(client.expiresAt) : Number.NEGATIVE_INFINITY;
+}
+
+function isActiveClient(client: A2AMachineClientRecord, now: number): boolean {
+  return activeUntilMs(client) > now * 1000;
 }
 
 export interface A2AMachineClientStore {
@@ -48,29 +52,37 @@ export interface A2AMachineClientStore {
 }
 
 export function createMemoryA2AMachineClientStore(): A2AMachineClientStore {
-  const clients = new Map<string, A2AMachineClientRecord>();
+  // Parse timestamps only when a record changes. Keep the same bounded scan
+  // for admission so out-of-order clocks still get an exact count.
+  const entry = (record: A2AMachineClientRecord) => ({
+    record,
+    createdAt: Date.parse(record.createdAt),
+    retiredAt: Date.parse(record.revokedAt ?? record.expiresAt ?? record.createdAt),
+    activeUntil: activeUntilMs(record),
+  });
+  const clients = new Map<string, ReturnType<typeof entry>>();
   return {
     async admit(record) {
       if (clients.has(record.clientId)) throw new Error('A2A client already exists.');
-      const now = Date.parse(record.createdAt);
+      const candidate = entry({ ...record });
+      const now = candidate.createdAt;
       const cutoff = now - A2A_REGISTRATION_WINDOW_MS;
       let active = 0, recent = 0;
       for (const [id, client] of clients) {
-        const retiredAt = Date.parse(client.revokedAt ?? client.expiresAt ?? client.createdAt);
-        if (retiredAt <= now - A2A_RETIRED_CLIENT_RETENTION_MS) { clients.delete(id); continue; }
-        if (isActiveClient(client, now / 1000)) active++;
-        if (Date.parse(client.createdAt) > cutoff) recent++;
+        if (client.retiredAt <= now - A2A_RETIRED_CLIENT_RETENTION_MS) { clients.delete(id); continue; }
+        if (client.activeUntil > now) active++;
+        if (client.createdAt > cutoff) recent++;
       }
       if (active >= A2A_MAX_MACHINE_CLIENTS || clients.size >= A2A_MAX_RETAINED_CLIENTS ||
           recent >= A2A_GLOBAL_REGISTRATION_LIMIT) return false;
-      clients.set(record.clientId, { ...record });
+      clients.set(record.clientId, candidate);
       return true;
     },
-    async get(clientId) { const c = clients.get(clientId); return c ? { ...c } : null; },
+    async get(clientId) { const c = clients.get(clientId); return c ? { ...c.record } : null; },
     async revoke(clientId, revokedAt) {
-      const c = clients.get(clientId);
+      const c = clients.get(clientId)?.record;
       if (!c || c.revokedAt) return false;
-      c.revokedAt = revokedAt;
+      clients.set(clientId, entry({ ...c, revokedAt }));
       return true;
     },
   };

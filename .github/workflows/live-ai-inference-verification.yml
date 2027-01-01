@@ -120,7 +120,8 @@ jobs:
       OPENROUTER_API_KEY: ${{ inputs.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
       HF_TOKEN: ${{ inputs.provider == 'huggingface' && secrets.HF_TOKEN || '' }}
       LLMSRELAY_API_KEY: ${{ inputs.provider == 'llmsrelay' && secrets.LLMSRELAY_API_KEY || '' }}
-      NVIDIA_API_KEY: ${{ inputs.provider == 'nvidia' && secrets.NVIDIA_API_KEY || '' }}
+      NVIDIA_AUTHORIZED: ${{ vars.NVIDIA_AUTHORIZED }}
+      NVIDIA_API_KEY: ${{ inputs.provider == 'nvidia' && vars.NVIDIA_AUTHORIZED == 'true' && secrets.NVIDIA_API_KEY || '' }}
       OLLAMA_AUTH_TOKEN: ${{ inputs.provider == 'ollama' && secrets.OLLAMA_AUTH_TOKEN || '' }}
       OPENAI_MODEL: ${{ inputs.provider == 'openai' && inputs.model || vars.OPENAI_MODEL }}
       GEMINI_MODEL: ${{ inputs.provider == 'gemini' && inputs.model || vars.GEMINI_MODEL }}

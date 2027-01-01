@@ -779,6 +779,38 @@ test('PostgreSQL lets independent machine-client stores create the schema at the
   });
 });
 
+test('PostgreSQL retries a blocked legacy machine-client migration without guessing credentials', { timeout: 20_000 }, async () => {
+  await withMachineClientStores(async (stores, [pool]) => {
+    await pool.query(`CREATE TABLE glorifier_a2a_machine_clients (client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL,
+      secret_sha256 TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ)`);
+    const id = 'a2a-client-pg-legacy';
+    await pool.query("INSERT INTO glorifier_a2a_machine_clients VALUES ($1, 'legacy', $2, NOW(), NULL)", [id, '0'.repeat(64)]);
+    const timed = new Pool({ connectionString: process.env.A2A_TEST_DATABASE_URL, max: 1, options: '-c lock_timeout=200ms' });
+    const store = createPostgresA2AMachineClientStore(() => timed);
+    try {
+      const reader = await pool.connect();
+      try {
+        await reader.query('BEGIN READ ONLY');
+        await reader.query('SELECT client_id FROM glorifier_a2a_machine_clients');
+        await assert.rejects(store.get(id), { code: '55P03' });
+        const held = await reader.query('SELECT * FROM glorifier_a2a_machine_clients');
+        assert.deepEqual(held.fields.map(field => field.name), ['client_id', 'client_name', 'secret_sha256', 'created_at', 'revoked_at']);
+        assert.equal(held.rows[0].client_id, id);
+      } finally {
+        try { await reader.query('ROLLBACK'); } finally { reader.release(); }
+      }
+      // The failed initialization must clear readiness and release the schema
+      // lock so both this store and an independent one can initialize again.
+      const legacy = await store.get(id);
+      const independent = await stores[1].get(id);
+      assert.deepEqual(legacy, independent);
+      assert.equal(legacy?.clientId, id);
+      assert.equal(legacy?.authMethod, null);
+      assert.equal(legacy?.expiresAt, null);
+    } finally { await timed.end(); }
+  });
+});
+
 test('PostgreSQL gives the last machine-client slot to one of several connections, and a failed admission frees it', { timeout: 30_000 }, async () => {
   await withMachineClientStores(async (stores, [pool]) => {
     const now = new Date();

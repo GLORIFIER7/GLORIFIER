@@ -265,3 +265,58 @@ test('reports a missing chain ID once without a redundant expected-chain diagnos
     ['chainId is required']
   );
 });
+
+test('brand monitoring starts unverified and links to the real workflow without posting an empty scan', async () => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { BrandWebMonitoring } = await import('../components/BrandWebMonitoring');
+  const html = renderToStaticMarkup(createElement(BrandWebMonitoring));
+  assert.match(dashboard, /<BrandWebMonitoring\s*\/>/);
+  assert.match(html, /Load monitoring records/);
+  assert.match(html, /actions\/workflows\/brand-web-monitor\.yml/);
+  assert.doesNotMatch(html, /24\/7 WATCH|Run scan|No observations yet/);
+});
+
+test('only complete and valid responses can establish brand monitoring counts', async () => {
+  const { loadBrandRecords } = await import('../components/BrandWebMonitoring');
+  const records = {
+    terms: [{ id: 'one', term: 'GLR', status: 'monitored' }, { id: 'old', term: 'Old', status: 'archived' }],
+    observations: [{ id: 'match', matched_text: 'GLR', source_name: 'Public',
+      source_url: 'javascript:invalid', observedAt: '2026-12-30T12:00:00Z', classification: 'needs_review', confidence: 0.7 }],
+    alerts: [{ action_status: 'pending' }, { action_status: 'closed' }],
+  };
+  const fetcher = (overrides = {}) => (input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(init?.redirect, 'error');
+    assert.equal(init?.method ?? 'GET', 'GET');
+    const path = String(input).split('/').pop() as keyof typeof records;
+    const data = { ...records, ...overrides }[path];
+    return Promise.resolve(data instanceof Response ? data : Response.json(data));
+  };
+  const loaded = await loadBrandRecords(fetcher());
+  assert.deepEqual(loaded.terms, ['GLR']);
+  const term = 'x'.repeat(254);
+  const atLimit = await loadBrandRecords(fetcher({ terms: [{ ...records.terms[0], term }] }));
+  assert.deepEqual(atLimit.terms, [term]);
+  assert.equal(loaded.openAlerts, 1);
+  assert.equal(loaded.observations[0].url, null);
+  for (const invalid of [
+    { terms: new Response('', { status: 503 }) }, { terms: {} },
+    { terms: [{ id: 'one', term: 'invalid"phrase', status: 'monitored' }] },
+    { terms: [{ ...records.terms[0], term: `${term}x` }] },
+    { terms: [{ id: ' ', term: 'valid phrase', status: 'monitored' }] },
+    { observations: [null] }, { alerts: [{ action_status: 1 }] },
+  ]) {
+    await assert.rejects(loadBrandRecords(fetcher(invalid)));
+  }
+});
+
+test('a third-party repository claiming official brand affiliation is a review-only alert candidate', async () => {
+  const { classifyBrandMatch } = await import('./brand-monitor');
+  const classify = (url: string, context: string) => classifyBrandMatch('GLORIFIER', 'GLORIFIER', url, context);
+  assert.equal(classify('https://github.com/example/project', 'example/project Official GLORIFIER'), 'possible_confusion_or_infringement');
+  assert.equal(classify('https://github.com/GLORIFIER7/GLORIFIER', 'GLORIFIER7/GLORIFIER Official GLORIFIER'), 'needs_review');
+  assert.equal(classify('https://github.com/example/project', 'example/project Not official GLORIFIER'), 'needs_review');
+  assert.equal(classify('https://github.com/example/project', 'example/project Official GLORIFIERX'), 'needs_review');
+  assert.equal(classify('https://github.com/example/project/issues/1', 'example/project Official GLORIFIER'), 'needs_review');
+  assert.equal(classify('https://github.com.evil.invalid/example/project', 'example/project Official GLORIFIER'), 'needs_review');
+});

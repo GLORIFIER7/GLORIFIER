@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { evaluateCloudAudits } from './cloud-audit-evidence.mjs';
 import {
   hasEvidenceForDeclaredTargetEnvironment,
   hasEvidenceForEveryDeclaredTargetEnvironment,
@@ -318,4 +322,100 @@ test('identity-free labels ignore case but not suffixes or punctuation', () => {
   assert.equal(hasEvidenceForDeclaredTargetEnvironment('STAGING', ['staging alpha']), false);
   assert.equal(hasEvidenceForDeclaredTargetEnvironment('Staging Alpha; run 42', ['staging alpha']), false);
   assert.equal(hasEvidenceForDeclaredTargetEnvironment('STAGING/ALPHA', ['staging-alpha']), false);
+});
+
+const revision = '1'.repeat(40);
+const audit = (provider, target) => ({
+  schema: 'glorifier.cloud-audit.v1', provider, target,
+  observed_at: new Date(now).toISOString(), source_revision: revision,
+  repository_id: '1377237797', owner_id: '32674233', ref: 'refs/heads/main', protected_ref: true,
+  identity_verified: true, capabilities: { scope_verified: true, read_verified: true },
+  budget: { additional_usd: 0, limits_verified: true, entitled: true, paid_fallback_disabled: true },
+  status: 'OBSERVED', error: null,
+});
+const samples = [audit('aws', 'audit-role'), audit('azure', 'audit-subscription'), audit('gcp', 'audit-project')];
+const sha = text => createHash('sha256').update(text).digest('hex');
+const assess = rows => evaluateCloudAudits(rows.map(row => JSON.stringify(row)), {
+  revision, now, pins: Object.fromEntries(rows.map(row => [row.provider, sha(JSON.stringify(row))])),
+});
+
+test('three independently pinned audit receipts can only establish evidence completeness', () => {
+  const result = assess(samples);
+  assert.equal(result.complete, true);
+  assert.equal(result.executionAuthorized, false);
+  assert.equal(result.inferenceVerified, false);
+  for (let i = 0; i < 3; i++) assert.equal(assess(samples.filter((_, j) => i !== j)).complete, false);
+  assert.equal(assess([samples[0], samples[0], samples[2]]).complete, false);
+});
+
+test('a fresh digest cannot rescue wrong identity, scope, authorization, time or entitlement', () => {
+  const first = samples[0];
+  for (const change of [
+    { source_revision: '2'.repeat(40) }, { target: 'audit-project' }, { owner_id: '0' }, { repository_id: '0' },
+    { status: 'BLOCKED', error: 'AUTH_DENIED' }, { protected_ref: false }, { ref: 'refs/heads/other' }, { identity_verified: false },
+    { observed_at: '2026-10-01T00:00:00.000Z' }, { observed_at: '2026-10-28T12:10:00.000Z' },
+    { observed_at: '2026-02-31' }, { capabilities: { scope_verified: true, read_verified: false } },
+    { capabilities: { scope_verified: false, read_verified: true } }, { status: 'BLOCKED', error: 'PERMISSION_DENIED' },
+    ...[{ additional_usd: null }, { additional_usd: 1 }, { additional_usd: '0' }, { entitled: false },
+      { limits_verified: null }, { paid_fallback_disabled: false }].map(budget => ({ budget: { ...first.budget, ...budget } })),
+    { secret: 'private-fixture' }, { error: 'private-fixture' }, { budget: { ...first.budget, extra: 'private-fixture' } },
+  ]) {
+    const result = assess([{ ...first, ...change }, ...samples.slice(1)]);
+    assert.equal(result.complete, false, JSON.stringify(change));
+    assert.doesNotMatch(JSON.stringify(result), /private-fixture/);
+  }
+});
+
+test('audit ingestion rejects a missing pin, altered bytes and ambiguous envelopes', () => {
+  const rows = samples.map(row => JSON.stringify(row));
+  const pins = Object.fromEntries(samples.map((row, i) => [row.provider, sha(rows[i])]));
+  for (const raw of [null, '', '{', rows[0] + ' ', rows[0].replace('OBSERVED', 'BLOCKED'), 'x'.repeat(4097)]) {
+    assert.equal(evaluateCloudAudits([raw, ...rows.slice(1)], { revision, now, pins }).complete, false);
+  }
+  assert.equal(evaluateCloudAudits(rows, { revision, now, pins: {} }).complete, false);
+  assert.equal(evaluateCloudAudits(rows, { revision, now: NaN, pins }).complete, false);
+});
+
+test('AWS summary emitter binds a redacted receipt without claiming free capacity or inference', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/aws-oidc-audit.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(workflow, /uses:|contents:|schedule:/);
+  assert.match(workflow, /github\.ref_protected/);
+  assert.match(workflow, /env -i PATH=/);
+  assert.match(workflow, /trap 'receipt "\$audit_error" >> "\$GITHUB_STEP_SUMMARY"' ERR/);
+  assert.equal(workflow.match(/\$\(aws /g)?.length, 4);
+  const emitter = workflow.split("node <<'RECEIPT'\n")[1]?.split('\n          RECEIPT')[0];
+  assert.ok(emitter);
+  for (const code of ['IDENTITY_UNVERIFIED', 'SCOPE_MISMATCH', 'READ_UNVERIFIED', 'BUDGET_UNKNOWN']) {
+    const proc = spawnSync(process.execPath, ['-'], {
+      input: emitter, encoding: 'utf8', timeout: 5000,
+      env: { AUDIT_ERROR: code, AWS_ROLE_ARN: 'private-fixture', GITHUB_SHA: revision,
+        GITHUB_REF: 'refs/heads/main', GITHUB_REF_PROTECTED: 'true', GITHUB_REPOSITORY_ID: '1377237797',
+        GITHUB_REPOSITORY_OWNER_ID: '32674233' },
+    });
+    assert.equal(proc.status, 0, proc.stderr);
+    assert.doesNotMatch(proc.stdout, /private-fixture/);
+    const [raw, digest] = proc.stdout.trim().split('\n');
+    assert.equal(digest, sha(raw));
+    const row = JSON.parse(raw);
+    assert.equal(row.budget.entitled, null);
+    assert.equal(row.capabilities.read_verified, code === 'BUDGET_UNKNOWN');
+    const result = evaluateCloudAudits([raw], { revision, pins: { aws: digest } });
+    assert.equal(result.providers.aws, code);
+    assert.equal(result.complete, false);
+  }
+});
+
+test('offline audit CLI only accepts externally bound compact records and never prints untrusted input', async () => {
+  const { fileURLToPath } = await import('node:url');
+  const cli = fileURLToPath(new URL('./cloud-audit-evidence.mjs', import.meta.url));
+  const rows = samples.map(row => JSON.stringify({ ...row, observed_at: new Date().toISOString() }));
+  const run = input => spawnSync(process.execPath, [cli, revision, ...rows.map(sha)], { input, encoding: 'utf8', timeout: 5000 });
+  const good = run(rows.join('\n') + '\n');
+  assert.equal(good.status, 0);
+  assert.equal(JSON.parse(good.stdout).complete, true);
+  for (const input of ['', rows[0], 'private-fixture'.repeat(1000), Buffer.from([255])]) {
+    const bad = run(input);
+    assert.equal(bad.status, 1);
+    assert.doesNotMatch(bad.stdout + bad.stderr, /private-fixture/);
+  }
 });

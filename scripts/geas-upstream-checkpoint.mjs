@@ -1,4 +1,4 @@
-// Offline host orchestration for the existing GEAS discovery page contract.
+// Host orchestration for the existing GEAS discovery page contract.
 // A caller supplies an explicit, private local evidence directory and the
 // trusted last receipt digest. Reuse Digital Me's atomic content-addressed
 // archive; this is not admission, a second ledger, or a scheduler.
@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { types } from 'node:util';
-import { findRegisteredOwner } from './geas-upstream-discovery.mjs';
+import { discoverOrganizationPage, findRegisteredOwner } from './geas-upstream-discovery.mjs';
 import { readAssuranceEvidence, storeAssuranceEvidence } from '../digital-me/src/assurance-archive.mjs';
 
 const LIMIT = 8 * 1024 * 1024; // page + optional review object
@@ -161,6 +161,53 @@ export function resumeUpstreamCheckpoint(directory, headSha256) {
   return {headSha256,...validateChain(chain)};
 }
 
+// Advance exactly once. Never derive the cursor from an untrusted link, skip
+// ahead on failure, or reuse an exhausted chain as the start of a new scan.
+export async function refreshOrganizationCheckpoint(directory, head, owner, {fetchImpl, perPage} = {}) {
+  const organization = scope(owner);
+  const previous = head === null ? null : resumeUpstreamCheckpoint(directory, head);
+  if (previous && (previous.organization !== organization || previous.scopeExhausted ||
+      previous.ownerId === null || (perPage !== undefined && perPage !== previous.pageSize))) refuse();
+  const page = await discoverOrganizationPage(organization, previous?.nextCursor ?? 1, {
+    perPage: previous?.pageSize ?? perPage ?? 100, knownOwnerId: previous?.ownerId ?? null, fetchImpl,
+  });
+  if (page.repositories.length && page.owner_id === null) refuse();
+  return appendUpstreamCheckpoint(directory, head, Buffer.from(JSON.stringify(page)));
+}
+
+// Require an ID-bearing organization, even for a terminal snapshot. An empty
+// response alone cannot establish continuity of ownership or mass removal.
+export function readOrganizationSnapshot(directory, headSha256) {
+  const chain = load(directory, headSha256);
+  const summary = validateChain(chain);
+  if (!summary.scopeExhausted || summary.organization === null || summary.ownerId === null) refuse();
+  const byId = new Map();
+  for (const entry of chain) for (const row of entry.rows) byId.set(row.id, row);
+  return {headSha256, ...summary, rows: [...byId.values()].sort((a,b) => a.id - b.id)};
+}
+
+export function compareOrganizationCheckpoints(directory, priorHeadSha256, headSha256) {
+  const prior = readOrganizationSnapshot(directory, priorHeadSha256);
+  const {rows, ...summary} = readOrganizationSnapshot(directory, headSha256);
+  if (prior.ownerId !== summary.ownerId || prior.organization !== summary.organization) refuse();
+  const names = new Map(prior.rows.map(row => [row.repository.toLowerCase(), row.id]));
+  const before = new Map(prior.rows.map(row => [row.id, row]));
+  const changes = [];
+  let unchanged = 0;
+  for (const current of rows) {
+    const {id, repository} = current;
+    const previous = before.get(id);
+    const priorId = names.get(repository.toLowerCase());
+    if ((priorId !== undefined && priorId !== id) || (previous && previous.repository !== repository)) refuse();
+    before.delete(id);
+    if (previous && JSON.stringify(previous) === JSON.stringify(current)) unchanged++;
+    else changes.push({id, change: previous ? 'changed' : 'added', prior: previous ?? null, current});
+  }
+  for (const [id, row] of before) changes.push({id, change:'not_observed', prior:row, current:null});
+  return {schema:'glorifier.geas.organization-delta.v1', priorHeadSha256, ...summary,
+    unchanged, changes: changes.sort((a,b) => a.id - b.id)};
+}
+
 export async function readCheckpointInput(stream) {
   let length=0; const chunks=[];
   for await (const chunk of stream) {
@@ -177,6 +224,10 @@ export async function readCheckpointInput(stream) {
 
 async function main() {
   const [mode, directory, head, ...rest] = process.argv.slice(2);
+  if (directory && head && rest.length === 1) {
+    if (mode === 'diff') return compareOrganizationCheckpoints(directory, head, rest[0]);
+    if (mode === 'refresh') return refreshOrganizationCheckpoint(directory, head === '-' ? null : head, rest[0]);
+  }
   if (rest.length || !directory || !head || !['append','resume'].includes(mode)) refuse();
   if (mode === 'resume') return resumeUpstreamCheckpoint(directory,head);
   return appendUpstreamCheckpoint(directory,head === '-' ? null : head,await readCheckpointInput(process.stdin));
