@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,8 +9,10 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
-const internalToken = 'glorifier-compliance-http-test-token';
-const brandScanSecret = 'glorifier-brand-scan-http-test-secret';
+// Distinct ephemeral test-only values; the child receives only these canaries,
+// never credentials inherited from the parent environment.
+const internalToken = randomBytes(32).toString('hex');
+const brandScanSecret = randomBytes(32).toString('hex');
 
 async function reservePort() {
   const server = createServer();
