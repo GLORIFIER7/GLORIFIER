@@ -109,7 +109,7 @@ test('DeepSeek never selects a model implicitly and honors an explicit model set
 test('all sixteen provider routes use exact catalog identities, except the documented Gemini resource prefix', () => {
   const providerIds = ['openai', 'gemini', 'anthropic', 'meta', 'qwen', 'xai', 'mistral', 'deepseek',
     'groq', 'together', 'fireworks', 'openrouter', 'huggingface', 'llmsrelay', 'nvidia', 'ollama'];
-  assert.deepEqual(listProviders().map(provider => provider.id).sort(), [...providerIds].sort());
+  assert.deepEqual(listProviders().map(provider => provider.id).sort(), [...providerIds, 'mimo'].sort());
   for (const id of providerIds) {
     const provider = getProvider(id);
     assert.equal(provider.id, id);
