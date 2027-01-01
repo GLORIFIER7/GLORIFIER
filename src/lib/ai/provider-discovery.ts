@@ -1,3 +1,4 @@
+import { MIMO_BASE, mimoProvider } from './providers/mimo.ts';
 import { stripTrailingSlashes } from '../linear-string.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { recordConnectionEvent, registerConnection, registerConnectionWithEventAtomically, withdrawConnectionAuthorizationOutsideGeneration } from '../connection-registry.ts';
@@ -397,8 +398,18 @@ async function recordProviderInferenceVerification(definition: ProviderDefinitio
   console.warn('[ProviderDiscovery] Could not persist NVIDIA inference verification to the connection registry:', redactRegistryDiagnostic(error));
  }
 }
+// Keep MiMo out of probe definitions, environment reads, connection writes and telemetry.
+const disabledMiMo = (): DiscoveredProvider => {
+  return {
+    id: mimoProvider.id, name: mimoProvider.name, kind: 'native', endpoint: MIMO_BASE,
+    configured: false, authenticated: false, authorization: 'not-configured',
+    availability: 'unconfigured', capabilities: [], models: [], latencyMs: null,
+    lastCheckedAt: null, cooldownUntil: null, reason: 'Disabled pending verified zero-cost access.',
+  };
+};
+
 export function getGlobalProviderDiscoverySnapshot():DiscoveredProvider[] {
- return definitions.map(d => {
+ return definitions.map<DiscoveredProvider>(d => {
   // Reading the snapshot observes the configuration, so a change is noticed even if it is
   // reverted before the next discovery or verification.
   observeConfigurationGeneration(d);
@@ -440,7 +451,7 @@ export function getGlobalProviderDiscoverySnapshot():DiscoveredProvider[] {
    };
   }
   return stored;
- });
+ }).concat(disabledMiMo());
 }
 export function getEligibleGlobalProviders(capability?:string) { return getGlobalProviderDiscoverySnapshot().filter(p=>p.configured&&p.authenticated&&p.authorization==='configured'&&p.availability==='available'&&(!capability||p.capabilities.includes(capability))); }
 export async function discoverGlobalProviders(
@@ -512,6 +523,6 @@ export async function discoverGlobalProviders(
     }
     await recordProviderProbe(provider, actor, options.telemetry === 'automatic');
   }
-  return reconciledResults;
+  return reconciledResults.concat(disabledMiMo());
 }
 export function getGlobalProviderDiscoveryPolicy(){ return {architecture:'GLOBAL_PROVIDER_DISCOVERY_FAILOVER_FABRIC',authenticatedRegistrationRequired:true,authorizationSeparateFromAuthentication:true,nvidiaInferenceVerificationRequired:true,nvidiaInferenceVerificationMaxAgeMs:NVIDIA_INFERENCE_VERIFICATION_TTL_MS,noSyntheticSuccess:true,quotaExhaustionIsNotHidden:true,internetDiscoveryBoundary:'documented/configured provider endpoints only; no quota, authentication, paywall, regional or access-control bypass',fallbackOrder:['configured-provider','router-provider','self-hosted-compute'],truthStates:['available','unconfigured','quota_exhausted','rate_limited','auth_failure','capability_mismatch','unreachable','error']} as const; }
