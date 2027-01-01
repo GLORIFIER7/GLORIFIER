@@ -593,7 +593,7 @@ export default function App() {
         {activeTab === 'autonomous_core' && <AutonomousCoreWidget />}
         {activeTab === 'ai_ceo' && <><AICeoControl /><MissionControl /></>}
         {activeTab === 'integrations' && <IntegrationControl />}
-        {activeTab === 'workspace' && <EngineeringWorkspace onNavigateToTab={navigateToTab} />}
+        {activeTab === 'workspace' && <><EngineeringWorkspace onNavigateToTab={navigateToTab} /><MissionControl /></>}
         {activeTab === 'agent_network' && <AgentNetworkDashboard />}
         {activeTab === 'token_branding' && <TokenBrandingBridgeDashboard />}
         {activeTab === 'discovery' && <OpportunityDiscoveryDashboard />}
