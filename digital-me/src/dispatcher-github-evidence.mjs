@@ -3,6 +3,7 @@ import {recipeId as schedulerEvidenceId,recipePaths as schedulerEvidencePaths} f
 import {codexScopeMatchesCandidate} from './dispatcher-codex-standing-scope.mjs';
 import {execFileSync} from 'node:child_process';
 import {getDispatcherRepairRecipe} from './dispatcher-repair-recipes.mjs';
+import {mergeApproval} from './merge-approval.mjs';
 const REPO='GLORIFIER7/GLORIFIER', ROOT='/repos/'+REPO, BOT='glorifier-digital-me[bot]';
 const BOT_ID=359913464, REPOSITORY_ID=1377237797, WEB_FLOW_ID=19864447;
 const BOT_EMAIL=BOT_ID+'+'+BOT+'@users.noreply.github.com';
@@ -313,7 +314,7 @@ export function createGithubEvidence({api,resolveManifest}={}){
     requireThat(entries.length===1&&sha(entries[0].sha));
     const {mode,type,sha:object}=entries[0];
     if(index===segments.length-1){
-     requireThat(mode==='100644'&&type==='blob'&&object===blob);
+     requireThat(mode==='100644'&&type==='blob'&&object===blob,'MERGED_SOURCE_CHANGED');
     }else{
      requireThat(mode==='040000'&&type==='tree');
      treeSha=object;
@@ -372,15 +373,22 @@ export function createGithubEvidence({api,resolveManifest}={}){
   if(mergeSha!==sourceSha){const ancestry=await api(ROOT+'/compare/'+mergeSha+'...'+sourceSha+'?per_page=1');requireThat(ancestry?.status==='ahead'&&ancestry.behind_by===0&&ancestry.base_commit?.sha===mergeSha&&ancestry.merge_base_commit?.sha===mergeSha);}
   const reviews=await api(ROOT+'/pulls/'+pr+'/reviews?per_page=100');
   requireThat(Array.isArray(reviews)&&reviews.length<100);
-  const ownerReviews=reviews.filter(r=>r?.user?.id===32674233&&r.user.login==='GLORIFIER7'&&['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(r.state)).sort((a,b)=>a.id-b.id);
-  const review=ownerReviews.at(-1);requireThat(review?.state==='APPROVED'&&positive(review.id)&&review.commit_id===mergedHead&&Number.isFinite(Date.parse(review.submitted_at))&&Date.parse(review.submitted_at)>finalHeadLowerBound&&Date.parse(review.submitted_at)<=stamp);
+  const approval=mergeApproval({reviews,mergedBy:pull.merged_by,head:mergedHead,after:finalHeadLowerBound,until:stamp});
+  requireThat(approval,'MERGE_APPROVAL_NOT_PROVEN');
   const checks=await api(ROOT+'/commits/'+mergedHead+'/check-runs?per_page=100');
   requireThat(Array.isArray(checks?.check_runs)&&checks.total_count===checks.check_runs.length&&checks.total_count<100);
-  const checkIds=CHECKS.map(name=>{const matching=checks.check_runs.filter(c=>c?.name===name&&c.app?.id===15368&&c.head_sha===mergedHead);requireThat(matching.length===1);const c=matching[0];requireThat(positive(c.id)&&c.status==='completed'&&c.conclusion==='success'&&Number.isFinite(Date.parse(c.completed_at))&&Date.parse(c.completed_at)>finalHeadLowerBound&&Date.parse(c.completed_at)<=stamp);return c.id;});
+  const checkIds=CHECKS.map(name=>{
+   const matching=checks.check_runs.filter(run=>run?.name===name&&run.app?.id===15368&&run.head_sha===mergedHead);
+   requireThat(matching.length===1,'MERGE_CHECKS_NOT_PROVEN');
+   const [check]=matching,completed=Date.parse(check.completed_at);
+   requireThat(positive(check.id)&&check.status==='completed'&&check.conclusion==='success'&&
+     Number.isFinite(completed)&&completed>finalHeadLowerBound&&completed<=stamp,'MERGE_CHECKS_NOT_PROVEN');
+   return check.id;
+  });
   requireThat(new Set(checkIds).size===CHECKS.length);
   await verifyProtectedSource(sourceSha,expected);
   const after=await api(ROOT+'/pulls/'+pr);requireThat(match(after)&&after.head.sha===mergedHead&&after.merged===true&&after.state==='closed'&&after.draft===false&&after.merge_commit_sha===mergeSha&&after.merged_at===mergedAt&&(await readMain()).sha===sourceSha);
-  return {status:'MERGED',recipeId,pr,base,head,...(updated?{mergedHead}:{}),mergeSha,mainSha:sourceSha,digest:hash,mergedAt,reviewerId:32674233,checkIds,protectedSourceVerified:true};
+  return {status:'MERGED',recipeId,pr,base,head,...(updated?{mergedHead}:{}),mergeSha,mainSha:sourceSha,digest:hash,mergedAt,...approval,checkIds,protectedSourceVerified:true};
  }
  return Object.freeze({readMain,readPublication,readInterruptedPublication,readMergedReceipt});
 }
