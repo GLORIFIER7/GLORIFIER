@@ -341,7 +341,8 @@ test('each risk and authority flag independently gates the same scoped action', 
   let count = 0;
   for (const agentRisk of risks) {
     for (const agentApproval of [false, true]) {
-      const id = 'risk-matrix-' + count++;
+      const id = `risk-matrix-${count}`;
+      count += 1;
       registerTestAgent(id, { riskLevel: agentRisk, humanApprovalRequired: agentApproval });
       for (const risk of [undefined, ...risks]) {
         for (const externallyIrreversible of [false, true]) {
