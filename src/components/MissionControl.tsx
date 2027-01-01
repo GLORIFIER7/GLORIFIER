@@ -112,12 +112,14 @@ export const MissionControl: React.FC = () => {
     setLoading(true);
     try {
       const answer = await request('');
+      if (answer.ok !== true || !Array.isArray(answer.missions)) throw new Error('The mission list was not confirmed.');
       const available = answer.control?.closeoutAvailable === true;
-      setMissions(answer.missions || []);
+      setMissions(answer.missions);
       setCloseoutAvailable(available);
       if (!available) setReport(null);
       setProblem('');
     } catch (error) {
+      setMissions([]);
       setCloseoutAvailable(false);
       setReport(null);
       setProblem(error instanceof Error ? error.message : 'The missions could not be read.');
@@ -164,9 +166,12 @@ export const MissionControl: React.FC = () => {
 
   return (
     <section aria-label="Missions" className="mt-6 space-y-4">
-      <h2 className="text-xl font-bold">Missions</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-xl font-bold">Missions</h2>
+        <button type="button" className={button} disabled={loading || busy} onClick={() => void load()}>Refresh missions</button>
+      </div>
       {[problem, message].filter(Boolean).map(line => <div key={line} role="status" className="rounded-sm border border-slate-800 p-3 text-xs">{line}</div>)}
-      {!problem && (
+      {!loading && !problem && (
         <div className="text-xs">
           <label className="block">What should be done?<textarea className={field} rows={3} maxLength={20_000} value={objective} onChange={event => setObjective(event.target.value)} /></label>
           <button type="button" className={`${button} mt-2`} disabled={busy || !objective.trim()} onClick={() => void create()}>Ask for this mission</button>
@@ -177,7 +182,7 @@ export const MissionControl: React.FC = () => {
       )}
       {isKnownEmpty({ loading, problem, count: missions.length })
         ? <p className="text-sm text-slate-400">No missions yet.</p>
-        : missions.map(mission => (
+        : !loading && !problem && missions.map(mission => (
           <article key={mission.id} className="rounded-sm border border-slate-800 bg-slate-900/50 p-4">
             <div className="font-semibold">{mission.title}</div>
             <p className="mt-1 text-xs text-slate-400">{missionStatus(mission.status)} · {new Date(mission.updatedAt).toLocaleString()} · <span className="break-all">{mission.id}</span></p>
