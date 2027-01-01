@@ -248,7 +248,7 @@ test('evidence scoping survives navigation on the homepage and workspace', async
 test('workspace mission controls hide stale records when authorization is lost', async ({ page }) => {
   await signInBeforeLoading(page);
   let denied = false;
-  await page.route('**/api/autopilot/missions', async route => {
+  await page.route('**/api/autopilot/missions', route => {
     if (route.request().method() !== 'GET') return route.fallback();
     if (denied) return route.fulfill({ status: 403, json: { ok: false } });
     return route.fulfill({ json: { ok: true, control: { closeoutAvailable: false }, missions: [{
