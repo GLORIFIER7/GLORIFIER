@@ -930,6 +930,15 @@ function incompleteExecutionFields(execution: { executionStatus: string; partial
 
 type ModelExecutionResult = Awaited<ReturnType<typeof runModelExecution>>;
 
+/** Answers with the JSON object that the model wrote and the model that wrote it, or says that there is none. */
+function sendModelJson(res: Response, execution: ModelExecutionResult, unavailable: Record<string, unknown>) {
+  const answer = parseResearchJsonObject(execution.text);
+  if (!Object.keys(answer).length) {
+    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', ...unavailable, ...incompleteExecutionFields(execution) });
+  }
+  return res.json({ ...answer, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
+}
+
 /**
  * How to run a standing job on free Gemini: undefined when this is any other request, null when the
  * answer is already sent. No other provider steps in, because that one could cost money.
@@ -1680,15 +1689,6 @@ Provider identity, execution, terms, data retention, and training policy are NOT
     });
   }
 });
-
-/** Answers with the JSON object that the model wrote and the model that wrote it, or says that there is none. */
-function sendModelJson(res: Response, execution: ModelExecutionResult, unavailable: Record<string, unknown>) {
-  const answer = parseResearchJsonObject(execution.text);
-  if (!Object.keys(answer).length) {
-    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', ...unavailable, ...incompleteExecutionFields(execution) });
-  }
-  return res.json({ ...answer, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-}
 
 // 3. AI Offer Evaluator endpoint
 app.post('/api/ai/evaluate-offer', requireObject('offer'), async (req: Request, res: Response) => {
