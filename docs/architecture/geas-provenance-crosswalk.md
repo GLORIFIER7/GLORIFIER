@@ -21,11 +21,13 @@ Status: **recommendation / analysis only**. The W3C PROV-O source is registered 
 
 ## OWASP Agent Control Standard provenance and trust-basis crosswalk (v0.1.4)
 
+This crosswalk records the v0.1.4 analysis. The linked public documentation evolves with upstream releases; a newer release does not establish GLORIFIER conformance.
+
 Authoritative references:
 
-- [ACS provenance model](https://owaspacs.org/docs/concepts/provenance/)
-- [ACS trust basis](https://owaspacs.org/docs/concepts/trust/)
-- [ACS specification and profile overview](https://owaspacs.org/docs/acs/)
+- [ACS provenance model](https://owasp-genai-acs.org/docs/concepts/provenance/)
+- [ACS trust basis](https://owasp-genai-acs.org/docs/concepts/trust/)
+- [ACS specification and profile overview](https://owasp-genai-acs.org/docs/acs/)
 
 The ACS documentation distinguishes provenance (where data came from and how it was derived) from trust basis (the grounds on which a Guardian may rely on the data). Its provenance object carries framework-assigned `origin`, `source_id`, and `derived_from` fields. The framework, not the LLM or data producer, assigns those fields from the execution path. Lineage is transitive: summaries and compacted content retain the lineage of their inputs.
 
