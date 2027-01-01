@@ -11,7 +11,7 @@ This describes the owner lane of the governed mission scheduler (`.github/workfl
 | Finding the mission | Every scheduler run. The schedule asks for one an hour, GitHub delivers one every 3 to 11 hours; a push to main also starts one | |
 | Proof | Failing test first, then the repair, twice, in clean checkouts without credentials | |
 | Publication | App-signed branch, commit and draft, each behind a fresh grant check | Reviewer clears `digital-me-publication-approval` |
-| Review and merge | | Both reviewers, then the Founder |
+| Review and merge | | The independent reviewer or the Founder approves the exact head, then the Founder merges |
 | Receipt | Next scheduler run re-verifies the merge and completes the mission | |
 
 A mission and its grant belong to one main SHA. When main moves first, the mission is retired with a receipt and has to be admitted again.
@@ -38,6 +38,24 @@ At most ten missions are settled per run, starting at a different one each time;
 
 To cancel a mission, revoke its grant (the statement is at the end of the grant template) or close its draft without merging. A closed draft ends the mission as `DRAFT_CLOSED_UNMERGED`. If main moves while the draft waits, its branch may be updated from main; the receipt then names both the App's commit and the updated head that was reviewed and merged.
 
+## Whose approval the receipt accepts
+
+The receipt needs the six required checks and one of these on the exact head that was merged:
+
+- the Founder's own approval, whoever merged it, or
+- the independent reviewer's approval, when the Founder's own account merged it. The receipt then names both, as `reviewerId` and `mergedById`.
+
+If the Founder's last review asks for changes, there is no receipt, whoever else approved. Codex-scoped receipts still need the Founder's own approval, which the database enforces. Both identities are fixed in `digital-me/src/merge-approval.mjs`.
+
+A refused receipt changes nothing and is tried again on every run. The report counts it under `reconciliation.rejections`:
+
+| Reason | Meaning |
+|---|---|
+| `MERGE_APPROVAL_NOT_PROVEN` | No approval as described above |
+| `MERGE_CHECKS_NOT_PROVEN` | A required check is missing, failed, or finished outside the time between the last commit and the merge |
+| `MERGED_SOURCE_CHANGED` | Main no longer holds the repaired files as they were merged, so change them only after the receipt is written |
+| `RECEIPT_EVIDENCE_DENIED` | Any other proof is missing or unreadable |
+
 ## The reviewed repair list
 
 The scheduler can only publish repairs in `digital-me/src/dispatcher-recipe-catalog.mjs`. It went idle on 2026-12-14 because all three were applied. A new repair is now one diff plus one entry:
@@ -59,9 +77,11 @@ The scheduler does not find new defects by itself. Something, or someone, has to
 
 ## Evidence
 
-`node --import tsx/esm --test digital-me/acceptance/lifecycle.acceptance.mjs` runs the unmodified scheduler entry in its own process against a private PostgreSQL 16 ledger built from the repository's migrations and grants. It kills the run around every ledger write and every outside write, and also covers a ledger crash, two publishers at once, an unreachable GitHub, a foreign branch, revocation, a moved main and a closed draft. It needs the PostgreSQL 16 server binaries (`ACCEPTANCE_PG_BIN` can name their directory) and skips itself without them.
+`node --import tsx/esm --test digital-me/acceptance/lifecycle.acceptance.mjs` runs the unmodified scheduler entry in its own process against a private PostgreSQL 16 ledger built from the repository's migrations and grants. It kills the run around every ledger write and every outside write, and also covers a ledger crash, two publishers at once, an unreachable GitHub, a foreign branch, revocation, a moved main and a closed draft. `digital-me/acceptance/receipt.acceptance.mjs` does the same for who may approve and merge. Both need the PostgreSQL 16 server binaries (`ACCEPTANCE_PG_BIN` can name their directory) and skip themselves without them.
 
 That is **local** evidence. The ledger is real. GitHub, its signatures, its checks, the App key and the reviewers are stand-ins, and the dispatcher's database roles are rebuilt from the migrations rather than copied from production. A live run needs its own evidence.
+
+**Production**, one mission on 2026-12-31: the Founder admitted it, its one-mission grant was issued, scheduled run [52990589607](https://github.com/GLORIFIER7/GLORIFIER/actions/runs/52990589607) found it, and after the reviewer's publication approval the same run opened [#1667](https://github.com/GLORIFIER7/GLORIFIER/pull/1667) as an App-signed draft. It was merged as `7fb45b6` with the reviewer's approval and the six required checks. Its receipt was refused on every run since, because only the Founder's own approval counted then.
 
 ## Not built: for the Founder to decide
 
