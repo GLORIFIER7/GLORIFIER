@@ -49,7 +49,7 @@ export async function loadBrandRecords(fetcher: typeof fetch = fetch) {
 }
 
 export const BrandWebMonitoring: React.FC = () => {
-  const [records, setRecords] = useState<Awaited<ReturnType<typeof loadBrandRecords>>>();
+  const [records, setRecords] = useState<Awaited<ReturnType<typeof loadBrandRecords>> | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [newTerm, setNewTerm] = useState('');
@@ -63,7 +63,7 @@ export const BrandWebMonitoring: React.FC = () => {
     try {
       setRecords(await loadBrandRecords());
     } catch {
-      setRecords(undefined);
+      setRecords(null);
       setMessage('Monitoring records are unavailable. Try loading them again.');
     } finally {
       setBusy(false);
@@ -88,7 +88,7 @@ export const BrandWebMonitoring: React.FC = () => {
       setNewTerm('');
       await refresh();
     } catch {
-      setRecords(undefined);
+      setRecords(null);
       setMessage('The new term could not be confirmed. Check access and reload the registry before retrying.');
       setBusy(false);
     }

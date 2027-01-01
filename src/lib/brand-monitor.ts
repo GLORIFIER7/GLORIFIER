@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { DatabaseError } from 'pg';
+import { DatabaseError, type PoolClient } from 'pg';
 import { getPostgresPool } from './db/postgres';
 import { applySchema } from './db/schema-setup';
 import { isBrandPhrase, isBrandTermId, MAX_MONITORED_TERMS } from './brand-monitor-contract.mjs';
@@ -75,7 +75,37 @@ export class InvalidBrandTerm extends Error {}
 export class BrandTermLimitReached extends Error {}
 export class BrandTermConflict extends Error {}
 
-export async function addBrandTerm(input: Partial<BrandTerm> & { term: string }) {
+type BrandTermInput = Partial<BrandTerm> & { term: string };
+const BRAND_TERM_UNIQUE_CONSTRAINTS = new Set(['brand_terms_pkey', 'brand_terms_term_key']);
+
+/** Only the two registry uniqueness constraints indicate a caller conflict.
+ * Keep unrelated database failures out of the public 409 contract. */
+const isBrandTermConflict = (error: unknown): boolean => {
+  return error instanceof DatabaseError && error.code === '23505' && error.table === 'brand_terms' &&
+    BRAND_TERM_UNIQUE_CONSTRAINTS.has(error.constraint ?? '');
+};
+
+/** One transaction: the row is returned only after PostgreSQL confirms the commit. */
+const storeBrandTerm = async (db: PoolClient, id: string, term: string, input: BrandTermInput) => {
+  await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+  await db.query("SET LOCAL lock_timeout = '5s'");
+  // Serialize changes to this small registry. A fresh statement after the
+  // lock sees the last writer, including a race for the final scan slot.
+  await db.query('LOCK TABLE brand_terms IN SHARE ROW EXCLUSIVE MODE');
+  const { rows } = await db.query(`INSERT INTO brand_terms(id,term,term_type,status,jurisdictions,ownership_evidence,notes)
+    SELECT $1,$2,$3,'monitored',$4,$5,$6
+    WHERE (SELECT count(*) FROM brand_terms WHERE status='monitored') < $7
+    RETURNING id,term,term_type,status,jurisdictions,ownership_evidence,notes`,
+  [id, term, input.termType || 'phrase', JSON.stringify(input.jurisdictions || []),
+    JSON.stringify(input.ownershipEvidence || []), input.notes || null, MAX_MONITORED_TERMS]);
+  if (!rows.length) throw new BrandTermLimitReached('Monitored term limit reached');
+  if ((await db.query('COMMIT')).command !== 'COMMIT') throw new Error('Brand term was not committed');
+  const stored = rows[0];
+  return { id: stored.id, term: stored.term, termType: stored.term_type, status: stored.status,
+    jurisdictions: stored.jurisdictions, ownershipEvidence: stored.ownership_evidence, notes: stored.notes };
+};
+
+export async function addBrandTerm(input: BrandTermInput) {
   const id = input?.id ?? `term-${crypto.randomUUID()}`;
   const term = input?.term;
   if (!isBrandTermId(id) || !isBrandPhrase(term)) throw new InvalidBrandTerm('Invalid brand term or ID');
@@ -83,30 +113,10 @@ export async function addBrandTerm(input: Partial<BrandTerm> & { term: string })
   const db = await getPostgresPool().connect();
   let discard = false;
   try {
-    await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-    await db.query("SET LOCAL lock_timeout = '5s'");
-    // Serialize changes to this small registry. A fresh statement after the
-    // lock sees the last writer, including a race for the final scan slot.
-    await db.query('LOCK TABLE brand_terms IN SHARE ROW EXCLUSIVE MODE');
-    const { rows } = await db.query(`INSERT INTO brand_terms(id,term,term_type,status,jurisdictions,ownership_evidence,notes)
-      SELECT $1,$2,$3,'monitored',$4,$5,$6
-      WHERE (SELECT count(*) FROM brand_terms WHERE status='monitored') < $7
-      RETURNING id,term,term_type,status,jurisdictions,ownership_evidence,notes`,
-    [id, term.trim(), input.termType || 'phrase', JSON.stringify(input.jurisdictions || []),
-      JSON.stringify(input.ownershipEvidence || []), input.notes || null, MAX_MONITORED_TERMS]);
-    if (!rows.length) throw new BrandTermLimitReached('Monitored term limit reached');
-    if ((await db.query('COMMIT')).command !== 'COMMIT') throw new Error('Brand term was not committed');
-    const x = rows[0];
-    return { id: x.id, term: x.term, termType: x.term_type, status: x.status,
-      jurisdictions: x.jurisdictions, ownershipEvidence: x.ownership_evidence, notes: x.notes };
+    return await storeBrandTerm(db, id, term.trim(), input);
   } catch (error) {
     try { await db.query('ROLLBACK'); } catch { discard = true; }
-    // Only the two registry uniqueness constraints indicate a caller conflict.
-    // Keep unrelated database failures out of the public 409 contract.
-    if (error instanceof DatabaseError && error.code === '23505' && error.table === 'brand_terms'
-      && ['brand_terms_pkey', 'brand_terms_term_key'].includes(error.constraint ?? '')) {
-      throw new BrandTermConflict('Brand term or ID already exists');
-    }
+    if (isBrandTermConflict(error)) throw new BrandTermConflict('Brand term or ID already exists');
     throw error;
   } finally {
     db.release(discard);
@@ -220,21 +230,26 @@ export async function listBrandAlerts(limit=100) {
   return r.rows.map(x=>({...x,createdAt:new Date(x.created_at).toISOString(),acknowledgedAt:x.acknowledged_at?new Date(x.acknowledged_at).toISOString():null}));
 }
 
+const OWN_GITHUB_ACCOUNTS: ReadonlySet<string> = new Set(['glorifier7', 'glorifier3890']);
+
+/** owner/name of a canonical GitHub repository page that is not ours, or null. */
+const thirdPartyRepository = (sourceUrl: string): string | null => {
+  let url: URL;
+  try { url = new URL(sourceUrl); } catch { return null; }
+  if (url.origin !== 'https://github.com' || url.username || url.password || url.search || url.hash) return null;
+  const repository = /^\/([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+)\/?$/.exec(url.pathname);
+  if (!repository || OWN_GITHUB_ACCOUNTS.has(repository[1].toLowerCase())) return null;
+  return `${repository[1]}/${repository[2]}`;
+};
+
 /** A narrow possible-confusion signal, not a finding of infringement or ownership.
  * The scanner provides the public repository full_name followed by its description.
  * Issue titles, negated or incidental mentions, and noncanonical URLs do not qualify.
  */
 function claimsOfficialBrand(term: string, sourceUrl: string, context: string): boolean {
-  let url: URL;
-  try { url = new URL(sourceUrl); } catch { return false; }
-  if (url.origin !== 'https://github.com' || url.username || url.password || url.search || url.hash) return false;
-  const repository = /^\/([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+)\/?$/.exec(url.pathname);
-  if (!repository) return false;
-  const [, owner, name] = repository;
-  if (['glorifier7', 'glorifier3890'].includes(owner.toLowerCase())) return false;
-  const prefix = `${owner}/${name} `;
-  if (!context.toLowerCase().startsWith(prefix.toLowerCase())) return false;
-  const description = context.slice(prefix.length).trimStart();
+  const repository = thirdPartyRepository(sourceUrl);
+  if (!repository || !context.toLowerCase().startsWith(`${repository.toLowerCase()} `)) return false;
+  const description = context.slice(repository.length + 1).trimStart();
   const claim = /^official\s+/i.exec(description);
   if (!claim) return false;
   const rest = description.slice(claim[0].length).toLowerCase();

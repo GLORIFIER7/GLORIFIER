@@ -285,12 +285,12 @@ test('only complete and valid responses can establish brand monitoring counts', 
       source_url: 'javascript:invalid', observedAt: '2026-12-30T12:00:00Z', classification: 'needs_review', confidence: 0.7 }],
     alerts: [{ action_status: 'pending' }, { action_status: 'closed' }],
   };
-  const fetcher = (overrides = {}) => async (input: RequestInfo | URL, init?: RequestInit) => {
+  const fetcher = (overrides = {}) => (input: RequestInfo | URL, init?: RequestInit) => {
     assert.equal(init?.redirect, 'error');
     assert.equal(init?.method ?? 'GET', 'GET');
     const path = String(input).split('/').pop() as keyof typeof records;
     const data = { ...records, ...overrides }[path];
-    return data instanceof Response ? data : Response.json(data);
+    return Promise.resolve(data instanceof Response ? data : Response.json(data));
   };
   const loaded = await loadBrandRecords(fetcher());
   assert.deepEqual(loaded.terms, ['GLR']);
@@ -302,7 +302,7 @@ test('only complete and valid responses can establish brand monitoring counts', 
   for (const invalid of [
     { terms: new Response('', { status: 503 }) }, { terms: {} },
     { terms: [{ id: 'one', term: 'invalid"phrase', status: 'monitored' }] },
-    { terms: [{ ...records.terms[0], term: term + 'x' }] },
+    { terms: [{ ...records.terms[0], term: `${term}x` }] },
     { terms: [{ id: ' ', term: 'valid phrase', status: 'monitored' }] },
     { observations: [null] }, { alerts: [{ action_status: 1 }] },
   ]) {
