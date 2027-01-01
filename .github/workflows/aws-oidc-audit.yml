@@ -7,7 +7,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   audit:
-    if: github.repository_id == '1377237797' && github.repository_owner_id == '32674233' && github.ref == 'refs/heads/main' && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7'
+    if: github.repository_id == '1377237797' && github.repository_owner_id == '32674233' && github.ref == 'refs/heads/main' && github.ref_protected && github.actor_id == '32674233' && github.triggering_actor == 'GLORIFIER7'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -35,7 +35,38 @@ jobs:
           : > "$AWS_SHARED_CREDENTIALS_FILE"
           export AWS_WEB_IDENTITY_TOKEN_FILE="$temp/token"
           export AWS_ROLE_SESSION_NAME="geas-audit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          python3 - <<'PY'
+          # Only the redacted receipt and its digest cross the job boundary.
+          # No checkout, provider identifiers, credentials or extra cloud reads.
+          receipt() {
+            echo '```text'
+            env -i PATH="$PATH" AUDIT_ERROR="$1" GITHUB_SHA="$GITHUB_SHA" GITHUB_REF="$GITHUB_REF" \
+              GITHUB_REPOSITORY_ID="$GITHUB_REPOSITORY_ID" GITHUB_REPOSITORY_OWNER_ID="$GITHUB_REPOSITORY_OWNER_ID" \
+              GITHUB_REF_PROTECTED="$GITHUB_REF_PROTECTED" node <<'RECEIPT'
+          const { createHash } = require('node:crypto');
+          const env = process.env;
+          if (!['IDENTITY_UNVERIFIED', 'SCOPE_MISMATCH', 'READ_UNVERIFIED', 'BUDGET_UNKNOWN'].includes(env.AUDIT_ERROR)
+              || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA) || env.GITHUB_REF !== 'refs/heads/main'
+              || env.GITHUB_REPOSITORY_ID !== '1377237797' || env.GITHUB_REPOSITORY_OWNER_ID !== '32674233'
+              || env.GITHUB_REF_PROTECTED !== 'true') process.exit(1);
+          const read = env.AUDIT_ERROR === 'BUDGET_UNKNOWN';
+          const scoped = read || env.AUDIT_ERROR === 'READ_UNVERIFIED';
+          const line = JSON.stringify({
+            schema: 'glorifier.cloud-audit.v1', provider: 'aws', target: 'audit-role',
+            observed_at: new Date().toISOString(), source_revision: env.GITHUB_SHA,
+            repository_id: env.GITHUB_REPOSITORY_ID, owner_id: env.GITHUB_REPOSITORY_OWNER_ID,
+            ref: env.GITHUB_REF, protected_ref: env.GITHUB_REF_PROTECTED === 'true',
+            identity_verified: scoped, capabilities: { scope_verified: scoped, read_verified: read },
+            budget: { additional_usd: null, limits_verified: null, entitled: null, paid_fallback_disabled: null },
+            status: 'BLOCKED', error: env.AUDIT_ERROR,
+          });
+          console.log(line);
+          console.log(createHash('sha256').update(line).digest('hex'));
+          RECEIPT
+            echo '```'
+          }
+          audit_error=IDENTITY_UNVERIFIED
+          trap 'receipt "$audit_error" >> "$GITHUB_STEP_SUMMARY"' ERR
+          python3 - 2>/dev/null <<'PY'
           import json, os, urllib.request, urllib.parse
           url = urllib.parse.urlsplit(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"])
           if url.scheme != "https":
@@ -51,18 +82,23 @@ jobs:
           with open(os.environ["AWS_WEB_IDENTITY_TOKEN_FILE"], "x", encoding="utf-8") as f:
               f.write(token)
           PY
-          identity="$(aws sts get-caller-identity --output json --no-cli-pager)"
-          jq -e --arg account "$expected_account" --arg arn "arn:aws:sts::${expected_account}:assumed-role/GLORIFIER-DigitalMe-Audit/${AWS_ROLE_SESSION_NAME}" '.Account == $account and .Arn == $arn' <<<"$identity" >/dev/null
-          mfa="$(aws iam get-account-summary --query 'SummaryMap.AccountMFAEnabled' --output text)"
+          identity="$(aws sts get-caller-identity --output json --no-cli-pager 2>/dev/null)"
+          audit_error=SCOPE_MISMATCH
+          jq -e --arg account "$expected_account" --arg arn "arn:aws:sts::${expected_account}:assumed-role/GLORIFIER-DigitalMe-Audit/${AWS_ROLE_SESSION_NAME}" '.Account == $account and .Arn == $arn' <<<"$identity" >/dev/null 2>&1
+          audit_error=READ_UNVERIFIED
+          mfa="$(aws iam get-account-summary --query 'SummaryMap.AccountMFAEnabled' --output text 2>/dev/null)"
           # JSON applies the length query to the full response, not once per page.
-          models="$(aws bedrock list-foundation-models --query 'length(modelSummaries)' --output json)"
-          free="$(aws freetier get-free-tier-usage --query 'length(freeTierUsages)' --output json)"
+          models="$(aws bedrock list-foundation-models --query 'length(modelSummaries)' --output json 2>/dev/null)"
+          free="$(aws freetier get-free-tier-usage --query 'length(freeTierUsages)' --output json 2>/dev/null)"
           [[ "$mfa" =~ ^[01]$ && "$models" =~ ^[0-9]+$ && "$free" =~ ^[0-9]+$ ]]
+          trap - ERR
+          receipt BUDGET_UNKNOWN >> "$GITHUB_STEP_SUMMARY"
           {
             echo '### AWS OIDC audit'
             echo '- Temporary assumed-role identity: verified'
             echo "- Root MFA enabled (1=yes): $mfa"
             echo "- Bedrock catalog entries: $models"
             echo "- Free-tier usage entries: $free (not proof of eligibility)"
+            echo '- Cost limits and entitlement remain unverified. Cross-cloud acceptance is blocked.'
             echo '- No inference, deployment, or AWS resource mutations attempted.'
           } >> "$GITHUB_STEP_SUMMARY"

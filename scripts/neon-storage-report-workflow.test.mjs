@@ -4,6 +4,7 @@ import test from 'node:test';
 
 const workflow = readFileSync(new URL('../.github/workflows/neon-storage-report.yml', import.meta.url), 'utf8');
 const query = readFileSync(new URL('./neon-storage-report.sql', import.meta.url), 'utf8');
+const retentionCounts = readFileSync(new URL('./neon-retention-counts.sql', import.meta.url), 'utf8');
 
 test('Neon storage report runs only when the owner starts it on main', () => {
   assert.match(workflow, /^on:\n  workflow_dispatch:\s*$/m);
@@ -38,4 +39,23 @@ test('Neon storage report query is a rolled-back READ ONLY transaction over cata
 test('Neon storage report prints the report to the job log and the job summary', () => {
   assert.match(workflow, /^\s+cat "\$RUNNER_TEMP\/neon-storage-report\.md"\s*$/m);
   assert.match(workflow, /cat "\$RUNNER_TEMP\/neon-storage-report\.md" >> "\$GITHUB_STEP_SUMMARY"/);
+});
+
+test('storage evidence distinguishes measured database bytes from an unobserved plan limit', () => {
+  assert.doesNotMatch(query, /\d+\s*(?:MB|GB|TB) project limit|Database size \(logical/i);
+  assert.match(query, /pg_database_size\(current_database\(\)\)/);
+  assert.match(query, /project quota and billable usage are not verified/i);
+  assert.match(query, /SET LOCAL lock_timeout = '2s';/);
+  assert.match(query, /SET LOCAL statement_timeout = '30s';/);
+});
+
+test('the storage and retention reports give the same measured size the same label', () => {
+  const sizeLine = "SELECT 'Database disk usage (current database only): **' || pg_size_pretty(pg_database_size(current_database())) || '**';";
+  for (const report of [query, retentionCounts]) assert.ok(report.includes(sizeLine));
+});
+
+test('catalog identifiers cannot inject actions commands or markdown into storage summaries', () => {
+  assert.equal((query.match(/CASE WHEN (?:s\.)?schemaname::text ~ /g) ?? []).length, 2);
+  assert.equal((query.match(/CASE WHEN s\.relname::text ~ /g) ?? []).length, 1);
+  assert.equal((query.match(/ELSE '\[redacted\]' END/g) ?? []).length, 3);
 });

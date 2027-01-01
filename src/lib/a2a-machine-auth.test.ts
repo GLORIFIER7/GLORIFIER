@@ -238,6 +238,34 @@ test('expired and revoked credentials release active capacity without removing r
   assert.ok((await store.get('client-1'))?.revokedAt);
 });
 
+test('retention follows the stored revocation, expiry or legacy creation time exactly', async () => {
+  const store = createMemoryA2AMachineClientStore();
+  const start = Date.UTC(2026, 10, 27), day = 86_400_000;
+  const at = (offset: number) => new Date(start + offset).toISOString();
+  const make = (clientId: string, offset = 0): A2AMachineClientRecord => ({
+    clientId, clientName: 'Test', secretSha256: '0'.repeat(64),
+    createdAt: at(offset), revokedAt: null, authMethod: 'client_secret_basic', expiresAt: at(30 * day),
+  });
+  const original = make('revoked');
+  await store.admit(original);
+  await store.admit({ ...make('legacy'), authMethod: null, expiresAt: null });
+  await store.admit({ ...make('expired'), expiresAt: at(1) });
+  assert.equal(await store.revoke('revoked', at(2)), true);
+  original.revokedAt = at(0);
+  const copy = (await store.get('revoked'))!;
+  assert.deepEqual({ ...copy }, { ...make('revoked'), revokedAt: at(2) });
+  copy.revokedAt = null;
+  assert.equal(await store.revoke('revoked', at(3)), false);
+  await store.admit(make('at-limit', day));
+  assert.equal(await store.get('legacy'), null);
+  assert.ok(await store.get('expired'));
+  await store.admit(make('after-expiry', day + 1));
+  assert.equal(await store.get('expired'), null);
+  assert.equal((await store.get('revoked'))?.revokedAt, at(2));
+  await store.admit(make('after-revocation', day + 2));
+  assert.equal(await store.get('revoked'), null);
+});
+
 test('revocation does not refund the hourly registration budget', async () => {
   const store = createMemoryA2AMachineClientStore();
   const now = new Date(Date.UTC(2026, 10, 27)).toISOString();
