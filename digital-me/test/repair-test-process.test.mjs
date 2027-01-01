@@ -45,7 +45,7 @@ test('a proof that cannot start for want of file handles fails without ending th
   { skip: process.platform === 'win32', timeout: 15_000 }, async t => {
     const cwd = fixture(t, '');
     const module = new URL('../src/repair-test-process.mjs', import.meta.url).href;
-    const supervisor = spawn('/bin/sh', ['-c', 'ulimit -n 128 && exec "$0" --input-type=module --eval "$1"', process.execPath, `
+    writeFileSync(join(cwd, 'supervisor.mjs'), `
       import { closeSync, openSync } from 'node:fs';
       import { setTimeout as pause } from 'node:timers/promises';
       import { runRepairTests } from ${JSON.stringify(module)};
@@ -64,7 +64,10 @@ test('a proof that cannot start for want of file handles fails without ending th
       held.forEach(handle => closeSync(handle));
       await pause(400); // Past the proof's own deadline.
       process.exitCode = reason === 'REPAIR_TEST_PROCESS_FAILED' && process.listenerCount('SIGTERM') === 0 ? 0 : 1;
-    `], { cwd, env: {}, stdio: 'ignore' });
+    `);
+    // Only a shell can lower the limit that Node raises for itself. The command is fixed text.
+    const supervisor = spawn('/bin/sh', ['-c', 'ulimit -n 128 && exec "$NODE" supervisor.mjs'],
+      { cwd, env: { NODE: process.execPath }, stdio: 'ignore' });
     assert.deepEqual(await once(supervisor, 'close'), [0, null]);
   });
 
