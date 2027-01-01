@@ -83,7 +83,7 @@ import { LINUX_PHILOSOPHY_ARCHITECTURE } from './src/lib/governance/linux-philos
 import { enrollLinuxHostAgent, authenticateLinuxHostAgent, recordLinuxHostAgentHeartbeat, createLinuxHostAgentTask, claimLinuxHostAgentTask, completeLinuxHostAgentTask, revokeLinuxHostAgent, listLinuxHostAgents, listLinuxHostAgentTasks } from './src/lib/linux-host-agent';
 import { isSafeLinuxHostRuntimeId, isSafeLinuxHostTaskId } from './src/lib/linux-host-agent-contract';
 import { getArchitectureConsolidationSnapshot, listCapabilities, listArchitectureProviders, listSpecialistPlugins, listArchitectureAudit, listVerificationRecords } from './src/lib/governance/architecture-core';
-import { getGeasPolicy, registerAgent, getAgent, listControlledAgents, authorizeAgentAction, quarantineAgent, getEvidenceGraph, hasEvidenceNodes, linkEvidence, recordEvidenceNode, recordAgentTrace, getAgentObservabilitySnapshot, appendProvenanceEvent, listProvenanceEvents, verifyProvenanceChain, getProvenanceArchitecture } from './src/lib/governance';
+import { getGeasPolicy, registerAgentRequest, getAgent, listControlledAgents, authorizeAgentRequest, quarantineAgent, getEvidenceGraph, hasEvidenceNodes, linkEvidence, recordEvidenceNode, recordAgentTrace, getAgentObservabilitySnapshot, appendProvenanceEvent, listProvenanceEvents, verifyProvenanceChain, getProvenanceArchitecture } from './src/lib/governance';
 import { initializeGeasArchitectureScientist, runGeasArchitectureScan, getLatestGeasArchitectureScan, getGeasArchitectureModel, getGeasArchitectureSources, getGeasArchitecturePatterns, getGeasArchitectureControls, getGeasArchitectureReliabilityContract, getGeasSovereigntyDefaults, createAIImpactAssessment, createFinOpsArchitectureDecision, startGeasArchitectureScientistDaemon } from './src/lib/governance/geas-architecture-scientist';
 import { getPermanentGlorifierStack, validatePermanentStack } from './src/lib/governance/permanent-stack';
 import { getGeasArchitectureManifest, validateGeasArchitectureManifest, evaluateAuthorityChain, attenuateAuthority, createTelemetryEnvelope, getGeasDegradedModeContracts, reconcileGeasArchitecture, persistGeasManifest, persistGeasAuthorityEnvelope, persistGeasTelemetryEnvelope, persistGeasReconciliation, persistGeasFinOpsRecord, initializeGeasReconciliation } from './src/lib/governance/geas-reconciliation';
@@ -3994,23 +3994,14 @@ app.get('/api/governance/policy', (_req: Request, res: Response) => {
   return res.json({ ok: true, policy: getGeasPolicy() });
 });
 
-app.get('/api/agents/control-plane', (_req: Request, res: Response) => {
+// Registry entries and decisions are global. No per-principal view exists.
+app.get('/api/agents/control-plane', requireOwnerOrInternalService, (_req: Request, res: Response) => {
   return res.json({ ok: true, agents: listControlledAgents() });
 });
 
 app.post('/api/agents/control-plane/register', requireOwner, (req: Request, res: Response) => {
   try {
-    const agent = registerAgent({
-      agentId: String(req.body?.agentId || '').trim(),
-      role: String(req.body?.role || '').trim(),
-      capabilities: Array.isArray(req.body?.capabilities) ? req.body.capabilities.map(String) : [],
-      allowedTools: Array.isArray(req.body?.allowedTools) ? req.body.allowedTools.map(String) : [],
-      allowedDataScopes: Array.isArray(req.body?.allowedDataScopes) ? req.body.allowedDataScopes.map(String) : [],
-      riskLevel: req.body?.riskLevel || 'medium',
-      lifecycle: req.body?.lifecycle || 'registered',
-      humanApprovalRequired: req.body?.humanApprovalRequired !== false
-    });
-    if (!agent.agentId || !agent.role) return res.status(400).json({ ok:false, error:'agentId and role are required' });
+    const agent = registerAgentRequest(req.body);
     return res.status(201).json({ ok:true, agent });
   } catch (error) {
     // A revoked identity is a state conflict, matching the quarantine route.
@@ -4019,21 +4010,14 @@ app.post('/api/agents/control-plane/register', requireOwner, (req: Request, res:
   }
 });
 
-app.get('/api/agents/control-plane/:agentId', (req: Request, res: Response) => {
+app.get('/api/agents/control-plane/:agentId', requireOwnerOrInternalService, (req: Request, res: Response) => {
   const agent = getAgent(String(req.params.agentId));
   if (!agent) return res.status(404).json({ ok:false, error:'Agent not found' });
   return res.json({ ok:true, agent });
 });
 
-app.post('/api/agents/control-plane/:agentId/authorize', requireAuthentication, (req: Request, res: Response) => {
-  const result = authorizeAgentAction(String(req.params.agentId), {
-    capability: String(req.body?.capability || ''),
-    tool: req.body?.tool ? String(req.body.tool) : undefined,
-    dataScope: req.body?.dataScope ? String(req.body.dataScope) : undefined,
-    risk: req.body?.risk || 'medium',
-    externallyIrreversible: Boolean(req.body?.externallyIrreversible),
-    humanAuthorized: Boolean(req.body?.humanAuthorized) && isOwner((req as any).auth)
-  });
+app.post('/api/agents/control-plane/:agentId/authorize', requireOwnerOrInternalService, (req: Request, res: Response) => {
+  const result = authorizeAgentRequest(String(req.params.agentId), req.body, isOwner((req as AuthenticatedRequest).auth));
   recordAgentTrace({
     traceId: String(req.body?.traceId || randomUUID()),
     agentId: String(req.params.agentId),
@@ -4050,7 +4034,7 @@ app.post('/api/agents/control-plane/:agentId/quarantine', requireOwner, (req: Re
   try { agent = quarantineAgent(String(req.params.agentId)); }
   catch (error) { return apiError(res,409,'Unable to quarantine agent',error); }
   if (!agent) return res.status(404).json({ ok:false, error:'Agent not found' });
-  recordAgentTrace({ traceId: randomUUID(), agentId: agent.agentId, event:'quarantine', status:'completed', metadata:{actor:String(req.body?.actor || 'human-owner')} });
+  recordAgentTrace({ traceId: randomUUID(), agentId: agent.agentId, event:'quarantine', status:'completed', metadata:{actor:(req as AuthenticatedRequest).auth?.uid} });
   return res.json({ ok:true, agent });
 });
 
