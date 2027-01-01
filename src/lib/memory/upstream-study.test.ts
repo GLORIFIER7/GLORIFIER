@@ -4,7 +4,7 @@ import {mkdtempSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {appendUpstreamCheckpoint} from '../../../scripts/geas-upstream-checkpoint.mjs';
-import {planUpstreamStudy} from './upstream-study';
+import {planUpstreamStudy} from './upstream-study.ts';
 
 test('untrusted study data never reaches the memory reader without every provenance gate',async t=>{
   const directory=mkdtempSync(join(realpathSync.native(tmpdir()),'glr-study-'));

@@ -1,7 +1,7 @@
 import { evaluateUpstreamStudy } from '../../../digital-me/src/knowledge-upstream-review.mjs';
-import { evaluateGeasPolicy } from '../governance/geas-policy-engine';
-import { formatMemoryBundle, memoryV2Format, sha256 } from './memory-record-v2';
-import type { MemoryScope, PostgresMemoryHistoryStore } from './postgres-memory-history';
+import { evaluateGeasPolicy } from '../governance/geas-policy-engine.ts';
+import { formatMemoryBundle, memoryV2Format, sha256 } from './memory-record-v2.ts';
+import type { MemoryScope, PostgresMemoryHistoryStore } from './postgres-memory-history.ts';
 
 interface StudyInput {
   directory: string;
