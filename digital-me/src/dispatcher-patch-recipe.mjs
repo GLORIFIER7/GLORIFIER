@@ -3,7 +3,8 @@
 // Here a hunk applies wherever its exact lines occur once, so a repair survives other merges,
 // and adding one is a reviewed data change. Deterministic: no model, network or free command.
 import {createHash} from 'node:crypto';
-import {execFile,execFileSync} from 'node:child_process';
+import {execFileSync} from 'node:child_process';
+import {runRepairTests} from './repair-test-process.mjs';
 import {chmodSync,closeSync,constants,fstatSync,lstatSync,mkdtempSync,openSync,readFileSync,readSync,realpathSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 
@@ -177,13 +178,7 @@ export function createPatchRecipe(definition,patch){
     assertProofInputs(cwd,sourceSha);
     return recipePaths.map(path=>readCommitted(cwd,sourceSha,path));
   }
-  // Resolve imports from the committed checkout via the absolute Node executable.
-  // Do not inherit credentials, HOME, NODE_PATH or NODE_OPTIONS from the scheduler.
-  const runTests=(cwd,paths)=>new Promise((resolve,reject)=>execFile(process.execPath,['--test','--test-reporter=tap',...paths],
-    {cwd,env:{CI:'true'},encoding:'utf8',timeout:90_000,maxBuffer:4*1024*1024},(error,stdout)=>{
-      if(error&&(error.killed||error.signal||typeof error.code!=='number'))return reject(Error('REPAIR_TEST_PROCESS_FAILED'));
-      resolve({status:error?.code??0,stdout});
-    }));
+  const runTests=(cwd,paths)=>runRepairTests(cwd,paths,{maxBuffer:4*1024*1024});
   async function verifyCandidate(cwd,sourceSha){
     const sources=readRepairFiles(cwd,sourceSha),state=repairStatus(sources);
     const originals=recipePaths.map(path=>captureFile(cwd,path));
