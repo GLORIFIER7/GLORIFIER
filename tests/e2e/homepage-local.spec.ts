@@ -273,10 +273,10 @@ test('reading the missions again keeps what the owner has typed', async ({ page 
   }] };
   const held: Route[] = [];
   let hold = false;
-  await page.route('**/api/autopilot/missions', route => {
-    if (route.request().method() !== 'GET') return route.fallback();
-    if (!hold) return route.fulfill({ json: list });
-    held.push(route);
+  await page.route('**/api/autopilot/missions', async route => {
+    if (route.request().method() !== 'GET') await route.fallback();
+    else if (hold) held.push(route);
+    else await route.fulfill({ json: list });
   });
   await page.route('**/api/autopilot/missions/mission-fixture/report', route => route.fulfill({ json: { ok: true, report: {
     missionId: 'mission-fixture', final: false, status: 'reconciliation-required', reportSha256: 'a'.repeat(64),
