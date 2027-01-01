@@ -32,33 +32,35 @@ function isolatedServerEnvironment(port, fixtureHome, settings) {
   };
 }
 
+const isRunning = (child) => child.exitCode === null && child.signalCode === null;
+
+/** Resolves to nothing once the health check answers as expected, and to what it answered until then. */
+async function healthProblem(baseUrl, healthStatus) {
+  try {
+    const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(2_000) });
+    return response.status === healthStatus ? '' : `health returned HTTP ${response.status}: ${(await response.text()).slice(0, 500)}`;
+  } catch (error) {
+    return String(error);
+  }
+}
+
 async function waitForHealth(baseUrl, child, getOutput, healthStatus) {
   const deadline = Date.now() + 60_000;
-  let lastError = 'health endpoint did not become ready';
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(`server exited before becoming healthy: ${getOutput()}`);
-    }
-    try {
-      const response = await fetch(`${baseUrl}/api/health`, {
-        signal: AbortSignal.timeout(2_000),
-      });
-      if (response.status === healthStatus) return;
-      lastError = `health returned HTTP ${response.status}: ${(await response.text()).slice(0, 500)}`;
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error);
-    }
-    await delay(250);
+  let problem = 'health endpoint did not become ready';
+  while (problem && Date.now() < deadline) {
+    assert.ok(isRunning(child), `server exited before becoming healthy: ${getOutput()}`);
+    problem = await healthProblem(baseUrl, healthStatus);
+    if (problem) await delay(250);
   }
-  throw new Error(`server did not become healthy: ${lastError}; output: ${getOutput()}`);
+  assert.equal(problem, '', `server did not become healthy; output: ${getOutput()}`);
 }
 
 async function stopServer(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (!isRunning(child)) return;
   const exit = once(child, 'exit').catch(() => undefined);
   child.kill('SIGTERM');
-  const stopped = await Promise.race([exit.then(() => true), delay(12_000).then(() => false)]);
-  if (!stopped && child.exitCode === null && child.signalCode === null) {
+  await Promise.race([exit, delay(12_000)]);
+  if (isRunning(child)) {
     child.kill('SIGKILL');
     await exit;
   }

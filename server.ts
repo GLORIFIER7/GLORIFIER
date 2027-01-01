@@ -8,7 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import OpenAI from 'openai';
 import { createHash, randomUUID } from 'node:crypto';
-import { answerUnhandledError, apiError, boundedInteger, callerError, defaultApiBody, unexpectedError } from './src/lib/api-failure';
+import { answerUnhandledError, apiError, boundedInteger, callerError, defaultApiBody, requireObject, unexpectedError } from './src/lib/api-failure';
 import { buildGLRAIServiceQuote, GLR_AI_SUMMARY_SERVICE } from './src/lib/glr-commerce';
 import { verifyEthereumGLRTransfer } from './src/lib/glr-ethereum-verifier';
 import { verifyBnbGLRTransfer } from './src/lib/glr-bnb-verifier';
@@ -524,7 +524,7 @@ app.post('/api/ai/finance-scientists', async (req: Request, res: Response) => {
     if (!findings.length) return res.status(503).json({ ok: false, error: 'No verified finance-scientist provider response was available.' });
     res.json({ ok: true, result });
   } catch (error) {
-    return unexpectedError(res, 503, 'Finance scientist execution unavailable', error);
+    unexpectedError(res, 503, 'Finance scientist execution unavailable', error);
   }
 });
 
@@ -638,7 +638,7 @@ app.post('/api/connections', requireOwner, async (req: Request, res: Response) =
   try {
     const connection = await registerConnection(readConnectionRequest(req.body));
     await recordConnectionEvent(connection.id,'registered',String(req.body?.actor || 'human-owner'),{authType:connection.authType,scopes:connection.scopes});
-    res.status(201).json({ ok: true, connection });
+    return res.status(201).json({ ok: true, connection });
   } catch (error) { return callerError(res, 400, 'Unable to register connection', error); }
 });
 
@@ -646,7 +646,7 @@ app.post('/api/connections/:id/verify', requireOwner, async (req: Request, res: 
   try {
     const connection = await verifyConnection(String(req.params.id), String(req.body?.actor || 'connection-manager'));
     if (!connection) return res.status(404).json({ error: 'Connection not found' });
-    res.json({ ok: true, connection });
+    return res.json({ ok: true, connection });
   } catch (error) { return unexpectedError(res, 503, 'Connection verification failed', error); }
 });
 
@@ -1682,10 +1682,9 @@ Provider identity, execution, terms, data retention, and training policy are NOT
 });
 
 // 3. AI Offer Evaluator endpoint
-app.post('/api/ai/evaluate-offer', async (req: Request, res: Response) => {
+app.post('/api/ai/evaluate-offer', requireObject('offer'), async (req: Request, res: Response) => {
   try {
     const { offer, userPolicy, model } = req.body;
-    if (!offer || typeof offer !== 'object') return apiError(res, 400, 'offer is required');
     const chosenModel = model || userPolicy?.aiModel || 'auto';
 
     const prompt = `Evaluate this data purchase offer for a user who owns their digital footprint:
@@ -3856,10 +3855,12 @@ app.post('/api/assets/verification/crypto/proof', requireOwnerOrInternalService,
   }).catch(error => unexpectedError(res, 503, 'Cryptographic verification failed', error));
 });
 
+const queryText = (value: unknown): string | undefined => String(value || '').trim() || undefined;
+
 app.get('/api/assets/verification', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
-    const assetAccountId = String(req.query.assetAccountId || '').trim() || undefined;
-    const holdingId = String(req.query.holdingId || '').trim() || undefined;
+    const assetAccountId = queryText(req.query.assetAccountId);
+    const holdingId = queryText(req.query.holdingId);
     const freshnessHours = boundedInteger(req.query.freshnessHours, 24, 168);
     return res.json(await verifyAllAssets({ assetAccountId, holdingId, freshnessHours }));
   } catch (error) {
@@ -3881,8 +3882,8 @@ app.get('/api/assets/verification/internet-sweep', requireOwnerOrInternalService
 
 app.get('/api/assets/verification/attestation', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
-    const assetAccountId = String(req.query.assetAccountId || '').trim() || undefined;
-    const holdingId = String(req.query.holdingId || '').trim() || undefined;
+    const assetAccountId = queryText(req.query.assetAccountId);
+    const holdingId = queryText(req.query.holdingId);
     return res.json({ ok: true, ...await buildAssetVerificationAttestation({ assetAccountId, holdingId }) });
   } catch (error) {
     return apiError(res, 503, 'Asset verification attestation unavailable', error);
@@ -4205,14 +4206,15 @@ app.get('/api/governance/geas/reconciliation/degraded-modes', (_req: Request, re
   return res.json({ ok: true, contracts: getGeasDegradedModeContracts() });
 });
 
+/** Reads `[{ id, state }]`, as a reconciliation request lists what is deployed, observed or excepted. */
+const stateById = (entries: unknown): Map<string, Record<string, unknown>> =>
+  new Map((Array.isArray(entries) ? entries : []).map((entry) => [String(entry?.id), entry?.state || {}]));
+
 app.post('/api/governance/geas/reconciliation/run', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const manifest = req.body?.manifest || getGeasArchitectureManifest();
-    const deployed = new Map<string, Record<string, unknown>>(Array.isArray(req.body?.deployed) ? req.body.deployed.map((x: any) => [String(x?.id), x?.state || {}]) : []);
-    const observed = new Map<string, Record<string, unknown>>(Array.isArray(req.body?.observed) ? req.body.observed.map((x: any) => [String(x?.id), x?.state || {}]) : []);
-    const exceptions = new Map<string, Record<string, unknown>>(Array.isArray(req.body?.exceptions) ? req.body.exceptions.map((x: any) => [String(x?.id), x?.state || {}]) : []);
     let result: ReturnType<typeof reconcileGeasArchitecture>;
-    try { result = reconcileGeasArchitecture(manifest, deployed, observed, exceptions); }
+    try { result = reconcileGeasArchitecture(manifest, stateById(req.body?.deployed), stateById(req.body?.observed), stateById(req.body?.exceptions)); }
     catch (error) { return callerError(res, 400, 'Invalid GEAS architecture manifest', error); }
     await persistGeasReconciliation(result);
     return res.status(201).json({ ok: true, reconciliation: result });

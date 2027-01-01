@@ -410,7 +410,7 @@ void test('a customer reads why a payment was refused, not the text of a databas
     process.env.NODE_ENV = env;
     for (const failure of failures) assert.deepEqual(answer(failure), [503, { ok: false, error: 'Unable to create checkout' }]);
   }
-  assert.deepEqual(log.mock.calls.map((call) => call.arguments[1]), [...failures, ...failures, ...failures], 'the log has the reason');
+  assert.deepEqual(log.mock.calls.map((call) => call.arguments.at(-1)), [...failures, ...failures, ...failures], 'the log has the reason');
 });
 
 void test('only the owner and the internal service see the account behind a connection', () => {

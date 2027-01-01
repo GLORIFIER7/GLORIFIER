@@ -62,7 +62,7 @@ test('a refusal keeps its status, and only a server failure is logged', (t) => {
   const cause = new Error('boom');
   const failure = record(t, res => apiError(res, 503, 'Business model unavailable', cause));
   assert.deepEqual([failure.status, failure.body], [503, { ok: false, error: 'Business model unavailable' }]);
-  assert.deepEqual(failure.logged, [['[API] Business model unavailable:', cause]]);
+  assert.deepEqual(failure.logged, [['[API] %s:', 'Business model unavailable', cause]]);
   assert.equal(record(t, res => apiError(res, 503, 'No model is open')).logged.length, 0, 'an answer without a cause needs no log line');
 });
 
@@ -70,7 +70,7 @@ test('details reach the client outside production only, and never for an unexpec
   const cause = new Error('why');
   assert.equal(record(t, res => apiError(res, 400, 'Invalid', cause), 'development').body.details, 'why');
   assert.deepEqual(record(t, res => apiError(res, 400, 'Invalid', { field: 'a' }), 'development').body.details, { field: 'a' });
-  assert.equal(record(t, res => unexpectedError(res, 500, 'Failed', cause), 'development').body.details, undefined);
+  assert.deepEqual(record(t, res => unexpectedError(res, 500, 'Failed', cause), 'development').body, { ok: false, error: 'Failed' });
   assert.equal(record(t, res => unexpectedError(res, 500, 'Failed', cause), 'development').logged.length, 1);
 });
 
@@ -109,9 +109,9 @@ test('no request to the API is answered with a web page', async (t) => {
   app.use(express.json({ limit: '1kb' }));
   app.use('/api', defaultApiBody);
   app.post('/api/echo', (req, res) => { const { role } = req.body; res.json({ ok: true, role: role ?? null }); });
-  app.get('/api/broken', async () => { throw new Error('secret host 10.0.0.7'); });
-  app.get('/api/down', async () => { throw refused; });
-  app.get('/api/provider', async () => { throw Object.assign(new Error('quota exceeded'), { status: 429 }); });
+  app.get('/api/broken', () => Promise.reject(new Error('secret host 10.0.0.7')));
+  app.get('/api/down', () => Promise.reject(refused));
+  app.get('/api/provider', () => Promise.reject(Object.assign(new Error('quota exceeded'), { status: 429 })));
   app.get('/api/items/:id', (_req, res) => { res.json({ ok: true }); });
   app.get('/api/started', (_req, res) => { res.write('{'); throw new Error('too late to answer'); });
   app.use('/api', answerUnhandledError);

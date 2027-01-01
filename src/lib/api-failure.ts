@@ -18,12 +18,14 @@ const UNSTORABLE_SQLSTATE = new Set(['22001', '22003', '22007', '22008', '22021'
 
 type Failure = { code: string; message: string; name: string };
 
+const text = (value: unknown): string => (typeof value === 'string' ? value : '');
+
 /** The error and what caused it, outermost first. */
 function chain(error: unknown, depth = 4): Failure[] {
-  if (depth === 0 || typeof error !== 'object' || error === null) return [];
+  if (depth === 0 || Object(error) !== error) return [];
   const { code, message, name, cause, errors } = error as Record<string, unknown>;
   const inner = Array.isArray(errors) ? errors[0] : cause;
-  return [{ code: String(code ?? ''), message: String(message ?? ''), name: String(name ?? '') }, ...chain(inner, depth - 1)];
+  return [{ code: text(code), message: text(message), name: text(name) }, ...chain(inner, depth - 1)];
 }
 
 const isOutage = ({ code, message, name }: Failure): boolean =>
@@ -44,7 +46,7 @@ function answerFor(status: number, error: string, cause: unknown): { status: num
 function answerFailure(res: Response, status: number, error: string, cause?: unknown, details?: unknown) {
   const answer = answerFor(status, error, cause);
   const corrected = answer.status !== status;
-  if (cause !== undefined && (corrected || status >= 500)) console.error(`[API] ${error}:`, cause);
+  if (cause !== undefined && (corrected || status >= 500)) console.error('[API] %s:', error, cause);
   return res.status(answer.status).json({ ok: false, error: answer.error, ...(details ? { details } : {}) });
 }
 
@@ -69,6 +71,10 @@ export function boundedInteger(value: unknown, fallback: number, maximum: number
   const parsed = Number.parseFloat(String(value));
   return Number.isFinite(parsed) ? Math.min(Math.max(Math.trunc(parsed), 1), maximum) : fallback;
 }
+
+/** Refuses a request that lacks an object its route cannot do without. */
+export const requireObject = (field: string) => (req: Request, res: Response, next: NextFunction) =>
+  req.body?.[field] instanceof Object ? next() : apiError(res, 400, `${field} is required`);
 
 /** Express leaves `req.body` undefined when a request has no body, and the handlers read fields from it. */
 export function defaultApiBody(req: Request, _res: Response, next: NextFunction) {

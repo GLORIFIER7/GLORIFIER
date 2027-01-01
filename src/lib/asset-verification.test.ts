@@ -15,11 +15,12 @@ test('a holding is judged against the freshness limit that was asked for', async
     asset_evidence: [{ id: 'evidence', asset_account_id: 'account', holding_id: 'holding', ...observed }],
   };
   const pool = getPostgresPool();
-  t.mock.method(pool, 'query', async (sql: string) => {
+  t.mock.method(pool, 'query', (sql: string) => {
     const table = /^\s*SELECT[^;]*?FROM (\w+)/.exec(sql)?.[1] ?? '';
-    return { rows: tables[table] ?? [], rowCount: tables[table]?.length ?? 0 };
+    return Promise.resolve({ rows: tables[table] ?? [] });
   });
-  t.mock.method(pool, 'connect', async () => ({ query: pool.query.bind(pool), release() {} } as unknown as PoolClient));
+  const client = { query: pool.query.bind(pool), release: () => undefined } as unknown as PoolClient;
+  t.mock.method(pool, 'connect', () => Promise.resolve(client));
 
   const holding = async (freshnessHours?: number) => (await verifyAllAssets({ freshnessHours })).holdings[0].verification;
   assert.equal((await holding()).checks.freshEvidence, false, 'observed 30 hours ago, and the limit is 24');

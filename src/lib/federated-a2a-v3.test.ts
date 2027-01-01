@@ -18,7 +18,7 @@ if (initialAdminPage.length !== 1 || initialAdminPage[0].id !== t.id) {
 }
 if(t.state!=='DISCOVERED'||t.attempt!==0||t.evidenceRefs.length!==0) throw new Error('task');
 
-const aliceTask = await createFederatedA2ATask({ requesterAgentId: 'alice-uid', capability: 'research', objective: 'older private task', maxAttempts: 'many' as unknown as number }, async () => {});
+const aliceTask = await createFederatedA2ATask({ requesterAgentId: 'alice-uid', capability: 'research', objective: 'older private task', maxAttempts: 'many' as unknown as number }, () => Promise.resolve());
 await new Promise((resolve) => setTimeout(resolve, 2));
 for (let index = 0; index < 55; index += 1) {
   await createFederatedA2ATask({ requesterAgentId: 'bob-uid', capability: 'research', objective: 'newer task ' + index }, async () => {});

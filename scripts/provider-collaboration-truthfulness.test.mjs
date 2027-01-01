@@ -12,7 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { normalizeBrokerPolicyContext } from '../src/lib/ai/broker-policy-context.mjs';
 import * as completion from '../src/lib/ai/completion.ts';
-import { apiError, unexpectedError } from '../src/lib/api-failure.ts';
+import { apiError, requireObject, unexpectedError } from '../src/lib/api-failure.ts';
 import { connectionRequiresHumanApproval, isConnectionAuthorizationCurrent, matchesAgentTaskApprovalScope } from '../src/lib/connection-approval.ts';
 import { isIndependentComputeFallbackAllowed, normalizeSavedModelPreference } from '../src/lib/ai/model-selection.ts';
 import { readPublicRepairList } from '../src/lib/ai/public-repair-list.ts';
@@ -73,6 +73,7 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
     app: { get: register, post: register },
     console: { error: (...entry) => errors.push(entry), warn() {} },
     apiError,
+    requireObject,
     unexpectedError: (...answer) => {
       errors.push(answer.at(-1));
       return unexpectedError(...answer);

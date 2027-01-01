@@ -90,9 +90,16 @@ function oneOf<T extends string>(body: Record<string, unknown>, field: string, a
   return value as T;
 }
 
+function optionalDate(body: Record<string, unknown>, field: string): string | null {
+  const date = String(body[field] || '');
+  if (date && !Number.isFinite(Date.parse(date))) throw new Error(`${field} must be a date`);
+  return date || null;
+}
+
+const asRecord = (value: unknown): Record<string, unknown> => (value instanceof Object ? { ...value } : {});
+
 /** What an owner sends to register a connection. Throws the reason when it names no service or holds an unknown state. */
-export function readConnectionRequest(body: Record<string, any>): ConnectionInput {
-  if (body.expiresAt && !Number.isFinite(Date.parse(body.expiresAt))) throw new Error('expiresAt must be a date');
+export function readConnectionRequest(body: Record<string, unknown>): ConnectionInput {
   return {
     provider: requiredText(body, 'provider'),
     displayName: requiredText(body, 'displayName'),
@@ -101,10 +108,10 @@ export function readConnectionRequest(body: Record<string, any>): ConnectionInpu
     risk: oneOf(body, 'risk', CONNECTION_RISKS, 'medium'),
     scopes: Array.isArray(body.scopes) ? body.scopes.map(String) : [],
     accountRef: body.accountRef ? String(body.accountRef) : null,
-    expiresAt: body.expiresAt || null,
+    expiresAt: optionalDate(body, 'expiresAt'),
     lastVerifiedAt: null,
     requiresHumanApproval: body.requiresHumanApproval !== false,
-    metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : {},
+    metadata: asRecord(body.metadata),
   };
 }
 
