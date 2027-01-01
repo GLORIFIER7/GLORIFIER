@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { runCli } from '../../scripts/glorifier-cli.mjs';
 
-const token = 'fixture-only-not-a-real-token';
+const token = randomBytes(24).toString('hex');
 async function fixture(t, respond) {
   const calls = [];
   const server = createServer(async (req, res) => {
@@ -30,31 +31,31 @@ async function fixture(t, respond) {
 const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
 
 test('CLI uses existing governed mission routes; plan admits but cannot grant approval', async t => {
-  const f = await fixture(t, (req, res) => json(res, req.method === 'POST' ? 201 : 200, { ok: true, accepted: true, executionStarted: false, duplicate: false, mission: { id: 'mission-test', idempotencyKey: 'key-1', objective: 'Inspect fixture' }, report: { missionId: 'mission-test' } }));
-  for (const args of [['status'], ['missions'], ['report', 'mission-test'], ['plan', 'key-1', 'Inspect fixture'], ['cancel', 'mission-test', 'Stop test']]) {
-    const result = await f.invoke(args);
+  const testServer = await fixture(t, (req, res) => json(res, req.method === 'POST' ? 201 : 200, { ok: true, accepted: true, executionStarted: false, duplicate: false, mission: { id: 'mission-test', idempotencyKey: 'key-1', objective: 'Inspect fixture' }, report: { missionId: 'mission-test' } }));
+  for (const args of [['status'], ['missions'], ['report', 'mission-test'], ['plan', 'key-1', 'Inspect fixture'], ['cancel', 'mission-test', '  Stop test  ']]) {
+    const result = await testServer.invoke(args);
     assert.equal(result.exit, 0);
     assert.equal(JSON.parse(result.out[0]).result.ok, true);
   }
-  assert.deepEqual(f.calls.map(({ method, url, body }) => ({ method, url, body })), [
+  assert.deepEqual(testServer.calls.map(({ method, url, body }) => ({ method, url, body })), [
     { method: 'GET', url: '/api/autopilot/status', body: null },
     { method: 'GET', url: '/api/autopilot/missions', body: null },
     { method: 'GET', url: '/api/autopilot/missions/mission-test/report', body: null },
     { method: 'POST', url: '/api/autopilot/missions', body: { idempotencyKey: 'key-1', objective: 'Inspect fixture' } },
     { method: 'POST', url: '/api/autopilot/missions/mission-test/cancel', body: { reason: 'Stop test' } },
   ]);
-  assert.ok(f.calls.every(call => call.auth === `Bearer ${token}`));
+  assert.ok(testServer.calls.every(call => call.auth === `Bearer ${token}`));
 });
 
 test('CLI rejects external origins, missing auth, path traversal and unsupported execution before dispatch', async t => {
-  const f = await fixture(t, (_req, res) => json(res, 200, { ok: true }));
+  const testServer = await fixture(t, (_req, res) => json(res, 200, { ok: true }));
   for (const [args, settings] of [
-    [['status'], { ...f.env, GLORIFIER_CLI_ORIGIN: 'https://example.invalid' }],
-    [['status'], { ...f.env, GLORIFIER_CLI_ORIGIN: 'http://127.0.0.1:80@other.invalid' }],
-    [['status'], {}], [['report', '../secret'], f.env], [['run', 'command'], f.env], [['plan', 'key', ''], f.env], [['plan', 'k'.repeat(129), 'objective'], f.env],
-  ]) assert.equal((await f.invoke(args, settings)).exit, 1);
-  assert.equal((await f.invoke(['--help'], {})).exit, 0);
-  assert.equal(f.calls.length, 0);
+    [['status'], { ...testServer.env, GLORIFIER_CLI_ORIGIN: 'https://example.invalid' }],
+    [['status'], { ...testServer.env, GLORIFIER_CLI_ORIGIN: 'http://127.0.0.1:80@other.invalid' }],
+    [['status'], {}], [['report', '../secret'], testServer.env], [['toString'], testServer.env], [['__proto__'], testServer.env], [['status', 'extra'], testServer.env], [['run', 'command'], testServer.env], [['plan', 'key', ''], testServer.env], [['plan', 'k'.repeat(129), 'objective'], testServer.env],
+  ]) assert.equal((await testServer.invoke(args, settings)).exit, 1);
+  assert.equal((await testServer.invoke(['--help'], {})).exit, 0);
+  assert.equal(testServer.calls.length, 0);
 });
 
 test('CLI refuses redirects, failure bodies, false JSON and echoed credentials without retry', async t => {
@@ -65,20 +66,20 @@ test('CLI refuses redirects, failure bodies, false JSON and echoed credentials w
     res => json(res, 200, { ok: true, secret: token }),
     res => json(res, 200, { ok: true, long: 'x'.repeat(1024 * 1024) }),
   ];
-  const f = await fixture(t, (_req, res) => replies.shift()(res));
-  for (let i = 0; i < 5; i++) {
-    const result = await f.invoke(['status']);
+  const testServer = await fixture(t, (_req, res) => replies.shift()(res));
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const result = await testServer.invoke(['status']);
     assert.equal(result.exit, 1);
     assert.deepEqual(result.out, []);
     assert.ok(!result.err.join('').includes(token));
   }
-  assert.equal(f.calls.length, 5);
+  assert.equal(testServer.calls.length, 5);
 });
 
 
 test('CLI rejects a misleading admission receipt and is runnable through an npm-bin symlink', async t => {
-  const f = await fixture(t, (_req, res) => json(res, 201, { ok: true, accepted: true, executionStarted: true, mission: { id: 'mission-test' } }));
-  assert.equal((await f.invoke(['plan', 'key-1', 'Inspect fixture'])).exit, 1);
+  const testServer = await fixture(t, (_req, res) => json(res, 201, { ok: true, accepted: true, executionStarted: true, mission: { id: 'mission-test' } }));
+  assert.equal((await testServer.invoke(['plan', 'key-1', 'Inspect fixture'])).exit, 1);
   if (process.platform !== 'win32') {
     const dir = mkdtempSync(join(tmpdir(), 'glorifier-cli-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -99,10 +100,10 @@ test('CLI binds admission and report receipts to the requested scope', async t =
     [200, { ok: true, accepted: true, duplicate: true, executionStarted: false, mission: { id: 'mission-test', idempotencyKey: 'key-1', objective: 'Inspect fixture' } }],
     [200, { ok: true, report: { missionId: 'different' } }],
   ];
-  const f = await fixture(t, (_req, res) => json(res, ...replies.shift()));
+  const testServer = await fixture(t, (_req, res) => json(res, ...replies.shift()));
   const plan = ['plan', 'key-1', '  Inspect fixture  '];
-  for (let i = 0; i < 3; i++) assert.equal((await f.invoke(plan)).exit, 1);
-  assert.equal((await f.invoke(plan)).exit, 0);
-  assert.equal((await f.invoke(['report', 'mission-test'])).exit, 1);
-  assert.equal(f.calls.length, 5);
+  for (let attempt = 0; attempt < 3; attempt++) assert.equal((await testServer.invoke(plan)).exit, 1);
+  assert.equal((await testServer.invoke(plan)).exit, 0);
+  assert.equal((await testServer.invoke(['report', 'mission-test'])).exit, 1);
+  assert.equal(testServer.calls.length, 5);
 });
