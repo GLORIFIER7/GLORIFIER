@@ -159,7 +159,7 @@ const writesForSignedInCallers = [
   '/webhooks/paypal',
 ];
 
-void test('global agent policies and authorization decisions require owner or service access', () => {
+test('global agent policies and authorization decisions require owner or service access', () => {
   for (const path of ['/api/agents/control-plane', '/api/agents/control-plane/:agentId']) {
     assert.match(guards(readRoute(path)), /\brequireOwnerOrInternalService\b/);
   }
