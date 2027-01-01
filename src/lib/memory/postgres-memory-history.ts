@@ -84,6 +84,44 @@ const dedupSha256 = (record: MemoryRecordV2): string =>
 const parseRow = (row: Record<string, unknown> | undefined): MemoryRecordV2 | null =>
   row ? parseMemoryLineV2(Buffer.from(String(row.line))) : null;
 const isUniqueViolation = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === '23505';
+const historyDamaged = (): Error => new Error('stored memory history integrity check failed');
+
+/** One stored line, parsed and matched to its scope, key, version and digest, and to the record of its head. */
+const checkedRevision = (
+  scope: MemoryScope, memoryKey: string, headRecordId: unknown, line: unknown, version: unknown, digest: unknown,
+): MemoryRecordV2 => {
+  if (typeof line !== 'string') throw historyDamaged();
+  let record: MemoryRecordV2;
+  try { record = parseMemoryLineV2(Buffer.from(line)); } catch { throw historyDamaged(); }
+  const expected = [scope.tenantId, scope.subjectId, memoryKey, headRecordId, String(version), digest];
+  const found = [record.tenantId, record.subjectId, record.memoryKey, record.recordId, String(record.version),
+    memoryRevisionSha256(record)];
+  if (found.some((value, index) => value !== expected[index])) throw historyDamaged();
+  return record;
+};
+
+/** A page starts at the head or at its cursor. Each later row must precede the one above it. */
+const fitsHistoryPage = (
+  record: MemoryRecordV2, row: Record<string, unknown>, newer: MemoryRecordV2 | undefined, beforeVersion: number | undefined,
+): boolean => {
+  if (record.version > Number(row.headVersion) || (beforeVersion !== undefined && record.version > beforeVersion)) return false;
+  const atHead = String(record.version) === String(row.headVersion);
+  if (atHead && row.revisionSha256 !== row.headSha256) return false;
+  return newer ? followsRevision(record, newer) : atHead || record.version === beforeVersion;
+};
+
+/**
+ * An empty page below a migrated anchor is legitimate only if the anchor and the
+ * current head exist and validate in the same read snapshot.
+ */
+const checkEmptyHistoryPage = (scope: MemoryScope, memoryKey: string, row: Record<string, unknown>, beforeVersion: number): void => {
+  const anchor = checkedRevision(scope, memoryKey, row.headRecordId, row.anchorLine, row.anchorVersion, row.anchorSha256);
+  const head = checkedRevision(scope, memoryKey, row.headRecordId, row.headLine, row.headVersion, row.headRevisionSha256);
+  const startsHistory = anchor.version > beforeVersion && anchor.version <= head.version && anchor.supersedesSha256 === null;
+  const atHead = row.headRevisionSha256 === row.headSha256 &&
+    (anchor.version !== head.version || row.anchorSha256 === row.headSha256);
+  if (!startsHistory || !atHead) throw historyDamaged();
+};
 const sameStatement = (left: MemoryRecordV2, right: MemoryRecordV2): boolean =>
   (['category', 'content', 'sourceRef', 'classification', 'sourceRevision', 'sourceSha256', 'expiresAt'] as const)
     .every(field => left[field] === right[field]);
@@ -260,7 +298,13 @@ export class PostgresMemoryHistoryStore {
       const page = await this.history(scope, memoryKey, earlier.version - toVersion, earlier.version);
       // Each page has a fresh snapshot. Check its first row against the
       // previous read, even if the cursor itself was replaced in between.
-      if (!page.length || !followsRevision(page[0], earlier)) throw new Error('stored memory history integrity check failed');
+      if (!page.length || !followsRevision(page[0], earlier)) {
+        // An erase between two reads, also when a new record already took the key, is a
+        // lost race and not damage. Only under the same head is the history broken.
+        const current = await this.get(scope, memoryKey);
+        if (current && memoryRevisionSha256(current) === memoryRevisionSha256(head)) throw historyDamaged();
+        return { outcome: 'conflict', record: current };
+      }
       earlier = page.at(-1)!;
     }
     // revise rechecks the expected digest under the head lock, including retries.
@@ -305,46 +349,21 @@ export class PostgresMemoryHistoryStore {
       ) current_revision ON TRUE
       ORDER BY page.version DESC`,
     [scope.tenantId, scope.subjectId, memoryKey, beforeVersion ?? null, bounded + 1]));
-    const error = () => new Error('stored memory history integrity check failed');
+    const [first] = rows;
+    if (first?.version === null && beforeVersion !== undefined && Number(first.headVersion) > beforeVersion) {
+      checkEmptyHistoryPage(scope, memoryKey, first, beforeVersion);
+      return [];
+    }
     const records: MemoryRecordV2[] = [];
     let newer: MemoryRecordV2 | undefined;
     for (const row of rows) {
       if (records.length === bounded) break;
-      // An empty page below a migrated anchor is legitimate only if the anchor
-      // and the current head exist and validate in the same read snapshot.
-      if (row.version === null && beforeVersion !== undefined && Number(row.headVersion) > beforeVersion) {
-        const verify = (line: unknown, version: unknown, digest: unknown) => {
-          if (typeof line !== 'string') throw error();
-          let record: MemoryRecordV2;
-          try { record = parseMemoryLineV2(Buffer.from(line)); } catch { throw error(); }
-          if (record.tenantId !== scope.tenantId || record.subjectId !== scope.subjectId ||
-              record.memoryKey !== memoryKey || record.recordId !== row.headRecordId ||
-              String(record.version) !== String(version) || memoryRevisionSha256(record) !== digest) throw error();
-          return record;
-        };
-        const anchor = verify(row.anchorLine, row.anchorVersion, row.anchorSha256);
-        const head = verify(row.headLine, row.headVersion, row.headRevisionSha256);
-        if (anchor.version <= beforeVersion || anchor.version > head.version || anchor.supersedesSha256 !== null ||
-            row.headRevisionSha256 !== row.headSha256 ||
-            (anchor.version === head.version && row.anchorSha256 !== row.headSha256)) throw error();
-        return [];
-      }
-      if (typeof row.line !== 'string') throw error();
-      let record: MemoryRecordV2;
-      try { record = parseMemoryLineV2(Buffer.from(row.line)); } catch { throw error(); }
-      const atHead = String(record.version) === String(row.headVersion);
-      if (record.tenantId !== scope.tenantId || record.subjectId !== scope.subjectId ||
-          record.memoryKey !== memoryKey || record.memoryKey !== row.memoryKey ||
-          String(record.version) !== String(row.version) || (beforeVersion !== undefined && record.version > beforeVersion) ||
-          record.recordId !== row.headRecordId || record.version > Number(row.headVersion) ||
-          memoryRevisionSha256(record) !== row.revisionSha256 || (atHead && row.revisionSha256 !== row.headSha256) ||
-          (newer ? !followsRevision(record, newer) : !atHead && record.version !== beforeVersion)) {
-        throw error();
-      }
+      const record = checkedRevision(scope, memoryKey, row.headRecordId, row.line, row.version, row.revisionSha256);
+      if (row.memoryKey !== memoryKey || !fitsHistoryPage(record, row, newer, beforeVersion)) throw historyDamaged();
       newer = record;
       if (beforeVersion === undefined || record.version < beforeVersion) records.push(record);
     }
-    if (records.length < bounded && newer?.supersedesSha256) throw error();
+    if (records.length < bounded && newer?.supersedesSha256) throw historyDamaged();
     return records;
   }
 

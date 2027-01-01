@@ -88,7 +88,8 @@ migration that the owner approves; `initialize()` must not run on every request.
   in one snapshot, plus the exclusive cursor revision when present. The newest returned
   row must match the head or link to that cursor. A restore walks every link from
   the head to the target, comparing consecutive pages even if the cursor changes
-  between reads. The final write rechecks the expected digest under a lock.
+  between reads. A record erased in the meantime is a conflict, not damage.
+  The final write rechecks the expected digest under a lock.
   Use a verified full export to audit the entire chain.
 - **Synchronization is two steps.** `planImport` lists what a bundle would add and what
   conflicts. `applyImport` needs that plan's `planSha256`, and refuses if the bundle or

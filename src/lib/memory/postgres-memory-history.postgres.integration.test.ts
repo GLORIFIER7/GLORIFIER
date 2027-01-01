@@ -34,6 +34,13 @@ const stored = async (item: MemoryDraft) => {
   assert.equal(outcome, 'stored');
   return record!;
 };
+/** Append one more revision and return it. A refused revision fails here with its outcome. */
+const revised = async (item: MemoryDraft, previous: MemoryRecordV2) => {
+  const { outcome, record } = await store.revise(item, digest(previous));
+  assert.equal(outcome, 'stored');
+  assert.ok(record);
+  return record;
+};
 const everything = async () => {
   const revisions = await pool.query('SELECT * FROM glorifier_memory_revisions ORDER BY tenant_id, subject_id, memory_key, version');
   const heads = await pool.query('SELECT * FROM glorifier_memory_heads ORDER BY tenant_id, subject_id, memory_key');
@@ -685,8 +692,8 @@ test('historical read and selective restore reject corrupted scoped data without
 test('single-revision history and restore verify the link across the page boundary', async () => {
   const key = 'history-page';
   const first = await stored(draft(key));
-  const second = (await store.revise(draft(key, { content: 'second' }), digest(first))).record!;
-  const third = (await store.revise(draft(key, { content: 'third' }), digest(second))).record!;
+  const second = await revised(draft(key, { content: 'second' }), first);
+  const third = await revised(draft(key, { content: 'third' }), second);
   assert.deepEqual(await store.history(mine, key, 1), [third]);
   assert.deepEqual(await store.history(mine, key, 1, 3), [second]);
   assert.deepEqual(await store.history(mine, key, 1, 2), [first]);
@@ -747,10 +754,33 @@ test('selective restore verifies each page against the preceding read and tolera
   assert.deepEqual(await store.revert(mine, key, 1, digest(head)), { outcome: 'unchanged', record: back.record });
 });
 
+for (const [what, replacement] of [['erased', null], ['erased and recorded again', 'a new record']] as const) {
+  test(`a record ${what} during a selective restore is a conflict and not damage`, async () => {
+    const key = 'restore-race';
+    const first = await stored(draft(key));
+    const second = await revised(draft(key, { content: 'second' }), first);
+    const third = await revised(draft(key, { content: 'third' }), second);
+    let reads = 0;
+    // The head is read first. Another client takes the record away before the older revisions are read.
+    const racing = new PostgresMemoryHistoryStore(async work => {
+      reads += 1;
+      if (reads === 2) {
+        assert.equal(await store.erase(mine, key, digest(third)), true);
+        if (replacement) await stored(draft(key, { content: replacement }));
+      }
+      return transaction(work);
+    }, () => now);
+    const lost = await racing.revert(mine, key, 1, digest(third));
+    assert.equal(lost.outcome, 'conflict');
+    assert.deepEqual(lost.record, await store.get(mine, key));
+    assert.equal(lost.record?.content ?? null, replacement);
+  });
+}
+
 test('history refuses a missing successor, stale pointer or orphaned revision', async () => {
   const key = 'history-pointer';
   const first = await stored(draft(key));
-  const second = (await store.revise(draft(key, { content: 'second' }), digest(first))).record!;
+  const second = await revised(draft(key, { content: 'second' }), first);
   await store.revise(draft(key, { content: 'third' }), digest(second));
   await pool.query('DELETE FROM glorifier_memory_revisions WHERE version=2');
   await assert.rejects(store.history(mine, key, 1, 2), /stored memory history integrity/);
@@ -763,7 +793,7 @@ test('history refuses a missing successor, stale pointer or orphaned revision', 
 test('history refuses an empty cursor page after predecessor deletion', async () => {
   const key = 'missing-before-cursor';
   const first = await stored(draft(key));
-  const second = (await store.revise(draft(key, { content: 'second' }), digest(first))).record!;
+  const second = await revised(draft(key, { content: 'second' }), first);
   await store.revise(draft(key, { content: 'third' }), digest(second));
   await pool.query('DELETE FROM glorifier_memory_revisions WHERE version <= 2');
   const before = await everything();

@@ -503,7 +503,7 @@ test('v2 an empty cursor page proves a migrated anchor and its scoped head', asy
   const { canonicalMemoryLine, memoryRevisionSha256, checkMemoryRecordV2, memoryV2Format } =
     await import('./memory-record-v2.ts');
   const anchor = checkMemoryRecordV2({ ...good, classification: 'internal', status: 'NOT VERIFIED',
-    format: memoryV2Format, recordId: 'mem_' + 'a'.repeat(32), version: 3,
+    format: memoryV2Format, recordId: `mem_${'a'.repeat(32)}`, version: 3,
     supersedesSha256: null, sourceRevision: null, sourceSha256: null, expiresAt: null,
     createdAt: '2026-12-29T00:00:00.000Z', updatedAt: '2026-12-29T00:00:00.000Z' });
   const head = { ...anchor, version: 4, supersedesSha256: memoryRevisionSha256(anchor), content: 'later revision' };
@@ -512,16 +512,18 @@ test('v2 an empty cursor page proves a migrated anchor and its scoped head', asy
     anchorVersion: String(anchor.version), anchorLine: canonicalMemoryLine(anchor),
     anchorSha256: memoryRevisionSha256(anchor), headLine: canonicalMemoryLine(head),
     headRevisionSha256: memoryRevisionSha256(head) };
-  const store = (result: Record<string, unknown>) => new PostgresMemoryHistoryStore(async work =>
-    work(async (sql, values = []) => {
+  const store = (result: Record<string, unknown>) => {
+    const query: MemoryQuery = (sql, values = []) => {
       assert.match(sql, /^SELECT /);
       assert.deepEqual(values.slice(0, 4), [good.tenantId, good.subjectId, good.memoryKey, 2]);
-      return { rows: [result] };
-    }));
+      return Promise.resolve({ rows: [result] });
+    };
+    return new PostgresMemoryHistoryStore(work => work(query));
+  };
   const linked = { ...anchor, supersedesSha256: 'b'.repeat(64) };
   for (const malformed of [{ ...row, anchorLine: canonicalMemoryLine(linked), anchorSha256: memoryRevisionSha256(linked) },
     { ...row, headLine: null }, { ...row, anchorLine: null }, { ...row, anchorSha256: 'f'.repeat(64) },
-    { ...row, headRevisionSha256: 'f'.repeat(64) }, { ...row, headRecordId: 'mem_' + 'b'.repeat(32) }]) {
+    { ...row, headRevisionSha256: 'f'.repeat(64) }, { ...row, headRecordId: `mem_${'b'.repeat(32)}` }]) {
     await assert.rejects(store(malformed).history(good, good.memoryKey, 1, 2), /stored memory history integrity/);
   }
   assert.deepEqual(await store(row).history(good, good.memoryKey, 1, 2), []);
