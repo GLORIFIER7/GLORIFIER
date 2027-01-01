@@ -22,7 +22,7 @@ const GIT_EXECUTABLE = process.platform === 'win32' ? 'C:\\Program Files\\Git\\c
 const gitEnv = {GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform === 'win32' ? 'NUL' : '/dev/null'};
 const companionTests = Object.freeze([ 'digital-me/test/mission-dispatcher.test.mjs', 'digital-me/test/mission-dispatcher-verification.test.mjs']);
 const auditedDependencies = ['dispatcher-codex-standing-scope.mjs','dispatcher-grant-plan.mjs',
-  'dispatcher-recipe-catalog.mjs','dispatcher-scheduler-evidence-recipe.mjs','repair-test-process.mjs'].map(p=>'digital-me/src/'+p);
+  'dispatcher-recipe-catalog.mjs','dispatcher-scheduler-evidence-recipe.mjs','repair-test-process.mjs'].map(path=>`digital-me/src/${path}`);
 const focusedTests = [recipePaths[1], ...companionTests];
 const sha256 = x=>createHash('sha256').update(x).digest('hex');
 // Git object IDs are repository identifiers, not security digests. SHA-256 above

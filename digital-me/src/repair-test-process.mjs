@@ -26,12 +26,24 @@ function unwatch(cancel) {
   if (!active.size) for (const signal of signals) process.off(signal, interrupt);
 }
 
+function validPaths(paths) {
+  return Array.isArray(paths) && paths.length > 0 && paths.length <= 14 &&
+    [...paths].every(path => typeof path === 'string' && proofPath.test(path));
+}
+function validLimit(value, maximum) {
+  return Number.isSafeInteger(value) && value >= 1 && value <= maximum;
+}
 export async function runRepairTests(cwd, paths, { timeout = 90_000, maxBuffer = 1_048_576 } = {}) {
-  if (!Array.isArray(paths) || !paths.length || paths.length > 14 ||
-      ![...paths].every(path => typeof path === 'string' && proofPath.test(path)) ||
-      !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 90_000 ||
-      !Number.isSafeInteger(maxBuffer) || maxBuffer < 1 || maxBuffer > 4_194_304) throw failure();
-
+  if (!validPaths(paths) || !validLimit(timeout, 90_000) || !validLimit(maxBuffer, 4_194_304)) throw failure();
+  return await executeProof(cwd, paths, timeout, maxBuffer);
+}
+function safePid(pid) {
+  return Number.isSafeInteger(pid) && pid > 1;
+}
+function validExitStatus(status) {
+  return Number.isSafeInteger(status) && status >= 0;
+}
+function executeProof(cwd, paths, timeout, maxBuffer) {
   return new Promise((resolve, reject) => {
     const grouped = process.platform !== 'win32';
     const child = spawn(process.execPath, ['--test', '--test-reporter=tap', ...paths], {
@@ -44,7 +56,7 @@ export async function runRepairTests(cwd, paths, { timeout = 90_000, maxBuffer =
     // descendants even if the leader exited cleanly and closed its pipes.
     // Never send a group signal without a successfully allocated child PID.
     function stop() {
-      if (!Number.isSafeInteger(child.pid) || child.pid <= 1) return;
+      if (!safePid(child.pid)) return;
       try {
         if (grouped) {
           process.kill(-child.pid, 'SIGKILL');
@@ -64,16 +76,21 @@ export async function runRepairTests(cwd, paths, { timeout = 90_000, maxBuffer =
     const deadline = setTimeout(cancel, timeout);
     process.once('exit', stop);
     if (grouped) watch(cancel);
-    for (const stream of [child.stdout, child.stderr]) {
+    function collect(stream) {
       let bytes = 0;
       stream.on('error', cancel);
       stream.on('data', chunk => {
         if (failed) return;
         bytes += chunk.length;
-        if (bytes > maxBuffer) return cancel();
+        if (bytes > maxBuffer) {
+          cancel();
+          return;
+        }
         if (stream === child.stdout) chunks.push(chunk);
       });
     }
+    collect(child.stdout);
+    collect(child.stderr);
     child.once('error', cancel);
     child.once('exit', () => {
       exited = true;
@@ -85,7 +102,10 @@ export async function runRepairTests(cwd, paths, { timeout = 90_000, maxBuffer =
       clearTimeout(deadline);
       if (grouped) unwatch(cancel);
       process.off('exit', stop);
-      if (failed || signal || !Number.isSafeInteger(status) || status < 0) return reject(failure());
+      if (failed || signal || !validExitStatus(status)) {
+        reject(failure());
+        return;
+      }
       resolve({ status, stdout: Buffer.concat(chunks).toString('utf8') });
     });
   });

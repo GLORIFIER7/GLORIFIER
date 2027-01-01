@@ -38,56 +38,106 @@ const issuedAt=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\
 // WorkerAutopilotMissionStore returns the actual payload from UPDATE ... RETURNING.
 // A version alone does not confirm that the quarantine or evidence was preserved.
 // JSONB keys may come back in a different order.
-export function recoveryAcknowledged(saved,next,version){
+function sameRecoveryIdentity(saved,next,version){
   return saved?.version===version+1&&saved.id===next.id&&saved.requester===next.requester&&
-    saved.status===next.status&&saved.verificationState===next.verificationState&&
-    !saved.leaseOwner&&!saved.leaseExpiresAt&&!saved.nextRunAt&&
+    saved.status===next.status&&saved.verificationState===next.verificationState;
+}
+function leaseCleared(row){
+  return !row.leaseOwner&&!row.leaseExpiresAt;
+}
+export function recoveryAcknowledged(saved,next,version){
+  return sameRecoveryIdentity(saved,next,version)&&leaseCleared(saved)&&!saved.nextRunAt&&
     same(saved.dispatcher,next.dispatcher)&&same(saved.evidenceRefs,next.evidenceRefs);
 }
+const ownGrant=(grantId,mission,recipeId)=>typeof grantId==='string'&&(grantId===`digital-me-grant-${mission}`||
+  recipeId==='dispatcher-receipt-limit'&&/^digital-me-standing-[a-f0-9]{32}-[a-f0-9]{64}$/.test(grantId)&&grantId.endsWith(`-${mission}`));
 
-const ownGrant=(grantId,mission,recipeId)=>typeof grantId==='string'&&(grantId==='digital-me-grant-'+mission||
-  recipeId==='dispatcher-receipt-limit'&&/^digital-me-standing-[a-f0-9]{32}-[a-f0-9]{64}$/.test(grantId)&&grantId.endsWith('-'+mission));
+function ownerMission(row){
+  return typeof row.id==='string'&&/^mission-coding-[a-f0-9]{64}$/.test(row.id)&&
+    row.requester===owner&&row.title==='GitHub fix #471'&&positive(row.version);
+}
+function reviewedGrant(row,d){
+  return !Object.hasOwn(d,'codexScope')&&isReviewedDispatcherRecipe(d.recipeId)&&sha(d.base)&&
+    ownGrant(d.grantId,row.id.slice(15),d.recipeId);
+}
+function boundedAttempts(d){
+  return Number.isSafeInteger(d.attempts)&&d.attempts>=1&&d.attempts<=MAX_ATTEMPTS&&
+    Array.isArray(d.provenance)&&d.provenance.length<=5;
+}
+function validClaim(claim){
+  return /^github-run-\d+$/.test(claim.workerId??'')&&claim.phase==='preparing'&&claim.outcome==='CLAIMED'&&
+    !Object.hasOwn(claim,'candidateDigest');
+}
+function matchesMission(event,row,d){
+  return event?.schemaVersion===1&&event.repository===repo&&event.missionId===row.id&&
+    event.attempt===d.attempts&&event.base===d.base&&event.recipeId===d.recipeId&&event.grantId===d.grantId;
+}
+function currentReceipt(event,claim,now){
+  return event.workerId===claim.workerId&&event.maximumCostMicrousd===0&&issuedAt(event.at)<=now;
+}
+function monotonicReceipt(event,index,events){
+  return index===0||issuedAt(event.at)>=issuedAt(events[index-1].at);
+}
+function currentAttempt(row,d,now){
+  // The current attempt must be a contiguous suffix, not a filtered sequence.
+  const first=d.provenance.findIndex(event=>event?.attempt===d.attempts);
+  if(first<0||d.provenance.slice(0,first).some(event=>!positive(event?.attempt)||event.attempt>=d.attempts))return null;
+  const events=d.provenance.slice(first),claim=events[0];
+  if(!validClaim(claim))return null;
+  if(!events.every((event,index)=>matchesMission(event,row,d)&&currentReceipt(event,claim,now)&&monotonicReceipt(event,index,events)))return null;
+  return events;
+}
+function exhaustedReceipt(events,d){
+  if(events.length!==2||Object.hasOwn(d,'digest'))return false;
+  const receipt=events[1];
+  return receipt.phase==='retryable'&&['DENIED','CANDIDATE_REJECTED'].includes(receipt.outcome)&&
+    !Object.hasOwn(receipt,'candidateDigest');
+}
+function exhaustedMission(row,d,events,spent){
+  if(!spent||d.phase!=='retryable'||!leaseCleared(row))return null;
+  return exhaustedReceipt(events,d)?{kind:'exhausted',spent}:null;
+}
+function stoppedLease(row,d,claim,now){
+  if(row.status==='executing'){
+    return d.phase!=='quarantined'&&row.leaseOwner===claim.workerId&&issuedAt(row.leaseExpiresAt)<=now;
+  }
+  return row.status==='reconciliation-required'&&leaseCleared(row);
+}
+function removeQuarantineReceipt(d,events){
+  if(d.phase!=='quarantined')return true;
+  const last=events.pop();
+  return last.phase==='quarantined'&&last.outcome==='RECONCILIATION_REQUIRED'&&last.candidateDigest===d.digest;
+}
+function verifiedIntent(d,events){
+  if(d.phase==='preparing'||events.length!==2||!hash(d.digest))return false;
+  const intent=events[1];
+  return intent.phase==='publishing'&&intent.outcome==='CANDIDATE_VERIFIED'&&intent.candidateDigest===d.digest&&
+    ['baselinePassed','redReproduced','greenPassed','independentVerifierPassed'].every(key=>intent.candidateVerification?.[key]===true);
+}
+function publicationState(d,events,spent,now){
+  if(!Object.hasOwn(d,'digest')){
+    return d.phase!=='publishing'&&events.length===1?{kind:'before-publication',spent}:null;
+  }
+  if(!verifiedIntent(d,events))return null;
+  const at=issuedAt(events[1].at);
+  return {kind:'publication',spent,intentAt:at,settled:now-at>=PUBLICATION_SETTLE_MS};
+}
+
+function eligibleInterruption(row,d,now){
+  return positive(now)&&Boolean(d)&&ownerMission(row)&&reviewedGrant(row,d)&&boundedAttempts(d);
+}
 
 /** What the ledger alone proves about a stopped mission, or null when the row is not one. */
 export function readInterruption(row,now){
   const d=row?.dispatcher;
-  if(!positive(now)||!d||typeof row.id!=='string'||!/^mission-coding-[a-f0-9]{64}$/.test(row.id??'')||row.requester!==owner||row.title!=='GitHub fix #471'||
-     !positive(row.version)||Object.hasOwn(d,'codexScope')||!isReviewedDispatcherRecipe(d.recipeId)||!sha(d.base)||
-     !ownGrant(d.grantId,row.id.slice(15),d.recipeId)||
-     !Number.isSafeInteger(d.attempts)||d.attempts<1||d.attempts>MAX_ATTEMPTS||!Array.isArray(d.provenance)||d.provenance.length>5)return null;
+  if(!eligibleInterruption(row,d,now))return null;
   const spent=d.attempts===MAX_ATTEMPTS;
-  // The current attempt is a contiguous suffix. Do not filter out contradictory
-  // receipts and turn a possible publication into a pre-publication retry.
-  const first=d.provenance.findIndex(e=>e?.attempt===d.attempts);
-  if(first<0||d.provenance.slice(0,first).some(e=>!positive(e?.attempt)||e.attempt>=d.attempts))return null;
-  const events=d.provenance.slice(first),claim=events[0];
-  if(!/^github-run-\d+$/.test(claim.workerId??'')||claim.phase!=='preparing'||claim.outcome!=='CLAIMED'||
-     Object.hasOwn(claim,'candidateDigest')||events.some((e,i)=>e?.schemaVersion!==1||e.repository!==repo||
-       e.missionId!==row.id||e.attempt!==d.attempts||e.workerId!==claim.workerId||e.maximumCostMicrousd!==0||
-       e.base!==d.base||e.recipeId!==d.recipeId||e.grantId!==d.grantId||!(issuedAt(e.at)<=now)||
-       (i>0&&issuedAt(e.at)<issuedAt(events[i-1].at))))return null;
-  if(row.status==='blocked'){
-    return spent&&d.phase==='retryable'&&!row.leaseOwner&&!row.leaseExpiresAt&&events.length===2&&
-      events[1].phase==='retryable'&&['DENIED','CANDIDATE_REJECTED'].includes(events[1].outcome)&&
-      !Object.hasOwn(d,'digest')&&!Object.hasOwn(events[1],'candidateDigest')?{kind:'exhausted',spent}:null;
-  }
+  const events=currentAttempt(row,d,now);
+  if(!events)return null;
+  if(row.status==='blocked')return exhaustedMission(row,d,events,spent);
   if(!['preparing','publishing','quarantined'].includes(d.phase))return null;
-  if(row.status==='executing'){
-    if(d.phase==='quarantined'||row.leaseOwner!==claim.workerId||!(issuedAt(row.leaseExpiresAt)<=now))return null;
-  }else if(row.status!=='reconciliation-required'||row.leaseOwner||row.leaseExpiresAt)return null;
-  if(d.phase==='quarantined'){
-    const last=events.pop();
-    if(last.phase!=='quarantined'||last.outcome!=='RECONCILIATION_REQUIRED'||last.candidateDigest!==d.digest)return null;
-  }
-  if(!Object.hasOwn(d,'digest')){
-    return d.phase!=='publishing'&&events.length===1?{kind:'before-publication',spent}:null;
-  }
-  const intent=events[1];
-  if(d.phase==='preparing'||events.length!==2||intent.phase!=='publishing'||intent.outcome!=='CANDIDATE_VERIFIED'||
-     !hash(d.digest)||intent.candidateDigest!==d.digest||
-     !['baselinePassed','redReproduced','greenPassed','independentVerifierPassed'].every(k=>intent.candidateVerification?.[k]===true))return null;
-  const at=issuedAt(intent.at);
-  return {kind:'publication',spent,intentAt:at,settled:now-at>=PUBLICATION_SETTLE_MS};
+  if(!stoppedLease(row,d,events[0],now)||!removeQuarantineReceipt(d,events))return null;
+  return publicationState(d,events,spent,now);
 }
 
 function settle(row,{now,workerId,phase,status,outcome,extra={},details={}}){
