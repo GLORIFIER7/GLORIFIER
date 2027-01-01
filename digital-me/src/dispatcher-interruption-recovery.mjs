@@ -40,6 +40,7 @@ const issuedAt=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\
 // JSONB keys may come back in a different order.
 function sameRecoveryIdentity(saved,next,version){
   return saved?.version===version+1&&saved.id===next.id&&saved.requester===next.requester&&
+    saved.title===next.title&&saved.objective===next.objective&&saved.idempotencyKey===next.idempotencyKey&&
     saved.status===next.status&&saved.verificationState===next.verificationState;
 }
 function leaseCleared(row){
