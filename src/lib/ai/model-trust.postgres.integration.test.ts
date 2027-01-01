@@ -56,6 +56,31 @@ const worker = `
         assert.equal((await registerOrObserveModel({ provider, model: target })).status, 'quarantined');
         break;
       }
+      case 'lost-race': {
+        // PostgreSQL can report the id as a duplicate when another writer replaces
+        // the row in the middle of an upsert. Refuse exactly that once per call.
+        const pool = getPostgresPool();
+        const query = pool.query;
+        const refuse = constraint => {
+          let refused = 0;
+          pool.query = function (sql, ...rest) {
+            if (refused || !/INSERT INTO ai_model_trust_registry/.test(String(sql))) return query.call(this, sql, ...rest);
+            refused += 1;
+            return Promise.reject(Object.assign(new Error('duplicate key'), { code: '23505', constraint }));
+          };
+        };
+        const target = 'lost-race-v1';
+        refuse('ai_model_trust_registry_pkey');
+        assert.equal((await registerOrObserveModel({ provider, model: target })).status, 'probation');
+        refuse('ai_model_trust_registry_pkey');
+        assert.equal((await event(target, 'fixture-lost-race')).violationCount, 1);
+        refuse('ai_model_trust_registry_pkey');
+        assert.equal((await setModelTrustStatus(provider, target, 'quarantined', 'fixture')).status, 'quarantined');
+        refuse('fixture_other_constraint');
+        await assert.rejects(registerOrObserveModel({ provider, model: target }), /duplicate key/);
+        pool.query = query;
+        break;
+      }
       case 'rollback-containment': {
         const existing = await registerOrObserveModel({ provider, model: 'rollback-containment-v1' });
         assert.equal(existing.status, 'probation');
@@ -164,6 +189,14 @@ test('PostgreSQL GATS model trust lifecycle persists atomic security events and 
       const degradationEvents = receipts.filter(record => record.details.status === 'degraded');
       assert.ok(degradationEvents.length <= 1, 'only the concurrent degradation can have committed');
       assert.equal(receipts.length, 2 + degradationEvents.length);
+    });
+
+    await t.test('an upsert that lost a race is repeated once and counted once', async () => {
+      await runWorker('lost-race');
+      const [row] = await trust('lost-race-v1');
+      assert.ok(row);
+      assert.deepEqual([row.status, row.risk_score, row.violation_count], ['quarantined', 15, 1]);
+      assert.equal((await events(row.id)).length, 2);
     });
 
     await t.test('a failed containment receipt cannot commit the corresponding state transition', async () => {
