@@ -309,3 +309,14 @@ test('only complete and valid responses can establish brand monitoring counts', 
     await assert.rejects(loadBrandRecords(fetcher(invalid)));
   }
 });
+
+test('a third-party repository claiming official brand affiliation is a review-only alert candidate', async () => {
+  const { classifyBrandMatch } = await import('./brand-monitor');
+  const classify = (url: string, context: string) => classifyBrandMatch('GLORIFIER', 'GLORIFIER', url, context);
+  assert.equal(classify('https://github.com/example/project', 'example/project Official GLORIFIER'), 'possible_confusion_or_infringement');
+  assert.equal(classify('https://github.com/GLORIFIER7/GLORIFIER', 'GLORIFIER7/GLORIFIER Official GLORIFIER'), 'needs_review');
+  assert.equal(classify('https://github.com/example/project', 'example/project Not official GLORIFIER'), 'needs_review');
+  assert.equal(classify('https://github.com/example/project', 'example/project Official GLORIFIERX'), 'needs_review');
+  assert.equal(classify('https://github.com/example/project/issues/1', 'example/project Official GLORIFIER'), 'needs_review');
+  assert.equal(classify('https://github.com.evil.invalid/example/project', 'example/project Official GLORIFIER'), 'needs_review');
+});

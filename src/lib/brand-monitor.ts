@@ -212,9 +212,34 @@ export async function listBrandAlerts(limit=100) {
   return r.rows.map(x=>({...x,createdAt:new Date(x.created_at).toISOString(),acknowledgedAt:x.acknowledged_at?new Date(x.acknowledged_at).toISOString():null}));
 }
 
-export function classifyBrandMatch(term:string, matchedText:string, sourceUrl:string): BrandObservationClassification {
+/** A narrow possible-confusion signal, not a finding of infringement or ownership.
+ * The scanner provides the public repository full_name followed by its description.
+ * Issue titles, negated or incidental mentions, and noncanonical URLs do not qualify.
+ */
+function claimsOfficialBrand(term: string, sourceUrl: string, context: string): boolean {
+  let url: URL;
+  try { url = new URL(sourceUrl); } catch { return false; }
+  if (url.origin !== 'https://github.com' || url.username || url.password || url.search || url.hash) return false;
+  const repository = /^\/([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+)\/?$/.exec(url.pathname);
+  if (!repository) return false;
+  const [, owner, name] = repository;
+  if (['glorifier7', 'glorifier3890'].includes(owner.toLowerCase())) return false;
+  const prefix = `${owner}/${name} `;
+  if (!context.toLowerCase().startsWith(prefix.toLowerCase())) return false;
+  const description = context.slice(prefix.length).trimStart();
+  const claim = /^official\s+/i.exec(description);
+  if (!claim) return false;
+  const rest = description.slice(claim[0].length).toLowerCase();
+  const brand = term.toLowerCase();
+  return brand.length > 0 && rest.startsWith(brand) &&
+    !/^[\p{L}\p{N}_]/u.test(rest.slice(brand.length));
+}
+
+export function classifyBrandMatch(term:string, matchedText:string, sourceUrl:string, context = ''): BrandObservationClassification {
   const lower=matchedText.toLowerCase();
-  if (lower === term.toLowerCase()) return 'needs_review';
+  if (lower === term.toLowerCase()) {
+    return claimsOfficialBrand(term, sourceUrl, context) ? 'possible_confusion_or_infringement' : 'needs_review';
+  }
   // A page's self-description cannot prove official status, authorization or ownership.
   if (/official|authorized|partner|owned by glorifier/i.test(lower)) return 'needs_review';
   if (/github\.com\/glorifier7/i.test(sourceUrl) || /glorifier/i.test(sourceUrl)) return 'needs_review';
