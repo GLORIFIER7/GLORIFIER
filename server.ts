@@ -45,7 +45,7 @@ import { registerAutopilotCloseoutRoutes } from './src/lib/autopilot-closeout-ro
 import { initializeAgentHarnessPersistence, getAgentHarnessPersistenceStatus } from './src/lib/ai/agent-harness';
 import { initializeAgentStateFallbackWhenDatabaseMissing } from './src/lib/agent-persistence-bootstrap';
 import { initializeGLREconomicLayer, glrEconomicPolicy, createGLRPaymentIntent, authorizeGLRPaymentIntent, commitGLRPaymentIntent, recordGLRSettlementEvidence, getGLRPaymentIntent, listGLRPaymentIntents, getGLREconomicSnapshot } from './src/lib/glr-economic-layer';
-import { addBrandTerm, BrandTermLimitReached, InvalidBrandTerm, listBrandTerms, listBrandObservations, listBrandAlerts, recordBrandObservation, classifyBrandMatch, isBrandObservationTimestamp } from './src/lib/brand-monitor';
+import { addBrandTerm, BrandTermLimitReached, BrandTermConflict, InvalidBrandTerm, listBrandTerms, listBrandObservations, listBrandAlerts, recordBrandObservation, classifyBrandMatch, isBrandObservationTimestamp } from './src/lib/brand-monitor';
 import { initializeConnectionRegistry, registerConnection, listConnections, getConnection, recordConnectionEvent, requestConnectionApproval, listPendingConnectionApprovals, getConnectionApproval, decideConnectionApproval, verifyConnection, type ConnectionRecord } from './src/lib/connection-registry';
 import { isConnectionAuthorizationCurrent, connectionRequiresHumanApproval, matchesAgentTaskApprovalScope } from './src/lib/connection-approval';
 import { ensureGlobalProviderConnections, getGlobalCollaborationStatus, recordGlobalCollaboration } from './src/lib/global-collaboration';
@@ -741,7 +741,7 @@ app.post('/api/brand-monitor/terms', requireOwnerOrInternalService, async (req: 
     return res.status(201).json(created);
   } catch (error) {
     if (error instanceof InvalidBrandTerm) return apiError(res, 400, error.message);
-    if (error instanceof BrandTermLimitReached) return apiError(res, 409, error.message);
+    if (error instanceof BrandTermLimitReached || error instanceof BrandTermConflict) return apiError(res, 409, error.message);
     return unexpectedError(res, 500, 'Unable to add brand term', error);
   }
 });
