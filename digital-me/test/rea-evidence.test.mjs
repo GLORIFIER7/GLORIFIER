@@ -118,6 +118,19 @@ function changed(mutate, overrides = {}, archive = sample) {
   return reviewReaEvidence({ ...host, ...overrides, recordSha256: sha(bytes) }, bytes, archive ?? undefined);
 }
 
+test('mixed case and Unicode keys preserve REA evidence IDs across host locales', () => {
+  // The independent seal helper uses code unit order. Locale collation can put a before Z.
+  const read = entries => changed(({ semantic }) => {
+    semantic.nodes[0].properties = Object.fromEntries(entries);
+  });
+  const entries = [['a', 1], ['Z', 2], ['ä', 3], ['A', 4], ['😀', 5], ['\uE001', 6]];
+  const first = read(entries), second = read(entries.toReversed());
+  assert.equal(first.status, 'REVIEW_ONLY');
+  assert.equal(second.status, 'REVIEW_ONLY');
+  assert.equal(first.node.payload.evidenceId, second.node.payload.evidenceId);
+  assert.notEqual(first.node.payload.recordSha256, second.node.payload.recordSha256);
+});
+
 test('rehashed contradictory artifact, graph and coverage claims are refused', () => {
   assert.equal(changed(() => {}).status, 'REVIEW_ONLY');
   const mutations = [
