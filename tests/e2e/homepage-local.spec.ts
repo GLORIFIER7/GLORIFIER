@@ -244,6 +244,28 @@ test('evidence scoping survives navigation on the homepage and workspace', async
   await expect(notice).toContainText(scope);
 });
 
+
+test('workspace mission controls hide stale records when authorization is lost', async ({ page }) => {
+  await signInBeforeLoading(page);
+  let denied = false;
+  await page.route('**/api/autopilot/missions', async route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    if (denied) return route.fulfill({ status: 403, json: { ok: false } });
+    return route.fulfill({ json: { ok: true, control: { closeoutAvailable: false }, missions: [{
+      id: 'mission-fixture', title: 'Private fixture mission', status: 'blocked', updatedAt: '2027-01-01T00:00:00.000Z',
+    }] } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open workspace' }).click();
+  const missions = page.getByRole('region', { name: 'Missions' });
+  await expect(missions.getByText('Private fixture mission')).toBeVisible();
+  await expect(missions.getByRole('button', { name: 'Ask for this mission' })).toBeVisible();
+  denied = true;
+  await missions.getByRole('button', { name: 'Refresh missions' }).click();
+  await expect(missions.getByText('Private fixture mission')).toHaveCount(0);
+  await expect(missions.getByRole('button', { name: 'Ask for this mission' })).toHaveCount(0);
+});
+
 test('the logo returns a scrolled visitor to the introduction', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 480 });
   await page.goto('/');
