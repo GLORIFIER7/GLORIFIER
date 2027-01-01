@@ -432,7 +432,7 @@ export function planWorkforceWake(
     }
   }
 
-  due.sort((a, b) => Number(a.at - b.at) || a.id.localeCompare(b.id));
+  due.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0) || a.id.localeCompare(b.id));
   const dueNow = due.slice(0, policy.maxBatch).map(entry => entry.id);
   if (due.length > policy.maxBatch) nextWake = currentTime;
   return { dueNow, nextWakeAt: nextWake === null ? null : timestamp(nextWake), escalate, invalid };
