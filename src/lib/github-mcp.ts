@@ -739,27 +739,29 @@ const invalidParams = (id: JsonRpcId, message: string, modern: boolean): Respons
 const catalogResult = (id: JsonRpcId, value: JsonRecord, modern: boolean): Response =>
   protocolResult(id, modern ? { ...value, ttlMs: 3_600_000, cacheScope: 'public' } : value, modern);
 
+// A single-page catalog never issues a cursor. Returning the first page for
+// an unknown cursor can cause duplicate records or an endless client loop.
+const listParamsError = (message: McpMessage, id: JsonRpcId, modern: boolean, kind: string): Response | null => {
+  const { params } = message;
+  if (params === undefined) return null;
+  if (!isRecord(params) || (Object.hasOwn(params, '_meta') && !isRecord(params._meta))) {
+    return invalidParams(id, `Invalid ${message.method} parameters.`, modern);
+  }
+  return Object.hasOwn(params, 'cursor') ? invalidParams(id, `Invalid ${kind} cursor.`, modern) : null;
+};
+
 const handleToolList = (
   message: McpMessage, id: JsonRpcId, modern: boolean, fixtures?: McpConformanceFixtures,
-): Response => {
-  const params = message.params;
-  if (params !== undefined && !isRecord(params)) {
-    return invalidParams(id, 'Invalid tools/list parameters.', modern);
-  }
-  // This bounded catalog is returned in one page and never issues a cursor.
-  // Echoing the first page for an unknown cursor can duplicate tool results.
-  if (isRecord(params) && Object.hasOwn(params, 'cursor')) {
-    return invalidParams(id, 'Invalid tool cursor.', modern);
-  }
-  return catalogResult(id, { tools: listedTools(fixtures) }, modern);
-};
+): Response => listParamsError(message, id, modern, 'tool') ??
+  catalogResult(id, { tools: listedTools(fixtures) }, modern);
 
 const handleResource = (
   message: McpMessage, id: JsonRpcId, modern: boolean, fixtures?: McpConformanceFixtures,
 ): Response => {
   const params = isRecord(message.params) ? message.params : {};
   if (message.method === 'resources/list' || message.method === 'resources/templates/list') {
-    if (Object.hasOwn(params, 'cursor')) return invalidParams(id, 'Invalid resource cursor.', modern);
+    const failure = listParamsError(message, id, modern, 'resource');
+    if (failure) return failure;
     return message.method === 'resources/list'
       ? catalogResult(id, { resources: [MCP_SCOPE_RESOURCE, MCP_ICON_RESOURCE, MCP_AUDIO_RESOURCE,
           ...(fixtures?.resources ?? []).map(fixture => fixture.resource)] }, modern)
@@ -819,7 +821,8 @@ const handlePrompt = (
 ): Response => {
   const params = isRecord(message.params) ? message.params : {};
   if (message.method === 'prompts/list') {
-    if (Object.hasOwn(params, 'cursor')) return invalidParams(id, 'Invalid prompt cursor.', modern);
+    const failure = listParamsError(message, id, modern, 'prompt');
+    if (failure) return failure;
     return catalogResult(id, { prompts: [...listedPrompts(modern), ...(fixtures?.prompts ?? []).map(fixture => fixture.prompt)] }, modern);
   }
   const rawArgs = Object.hasOwn(params, 'arguments') ? params.arguments : {};
