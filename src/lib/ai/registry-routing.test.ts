@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, test, type TestContext } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { buildProviderModelOptions } from './provider-model-catalog.ts';
 import { AIOrchestrator } from './orchestrator.ts';
 import './answer-evidence.test.mjs';
 import { GeminiProvider } from './providers/gemini.ts';
-import { executeThroughProviderRegistry, getProvider, getProviderCircuitStatus, planStandingGeminiMission } from './registry.ts';
+import {
+  executeThroughProviderRegistry, getConnectedProviders, getProvider, getProviderCircuitStatus,
+  getProviderEndpointUrl, isProviderModelEligible, isProviderReadyForInference, planStandingGeminiMission,
+} from './registry.ts';
 import { isStandingGeminiRequest, takeStandingGeminiSlot, type StandingGeminiMission } from './standing-gemini.ts';
 import type { AIRequest } from './types.ts';
 import { discoverGlobalProviders, getGlobalProviderDiscoverySnapshot } from './provider-discovery.ts';
@@ -1003,4 +1007,76 @@ test('orchestrator accepts an exact currently discovered model even when it is n
   }));
   await assert.rejects(new AIOrchestrator().generate({ provider: 'meta', model: 'qwen-dynamic', messages }));
   assert.equal(adapter.mock.callCount(), 1);
+});
+
+test('MiMo remains visible but inert under forged configuration, discovery and pinned routing', async t => {
+  const model = 'mimo-v2.6-flash';
+  const saved = process.env;
+  t.after(() => { process.env = saved; });
+  let keyReads = 0;
+  process.env = {
+    META_API_KEY: 'fixture', META_BASE_URL: 'https://meta.example.test/v1',
+    META_MODEL: 'meta-default', META_AUTHORIZED: 'true',
+    get MIMO_API_KEY() { keyReads += 1; return 'offline-canary'; },
+    MIMO_MODEL: model, MIMO_ENABLED: 'true',
+    MIMO_AUTHORIZED: 'true', MIMO_BASE_URL: 'https://override.invalid/v1',
+  };
+  const start = providerRequests.length;
+  const rows = await discoverGlobalProviders('offline-test', { persistConnections: false });
+  const entry = rows.find(row => row.id === 'mimo');
+  assert.ok(entry);
+  assert.deepEqual(getGlobalProviderDiscoverySnapshot().find(row => row.id === 'mimo'), entry);
+  assert.equal(entry.endpoint, 'https://api.xiaomimimo.com/v1');
+  assert.equal(getProviderEndpointUrl('mimo'), entry.endpoint);
+  assert.equal(entry.configured || entry.authenticated, false);
+  assert.equal(entry.authorization, 'not-configured');
+  assert.equal(entry.lastCheckedAt, null);
+  assert.match(entry.reason ?? '', /zero-cost/);
+  assert.deepEqual(buildProviderModelOptions([entry]), []);
+  assert.doesNotMatch(JSON.stringify(entry), /canary|override/);
+  assert.equal(providerRequests.slice(start).some(r => /xiaomimimo|override/.test(r.url)), false);
+  const provider = getProvider('mimo');
+  assert.equal(getConnectedProviders().some(p => p.id === 'mimo'), false);
+  assert.equal(isProviderReadyForInference(provider, model), false);
+  assert.equal(isProviderModelEligible(provider, model, [model]), false);
+  assert.equal(isProviderModelEligible(provider, 'auto'), false);
+  const before = providerRequests.length;
+  await assert.rejects(provider.generate({ messages, model }), /mimo_zero_cost_unverified/);
+  for (const pin of [{ requiredProvider: 'mimo' }, { preferredProvider: 'mimo' }]) {
+    const result = await executeThroughProviderRegistry({ messages, model, ...pin });
+    assert.equal(result.executionOutcome, 'not-dispatched');
+    assert.equal(result.providerStatuses.mimo, 'unavailable');
+    assert.deepEqual(result.attemptedProviders, []);
+    assert.match(result.errors[0], /zero-cost/);
+  }
+  assert.equal(keyReads, 0);
+  assert.equal(providerRequests.length, before, 'no discovery refresh, inference or alternate destination');
+});
+
+test('explicit disabled MiMo refuses before unrelated credentials, tracing or prompt access', async t => {
+  const saved = process.env;
+  t.after(() => { process.env = saved; });
+  let reads = 0;
+  process.env = {
+    LANGSMITH_TRACING: 'true',
+    get LANGSMITH_API_KEY() { reads += 1; return 'fixture'; },
+    get META_API_KEY() { reads += 1; return 'fixture'; },
+    get GEMINI_API_KEY() { reads += 1; return 'fixture'; },
+    get MIMO_API_KEY() { reads += 1; return 'fixture'; },
+  };
+  const before = providerRequests.length;
+  const model = 'mimo-v2.6-flash';
+  assert.equal(isProviderReadyForInference(getProvider('mimo'), model), false);
+  await assert.rejects(new AIOrchestrator().generate({ provider: 'mimo', model, messages }), /no inference dispatched/);
+  for (const pin of [{ requiredProvider: 'mimo' }, { preferredProvider: 'mimo' }]) {
+    const result = await executeThroughProviderRegistry({
+      ...pin, model,
+      get messages(): AIRequest['messages'] { throw new Error('prompt read before refusal'); },
+    });
+    assert.equal(result.executionOutcome, 'not-dispatched');
+    assert.equal(result.providerStatuses.mimo, 'unavailable');
+    assert.deepEqual(result.attemptedProviders, []);
+  }
+  assert.equal(reads, 0);
+  assert.equal(providerRequests.length, before);
 });

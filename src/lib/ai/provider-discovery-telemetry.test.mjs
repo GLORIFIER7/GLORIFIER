@@ -58,7 +58,11 @@ test('automatic discovery bounds unchanged events but preserves health, recovery
   const first = await automatic();
   const initialRegistrations = registrations.length;
   await Promise.all([automatic(), automatic()]);
-  assert.equal(events.length, first.length, 'stable concurrent refreshes append no duplicate samples');
+  const probed = first.filter(entry => entry.id !== 'mimo');
+  assert.equal(probed.length, first.length - 1);
+  assert.equal(registrations.some(entry => entry.id === 'provider-mimo'), false);
+  assert.equal(events.some(([id]) => id === 'provider-mimo'), false);
+  assert.deepEqual(events.map(([id]) => id).sort(), probed.map(entry => 'provider-' + entry.id).sort());
   assert.equal(registrations.length, initialRegistrations * 3, 'registry freshness still updates');
   status = 503;
   await automatic();
