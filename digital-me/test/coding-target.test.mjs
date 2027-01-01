@@ -50,3 +50,25 @@ test('owner target checks actual process TLS setting even with a supplied contex
   assert.ifError(child.error);
   assert.equal(child.status, 0, child.stderr);
 });
+
+test('an owner review can offer a public, head-bound advisory link without any external fetch',async()=>{
+  const e=structuredClone(event);
+  e.comment.body='/glorifier review';
+  e.issue.pull_request={};
+  const repo={full_name:R,visibility:'public',private:false};
+  for(const extra of [{},{private:true},{visibility:'private'},{visibility:undefined},{private:undefined}]){
+    for(const side of ['head','base']){
+      const pull={number:471,state:'open',head:{sha:HEAD,repo},base:{ref:'main',repo}};
+      pull[side].repo={...repo,...extra};
+      const m=mock({'/issues/471':{...fixtures['/issues/471'],pull_request:{}},
+        '/issues/comments/1234':{...fixtures['/issues/comments/1234'],body:e.comment.body},'/pulls/471':pull});
+      const out=await run(m,e);
+      assert.equal(out.target.headSha,HEAD);
+      assert.equal(out.executionAuthorized,false);
+      assert.equal(m.calls.length,4);
+      if(Object.keys(extra).length)assert.equal(Object.hasOwn(out,'advisoryReview'),false);
+      else assert.deepEqual(out.advisoryReview,{url:'https://devinreview.com/GLORIFIER7/GLORIFIER/pull/471',
+        pullNumber:471,headSha:HEAD,advisory:true,approval:false,evidence:'NOT VERIFIED'});
+    }
+  }
+});

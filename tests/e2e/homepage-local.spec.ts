@@ -610,3 +610,22 @@ test('every screen opens for a signed-in account on a phone, inside the page and
   }
   expect(failures).toEqual([]);
 });
+
+test('the compliance question and submit button fit together on small phones', async ({page}) => {
+  await signInBeforeLoading(page);
+  await page.setViewportSize({width:320, height:720});
+  await page.goto('/');
+  await page.locator('[aria-controls="mobile-navigation"]').click();
+  await page.locator('#mobile-tab-btn-compliance').click();
+  const question = page.getByRole('textbox', { name: 'Question for the Compliance Scientist' });
+  const consult = page.getByRole('button', {name:'Consult', exact:true});
+  await question.fill('How is this record classified?');
+  await expect(consult).toBeEnabled();
+  for (const control of [question, consult]) {
+    const box = await control.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(320);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  }
+});
