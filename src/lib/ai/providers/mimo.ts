@@ -4,7 +4,7 @@ import type { AIProvider, AIRequest, AIResponse } from '../types.ts';
 
 // Direct Chat Completions only. No Token Plan, alternate origins or model aliases.
 export const MIMO_BASE = 'https://api.xiaomimimo.com/v1';
-const chatUrl = parseProviderEndpoint(MIMO_BASE + '/chat/completions').href;
+const chatUrl = parseProviderEndpoint(`${MIMO_BASE}/chat/completions`).href;
 const models = new Set(['mimo-v2.6-flash', 'mimo-v2.6-pro', 'mimo-v2.6-pro-ultraspeed']);
 
 // Inventory only. Never inspect credentials or allow an environment flag to grant access.
@@ -14,30 +14,23 @@ export const mimoProvider = Object.freeze({
   name: 'Xiaomi MiMo',
   status: () => 'unavailable' as const,
   models: (): string[] => [],
-  async generate(_request: AIRequest): Promise<AIResponse> {
-    throw new Error('mimo_zero_cost_unverified');
+  generate(_request: AIRequest): Promise<AIResponse> {
+    return Promise.reject(new Error('mimo_zero_cost_unverified'));
   },
 } satisfies AIProvider);
 
-function requireValid(condition: unknown): asserts condition {
+const requireValid: (condition: unknown) => asserts condition = condition => {
   if (!condition) throw new Error('mimo_invalid_contract');
-}
+};
 
 const record = (x: unknown): x is Record<string, unknown> =>
   x !== null && typeof x === 'object' && !Array.isArray(x);
 const positiveCount = (x: unknown): x is number =>
   typeof x === 'number' && Number.isSafeInteger(x) && x > 0;
 
-/** Pure wire contract. The secret reference is metadata only. No key resolution or I/O. */
-export function prepareMiMoChat(request: AIRequest) {
-  const { model, maxTokens, temperature, signal, messages } = request;
-  if (signal?.aborted) throw new Error('mimo_aborted');
-  requireValid(typeof model === 'string' && models.has(model));
-  requireValid(positiveCount(maxTokens) && maxTokens <= 131072);
-  requireValid(temperature === undefined ||
-    (Number.isFinite(temperature) && temperature >= 0 && temperature <= 1.5));
+const boundedTextMessages = (messages: AIRequest['messages']) => {
   requireValid(Array.isArray(messages) && messages.length > 0 && messages.length <= 128);
-  const textMessages = [];
+  const textMessages: { role: string; content: string }[] = [];
   let chars = 0;
   for (const message of messages) {
     requireValid(message && typeof message === 'object');
@@ -48,6 +41,45 @@ export function prepareMiMoChat(request: AIRequest) {
     requireValid(chars <= 65536);
     textMessages.push({ role, content });
   }
+  return textMessages;
+};
+
+const decodeChoice = (choices: unknown) => {
+  requireValid(Array.isArray(choices) && choices.length === 1);
+  const choice: unknown = choices[0];
+  requireValid(record(choice) && choice.index === 0 && choice.finish_reason === 'stop');
+  const message = choice.message;
+  requireValid(record(message) && message.role === 'assistant' && message.tool_calls == null &&
+    message.function_call == null && message.refusal == null);
+  requireValid(typeof message.content === 'string' && message.content.trim());
+  return { text: message.content, completion: normalizeOpenAIFinishReason(choice.finish_reason) };
+};
+
+const decodeUsage = (usage: unknown, maxTokens: number) => {
+  requireValid(record(usage));
+  const { prompt_tokens: inputTokens, completion_tokens: outputTokens, total_tokens: totalTokens } = usage;
+  requireValid(positiveCount(inputTokens) && positiveCount(outputTokens) && positiveCount(totalTokens));
+  requireValid(outputTokens <= maxTokens && totalTokens === inputTokens + outputTokens);
+  return { inputTokens, outputTokens, totalTokens };
+};
+
+const parseCompletion = (raw: string) => {
+  requireValid(typeof raw === 'string' && raw.length <= 1048576);
+  let data: unknown;
+  try { data = JSON.parse(raw); } catch { throw new Error('mimo_invalid_json'); }
+  requireValid(record(data) && data.object === 'chat.completion' && data.error == null);
+  return data;
+};
+
+/** Pure wire contract. The secret reference is metadata only. No key resolution or I/O. */
+export const prepareMiMoChat = (request: AIRequest) => {
+  const { model, maxTokens, temperature, signal, messages } = request;
+  if (signal?.aborted) throw new Error('mimo_aborted');
+  requireValid(typeof model === 'string' && models.has(model));
+  requireValid(positiveCount(maxTokens) && maxTokens <= 131072);
+  requireValid(temperature === undefined ||
+    (Number.isFinite(temperature) && temperature >= 0 && temperature <= 1.5));
+  const textMessages = boundedTextMessages(messages);
 
   return Object.freeze({
     url: chatUrl, method: 'POST', redirect: 'error', signal,
@@ -61,29 +93,13 @@ export function prepareMiMoChat(request: AIRequest) {
     decode(status: number, raw: string): AIResponse {
       if (signal?.aborted) throw new Error('mimo_aborted');
       if (status !== 200) throw new Error('mimo_http_failure');
-      requireValid(typeof raw === 'string' && raw.length <= 1048576);
-      let data: unknown;
-      try { data = JSON.parse(raw); } catch { throw new Error('mimo_invalid_json'); }
-      requireValid(record(data) && data.object === 'chat.completion' && data.error == null);
-      const { model: servedModel, id, choices, usage } = data;
+      const { model: servedModel, id, choices, usage } = parseCompletion(raw);
       requireValid(servedModel === model);
       requireValid(typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id));
-      requireValid(Array.isArray(choices) && choices.length === 1);
-      const choice: unknown = choices[0];
-      requireValid(record(choice) && choice.index === 0 && choice.finish_reason === 'stop');
-      const message = choice.message;
-      requireValid(record(message) && message.role === 'assistant' && message.tool_calls == null &&
-        message.function_call == null && message.refusal == null);
-      requireValid(typeof message.content === 'string' && message.content.trim());
-      requireValid(record(usage));
-      const { prompt_tokens: inputTokens, completion_tokens: outputTokens, total_tokens: totalTokens } = usage;
-      requireValid(positiveCount(inputTokens) && positiveCount(outputTokens) && positiveCount(totalTokens));
-      requireValid(outputTokens <= maxTokens && totalTokens === inputTokens + outputTokens);
       return {
-        provider: mimoProvider.id, model, servedModel, requestId: id, text: message.content,
-        completion: normalizeOpenAIFinishReason(choice.finish_reason),
-        usage: { inputTokens, outputTokens, totalTokens },
+        provider: mimoProvider.id, model, servedModel, requestId: id,
+        ...decodeChoice(choices), usage: decodeUsage(usage, maxTokens),
       };
     },
   });
-}
+};

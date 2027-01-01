@@ -13,7 +13,7 @@ const receipt = () => ({
 });
 
 test('MiMo direct calls refuse before inspecting a prompt or calling fetch', async t => {
-  const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected fetch'); });
+  const network = t.mock.method(globalThis, 'fetch', () => Promise.reject(new Error('unexpected fetch')));
   const input = request();
   Object.defineProperty(input, 'messages', { get() { throw new Error('unexpected prompt read'); } });
   await assert.rejects(mimoProvider.generate(input), /^Error: mimo_zero_cost_unverified$/);
