@@ -50,3 +50,26 @@ test('one expected tool cannot validate an otherwise malformed catalog', () => {
   assert.equal(valid.status, 'CATALOG_OBSERVED');
   assert.equal(valid.executionAuthorized, false);
 });
+
+test('catalog names must be unique, bounded MCP identifiers', () => {
+  for (const other of [[{ name: 'x' }, { name: 'x' }], [{ name: ' extra' }],
+    [{ name: 'x'.repeat(129) }], [{ name: 'x\n' }], [{ name: 'tool/other' }]]) {
+    assert.equal(assessReaDiscovery(ready, { tools: [...tools.tools, ...other] }).status,
+      'CATALOG_UNVERIFIED');
+  }
+});
+
+test('discovery never evaluates accessors or proxy traps on supplied records', () => {
+  let reads = 0;
+  const trap = () => { reads++; throw Error('accessed'); };
+  const getter = (key, obj = {}) => Object.defineProperty(obj, key, { get: trap });
+  const proxy = obj => new Proxy(obj, { get: trap, getPrototypeOf: trap, getOwnPropertyDescriptor: trap });
+  for (const input of [getter('enabled', { ...ready }), proxy(ready)]) {
+    assert.equal(assessReaDiscovery(input, tools).status, 'DISABLED');
+  }
+  for (const catalog of [getter('tools'), proxy(tools), { tools: proxy(tools.tools) },
+    { tools: getter(0, [{}]) }, { tools: [getter('name')] }, { tools: [proxy(tools.tools[0])] }]) {
+    assert.equal(assessReaDiscovery(ready, catalog).status, 'CATALOG_UNVERIFIED');
+  }
+  assert.equal(reads, 0);
+});
