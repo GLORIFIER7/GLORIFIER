@@ -804,3 +804,30 @@ test('tools/list refuses cursor values it never issued in all advertised revisio
     }
   }
 });
+
+test('legacy list methods distinguish omitted parameters from malformed objects without I/O', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
+  for (const version of ['2025-03-26','2025-06-18','2025-11-25']) {
+    for (const method of ['resources/list','resources/templates/list','prompts/list','tools/list']) {
+      const request = params => new Request('http://127.0.0.1:8787/mcp', {
+        method: 'POST',
+        headers: {'content-type':'application/json', accept:'application/json', 'MCP-Protocol-Version': version},
+        body: JSON.stringify({ jsonrpc:'2.0', method, id:17, params }),
+      });
+      for (const params of [undefined, {}, {_meta:{}}]) {
+        const body = await (await githubMcpRoute(request(params))).json();
+        assert.ok(body.result, method);
+        assert.equal(body.result.nextCursor, undefined);
+      }
+      for (const params of [null, false, 1, 'bad', [], {_meta:[]}, {_meta:null}, {cursor:null}]) {
+        const response = await githubMcpRoute(request(params));
+        const body = await response.json();
+        assert.equal(response.status, 200);
+        assert.equal(body.id, 17);
+        assert.equal(body.error?.code, -32602, version+' '+method+' '+JSON.stringify(params));
+        assert.equal(body.result, undefined);
+      }
+    }
+  }
+  assert.equal(fetch.mock.callCount(),0);
+});
