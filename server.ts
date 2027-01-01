@@ -738,7 +738,7 @@ app.get('/api/brand-monitor/terms', async (_req: Request, res: Response) => {
 app.post('/api/brand-monitor/terms', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
     const created = await addBrandTerm(req.body);
-    res.status(201).json(created);
+    return res.status(201).json(created);
   } catch (error) {
     if (error instanceof InvalidBrandTerm) return apiError(res, 400, error.message);
     if (error instanceof BrandTermLimitReached) return apiError(res, 409, error.message);
@@ -785,7 +785,7 @@ app.post('/api/brand-monitor/scan', requireBrandScanOrOwner, async (req: Request
     if (prepared.some(input => !terms.has(input.termId))) return apiError(res, 400, 'Unknown or unmonitored brand term');
     let recorded = 0;
     for (const input of prepared) {
-      const classification = classifyBrandMatch(terms.get(input.termId)!, input.matchedText, input.sourceUrl);
+      const classification = classifyBrandMatch(terms.get(input.termId)!, input.matchedText, input.sourceUrl, input.context);
       if (await recordBrandObservation({ ...input, classification })) recorded += 1;
     }
     res.json({ ok: true, status: 'observations_ingested', cleanScanVerified: false, received: observations.length, recorded, timestamp: new Date().toISOString() });
