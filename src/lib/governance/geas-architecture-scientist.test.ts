@@ -351,8 +351,8 @@ for (const source of geasSourceMappingCases) {
   assert.ok(isTrustedArchitectureSourceUrl(source.url));
   assert.equal(extractSourceEvidenceExcerpt(source.id, '<main>Navigation menu: AI agents costs tools telemetry security</main>'), null);
   assert.ok(extractSourceEvidenceExcerpt(source.id, `<main><p>${source.phrase}</p></main>`)?.includes(source.phrase));
-  assert.equal(isTrustedArchitectureSourceUrl(source.url + '?unregistered=1'), false);
-  assert.equal(isTrustedCuratedRedirectTarget(new URL(source.url + '?unregistered=1'), new URL(source.url)), false);
+  assert.equal(isTrustedArchitectureSourceUrl(`${source.url}?unregistered=1`), false);
+  assert.equal(isTrustedCuratedRedirectTarget(new URL(`${source.url}?unregistered=1`), new URL(source.url)), false);
   assert.equal(isTrustedCuratedRedirectTarget(new URL('https://attacker.example/docs/acs/'), new URL(source.url)), false);
   const checkedAt = '2027-01-01T00:00:00.000Z';
   const observation: SourceObservation = {
