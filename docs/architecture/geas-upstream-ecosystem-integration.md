@@ -4,7 +4,7 @@
 
 ## Outcome and limitations
 
-The committed registry currently identifies **28 GitHub organizations** and **one repository-only owner** with **49 curated review-only candidates**. The 2026-11-21 baseline had 17 organizations spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with 35 candidates.
+The committed registry currently identifies **27 GitHub organizations** and **two repository-only owners** with **49 curated review-only candidates**. The 2026-11-21 baseline had 17 organizations spanning OpenAI, NVIDIA, Google/Gemini, Microsoft/GitHub Copilot, Meta Llama/Meta Research, Anthropic, Hugging Face, MCP, A2A, LangChain, vLLM and Ollama, with 35 candidates.
 
 The first incremental expansion adds the other four review-only sources for
 portable telemetry, supply-chain provenance, schema contracts, and embedded
@@ -28,6 +28,48 @@ computer-interaction reference. See [GCEF offline steering](gcef-offline-steerin
 This is **not** an inventory of every public repository on the internet. Public repositories can be created, deleted, moved, archived, made private, or restricted at any time. GitHub is not the entire internet, and official organizations are not automatically exhaustive of a vendor's projects. No attempt was made to scrape private or restricted content, download model weights, mirror source, or bypass rate limits.
 
 **Core design:** discover → normalize provenance → evaluate applicability → verify licenses/dependencies → test a scoped adaptation → GEAS authorization → human-approved pull request. Discovery alone never grants permission to import or execute.
+
+## Refresh and study review
+
+The historical #1665 catalog covers 14,490 distinct repositories in 28
+reported scopes. The 11,164 metadata candidates include 10,804 current
+OSI-approved SPDX identifiers, 111 deprecated identifiers and 249 others.
+The other 3,326 records have unresolved licenses. No record was admitted.
+Keep the historical evidence intact. The registry now treats both
+`sqlite/sqlite` and `KiidxAtlas/dial` as individual repository pins.
+The SQLite owner is a user account. Never enumerate it as an organization
+or expand the scope to its other repositories.
+
+Use a private evidence directory and keep the last trusted digest separately
+for each owner. Each authorized invocation of `refresh` reads one page.
+Start a new scan with a dash. Supply the returned `headSha256` on the next
+invocation. Stop when `scopeExhausted` is true. After a failure, retain the
+last good digest and resume only when the service permits another request.
+
+```bash
+node scripts/geas-upstream-checkpoint.mjs refresh "$PRIVATE_EVIDENCE_DIR" - IBM
+node scripts/geas-upstream-checkpoint.mjs refresh "$PRIVATE_EVIDENCE_DIR" "$HEAD_SHA256" IBM
+node scripts/geas-upstream-checkpoint.mjs diff "$PRIVATE_EVIDENCE_DIR" "$PRIOR_SHA256" "$HEAD_SHA256"
+node digital-me/src/knowledge-upstream-review.mjs "$PRIVATE_EVIDENCE_DIR" "$HEAD_SHA256" "$PRIOR_SHA256" < licenses.json
+```
+
+Omit the last argument of the review command on first review. Use the
+pinned SPDX list bytes. Comparisons require two exhausted scans under the
+same registry digest and numeric owner ID. A missing repository is marked
+`not_observed`. It cannot trigger deletion. Renames and conflicting IDs
+require reconciliation. Rebuild the snapshot after a registry change.
+
+For a pinned pattern, the trusted host supplies the authenticated,
+read-authorized memory namespace, retained digest, original observation
+time, and exact source, license and SPDX bytes to `planUpstreamStudy` in
+`src/lib/memory/upstream-study.ts`. It rebuilds the note from the pin
+and uses the existing memory v2 PostgreSQL import planner. The note is
+internal and unverified. Retain the plan and bundle digests for review.
+Any later use of the existing import transaction needs separate rights
+and attribution review, GEAS approval for that exact plan and scope, and
+a host authorized to write. A capability adaptation needs its own native
+implementation, regression tests and independent verification. No command
+here enables a schedule, admits a record or executes upstream code.
 
 ## Command-line interface
 
