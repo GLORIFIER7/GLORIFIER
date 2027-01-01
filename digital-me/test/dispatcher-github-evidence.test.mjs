@@ -241,3 +241,48 @@ test('merge receipt refuses review and CI evidence predating the verified final 
   const f=mergeFixture();alter(f.state);await assert.rejects(f.read,{message:'DISPATCHER_GITHUB_EVIDENCE_DENIED'});
  }
 });
+
+const reviewerLane=s=>{s.reviews=[{id:1,state:'APPROVED',user:{login:'zernaeus',id:362188814},commit_id:head,submitted_at:'2026-11-28T16:13:47Z'}];};
+test('the independent reviewer\'s approval counts when the Founder\'s own account merged the exact head',async()=>{
+ const f=mergeFixture();reviewerLane(f.state);
+ const receipt=await f.read();
+ assert.equal(receipt.status,'MERGED');
+ // The receipt names who approved and who merged; it never credits the Founder with a review.
+ assert.equal(receipt.reviewerId,362188814);assert.equal(receipt.mergedById,32674233);
+ // An approval that a push dismissed is not a decision against the head that was merged.
+ const dismissed=mergeFixture();reviewerLane(dismissed.state);
+ dismissed.state.reviews.push({id:2,state:'DISMISSED',user:{login:'GLORIFIER7',id:32674233},commit_id:base,submitted_at:'2026-11-28T16:13:30Z'});
+ assert.equal((await dismissed.read()).reviewerId,362188814);
+ // The Founder's own approval is still enough, and its receipt is unchanged.
+ const founder=await mergeFixture().read();
+ assert.equal(founder.reviewerId,32674233);assert.equal(Object.hasOwn(founder,'mergedById'),false);
+});
+test('without the Founder\'s approval, anything short of independent approval plus Founder merge is refused by name',async()=>{
+ for(const [label,alter] of Object.entries({
+  'merged by the reviewer':s=>{s.pr.merged_by={login:'zernaeus',id:362188814};},
+  'merged by the App':s=>{s.pr.merged_by={login:bot,id:359913464};},
+  'merger unknown':s=>{s.pr.merged_by=null;},
+  'merger only by name':s=>{s.pr.merged_by={login:'GLORIFIER7',id:7};},
+  'approved by a stranger':s=>{s.reviews[0].user={login:'stranger',id:7};},
+  'reviewer only by name':s=>{s.reviews[0].user.id=7;},
+  'reviewer only by number':s=>{s.reviews[0].user.login='renamed';},
+  'approved by the App':s=>{s.reviews[0].user={login:bot,id:359913464};},
+  'approved an older head':s=>{s.reviews[0].commit_id=base;},
+  'approved after the merge':s=>{s.reviews[0].submitted_at='2026-11-28T16:14:02Z';},
+  'approved before the head existed':s=>{s.reviews[0].submitted_at='2026-11-28T16:13:41Z';},
+  'reviewer then asked for changes':s=>{s.reviews.push({...s.reviews[0],id:2,state:'CHANGES_REQUESTED'});},
+  'approval was dismissed':s=>{s.reviews.push({...s.reviews[0],id:2,state:'DISMISSED'});},
+  'only a comment':s=>{s.reviews[0].state='COMMENTED';},
+  'Founder asked for changes':s=>{s.reviews.push({...s.reviews[0],id:2,state:'CHANGES_REQUESTED',user:{login:'GLORIFIER7',id:32674233}});},
+  'no review':s=>{s.reviews=[];},
+ })){
+  const f=mergeFixture();reviewerLane(f.state);alter(f.state);
+  await assert.rejects(f.read,{message:'DISPATCHER_GITHUB_EVIDENCE_DENIED',code:'MERGE_APPROVAL_NOT_PROVEN'},label);
+ }
+});
+test('a refused receipt names the proof that is missing',async()=>{
+ const changed=mergeFixture();changed.state.trees[changed.state.srcTree].tree[0].sha=base;
+ await assert.rejects(changed.read,{code:'MERGED_SOURCE_CHANGED'});
+ const checks=mergeFixture();checks.state.checks.check_runs[0].conclusion='failure';
+ await assert.rejects(checks.read,{code:'MERGE_CHECKS_NOT_PROVEN'});
+});

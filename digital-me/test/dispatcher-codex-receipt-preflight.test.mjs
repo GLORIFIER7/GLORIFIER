@@ -53,6 +53,8 @@ for(const [label,change] of Object.entries({
   digest:f=>{f.readMerge=async()=>({...proof,digest:'b'.repeat(64)});},
   checks:f=>{f.readMerge=async()=>({...proof,checkIds:[1,2,3,4,5,5]});},
   reviewer:f=>{f.readMerge=async()=>({...proof,reviewerId:199175422});},
+  // The database accepts only the Founder's own approval on a Codex receipt.
+  independentReviewer:f=>{f.readMerge=async()=>({...proof,reviewerId:362188814,mergedById:32674233});},
   runtime:f=>{f.verifyRuntime=async()=>false;},
   nonCodex:f=>{delete f.observed.dispatcher.codexScope;},
 })){
