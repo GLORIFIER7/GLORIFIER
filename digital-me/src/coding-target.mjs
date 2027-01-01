@@ -1,6 +1,7 @@
 import { readFileSync, statSync, appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { buildCodingMission } from './coding-intake.mjs';
+import { devinReviewLink } from './agent-capabilities.mjs';
 
 const API = 'https://api.github.com/repos/GLORIFIER7/GLORIFIER';
 const REPO = 'GLORIFIER7/GLORIFIER';
@@ -36,13 +37,21 @@ export async function verifyCodingTarget({ env, event, token, fetcher = fetch })
   if (issue.number !== number || issue.state !== 'open' || issue.url !== API + '/issues/' + number || Boolean(issue.pull_request) !== (proposal.target.kind === 'pull_request')) throw new Error('Changed or invalid target');
   const comment = await get('/issues/comments/' + event.comment.id);
   if (comment.id !== event.comment.id || comment.issue_url !== issue.url || comment.user?.id !== OWNER || comment.user?.type !== 'User' || comment.body !== '/glorifier ' + proposal.intent || !trustedTimestamp(comment.created_at) || comment.created_at !== comment.updated_at) throw new Error('Changed or invalid command comment');
-  let headSha = null;
+  let headSha = null, advisoryReview = null;
   if (proposal.target.kind === 'pull_request') {
     const pr = await get('/pulls/' + number);
     if (pr.number !== number || pr.state !== 'open' || pr.head?.repo?.full_name !== REPO || pr.base?.repo?.full_name !== REPO || pr.base?.ref !== 'main' || !isSha(pr.head?.sha)) throw new Error('Unsupported or invalid PR target');
     headSha = pr.head.sha;
+    // Only offer a link for an explicit owner review. Use the authenticated
+    // GitHub response already in hand. Never send the event or token to Devin.
+    if (proposal.intent === 'review' &&
+        [pr.head.repo, pr.base.repo].every(repo => repo.private === false && repo.visibility === 'public')) {
+      advisoryReview = devinReviewLink({ repository: REPO, pullNumber: number, headSha }, {
+        repository: pr.head.repo.full_name, pullNumber: pr.number, headSha: pr.head.sha, visibility: pr.head.repo.visibility,
+      });
+    }
   }
-  return { ...proposal, status: 'TARGET_VERIFIED', target: { ...proposal.target, headSha }, targetHeadVerified: headSha !== null, executionAuthorized: false, fullyVerified: false };
+  return { ...proposal, ...(advisoryReview ? { advisoryReview } : {}), status: 'TARGET_VERIFIED', target: { ...proposal.target, headSha }, targetHeadVerified: headSha !== null, executionAuthorized: false, fullyVerified: false };
 }
 
 async function main(env = process.env) {
