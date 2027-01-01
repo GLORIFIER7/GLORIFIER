@@ -319,9 +319,69 @@ if (classifyArchitectureEvidence('content-matched') !== 'analysis') {
 }
 
 const owaspAgentControlSource = model.sources.find((source) => source.id === 'owasp-agent-control');
-if (owaspAgentControlSource?.url !== 'https://owaspacs.org/docs/acs/') {
+if (owaspAgentControlSource?.url !== 'https://owasp-genai-acs.org/docs/acs/') {
   throw new Error('OWASP Agent Control Standard must use its canonical specification documentation');
 }
+
+const geasSourceMappingCases = [
+  {
+    id: 'opentelemetry-semconv',
+    url: 'https://opentelemetry.io/docs/specs/semconv/',
+    phrase: 'Telemetry follows a common naming scheme across systems.',
+  },
+  {
+    id: 'owasp-agent-control',
+    url: 'https://owasp-genai-acs.org/docs/acs/',
+    phrase: 'The guardian uses an authenticated channel to enforce decisions.',
+  },
+  {
+    id: 'google-agentic-ai-reliability',
+    url: 'https://docs.cloud.google.com/architecture/framework/perspectives/agentic-ai/reliability',
+    phrase: 'Prevent non-idempotent duplicate executions during automatic retries.',
+  },
+  {
+    id: 'google-agentic-ai-cost-optimization',
+    url: 'https://docs.cloud.google.com/architecture/framework/perspectives/agentic-ai/cost-optimization',
+    phrase: 'Assess total cost of ownership for the full workflow.',
+  },
+];
+for (const source of geasSourceMappingCases) {
+  const configured = model.sources.find((item) => item.id === source.id);
+  assert.equal(configured?.url, source.url);
+  assert.ok(isTrustedArchitectureSourceUrl(source.url));
+  assert.equal(extractSourceEvidenceExcerpt(source.id, '<main>Navigation menu: AI agents costs tools telemetry security</main>'), null);
+  assert.ok(extractSourceEvidenceExcerpt(source.id, `<main><p>${source.phrase}</p></main>`)?.includes(source.phrase));
+  assert.equal(isTrustedArchitectureSourceUrl(source.url + '?unregistered=1'), false);
+  assert.equal(isTrustedCuratedRedirectTarget(new URL(source.url + '?unregistered=1'), new URL(source.url)), false);
+  assert.equal(isTrustedCuratedRedirectTarget(new URL('https://attacker.example/docs/acs/'), new URL(source.url)), false);
+  const checkedAt = '2027-01-01T00:00:00.000Z';
+  const observation: SourceObservation = {
+    sourceId: source.id, ok: true, status: 200,
+    contentHash: 'a'.repeat(64), observedAt: checkedAt,
+    finalUrl: source.url, evidenceExcerpt: source.phrase,
+    evidenceStatus: 'content-matched',
+  };
+  const patterns = buildObservedArchitecturePatterns([observation], checkedAt, undefined, Date.parse(checkedAt));
+  assert.ok(patterns.length > 0);
+  assert.ok(patterns.every((pattern) => pattern.evidenceClass === 'analysis'));
+  const denied: SourceObservation = {
+    ...observation, ok: false, status: 403,
+    evidenceExcerpt: null, evidenceStatus: 'not-observed',
+  };
+  assert.deepEqual(buildObservedArchitecturePatterns([denied], checkedAt, undefined, Date.parse(checkedAt)), []);
+  assert.deepEqual(buildArchitectureEvidence([denied], undefined, Date.parse(checkedAt)), []);
+  assert.equal(shouldReuseSourceObservation({
+    configuredUrl: source.url, cachedUrl: 'https://example.org/old',
+    ok: true, status: 200, contentHash: 'a'.repeat(64),
+    evidenceExcerpt: source.phrase, evidenceStatus: 'content-matched',
+    cadenceHours: 336, observedAt: checkedAt, nowMs: Date.parse(checkedAt),
+  }), false);
+}
+assert.equal(isTrustedArchitectureSourceUrl('https://owaspacs.org/docs/acs/'), false);
+assert.equal(isTrustedArchitectureSourceUrl('https://owasp-genai-acs.org/docs/unregistered/'), false);
+assert.equal(isTrustedArchitectureSourceUrl('https://opentelemetry.io/docs/concepts/semantic-conventions/'), false);
+assert.equal(isTrustedCuratedRedirectTarget(new URL('https://owaspacs.org/docs/acs/'), new URL('https://owasp-genai-acs.org/docs/acs/')), false);
+assert.equal(isTrustedCuratedRedirectTarget(new URL('https://docs.cloud.google.com/architecture/framework/perspectives/agentic-ai/cost-optimization'), new URL('https://docs.cloud.google.com/architecture/framework/perspectives/agentic-ai/reliability')), false);
 
 const otelGenAiAgentSource = model.sources.find((source) => source.id === 'otel-genai-agents');
 if (otelGenAiAgentSource?.url !== 'https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/gen-ai-agent-spans.md') {
@@ -342,10 +402,10 @@ if (focus15Source?.url !== 'https://focus.finops.org/focus-1-5-release-scope/' |
 }
 const focus15Pattern = model.patterns.find((pattern) => pattern.id === 'focus-1-5-ai-cost-attribution');
 if (focus15Pattern?.sourceId !== 'finops-focus-1-5-release-scope'
-    || !focus15Pattern.pattern.toLowerCase().includes('working draft')
+    || !focus15Pattern.pattern.toLowerCase().includes('published')
     || !focus15Pattern.GLORIFIERMapping.includes('FOCUS 1.4')
     || !focus15Pattern.GLORIFIERMapping.includes('ratified')) {
-  throw new Error('FOCUS 1.5 must remain forward-looking analysis until ratified; FOCUS 1.4 remains the current contract');
+  throw new Error('FOCUS 1.5 publication must remain analysis; FOCUS 1.4 remains the pinned implementation contract');
 }
 
 const natsJetStreamSource = model.sources.find((source) => source.id === 'nats-jetstream');
@@ -704,7 +764,7 @@ const approvedCuratedSourceUrls = [
   'https://www.nist.gov/super-intelligence/si-agent-standards-initiative',
   'https://www.nist.gov/blogs/cybersecurity-insights/design-tenets-agent-identity-management-systems',
   'https://docs.cloud.google.com/bigquery/docs/external-data-sources',
-  'https://owaspacs.org/docs/acs/',
+  'https://owasp-genai-acs.org/docs/acs/',
   'https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/gen-ai-agent-spans.md',
   'https://airc.nist.gov/airmf-resources/playbook/',
   'https://raw.githubusercontent.com/GenAI-Security-Project/translations/main/owasp-top-10-for-agentic-applications-2026-12-6-1/_source/ASI01_Agent_Goal_Hijack.md',
