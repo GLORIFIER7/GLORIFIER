@@ -151,7 +151,8 @@ const MissionList: React.FC<MissionListProps> = ({ missions, ...props }) => (
 
 /** Ask for a mission, follow it, stop it and read its report. The server allows this for the owner only. */
 export const MissionControl: React.FC = () => {
-  const [missions, setMissions] = useState<MissionSummary[]>([]);
+  // The last confirmed list. Null until the server confirms one, and again once it refuses or answers wrongly.
+  const [missions, setMissions] = useState<MissionSummary[] | null>(null);
   const [closeoutAvailable, setCloseoutAvailable] = useState(false);
   const [report, setReport] = useState<MissionReport | null>(null);
   const [objective, setObjective] = useState('');
@@ -171,7 +172,7 @@ export const MissionControl: React.FC = () => {
       if (!answer.closeoutAvailable) setReport(null);
       setProblem('');
     } catch (error) {
-      setMissions([]);
+      setMissions(null);
       setCloseoutAvailable(false);
       setReport(null);
       setProblem(error instanceof Error ? error.message : 'The missions could not be read.');
@@ -216,21 +217,27 @@ export const MissionControl: React.FC = () => {
     return missionVerdict(answer.report);
   });
 
-  const listConfirmed = !loading && !problem;
+  const refresh = () => {
+    setMessage('');
+    return load();
+  };
+  // A refresh keeps the confirmed list on the screen, because taking it away would drop what the owner has typed.
+  // Nothing can be sent until the new answer is here.
+  const waiting = busy || loading;
   return (
     <section aria-label="Missions" className="mt-6 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl font-bold">Missions</h2>
-        <button type="button" className={button} disabled={loading || busy} onClick={load}>Refresh missions</button>
+        <button type="button" className={button} disabled={waiting} onClick={refresh}>Refresh missions</button>
       </div>
       {[problem, message].filter(Boolean).map(line => <div key={line} role="status" className="rounded-sm border border-slate-800 p-3 text-xs">{line}</div>)}
-      {listConfirmed && (
+      {missions && (
         <>
           <div className="text-xs">
             <label className="block">What should be done?<textarea className={field} rows={3} maxLength={20_000} value={objective} onChange={event => setObjective(event.target.value)} /></label>
-            <button type="button" className={`${button} mt-2`} disabled={busy || !objective.trim()} onClick={create}>Ask for this mission</button>
+            <button type="button" className={`${button} mt-2`} disabled={waiting || !objective.trim()} onClick={create}>Ask for this mission</button>
           </div>
-          <MissionList missions={missions} closeoutAvailable={closeoutAvailable} report={report} busy={busy} onRead={read} onDecide={decide} />
+          <MissionList missions={missions} closeoutAvailable={closeoutAvailable} report={report} busy={waiting} onRead={read} onDecide={decide} />
         </>
       )}
     </section>
