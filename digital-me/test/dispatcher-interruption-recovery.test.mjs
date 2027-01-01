@@ -13,8 +13,10 @@ function stopped({id=missionId(),status='reconciliation-required',phase='quarant
   const event=(outcome,step,extra)=>({schemaVersion:1,missionId:id,repository:'GLORIFIER7/GLORIFIER',base,recipeId,grantId,workerId:'github-run-1',attempt:attempts,maximumCostMicrousd:0,phase:step,outcome,at,...extra});
   return {id,requester:'github:32674233',title:'GitHub fix #471',status,version:3,lastError:'old',
     dispatcher:{phase,base,recipeId,grantId,attempts,...(intent?{digest}:{}),
-      provenance:[event('CLAIMED','preparing'),...(intent?[event('CANDIDATE_VERIFIED','publishing',{candidateDigest:digest})]:[]),
-        ...(phase==='quarantined'?[event('RECONCILIATION_REQUIRED','quarantined')]:[])]},...row};
+      provenance:[event('CLAIMED','preparing'),...(intent?[event('CANDIDATE_VERIFIED','publishing',{candidateDigest:digest,
+          candidateVerification:{baselinePassed:true,redReproduced:true,greenPassed:true,independentVerifierPassed:true}})]:[]),
+        ...(phase==='retryable'?[event('CANDIDATE_REJECTED','retryable')]:[]),
+        ...(phase==='quarantined'?[event('RECONCILIATION_REQUIRED','quarantined',intent?{candidateDigest:digest}:{})]:[])]},...row};
 }
 function world(rows,read=async()=>assert.fail('GitHub must not be read')){
   const saved=new Map(rows.map(row=>[row.id,structuredClone(row)])),writes=[];
@@ -151,7 +153,6 @@ test('a merge between publication intent and recovery needs the exact independen
     protectedSourceVerified:true,checkIds:[1,2,3,4,5,6]};
   const recover=async(status,at=mergedAt)=>{
     const row=stopped({intent:true,phase:'publishing'});
-    row.dispatcher.provenance.at(-1).candidateVerification={baselinePassed:true,redReproduced:true,greenPassed:true,independentVerifierPassed:true};
     const f=world([row],async()=>({status,pr:41,head,signatureVerified:true,ciJobsCreated:true,mergeSha,mergedAt:at}));
     const report=await f.run();
     return {f,report,reconcile:(proof,passed=true)=>reconcileMergedMissions({rows:[structuredClone(f.row())],store:f.store,now:now+minutes(5),
@@ -197,4 +198,88 @@ test('every Digital Me entry that opens the ledger listens for a dropped connect
   const openers=readdirSync(folder).filter(name=>name.endsWith('.mjs')).map(name=>[name,readFileSync(new URL(name,folder),'utf8')]).filter(([,text])=>text.includes('new pg.Client('));
   assert.ok(openers.length>=3);
   for(const [name,text] of openers)assert.equal(text.split("client.on('error'").length,text.split('new pg.Client(').length,name);
+});
+
+test('a fresh read that changes the mission scope or renews the lease prevents recovery even at the observed version',async()=>{
+  const original=stopped({status:'executing',phase:'preparing',leaseOwner:'github-run-1',leaseExpiresAt:ago(1)});
+  for(const changes of [{id:missionId(2)},{requester:'github:2'},{title:'GitHub proposal #77'},
+    {leaseOwner:'github-run-3'},{leaseExpiresAt:ago(-1)},{objective:'changed'}]){
+    const fixture=world([original]);
+    const report=await fixture.run({store:{...fixture.store,get:()=>Promise.resolve({...original,...changes})}});
+    assert.deepEqual(report,{...none,raced:1});
+    assert.deepEqual(fixture.writes,[]);
+  }
+});
+
+test('ambiguous or incomplete current-attempt receipts cannot be used for retry or publication adoption',async()=>{
+  const invalid=[];
+  for (const change of [
+    {schemaVersion:2},{repository:'other/repo'},{maximumCostMicrousd:1},{at:ago(-1)},
+    {workerId:'github-run-2'},{candidateVerification:{greenPassed:false}},{candidateVerification:undefined},
+  ]) {
+    const row=stopped({intent:true});
+    Object.assign(row.dispatcher.provenance[1],change);
+    invalid.push(row);
+  }
+  const mixed=stopped({intent:true});
+  delete mixed.dispatcher.digest;
+  mixed.dispatcher.provenance[1].grantId='other';
+  const reversed=stopped({intent:true});
+  reversed.dispatcher.provenance.reverse();
+  const missing=stopped({intent:true});
+  missing.dispatcher.provenance.shift();
+  const duplicate=stopped();
+  duplicate.dispatcher.provenance.unshift({...duplicate.dispatcher.provenance[0]});
+  const wrongPhase=stopped();
+  wrongPhase.dispatcher.provenance[0].phase='publishing';
+  const partial=stopped();
+  partial.dispatcher.provenance[1].candidateDigest=digest;
+  invalid.push(mixed,reversed,missing,duplicate,wrongPhase,partial);
+  for(const row of invalid){
+    assert.equal(readInterruption(row,now),null);
+    const fixture=world([row],()=>Promise.resolve({status:'ABSENT'}));
+    assert.deepEqual(await fixture.run(),{...none,unresolved:1});
+    assert.deepEqual(fixture.writes,[]);
+  }
+});
+
+test('an acknowledgement missing the saved receipt cannot count as recovered',async()=>{
+  for(const altered of [{dispatcher:{}},{leaseOwner:'other'},{requester:'other'},{id:missionId(7)},
+    {verificationState:'verified'}]){
+    const fixture=world([stopped()]);
+    const store={...fixture.store,save:(next,version)=>Promise.resolve({...next,version:version+1,...altered})};
+    assert.deepEqual(await fixture.run({store}),{...none,raced:1});
+  }
+});
+
+test('a prior attempt and JSONB key reordering preserve one valid recovery receipt',async()=>{
+  const row=stopped({attempts:2,intent:true});
+  row.dispatcher.provenance.unshift(...stopped().dispatcher.provenance);
+  const fixture=world([row],()=>Promise.resolve({status:'DRAFT',pr:41,head,signatureVerified:true,ciJobsCreated:true}));
+  const store={...fixture.store,save:async(next,version)=>{
+    const saved=await fixture.store.save(next,version);
+    return {...saved,dispatcher:Object.fromEntries(Object.entries(saved.dispatcher).reverse())};
+  }};
+  assert.deepEqual(await fixture.run({store}),{...none,adopted:1});
+  assert.equal(fixture.row().dispatcher.provenance.length,5);
+  assert.equal(fixture.row().dispatcher.provenance.at(-1).outcome,'SIGNED_DRAFT_VERIFIED');
+  assert.deepEqual(await fixture.run({store}),{...none,raced:1});
+  assert.deepEqual(fixture.writes,[missionId()]);
+});
+
+test('interruption receipt ordering and independent proof gates remain fail closed',()=>{
+  const valid=stopped({intent:true});
+  assert.equal(readInterruption(valid,now).kind,'publication');
+  for(const key of ['baselinePassed','redReproduced','greenPassed','independentVerifierPassed']){
+    const row=structuredClone(valid);
+    row.dispatcher.provenance[1].candidateVerification[key]=false;
+    assert.equal(readInterruption(row,now),null,key);
+  }
+  const reversed=structuredClone(valid);
+  reversed.dispatcher.provenance[1].at=ago(minutes(31));
+  assert.equal(readInterruption(reversed,now),null);
+  const expired=stopped({status:'executing',phase:'publishing',intent:true,leaseOwner:'github-run-1',leaseExpiresAt:ago(0)});
+  assert.equal(readInterruption(expired,now).kind,'publication');
+  expired.leaseExpiresAt=ago(-1);
+  assert.equal(readInterruption(expired,now),null);
 });
