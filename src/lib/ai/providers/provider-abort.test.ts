@@ -1,3 +1,4 @@
+import './mimo.test.ts';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { AnthropicProvider } from './anthropic.ts';
