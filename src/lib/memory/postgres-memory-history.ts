@@ -84,6 +84,44 @@ const dedupSha256 = (record: MemoryRecordV2): string =>
 const parseRow = (row: Record<string, unknown> | undefined): MemoryRecordV2 | null =>
   row ? parseMemoryLineV2(Buffer.from(String(row.line))) : null;
 const isUniqueViolation = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === '23505';
+const historyDamaged = (): Error => new Error('stored memory history integrity check failed');
+
+/** One stored line, parsed and matched to its scope, key, version and digest, and to the record of its head. */
+const checkedRevision = (
+  scope: MemoryScope, memoryKey: string, headRecordId: unknown, line: unknown, version: unknown, digest: unknown,
+): MemoryRecordV2 => {
+  if (typeof line !== 'string') throw historyDamaged();
+  let record: MemoryRecordV2;
+  try { record = parseMemoryLineV2(Buffer.from(line)); } catch { throw historyDamaged(); }
+  const expected = [scope.tenantId, scope.subjectId, memoryKey, headRecordId, String(version), digest];
+  const found = [record.tenantId, record.subjectId, record.memoryKey, record.recordId, String(record.version),
+    memoryRevisionSha256(record)];
+  if (found.some((value, index) => value !== expected[index])) throw historyDamaged();
+  return record;
+};
+
+/** A page starts at the head or at its cursor. Each later row must precede the one above it. */
+const fitsHistoryPage = (
+  record: MemoryRecordV2, row: Record<string, unknown>, newer: MemoryRecordV2 | undefined, beforeVersion: number | undefined,
+): boolean => {
+  if (record.version > Number(row.headVersion) || (beforeVersion !== undefined && record.version > beforeVersion)) return false;
+  const atHead = String(record.version) === String(row.headVersion);
+  if (atHead && row.revisionSha256 !== row.headSha256) return false;
+  return newer ? followsRevision(record, newer) : atHead || record.version === beforeVersion;
+};
+
+/**
+ * An empty page below a migrated anchor is legitimate only if the anchor and the
+ * current head exist and validate in the same read snapshot.
+ */
+const checkEmptyHistoryPage = (scope: MemoryScope, memoryKey: string, row: Record<string, unknown>, beforeVersion: number): void => {
+  const anchor = checkedRevision(scope, memoryKey, row.headRecordId, row.anchorLine, row.anchorVersion, row.anchorSha256);
+  const head = checkedRevision(scope, memoryKey, row.headRecordId, row.headLine, row.headVersion, row.headRevisionSha256);
+  const startsHistory = anchor.version > beforeVersion && anchor.version <= head.version && anchor.supersedesSha256 === null;
+  const atHead = row.headRevisionSha256 === row.headSha256 &&
+    (anchor.version !== head.version || row.anchorSha256 === row.headSha256);
+  if (!startsHistory || !atHead) throw historyDamaged();
+};
 const sameStatement = (left: MemoryRecordV2, right: MemoryRecordV2): boolean =>
   (['category', 'content', 'sourceRef', 'classification', 'sourceRevision', 'sourceSha256', 'expiresAt'] as const)
     .every(field => left[field] === right[field]);
@@ -246,8 +284,30 @@ export class PostgresMemoryHistoryStore {
 
   /** Bring an earlier revision back as a new one. History is kept, not rewound. */
   async revert(scope: MemoryScope, memoryKey: string, toVersion: number, expectedSha256: string): Promise<MemoryWrite> {
-    const [earlier] = await this.history(scope, memoryKey, 1, toVersion + 1);
-    if (earlier?.version !== toVersion) return { outcome: 'conflict', record: await this.get(scope, memoryKey) };
+    // Start at the pointer. A locally consistent pair at the target can still
+    // belong to a detached history. Include the largest legal version.
+    const [head] = await this.history(scope, memoryKey, 1);
+    if (!head || !Number.isSafeInteger(toVersion) || toVersion < 1 || toVersion > head.version ||
+        (memoryRevisionSha256(head) !== expectedSha256 && head.supersedesSha256 !== expectedSha256)) {
+      return { outcome: 'conflict', record: head ?? null };
+    }
+    let earlier = head;
+    while (earlier.version > toVersion) {
+      // A migrated anchor can begin above version one.
+      if (earlier.supersedesSha256 === null) return { outcome: 'conflict', record: head };
+      const page = await this.history(scope, memoryKey, earlier.version - toVersion, earlier.version);
+      // Each page has a fresh snapshot. Check its first row against the
+      // previous read, even if the cursor itself was replaced in between.
+      if (!page.length || !followsRevision(page[0], earlier)) {
+        // An erase between two reads, also when a new record already took the key, is a
+        // lost race and not damage. Only under the same head is the history broken.
+        const current = await this.get(scope, memoryKey);
+        if (current && memoryRevisionSha256(current) === memoryRevisionSha256(head)) throw historyDamaged();
+        return { outcome: 'conflict', record: current };
+      }
+      earlier = page.at(-1)!;
+    }
+    // revise rechecks the expected digest under the head lock, including retries.
     return this.revise(earlier, expectedSha256);
   }
 
@@ -256,26 +316,54 @@ export class PostgresMemoryHistoryStore {
   }
 
   /** Newest first, at most 100 per call. */
-  async history(scope: MemoryScope, memoryKey: string, limit = 25, beforeVersion = Number.MAX_SAFE_INTEGER): Promise<MemoryRecordV2[]> {
-    const { rows } = await this.transaction(query => query(`SELECT memory_key AS "memoryKey", version,
-        revision_sha256 AS "revisionSha256", line FROM glorifier_memory_revisions
-      WHERE ${scopeFilter} AND memory_key = $3 AND version < $4 ORDER BY version DESC LIMIT $5`,
-    [scope.tenantId, scope.subjectId, memoryKey, beforeVersion, Math.max(1, Math.min(100, Math.trunc(limit)))]));
-    const records: MemoryRecordV2[] = [];
-    for (const row of rows) {
-      const error = () => new Error('stored memory history integrity check failed');
-      if (typeof row.line !== 'string') throw error();
-      let record: MemoryRecordV2;
-      try { record = parseMemoryLineV2(Buffer.from(row.line)); } catch { throw error(); }
-      const newer = records.at(-1);
-      if (record.tenantId !== scope.tenantId || record.subjectId !== scope.subjectId ||
-          record.memoryKey !== memoryKey || record.memoryKey !== row.memoryKey ||
-          String(record.version) !== String(row.version) || record.version >= beforeVersion ||
-          memoryRevisionSha256(record) !== row.revisionSha256 || (newer && !followsRevision(record, newer))) {
-        throw error();
-      }
-      records.push(record);
+  async history(scope: MemoryScope, memoryKey: string, limit = 25, beforeVersion?: number): Promise<MemoryRecordV2[]> {
+    if (beforeVersion !== undefined && (!Number.isSafeInteger(beforeVersion) || beforeVersion < 1)) {
+      throw new Error('invalid memory history cursor');
     }
+    const bounded = Math.max(1, Math.min(100, Math.trunc(limit)));
+    // Read the exclusive cursor row as well. Even a one-row page must
+    // match its immediate successor or the current head. Read the
+    // pointer and page in one snapshot so an erase cannot split the two.
+    // NULL is the first-page cursor; even the largest safe integer is a real revision.
+    const { rows } = await this.transaction(query => query(`SELECT page.memory_key AS "memoryKey", page.version,
+        page.revision_sha256 AS "revisionSha256", page.line, head.record_id AS "headRecordId",
+        head.version AS "headVersion", head.revision_sha256 AS "headSha256",
+        anchor.version AS "anchorVersion", anchor.line AS "anchorLine", anchor.revision_sha256 AS "anchorSha256",
+        current_revision.line AS "headLine", current_revision.revision_sha256 AS "headRevisionSha256"
+      FROM (
+        SELECT memory_key, version, revision_sha256, line FROM glorifier_memory_revisions
+        WHERE ${scopeFilter} AND memory_key = $3 AND ($4::bigint IS NULL OR version <= $4) ORDER BY version DESC LIMIT $5
+      ) page FULL JOIN (
+        SELECT memory_key, record_id, version, revision_sha256 FROM glorifier_memory_heads
+        WHERE ${scopeFilter} AND memory_key = $3
+      ) head USING (memory_key)
+      LEFT JOIN LATERAL (
+        SELECT version, line, revision_sha256 FROM glorifier_memory_revisions
+        WHERE page.version IS NULL AND $4::bigint IS NOT NULL
+          AND ${scopeFilter} AND memory_key = $3 ORDER BY version ASC LIMIT 1
+      ) anchor ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT line, revision_sha256 FROM glorifier_memory_revisions
+        WHERE page.version IS NULL AND $4::bigint IS NOT NULL
+          AND ${scopeFilter} AND memory_key = $3 AND version = head.version
+      ) current_revision ON TRUE
+      ORDER BY page.version DESC`,
+    [scope.tenantId, scope.subjectId, memoryKey, beforeVersion ?? null, bounded + 1]));
+    const [first] = rows;
+    if (first?.version === null && beforeVersion !== undefined && Number(first.headVersion) > beforeVersion) {
+      checkEmptyHistoryPage(scope, memoryKey, first, beforeVersion);
+      return [];
+    }
+    const records: MemoryRecordV2[] = [];
+    let newer: MemoryRecordV2 | undefined;
+    for (const row of rows) {
+      if (records.length === bounded) break;
+      const record = checkedRevision(scope, memoryKey, row.headRecordId, row.line, row.version, row.revisionSha256);
+      if (row.memoryKey !== memoryKey || !fitsHistoryPage(record, row, newer, beforeVersion)) throw historyDamaged();
+      newer = record;
+      if (beforeVersion === undefined || record.version < beforeVersion) records.push(record);
+    }
+    if (records.length < bounded && newer?.supersedesSha256) throw historyDamaged();
     return records;
   }
 
