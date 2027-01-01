@@ -7,20 +7,22 @@
 \pset footer off
 
 BEGIN TRANSACTION READ ONLY;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '30s';
 
 SELECT '## Neon storage report';
 SELECT '';
-SELECT 'Database size (logical, current branch): **' || pg_size_pretty(pg_database_size(current_database())) || '**';
+SELECT 'Database disk usage (current database only): **' || pg_size_pretty(pg_database_size(current_database())) || '**';
 SELECT '';
-SELECT 'Neon''s 1024 MB project limit also counts branch history, so this number can be lower than the Neon dashboard.';
+SELECT 'Project quota and billable usage are not verified. Check the provider dashboard for plan limits, other branches and history.';
 SELECT '';
 SELECT '### 25 largest tables (table + indexes + TOAST)';
 SELECT '';
 SELECT '| Table | Total | Table only | Indexes | Est. rows | Dead rows | Last autovacuum (UTC) |';
 SELECT '| --- | --- | --- | --- | --- | --- | --- |';
 SELECT format('| %s.%s | %s | %s | %s | %s | %s | %s |',
-              s.schemaname,
-              s.relname,
+              CASE WHEN s.schemaname::text ~ '^[A-Za-z_][A-Za-z0-9_]*$' THEN s.schemaname::text ELSE '[redacted]' END,
+              CASE WHEN s.relname::text ~ '^[A-Za-z_][A-Za-z0-9_]*$' THEN s.relname::text ELSE '[redacted]' END,
               pg_size_pretty(pg_total_relation_size(s.relid)),
               pg_size_pretty(pg_relation_size(s.relid)),
               pg_size_pretty(pg_indexes_size(s.relid)),
@@ -36,7 +38,9 @@ SELECT '### Size by schema';
 SELECT '';
 SELECT '| Schema | Total |';
 SELECT '| --- | --- |';
-SELECT format('| %s | %s |', schemaname, pg_size_pretty(sum(pg_total_relation_size(relid))::bigint))
+SELECT format('| %s | %s |',
+              CASE WHEN schemaname::text ~ '^[A-Za-z_][A-Za-z0-9_]*$' THEN schemaname::text ELSE '[redacted]' END,
+              pg_size_pretty(sum(pg_total_relation_size(relid))::bigint))
 FROM pg_stat_user_tables
 GROUP BY schemaname
 ORDER BY sum(pg_total_relation_size(relid)) DESC;
