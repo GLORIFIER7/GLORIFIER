@@ -27,7 +27,13 @@ export async function planUpstreamStudy(
   const {pattern, study, organizationId, spdxSha256} = evaluateUpstreamStudy(
     directory, headSha256, spdxBytes, repository, observedAt, sourceBytes, licenseBytes,
   );
-  const {memoryCandidate, catalogReference} = study.batch.candidates[0].candidate;
+  // A pinned study describes one observation. Refuse producer contract drift
+  // before constructing or reading an import plan.
+  const candidates = study.batch?.candidates;
+  if (!Array.isArray(candidates) || candidates.length !== 1 || !candidates[0]?.candidate) {
+    throw new Error('Upstream study must produce exactly one candidate');
+  }
+  const {memoryCandidate, catalogReference} = candidates[0].candidate;
   const {memoryKey, sourceRef} = memoryCandidate;
   const provenance = {
     organizationId, repositoryId: pattern.id, repository, headSha256, spdxSha256,
@@ -37,7 +43,7 @@ export async function planUpstreamStudy(
   };
   const bundle = formatMemoryBundle([{
     format: memoryV2Format, tenantId, subjectId, memoryKey, category: 'fact', sourceRef,
-    recordId: 'mem_' + sha256(JSON.stringify([tenantId, subjectId, memoryKey])).slice(0,32),
+    recordId: `mem_${sha256(JSON.stringify([tenantId, subjectId, memoryKey])).slice(0,32)}`,
     content: JSON.stringify({...JSON.parse(memoryCandidate.content), provenance}),
     status: 'NOT VERIFIED', classification: 'internal', sourceRevision: study.revision,
     sourceSha256: pattern.sha256, version: 1, supersedesSha256: null, expiresAt: null,
