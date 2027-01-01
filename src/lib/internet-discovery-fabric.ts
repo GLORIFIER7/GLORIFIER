@@ -132,6 +132,9 @@ export async function runInternetDiscoveryFabricCycle(
 
   // Provider registry: server-side probes are the authoritative availability signal.
   for (const provider of getGlobalProviderDiscoverySnapshot()) {
+    // MiMo is static inventory only; do not manufacture recurring observations.
+    // Revisit this gate only with separately reviewed live transport authorization.
+    if (provider.id === 'mimo') continue;
     // A configured provider can expose a public model list without verified
     // credentials (notably NVIDIA). Do not promote configuration to authorization.
     const probeEvidence = typeof provider.lastCheckedAt === 'string' &&
