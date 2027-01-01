@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import {
   buildRepositoryCouncilAssignments,
   evaluateRepositoryProviderAttestation,
@@ -62,6 +63,15 @@ function attestation(providerId, mode, overrides = {}) {
     ...overrides
   };
 }
+
+test('MiMo cannot self-attest promotional credit into a free repository route', () => {
+  const result = evaluateRepositoryProviderAttestation('mimo', {
+    ...BASE, providerId: 'mimo', modelId: 'mimo-v2.6-flash', mode: 'promotional-credits',
+    endpoint: 'https://api.xiaomimimo.com/v1', evidenceUrl: 'https://mimo.mi.com/docs/en-US/pricing',
+  }, NOW);
+  assert.equal(result.eligible, false);
+  assert.deepEqual(result.reasons, ['unsupported-provider']);
+});
 
 test('normalizes common provider aliases without inventing unknown providers', () => {
   assert.equal(normalizeRepositoryProviderId('GPT'), 'openai');
@@ -392,6 +402,7 @@ test('runtime documentation specifies one consistent free-only inference gate', 
 });
 
 test('does not expose provider API keys or secrets in contributor status', () => {
+  const syntheticCanary = randomUUID();
   const env = {
     GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([
       attestation('gemini', 'vendor-free-tier', {
@@ -400,14 +411,14 @@ test('does not expose provider API keys or secrets in contributor status', () =>
         modelFree: true
       })
     ]),
-    GEMINI_API_KEY: 'must-never-be-returned'
+    GEMINI_API_KEY: syntheticCanary
   };
   const result = getRepositoryFreeContributorPolicy({
     env: { ...env, GLORIFIER_REPOSITORY_AI_FREE_ONLY: 'true', GLORIFIER_REPOSITORY_PUBLIC_CODE_EGRESS: 'true', GLORIFIER_MONTHLY_AI_BUDGET_USD: '0', GLORIFIER_PAID_INFERENCE_AUTHORIZED: 'false', GLORIFIER_ALLOW_EXTERNAL_DATA_EGRESS: 'false' },
     configuredProviders: [{ id: 'gemini', status: 'connected', models: ['gemini-free-model'] }],
     now: NOW
   });
-  assert.doesNotMatch(JSON.stringify(result), /must-never-be-returned/);
+  assert.equal(JSON.stringify(result).includes(syntheticCanary), false);
 });
 
 
