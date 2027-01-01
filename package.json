@@ -6,6 +6,9 @@
     "node": ">=24.12.0"
   },
   "type": "module",
+  "bin": {
+    "glorifier": "scripts/glorifier-cli.mjs"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "build": "npm run build:frontend && npm run build:server",
@@ -208,6 +211,7 @@
   },
   "files": [
     "dist",
+    "scripts/glorifier-cli.mjs",
     "src",
     "server.ts",
     "package.json",

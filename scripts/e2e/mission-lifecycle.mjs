@@ -21,6 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { FIXTURE_MODEL, startFixtures } from './mission-lifecycle-fixtures.mjs';
+import { runCli } from '../glorifier-cli.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const option = name => process.argv.find(argument => argument.startsWith(`--${name}=`))?.slice(name.length + 3);
@@ -209,6 +210,12 @@ async function main() {
     const json = await response.json().catch(() => null);
     return { status: response.status, body: json };
   }
+  const cli = async (args, as = OWNER) => {
+    const output = [], errors = [];
+    const exit = await runCli(args, { GLORIFIER_CLI_ORIGIN: base, GLORIFIER_CLI_TOKEN: testToken(as) },
+      value => output.push(value), value => errors.push(value));
+    return { exit, value: output.length ? JSON.parse(output[0]) : null, errors };
+  };
   const mission = async (idempotencyKey, objective) => {
     const { status, body } = await call('POST', '/api/autopilot/missions', { body: { idempotencyKey, objective } });
     assert.equal(status, 201);
@@ -231,7 +238,12 @@ async function main() {
   await startServer([]);
   let readOnly, change, interrupted, unwanted;
   await check('mission-admission', 'the owner queues four missions, and each one records its policy decision', async () => {
-    readOnly = await mission('e2e-read', 'Read the repository facts and report them.');
+    const admitted = await cli(['plan', 'e2e-read', 'Read the repository facts and report them.']);
+    assert.equal(admitted.exit, 0, 'CLI must use the real mission admission route');
+    assert.equal(admitted.value.status, 201);
+    assert.equal(admitted.value.result.executionStarted, false);
+    readOnly = admitted.value.result.mission;
+    assert.equal((await cli(['missions'], 'e2e-stranger')).exit, 1, 'CLI does not bypass owner authorization');
     change = await mission('e2e-change', 'CHANGE THE DOCUMENT: set the status to new.');
     interrupted = await mission('e2e-interrupted', 'CHANGE THE DOCUMENT: set the status to new, again.');
     unwanted = await mission('e2e-unwanted', 'This mission will not be needed.');
@@ -260,10 +272,13 @@ async function main() {
     assert.equal(fixtures.counts.modelCalls, 0);
   });
   await check('final-outcome', 'an unwanted mission is cancelled, with a receipt', async () => {
-    const { status, body } = await call('POST', `/api/autopilot/missions/${unwanted.id}/cancel`, { body: { reason: 'Not needed.' } });
-    assert.equal(status, 200);
-    assert.equal(body.report.status, 'cancelled');
-    assert.equal(stageState(body.report, 'durable-receipt'), 'complete');
+    assert.equal((await cli(['cancel', unwanted.id, 'Not mine.'], 'e2e-stranger')).exit, 1);
+    assert.equal((await missionState(unwanted.id)).status, 'queued');
+    const cancelled = await cli(['cancel', unwanted.id, 'Not needed.']);
+    assert.equal(cancelled.exit, 0, 'CLI must use the real cancellation route');
+    const { report: closed } = cancelled.value.result;
+    assert.equal(closed.status, 'cancelled');
+    assert.equal(stageState(closed, 'durable-receipt'), 'complete');
   });
   await check('policy-evaluation', 'a task on a high-risk connection waits, and the owner decides on it exactly once', async () => {
     const connection = await call('POST', '/api/connections', { body: { provider: 'fixture', displayName: 'Fixture CRM', status: 'authorized', risk: 'high', scopes: ['research'] } });
@@ -288,7 +303,11 @@ async function main() {
   });
   let waitingA2A;
   await check('policy-evaluation', 'a request from another agent waits for the owner, who can refuse it', async () => {
-    const ask = async objective => (await call('POST', '/api/a2a/tasks', { as: 'e2e-stranger', body: { capability: 'research', objective } })).body;
+    const ask = async objective => {
+      const response = await call('POST', '/api/a2a/tasks', { as: 'e2e-stranger', body: { capability: 'research', objective } });
+      assert.equal(response.status, 202);
+      return response.body;
+    };
     const [refused, kept] = [await ask('Refuse this.'), await ask('Run this once.')];
     assert.equal(refused.status, 'awaiting_human_approval');
     waitingA2A = kept.task.id;
@@ -439,7 +458,10 @@ async function main() {
   // --- Everything survives another restart ------------------------------------------------------
   await startServer([]);
   await check('final-outcome', 'after another restart every report and receipt reads the same', async () => {
-    const again = await report(change.id);
+    const cliReport = await cli(['report', change.id]);
+    assert.equal(cliReport.exit, 0);
+    assert.equal(cliReport.value.status, 200);
+    const again = cliReport.value.result.report;
     assert.equal(again.reportSha256, finished.reportSha256);
     assert.equal(again.endToEndComplete, true);
     assert.equal(again.receipt.eventHash, finished.receipt.eventHash);

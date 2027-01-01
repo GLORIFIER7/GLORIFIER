@@ -38,9 +38,10 @@ const issuedAt=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\
 // WorkerAutopilotMissionStore returns the actual payload from UPDATE ... RETURNING.
 // A version alone does not confirm that the quarantine or evidence was preserved.
 // JSONB keys may come back in a different order.
+const RECOVERY_IDENTITY_FIELDS=Object.freeze(['id','requester','title','objective','idempotencyKey','status','verificationState']);
 function sameRecoveryIdentity(saved,next,version){
-  return saved?.version===version+1&&saved.id===next.id&&saved.requester===next.requester&&
-    saved.status===next.status&&saved.verificationState===next.verificationState;
+  if(saved?.version!==version+1)return false;
+  return RECOVERY_IDENTITY_FIELDS.every(field=>saved[field]===next[field]);
 }
 function leaseCleared(row){
   return !row.leaseOwner&&!row.leaseExpiresAt;

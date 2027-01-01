@@ -245,8 +245,9 @@ test('ambiguous or incomplete current-attempt receipts cannot be used for retry 
 
 test('an acknowledgement missing the saved receipt cannot count as recovered',async()=>{
   for(const altered of [{dispatcher:{}},{leaseOwner:'other'},{requester:'other'},{id:missionId(7)},
+    {title:'GitHub proposal #77'},{objective:'changed'},{idempotencyKey:'changed'},
     {verificationState:'verified'}]){
-    const fixture=world([stopped()]);
+    const fixture=world([stopped({objective:'fixture objective',idempotencyKey:'fixture-key'})]);
     const store={...fixture.store,save:(next,version)=>Promise.resolve({...next,version:version+1,...altered})};
     assert.deepEqual(await fixture.run({store}),{...none,raced:1});
   }
