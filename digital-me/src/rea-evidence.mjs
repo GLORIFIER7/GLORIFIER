@@ -88,11 +88,17 @@ function parseReport(bytes) {
   return record;
 }
 
-// REA format 2 orders keys lexically, including integer-like keys. Arrays retain order.
+// Both pinned REA releases use UTF-16 code unit order. Locale collation changes evidence IDs.
+function compareKeys(left, right) {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+// Sort even integer-like keys lexically. Arrays retain order.
 function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
   if (!plain(value)) return JSON.stringify(value);
-  return '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}';
+  return '{' + Object.keys(value).sort(compareKeys).map(k => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}';
 }
 const tag = (prefix, value) => prefix + '_' + hash(canonical(value));
 const matches = (a, b) => canonical(a) === canonical(b);
