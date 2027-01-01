@@ -60,7 +60,7 @@ export async function collectSonarEvidence({ project, revision, branch = 'main',
   });
   const hasStatus = status => conditions.some(condition => condition.status === status);
   const aggregate = hasStatus('ERROR') ? 'ERROR' : hasStatus('WARN') ? 'WARN' : 'OK';
-  validate(conditions.length > 0 && gate.status === aggregate, 'Inconsistent Sonar gate conditions');
+  validate(conditions.some(condition => condition.status !== 'NO_VALUE') && gate.status === aggregate, 'Inconsistent Sonar gate conditions');
   let coverageGate = conditions.find(c => c.metric === 'new_coverage')?.status ?? 'NOT_REPORTED';
   if (coverageGate === 'NO_VALUE') coverageGate = 'NOT_EVALUATED';
   // Sonar's gate-wide flag cannot establish that coverage itself was evaluated.
