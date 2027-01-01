@@ -31,7 +31,7 @@ test('candidate preparation and verification use separate checkout sessions; pub
 test('wrong recipe and failed independent proof cannot publish',async()=>{const f=fixture();f.deps.verify=async()=>false;f.deps.dispatchTick=async d=>{await assert.rejects(()=>d.prepare({...request,recipeId:'other'}),/SCHEDULER_CANDIDATE_DENIED/);const c=await d.prepare(request);assert.equal(await d.verifyCandidate(c),false);await assert.rejects(()=>d.publish(c,{...request,digest:hash}),/SCHEDULER_CANDIDATE_DENIED/);return {status:'TICK_COMPLETE',results:[]};};await runSchedulerTick(f.deps);assert.ok(!f.calls.includes('publish'));});
 test('expired publishing lease is quarantined without losing digest; CAS conflict stops recovery',async()=>{
  const row={id,requester:'github:32674233',title:'GitHub fix #471',status:'executing',version:2,leaseOwner:'old',leaseExpiresAt:'2026-11-28T11:00:00Z',dispatcher:{phase:'publishing',attempts:1,base,recipeId:request.recipeId,grantId:'grant-1',digest:hash,provenance:[{outcome:'CANDIDATE_VERIFIED'}]}};
- let saved;const store={save:async(next,version)=>{assert.equal(version,2);saved=next;return next;}};
+ let saved;const store={save:(next,version)=>{assert.equal(version,2);saved=next;return Promise.resolve({...next,version:version+1});}};
  assert.equal(await quarantineExpired({rows:[row],store,now:Date.parse('2026-11-28T12:00:00Z')}),1);assert.equal(saved.status,'reconciliation-required');assert.equal(saved.dispatcher.digest,hash);assert.equal(saved.dispatcher.phase,'quarantined');assert.equal(saved.dispatcher.provenance.at(-1).outcome,'RECONCILIATION_REQUIRED');assert.equal(saved.leaseOwner,undefined);
  await assert.rejects(()=>quarantineExpired({rows:[row],store:{save:async()=>null},now:Date.parse('2026-11-28T12:00:00Z')}),/SCHEDULER_RECOVERY_INCOMPLETE/);
 });
@@ -46,4 +46,14 @@ test('startup distinguishes a changed verified main from unsigned or unavailable
  }
  await assert.rejects(checkSchedulerStartup({sourceSha:base,readMain:async()=>{throw Error('upstream');}}),/^Error: SCHEDULER_SOURCE_DENIED$/);
  await assert.rejects(checkSchedulerStartup({sourceSha:'invalid',readMain:async()=>assert.fail('must not read')}),/^Error: SCHEDULER_SOURCE_DENIED$/);
+});
+
+test('expired work cannot count as quarantined without its exact persisted receipt',async()=>{
+ const now=Date.parse('2026-11-28T12:00:00Z');
+ const row={id,requester:'github:32674233',title:'GitHub fix #471',status:'executing',version:2,leaseOwner:'old',leaseExpiresAt:'2026-11-28T11:00:00Z',
+   dispatcher:{phase:'publishing',attempts:1,base,recipeId:request.recipeId,grantId:'grant-1',digest:hash,provenance:[]}};
+ for(const change of [{dispatcher:{}},{version:2},{leaseOwner:'other'},{requester:'other'},{status:'executing'},{verificationState:'verified'}]){
+   const store={save:(next,version)=>Promise.resolve({...next,version:version+1,...change})};
+   await assert.rejects(quarantineExpired({rows:[row],store,now}),/SCHEDULER_RECOVERY_INCOMPLETE/);
+ }
 });
