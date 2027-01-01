@@ -70,8 +70,8 @@ signed main, grant, revocation, remaining lease and independent approval.
 The four reviewed recipe paths share `repair-test-process.mjs`. It runs the
 Node TAP tests without a shell, passes only `CI=true`, and keeps each recipe's
 timeout and per-stream byte limits. POSIX runners use a dedicated process
-group. Timeout, output overflow, a leaked group after test exit, or a signal
-invalidates the proof. Windows only stops the direct child. Separate sessions,
+group. A failed start, timeout, output overflow, a leaked group after test exit, or a
+signal invalidates the proof. Windows only stops the direct child. Separate sessions,
 abrupt supervisor death, filesystem access and network egress still need
 independent host containment. Only use reviewed inputs on disposable checkouts.
 

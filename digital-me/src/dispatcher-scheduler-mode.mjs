@@ -16,9 +16,12 @@ export function resolveSchedulerMode(env,pem){
 function validEligibleCount(value){
   return Number.isSafeInteger(value)&&value>=0&&value<=100;
 }
-export function publicationHandoff({mode,eligibleMissions,failed}){
+function requireTick(mode,eligibleMissions){
   if(mode!=='routine'&&mode!=='publish')fail('DISPATCHER_MODE_INVALID');
   if(!validEligibleCount(eligibleMissions))fail('DISPATCHER_ELIGIBLE_COUNT_INVALID');
+}
+export function publicationHandoff({mode,eligibleMissions,failed}){
+  requireTick(mode,eligibleMissions);
   if(failed!==false)return {publicationRequired:false,status:'TICK_FAILED'};
   if(mode==='publish')return {publicationRequired:false,status:'PUBLISH_JOB'};
   return eligibleMissions>0?{publicationRequired:true,status:'PUBLICATION_APPROVAL_REQUIRED'}

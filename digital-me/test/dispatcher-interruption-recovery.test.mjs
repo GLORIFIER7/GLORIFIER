@@ -255,16 +255,16 @@ test('an acknowledgement missing the saved receipt cannot count as recovered',as
 test('a prior attempt and JSONB key reordering preserve one valid recovery receipt',async()=>{
   const row=stopped({attempts:2,intent:true});
   row.dispatcher.provenance.unshift(...stopped().dispatcher.provenance);
-  const f=world([row],async()=>({status:'DRAFT',pr:41,head,signatureVerified:true,ciJobsCreated:true}));
-  const store={...f.store,save:async(next,version)=>{
-    const saved=await f.store.save(next,version);
+  const fixture=world([row],()=>Promise.resolve({status:'DRAFT',pr:41,head,signatureVerified:true,ciJobsCreated:true}));
+  const store={...fixture.store,save:async(next,version)=>{
+    const saved=await fixture.store.save(next,version);
     return {...saved,dispatcher:Object.fromEntries(Object.entries(saved.dispatcher).reverse())};
   }};
-  assert.deepEqual(await f.run({store}),{...none,adopted:1});
-  assert.equal(f.row().dispatcher.provenance.length,5);
-  assert.equal(f.row().dispatcher.provenance.at(-1).outcome,'SIGNED_DRAFT_VERIFIED');
-  assert.deepEqual(await f.run({store}),{...none,raced:1});
-  assert.deepEqual(f.writes,[missionId()]);
+  assert.deepEqual(await fixture.run({store}),{...none,adopted:1});
+  assert.equal(fixture.row().dispatcher.provenance.length,5);
+  assert.equal(fixture.row().dispatcher.provenance.at(-1).outcome,'SIGNED_DRAFT_VERIFIED');
+  assert.deepEqual(await fixture.run({store}),{...none,raced:1});
+  assert.deepEqual(fixture.writes,[missionId()]);
 });
 
 test('interruption receipt ordering and independent proof gates remain fail closed',()=>{

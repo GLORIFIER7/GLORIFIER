@@ -28,7 +28,7 @@ test('unknown expired recipe is quarantined without trusting its identifier or s
  const {quarantineExpired}=await import('../src/dispatcher-scheduler-runtime.mjs');
  const bad=row(missionId,'unreviewed'),good=row('mission-coding-'+'d'.repeat(64),'dispatcher-receipt-limit');
  const rows=[bad,good],saved=new Map();let writes=0,ticks=0;
- const store={save:async(next,version)=>{assert.equal(version,2);assert.equal(next.status,'reconciliation-required');assert.equal(next.leaseOwner,undefined);assert.equal(next.leaseExpiresAt,undefined);saved.set(next.id,next);writes++;return {...next,version:version+1};}};
+ const store={save:(next,version)=>{assert.equal(version,2);assert.equal(next.status,'reconciliation-required');assert.equal(next.leaseOwner,undefined);assert.equal(next.leaseExpiresAt,undefined);saved.set(next.id,next);writes++;return Promise.resolve({...next,version:version+1});}};
  const d={enabled:true,sourceSha:base,readMain:async()=>({sha:base,verified:true,reason:'valid'}),recoverExpired:()=>quarantineExpired({rows:rows.filter(r=>!saved.has(r.id)),store,now}),dispatchTick:async()=>{ticks++;return {status:'TICK_COMPLETE',results:[{status:'ALREADY_APPLIED'}]};}};
  assert.equal((await runSchedulerTick(d)).recovered,2);assert.equal((await runSchedulerTick(d)).recovered,0);assert.equal(ticks,2);assert.equal(writes,2);
  const unknown=saved.get(bad.id).dispatcher.provenance.at(-1),reviewed=saved.get(good.id).dispatcher.provenance.at(-1);

@@ -33,7 +33,7 @@ const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const positive=v=>Number.isSafeInteger(v)&&v>0;
 const issuedAt=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)&&
-  Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value?Date.parse(value):NaN;
+  Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value?Date.parse(value):Number.NaN;
 
 // WorkerAutopilotMissionStore returns the actual payload from UPDATE ... RETURNING.
 // A version alone does not confirm that the quarantine or evidence was preserved.
@@ -68,9 +68,10 @@ function validClaim(claim){
   return /^github-run-\d+$/.test(claim.workerId??'')&&claim.phase==='preparing'&&claim.outcome==='CLAIMED'&&
     !Object.hasOwn(claim,'candidateDigest');
 }
+const holds=(record,expected)=>Object.entries(expected).every(([key,value])=>record?.[key]===value);
 function matchesMission(event,row,d){
-  return event?.schemaVersion===1&&event.repository===repo&&event.missionId===row.id&&
-    event.attempt===d.attempts&&event.base===d.base&&event.recipeId===d.recipeId&&event.grantId===d.grantId;
+  return holds(event,{schemaVersion:1,repository:repo,missionId:row.id,attempt:d.attempts,
+    base:d.base,recipeId:d.recipeId,grantId:d.grantId});
 }
 function currentReceipt(event,claim,now){
   return event.workerId===claim.workerId&&event.maximumCostMicrousd===0&&issuedAt(event.at)<=now;
@@ -108,11 +109,15 @@ function removeQuarantineReceipt(d,events){
   const last=events.pop();
   return last.phase==='quarantined'&&last.outcome==='RECONCILIATION_REQUIRED'&&last.candidateDigest===d.digest;
 }
+function stoppedAttempt(row,d,events,now){
+  return ['preparing','publishing','quarantined'].includes(d.phase)&&
+    stoppedLease(row,d,events[0],now)&&removeQuarantineReceipt(d,events);
+}
 function verifiedIntent(d,events){
   if(d.phase==='preparing'||events.length!==2||!hash(d.digest))return false;
   const intent=events[1];
-  return intent.phase==='publishing'&&intent.outcome==='CANDIDATE_VERIFIED'&&intent.candidateDigest===d.digest&&
-    ['baselinePassed','redReproduced','greenPassed','independentVerifierPassed'].every(key=>intent.candidateVerification?.[key]===true);
+  return holds(intent,{phase:'publishing',outcome:'CANDIDATE_VERIFIED',candidateDigest:d.digest})&&
+    holds(intent.candidateVerification,{baselinePassed:true,redReproduced:true,greenPassed:true,independentVerifierPassed:true});
 }
 function publicationState(d,events,spent,now){
   if(!Object.hasOwn(d,'digest')){
@@ -135,9 +140,7 @@ export function readInterruption(row,now){
   const events=currentAttempt(row,d,now);
   if(!events)return null;
   if(row.status==='blocked')return exhaustedMission(row,d,events,spent);
-  if(!['preparing','publishing','quarantined'].includes(d.phase))return null;
-  if(!stoppedLease(row,d,events[0],now)||!removeQuarantineReceipt(d,events))return null;
-  return publicationState(d,events,spent,now);
+  return stoppedAttempt(row,d,events,now)?publicationState(d,events,spent,now):null;
 }
 
 function settle(row,{now,workerId,phase,status,outcome,extra={},details={}}){

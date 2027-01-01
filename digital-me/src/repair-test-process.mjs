@@ -49,19 +49,27 @@ function executeProof(cwd, paths, timeout, maxBuffer) {
     const child = spawn(process.execPath, ['--test', '--test-reporter=tap', ...paths], {
       cwd, env: { CI: 'true' }, shell: false, detached: grouped, stdio: ['ignore', 'pipe', 'pipe'],
     });
+    // With no file handle left, Node returns a child without pipes and reports the
+    // failed start as an 'error' event. That is a failed proof, never a crash here.
+    const streams = [child.stdout, child.stderr].filter(Boolean);
     const chunks = [];
     let failed = false, exited = false;
 
     // On POSIX detached gives the test runner its own process group. Stop
     // descendants even if the leader exited cleanly and closed its pipes.
     // Never send a group signal without a successfully allocated child PID.
+    function stopGroup() {
+      process.kill(-child.pid, 'SIGKILL');
+      failed = true; // an otherwise successful proof leaked a process
+    }
+    function stopChild() {
+      if (!exited) child.kill('SIGKILL');
+    }
+    const stopProof = grouped ? stopGroup : stopChild;
     function stop() {
       if (!safePid(child.pid)) return;
       try {
-        if (grouped) {
-          process.kill(-child.pid, 'SIGKILL');
-          failed = true; // an otherwise successful proof leaked a process
-        } else if (!exited) child.kill('SIGKILL');
+        stopProof();
       } catch (error) {
         if (error.code !== 'ESRCH') failed = true;
       }
@@ -69,8 +77,7 @@ function executeProof(cwd, paths, timeout, maxBuffer) {
     function cancel() {
       if (!failed && !exited) stop();
       failed = true;
-      child.stdout.destroy();
-      child.stderr.destroy();
+      for (const stream of streams) stream.destroy();
     }
 
     const deadline = setTimeout(cancel, timeout);
@@ -89,8 +96,7 @@ function executeProof(cwd, paths, timeout, maxBuffer) {
         if (stream === child.stdout) chunks.push(chunk);
       });
     }
-    collect(child.stdout);
-    collect(child.stderr);
+    streams.forEach(collect);
     child.once('error', cancel);
     child.once('exit', () => {
       exited = true;
