@@ -3,7 +3,7 @@ import {
   isOpenMission, missionStatus, missionVerdict, reusedKeyMessage, stageName, stageState, unsettledSteps,
   type MissionReport, type MissionSummary,
 } from '../lib/mission-screen';
-import { isKnownEmpty, listReadProblem } from '../lib/screen-results';
+import { listReadProblem } from '../lib/screen-results';
 
 const button = 'min-h-11 rounded-sm border border-slate-700 px-3 text-xs text-slate-200 hover:bg-slate-900 disabled:opacity-50';
 const field = 'mt-1 block w-full rounded-sm border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100';
@@ -95,6 +95,60 @@ export const MissionReportButton: React.FC<ReportButtonProps> = ({ available, se
   );
 };
 
+type MissionListProps = {
+  missions: MissionSummary[];
+  closeoutAvailable: boolean;
+  report: MissionReport | null;
+  busy: boolean;
+  onRead: (id: string) => void;
+  onDecide: (path: string, body: object) => void;
+};
+
+function missionListAnswer(answer: unknown) {
+  const payload = answer as { ok?: boolean; missions?: MissionSummary[]; control?: { closeoutAvailable?: boolean } } | null;
+  if (payload?.ok !== true || !Array.isArray(payload.missions)) throw new Error('The mission list was not confirmed.');
+  return { missions: payload.missions, closeoutAvailable: payload.control?.closeoutAvailable === true };
+}
+
+function reportForMission(report: MissionReport | null, missionId: string, available: boolean) {
+  return available && report?.missionId === missionId ? report : null;
+}
+
+function openMissionError(mission: MissionSummary) {
+  return isOpenMission(mission.status) ? mission.lastError : null;
+}
+
+/** Render a report only for the selected mission after a successful list read. */
+const MissionCard: React.FC<Omit<MissionListProps, 'missions'> & { mission: MissionSummary }> =
+  ({ mission, closeoutAvailable, report, busy, onRead, onDecide }) => {
+    const visibleReport = reportForMission(report, mission.id, closeoutAvailable);
+    const lastError = openMissionError(mission);
+    return (
+      <article className="rounded-sm border border-slate-800 bg-slate-900/50 p-4">
+        <div className="font-semibold">{mission.title}</div>
+        <p className="mt-1 text-xs text-slate-400">{missionStatus(mission.status)} · {new Date(mission.updatedAt).toLocaleString()} · <span className="break-all">{mission.id}</span></p>
+        {lastError && <p className="mt-1 text-xs text-amber-200">{lastError}</p>}
+        <MissionReportButton available={closeoutAvailable} selected={Boolean(visibleReport)} busy={busy} title={mission.title} onRead={() => onRead(mission.id)} />
+        {visibleReport && (
+          <MissionReportView key={visibleReport.reportSha256} report={visibleReport} busy={busy}
+            onCancel={reason => onDecide('cancel', { reason })}
+            onReconcile={decisions => onDecide('reconcile', { decisions })}
+            onReview={decision => onDecide('review', { decision, reportSha256: visibleReport.reportSha256 })} />
+        )}
+      </article>
+    );
+  };
+
+/** This component is mounted only after the server confirms the mission list. */
+const MissionList: React.FC<MissionListProps> = ({ missions, ...props }) => (
+  <>
+    {!props.closeoutAvailable && <p className="text-sm text-slate-400">Mission reports and close-out actions are unavailable on this server.</p>}
+    {missions.length === 0
+      ? <p className="text-sm text-slate-400">No missions yet.</p>
+      : missions.map(mission => <MissionCard key={mission.id} mission={mission} {...props} />)}
+  </>
+);
+
 /** Ask for a mission, follow it, stop it and read its report. The server allows this for the owner only. */
 export const MissionControl: React.FC = () => {
   const [missions, setMissions] = useState<MissionSummary[]>([]);
@@ -111,12 +165,10 @@ export const MissionControl: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const answer = await request('');
-      if (answer.ok !== true || !Array.isArray(answer.missions)) throw new Error('The mission list was not confirmed.');
-      const available = answer.control?.closeoutAvailable === true;
+      const answer = missionListAnswer(await request(''));
       setMissions(answer.missions);
-      setCloseoutAvailable(available);
-      if (!available) setReport(null);
+      setCloseoutAvailable(answer.closeoutAvailable);
+      if (!answer.closeoutAvailable) setReport(null);
       setProblem('');
     } catch (error) {
       setMissions([]);
@@ -164,39 +216,23 @@ export const MissionControl: React.FC = () => {
     return missionVerdict(answer.report);
   });
 
+  const listConfirmed = !loading && !problem;
   return (
     <section aria-label="Missions" className="mt-6 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl font-bold">Missions</h2>
-        <button type="button" className={button} disabled={loading || busy} onClick={() => void load()}>Refresh missions</button>
+        <button type="button" className={button} disabled={loading || busy} onClick={load}>Refresh missions</button>
       </div>
       {[problem, message].filter(Boolean).map(line => <div key={line} role="status" className="rounded-sm border border-slate-800 p-3 text-xs">{line}</div>)}
-      {!loading && !problem && (
-        <div className="text-xs">
-          <label className="block">What should be done?<textarea className={field} rows={3} maxLength={20_000} value={objective} onChange={event => setObjective(event.target.value)} /></label>
-          <button type="button" className={`${button} mt-2`} disabled={busy || !objective.trim()} onClick={() => void create()}>Ask for this mission</button>
-        </div>
+      {listConfirmed && (
+        <>
+          <div className="text-xs">
+            <label className="block">What should be done?<textarea className={field} rows={3} maxLength={20_000} value={objective} onChange={event => setObjective(event.target.value)} /></label>
+            <button type="button" className={`${button} mt-2`} disabled={busy || !objective.trim()} onClick={create}>Ask for this mission</button>
+          </div>
+          <MissionList missions={missions} closeoutAvailable={closeoutAvailable} report={report} busy={busy} onRead={read} onDecide={decide} />
+        </>
       )}
-      {!loading && !problem && !closeoutAvailable && (
-        <p className="text-sm text-slate-400">Mission reports and close-out actions are unavailable on this server.</p>
-      )}
-      {isKnownEmpty({ loading, problem, count: missions.length })
-        ? <p className="text-sm text-slate-400">No missions yet.</p>
-        : !loading && !problem && missions.map(mission => (
-          <article key={mission.id} className="rounded-sm border border-slate-800 bg-slate-900/50 p-4">
-            <div className="font-semibold">{mission.title}</div>
-            <p className="mt-1 text-xs text-slate-400">{missionStatus(mission.status)} · {new Date(mission.updatedAt).toLocaleString()} · <span className="break-all">{mission.id}</span></p>
-            {isOpenMission(mission.status) && mission.lastError && <p className="mt-1 text-xs text-amber-200">{mission.lastError}</p>}
-            <MissionReportButton available={closeoutAvailable} selected={report?.missionId === mission.id}
-              busy={busy} title={mission.title} onRead={() => void read(mission.id)} />
-            {closeoutAvailable && report?.missionId === mission.id && (
-              <MissionReportView key={report.reportSha256} report={report} busy={busy}
-                  onCancel={reason => void decide('cancel', { reason })}
-                  onReconcile={decisions => void decide('reconcile', { decisions })}
-                  onReview={decision => void decide('review', { decision, reportSha256: report.reportSha256 })} />
-            )}
-          </article>
-        ))}
     </section>
   );
 };
