@@ -26,3 +26,15 @@ test('a routine tick asks for the signing job only when a granted mission waits'
   for(const mode of [undefined,'','unknown','Routine'])
     assert.throws(()=>publicationOutput({mode,eligibleMissions:0}),/DISPATCHER_MODE_INVALID/);
 });
+
+test('keyless handoff distinguishes pending approval from an empty queue and never claims execution',async()=>{
+  const {publicationHandoff}=await import('../src/dispatcher-scheduler-mode.mjs');
+  const waiting=publicationHandoff({mode:'routine',eligibleMissions:1,failed:false});
+  assert.deepEqual(waiting,{publicationRequired:true,status:'PUBLICATION_APPROVAL_REQUIRED'});
+  assert.equal(publicationHandoff({mode:'routine',eligibleMissions:0,failed:false}).status,'NO_ELIGIBLE_MISSION');
+  for(const failed of [true,undefined]){
+    assert.deepEqual(publicationHandoff({mode:'routine',eligibleMissions:1,failed}),{publicationRequired:false,status:'TICK_FAILED'});
+  }
+  assert.deepEqual(publicationHandoff({mode:'publish',eligibleMissions:1,failed:false}),{publicationRequired:false,status:'PUBLISH_JOB'});
+  assert.throws(()=>publicationHandoff({mode:'routine',eligibleMissions:101,failed:false}));
+});
