@@ -76,6 +76,17 @@ test('CLI refuses redirects, failure bodies, false JSON and echoed credentials w
   assert.equal(testServer.calls.length, 5);
 });
 
+test('CLI reads a full page of large missions, and still bounds every other answer', async t => {
+  // One page of the server: 50 missions, each with the longest objective in a three-byte script.
+  const missions = Array.from({ length: 50 }, (_, index) => ({ id: `mission-${index}`, objective: 'ກ'.repeat(20_000) }));
+  const testServer = await fixture(t, (_req, res) => json(res, 200, { ok: true, missions }));
+  const listed = await testServer.invoke(['missions']);
+  assert.equal(listed.exit, 0, listed.err.join(''));
+  assert.deepEqual(JSON.parse(listed.out[0]).result.missions, missions);
+  const refused = await testServer.invoke(['status']);
+  assert.equal(refused.exit, 1);
+  assert.match(refused.err[0], /exceeded the size limit/);
+});
 
 test('CLI rejects a misleading admission receipt and is runnable through an npm-bin symlink', async t => {
   const testServer = await fixture(t, (_req, res) => json(res, 201, { ok: true, accepted: true, executionStarted: true, mission: { id: 'mission-test' } }));
