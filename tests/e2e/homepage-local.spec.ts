@@ -248,7 +248,7 @@ test('evidence scoping survives navigation on the homepage and workspace', async
 test('workspace mission controls hide stale records when authorization is lost', async ({ page }) => {
   await signInBeforeLoading(page);
   let denied = false;
-  await page.route('**/api/autopilot/missions', async route => {
+  await page.route('**/api/autopilot/missions', route => {
     if (route.request().method() !== 'GET') return route.fallback();
     if (denied) return route.fulfill({ status: 403, json: { ok: false } });
     return route.fulfill({ json: { ok: true, control: { closeoutAvailable: false }, missions: [{
@@ -264,6 +264,45 @@ test('workspace mission controls hide stale records when authorization is lost',
   await missions.getByRole('button', { name: 'Refresh missions' }).click();
   await expect(missions.getByText('Private fixture mission')).toHaveCount(0);
   await expect(missions.getByRole('button', { name: 'Ask for this mission' })).toHaveCount(0);
+});
+
+test('reading the missions again keeps what the owner has typed', async ({ page }) => {
+  await signInBeforeLoading(page);
+  let answerList = () => {};
+  let held = Promise.resolve();
+  await page.route('**/api/autopilot/missions', async route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    await held;
+    return route.fulfill({ json: { ok: true, control: { closeoutAvailable: true }, missions: [{
+      id: 'mission-fixture', title: 'Fixture mission', status: 'reconciliation-required', updatedAt: '2027-01-01T00:00:00.000Z',
+    }] } });
+  });
+  await page.route('**/api/autopilot/missions/mission-fixture/report', route => route.fulfill({ json: { ok: true, report: {
+    missionId: 'mission-fixture', final: false, status: 'reconciliation-required', reportSha256: 'a'.repeat(64),
+    endToEndComplete: false, outstanding: [], stages: [],
+    record: { steps: [{ id: 'step-1', objective: 'Write the file', status: 'reconciliation-required' }] },
+  } } }));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open workspace' }).click();
+  const missions = page.getByRole('region', { name: 'Missions' });
+  await missions.getByRole('button', { name: 'Open report for Fixture mission' }).click();
+  const evidence = missions.getByLabel('Where you saw that for step step-1');
+  const objective = missions.getByLabel('What should be done?');
+  await evidence.fill('commit 1234');
+  await objective.fill('The next mission');
+
+  for (const name of ['Refresh missions', 'Refresh report for Fixture mission']) {
+    held = new Promise(resolve => { answerList = resolve; });
+    await missions.getByRole('button', { name }).click();
+    // While the list is read again, everything stays in place and nothing can be sent.
+    await expect(missions.getByRole('button', { name: 'Refresh missions' })).toBeDisabled();
+    await expect(missions.getByRole('button', { name: 'Ask for this mission' })).toBeDisabled();
+    await expect(evidence).toHaveValue('commit 1234');
+    answerList();
+    await expect(missions.getByRole('button', { name: 'Refresh missions' })).toBeEnabled();
+    await expect(evidence).toHaveValue('commit 1234');
+    await expect(objective).toHaveValue('The next mission');
+  }
 });
 
 test('the logo returns a scrolled visitor to the introduction', async ({ page }) => {

@@ -97,7 +97,8 @@ export const MissionReportButton: React.FC<ReportButtonProps> = ({ available, se
 
 /** Ask for a mission, follow it, stop it and read its report. The server allows this for the owner only. */
 export const MissionControl: React.FC = () => {
-  const [missions, setMissions] = useState<MissionSummary[]>([]);
+  // The last confirmed list. Null until the server confirms one, and again once it refuses or answers wrongly.
+  const [missions, setMissions] = useState<MissionSummary[] | null>(null);
   const [closeoutAvailable, setCloseoutAvailable] = useState(false);
   const [report, setReport] = useState<MissionReport | null>(null);
   const [objective, setObjective] = useState('');
@@ -119,7 +120,7 @@ export const MissionControl: React.FC = () => {
       if (!available) setReport(null);
       setProblem('');
     } catch (error) {
-      setMissions([]);
+      setMissions(null);
       setCloseoutAvailable(false);
       setReport(null);
       setProblem(error instanceof Error ? error.message : 'The missions could not be read.');
@@ -164,33 +165,41 @@ export const MissionControl: React.FC = () => {
     return missionVerdict(answer.report);
   });
 
+  const refresh = () => {
+    setMessage('');
+    return load();
+  };
+  // A refresh keeps the confirmed list on the screen, because taking it away would drop what the owner has typed.
+  // Nothing can be sent until the new answer is here.
+  const waiting = busy || loading;
+
   return (
     <section aria-label="Missions" className="mt-6 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl font-bold">Missions</h2>
-        <button type="button" className={button} disabled={loading || busy} onClick={() => void load()}>Refresh missions</button>
+        <button type="button" className={button} disabled={waiting} onClick={refresh}>Refresh missions</button>
       </div>
       {[problem, message].filter(Boolean).map(line => <div key={line} role="status" className="rounded-sm border border-slate-800 p-3 text-xs">{line}</div>)}
-      {!loading && !problem && (
+      {missions && (
         <div className="text-xs">
           <label className="block">What should be done?<textarea className={field} rows={3} maxLength={20_000} value={objective} onChange={event => setObjective(event.target.value)} /></label>
-          <button type="button" className={`${button} mt-2`} disabled={busy || !objective.trim()} onClick={() => void create()}>Ask for this mission</button>
+          <button type="button" className={`${button} mt-2`} disabled={waiting || !objective.trim()} onClick={() => void create()}>Ask for this mission</button>
         </div>
       )}
-      {!loading && !problem && !closeoutAvailable && (
+      {missions && !closeoutAvailable && (
         <p className="text-sm text-slate-400">Mission reports and close-out actions are unavailable on this server.</p>
       )}
-      {isKnownEmpty({ loading, problem, count: missions.length })
+      {isKnownEmpty({ loading, problem, count: missions?.length ?? 0 })
         ? <p className="text-sm text-slate-400">No missions yet.</p>
-        : !loading && !problem && missions.map(mission => (
+        : missions?.map(mission => (
           <article key={mission.id} className="rounded-sm border border-slate-800 bg-slate-900/50 p-4">
             <div className="font-semibold">{mission.title}</div>
             <p className="mt-1 text-xs text-slate-400">{missionStatus(mission.status)} · {new Date(mission.updatedAt).toLocaleString()} · <span className="break-all">{mission.id}</span></p>
             {isOpenMission(mission.status) && mission.lastError && <p className="mt-1 text-xs text-amber-200">{mission.lastError}</p>}
             <MissionReportButton available={closeoutAvailable} selected={report?.missionId === mission.id}
-              busy={busy} title={mission.title} onRead={() => void read(mission.id)} />
+              busy={waiting} title={mission.title} onRead={() => void read(mission.id)} />
             {closeoutAvailable && report?.missionId === mission.id && (
-              <MissionReportView key={report.reportSha256} report={report} busy={busy}
+              <MissionReportView key={report.reportSha256} report={report} busy={waiting}
                   onCancel={reason => void decide('cancel', { reason })}
                   onReconcile={decisions => void decide('reconcile', { decisions })}
                   onReview={decision => void decide('review', { decision, reportSha256: report.reportSha256 })} />
