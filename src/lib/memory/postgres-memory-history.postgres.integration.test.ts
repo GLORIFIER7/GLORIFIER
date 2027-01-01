@@ -272,6 +272,9 @@ test('a linked import cannot start with a missing predecessor, but a migrated an
   assert.deepEqual(await store.history(mine, 'note'), [legacy]);
   assert.deepEqual(await store.history(mine, 'note', 1, 2), []);
   assert.deepEqual(await store.history(mine, 'note', 1, 1), []);
+  const revised = await store.revise(draft('note', { content: 'after migrated anchor' }), digest(legacy));
+  assert.equal(revised.outcome, 'stored');
+  assert.deepEqual(await store.history(mine, 'note', 1, 1), []);
   assert.deepEqual(await store.get(mine, 'unrelated'), unrelated);
 });
 
@@ -755,6 +758,17 @@ test('history refuses a missing successor, stale pointer or orphaned revision', 
   await assert.rejects(store.history(mine, key, 1), /stored memory history integrity/);
   await pool.query('DELETE FROM glorifier_memory_heads');
   await assert.rejects(store.history(mine, key, 1), /stored memory history integrity/);
+});
+
+test('history refuses an empty cursor page after predecessor deletion', async () => {
+  const key = 'missing-before-cursor';
+  const first = await stored(draft(key));
+  const second = (await store.revise(draft(key, { content: 'second' }), digest(first))).record!;
+  await store.revise(draft(key, { content: 'third' }), digest(second));
+  await pool.query('DELETE FROM glorifier_memory_revisions WHERE version <= 2');
+  const before = await everything();
+  await assert.rejects(store.history(mine, key, 1, 2), /stored memory history integrity/);
+  assert.deepEqual(await everything(), before);
 });
 
 test('duplicate lookup refuses tampered or dangling head instead of returning a false duplicate', async () => {

@@ -283,22 +283,52 @@ export class PostgresMemoryHistoryStore {
     // NULL is the first-page cursor; even the largest safe integer is a real revision.
     const { rows } = await this.transaction(query => query(`SELECT page.memory_key AS "memoryKey", page.version,
         page.revision_sha256 AS "revisionSha256", page.line, head.record_id AS "headRecordId",
-        head.version AS "headVersion", head.revision_sha256 AS "headSha256"
+        head.version AS "headVersion", head.revision_sha256 AS "headSha256",
+        anchor.version AS "anchorVersion", anchor.line AS "anchorLine", anchor.revision_sha256 AS "anchorSha256",
+        current_revision.line AS "headLine", current_revision.revision_sha256 AS "headRevisionSha256"
       FROM (
         SELECT memory_key, version, revision_sha256, line FROM glorifier_memory_revisions
         WHERE ${scopeFilter} AND memory_key = $3 AND ($4::bigint IS NULL OR version <= $4) ORDER BY version DESC LIMIT $5
       ) page FULL JOIN (
         SELECT memory_key, record_id, version, revision_sha256 FROM glorifier_memory_heads
         WHERE ${scopeFilter} AND memory_key = $3
-      ) head USING (memory_key) ORDER BY page.version DESC`,
+      ) head USING (memory_key)
+      LEFT JOIN LATERAL (
+        SELECT version, line, revision_sha256 FROM glorifier_memory_revisions
+        WHERE page.version IS NULL AND $4::bigint IS NOT NULL
+          AND ${scopeFilter} AND memory_key = $3 ORDER BY version ASC LIMIT 1
+      ) anchor ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT line, revision_sha256 FROM glorifier_memory_revisions
+        WHERE page.version IS NULL AND $4::bigint IS NOT NULL
+          AND ${scopeFilter} AND memory_key = $3 AND version = head.version
+      ) current_revision ON TRUE
+      ORDER BY page.version DESC`,
     [scope.tenantId, scope.subjectId, memoryKey, beforeVersion ?? null, bounded + 1]));
     const error = () => new Error('stored memory history integrity check failed');
     const records: MemoryRecordV2[] = [];
     let newer: MemoryRecordV2 | undefined;
     for (const row of rows) {
       if (records.length === bounded) break;
-      // A migrated anchor may start at a version above the requested cursor.
-      if (row.version === null && beforeVersion !== undefined && Number(row.headVersion) > beforeVersion) return [];
+      // An empty page below a migrated anchor is legitimate only if the anchor
+      // and the current head exist and validate in the same read snapshot.
+      if (row.version === null && beforeVersion !== undefined && Number(row.headVersion) > beforeVersion) {
+        const verify = (line: unknown, version: unknown, digest: unknown) => {
+          if (typeof line !== 'string') throw error();
+          let record: MemoryRecordV2;
+          try { record = parseMemoryLineV2(Buffer.from(line)); } catch { throw error(); }
+          if (record.tenantId !== scope.tenantId || record.subjectId !== scope.subjectId ||
+              record.memoryKey !== memoryKey || record.recordId !== row.headRecordId ||
+              String(record.version) !== String(version) || memoryRevisionSha256(record) !== digest) throw error();
+          return record;
+        };
+        const anchor = verify(row.anchorLine, row.anchorVersion, row.anchorSha256);
+        const head = verify(row.headLine, row.headVersion, row.headRevisionSha256);
+        if (anchor.version <= beforeVersion || anchor.version > head.version || anchor.supersedesSha256 !== null ||
+            row.headRevisionSha256 !== row.headSha256 ||
+            (anchor.version === head.version && row.anchorSha256 !== row.headSha256)) throw error();
+        return [];
+      }
       if (typeof row.line !== 'string') throw error();
       let record: MemoryRecordV2;
       try { record = parseMemoryLineV2(Buffer.from(row.line)); } catch { throw error(); }
