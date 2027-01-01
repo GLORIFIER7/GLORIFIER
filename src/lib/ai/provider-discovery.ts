@@ -399,14 +399,14 @@ async function recordProviderInferenceVerification(definition: ProviderDefinitio
  }
 }
 // Keep MiMo out of probe definitions, environment reads, connection writes and telemetry.
-function disabledMiMo(): DiscoveredProvider {
+const disabledMiMo = (): DiscoveredProvider => {
   return {
     id: mimoProvider.id, name: mimoProvider.name, kind: 'native', endpoint: MIMO_BASE,
     configured: false, authenticated: false, authorization: 'not-configured',
     availability: 'unconfigured', capabilities: [], models: [], latencyMs: null,
     lastCheckedAt: null, cooldownUntil: null, reason: 'Disabled pending verified zero-cost access.',
   };
-}
+};
 
 export function getGlobalProviderDiscoverySnapshot():DiscoveredProvider[] {
  return definitions.map<DiscoveredProvider>(d => {

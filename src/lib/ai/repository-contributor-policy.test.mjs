@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import {
   buildRepositoryCouncilAssignments,
   evaluateRepositoryProviderAttestation,
@@ -401,6 +402,7 @@ test('runtime documentation specifies one consistent free-only inference gate', 
 });
 
 test('does not expose provider API keys or secrets in contributor status', () => {
+  const syntheticCanary = randomUUID();
   const env = {
     GLORIFIER_REPOSITORY_AI_FREE_ATTESTATIONS_JSON: JSON.stringify([
       attestation('gemini', 'vendor-free-tier', {
@@ -409,14 +411,14 @@ test('does not expose provider API keys or secrets in contributor status', () =>
         modelFree: true
       })
     ]),
-    GEMINI_API_KEY: 'must-never-be-returned'
+    GEMINI_API_KEY: syntheticCanary
   };
   const result = getRepositoryFreeContributorPolicy({
     env: { ...env, GLORIFIER_REPOSITORY_AI_FREE_ONLY: 'true', GLORIFIER_REPOSITORY_PUBLIC_CODE_EGRESS: 'true', GLORIFIER_MONTHLY_AI_BUDGET_USD: '0', GLORIFIER_PAID_INFERENCE_AUTHORIZED: 'false', GLORIFIER_ALLOW_EXTERNAL_DATA_EGRESS: 'false' },
     configuredProviders: [{ id: 'gemini', status: 'connected', models: ['gemini-free-model'] }],
     now: NOW
   });
-  assert.doesNotMatch(JSON.stringify(result), /must-never-be-returned/);
+  assert.equal(JSON.stringify(result).includes(syntheticCanary), false);
 });
 
 

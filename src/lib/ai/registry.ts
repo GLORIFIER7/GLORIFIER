@@ -517,7 +517,7 @@ export const executeThroughProviderRegistry = async (
   request: ProviderExecutionRequest,
 ): Promise<ProviderExecutionResult> => {
   if ((request.requiredProvider ?? request.preferredProvider) !== mimoProvider.id) {
-    return executeEnabledProviderRegistry(request);
+    return await executeEnabledProviderRegistry(request);
   }
   const policy = resolveExecutionPolicy(request);
   assertGovernedFallbackPolicy(policy);
