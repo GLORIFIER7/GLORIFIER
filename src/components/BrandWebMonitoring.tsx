@@ -12,7 +12,7 @@ function text(value: unknown): string {
 // until all three have responded with usable records.
 export async function loadBrandRecords(fetcher: typeof fetch = fetch) {
   const read = async (path: string): Promise<Record<string, unknown>[]> => {
-    const response = await fetcher('/api/brand-monitor/' + path, {
+    const response = await fetcher(path, {
       redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000),
     });
     if (response.status !== 200) throw new Error('Brand records unavailable');
@@ -22,7 +22,9 @@ export async function loadBrandRecords(fetcher: typeof fetch = fetch) {
     }
     return rows;
   };
-  const [terms, observations, alerts] = await Promise.all(['terms', 'observations', 'alerts'].map(read));
+  const [terms, observations, alerts] = await Promise.all([
+    '/api/brand-monitor/terms', '/api/brand-monitor/observations', '/api/brand-monitor/alerts',
+  ].map(read));
   return {
     terms: terms.flatMap(row => {
       if (!isBrandPhrase(row.term) || !isBrandTermId(row.id)) throw new Error('Invalid brand term');
