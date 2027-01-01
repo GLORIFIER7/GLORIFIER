@@ -23,8 +23,23 @@ export function dispatcherFailureReason(error) {
   // Node system errors such as ECONNREFUSED, ETIMEDOUT or EPIPE. Checked first,
   // because five-letter ones like EPIPE also fit the SQLSTATE shape below, and
   // no Postgres SQLSTATE class starts with E.
-  if (/^E[A-Z]{2,20}$/.test(code)) return { reason: 'network', code };
+  if (/^E[A-Z]{2,20}(?:_[A-Z]{2,20})?$/.test(code)) return { reason: 'network', code };
   // Postgres SQLSTATE codes are exactly five digits or upper-case letters.
   if (/^[0-9A-Z]{5}$/.test(code)) return { reason: 'database', sqlstate: code };
-  return { reason: 'unexpected' };
+  const check = lostDatabase(error?.message);
+  return check ? { reason: 'database', check } : { reason: 'unexpected' };
+}
+
+// The pg client reports a dropped, hanging or slow database by message alone, with
+// no code. Only these exact messages are known; what is printed is our own label.
+function lostDatabase(message) {
+  switch (message) {
+    case 'Connection terminated':
+    case 'Connection terminated unexpectedly':
+    case 'Client has encountered a connection error and is not queryable':
+      return 'CONNECTION_LOST';
+    case 'timeout expired': return 'CONNECT_TIMEOUT';
+    case 'Query read timeout': return 'QUERY_TIMEOUT';
+    default: return '';
+  }
 }
