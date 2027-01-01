@@ -23,14 +23,14 @@ const review = (overrides = {}, bytes = record, archive = sample) =>
 function noGrants(result) {
   assert.equal(result.evidence, 'NOT VERIFIED');
   for (const key of ['execution', 'publication', 'write', 'paidInference', 'merge', 'deployment']) {
-    assert.equal(result[key + 'Authorized'], false);
+    assert.equal(result[`${key}Authorized`], false);
   }
 }
 
 function refused(result) {
   assert.ok(['DISABLED', 'REJECTED'].includes(result.status), result.status);
-  assert.equal(result.node, undefined);
-  assert.equal(result.observation, undefined);
+  assert.equal(typeof result.node, 'undefined');
+  assert.equal(typeof result.observation, 'undefined');
   noGrants(result);
 }
 
@@ -70,7 +70,7 @@ test('all host fields must be supplied as own data properties', () => {
     delete missing[key];
     refused(reviewReaEvidence(missing, record, sample));
     refused(review({ [key]: false }));
-    Object.defineProperty(missing, key, { get() { assert.fail('getter'); } });
+    Object.defineProperty(missing, key, { get: () => assert.fail('getter') });
     refused(reviewReaEvidence(missing, record, sample));
   }
   refused(reviewReaEvidence(Object.create(host), record, sample));
@@ -96,11 +96,19 @@ test('bind the approved bytes, byte length, canonical time, and raw report separ
 function seal(prefix, value) {
   const encoded = JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
     ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : item);
-  return prefix + '_' + sha(encoded);
+  return `${prefix}_${sha(encoded)}`;
 }
 function refresh(object, key, prefix, extras = {}) {
   delete object[key];
   object[key] = seal(prefix, { ...object, ...extras });
+}
+function resealEvidence(data) {
+  const body = { ...data, subject: data.subject.identity };
+  delete body.evidence_format;
+  delete body.evidence_id;
+  delete body.caller_input_path;
+  delete body.caller_input_paths;
+  data.evidence_id = seal('ev', body);
 }
 function changed(mutate, overrides = {}, archive = sample) {
   const data = JSON.parse(record);
@@ -112,8 +120,7 @@ function changed(mutate, overrides = {}, archive = sample) {
   refresh(graph, 'graph_id', 'jag');
   semantic.application_graph_id = graph.graph_id;
   refresh(semantic, 'graph_id', 'jsrg');
-  const { evidence_format, evidence_id, subject, caller_input_path, caller_input_paths, ...body } = data;
-  data.evidence_id = seal('ev', { ...body, subject: subject.identity });
+  resealEvidence(data);
   const bytes = Buffer.from(JSON.stringify(data));
   return reviewReaEvidence({ ...host, ...overrides, recordSha256: sha(bytes) }, bytes, archive ?? undefined);
 }
@@ -132,43 +139,43 @@ test('mixed case and Unicode keys preserve REA evidence IDs across host locales'
 });
 
 test('rehashed contradictory artifact, graph and coverage claims are refused', () => {
-  assert.equal(changed(() => {}).status, 'REVIEW_ONLY');
+  assert.equal(changed(({ data }) => assert.equal(data.evidence_format, 2)).status, 'REVIEW_ONLY');
   const mutations = [
-    ({ data }) => data.evidence_format++,
-    ({ data }) => data.provider.version = '2',
-    ({ data }) => data.authority = 'analyst-inference',
-    ({ data }) => data.operation = 'other',
-    ({ data }) => data.raw_result = { text: 'private' },
-    ({ data }) => data.parameters.integrity_policy = 'record-and-continue',
-    ({ data }) => data.subject.identity.sha256 = 'a'.repeat(64),
+    ({ data }) => { data.evidence_format++; },
+    ({ data }) => { data.provider.version = '2'; },
+    ({ data }) => { data.authority = 'analyst-inference'; },
+    ({ data }) => { data.operation = 'other'; },
+    ({ data }) => { data.raw_result = { text: 'private' }; },
+    ({ data }) => { data.parameters.integrity_policy = 'record-and-continue'; },
+    ({ data }) => { data.subject.identity.sha256 = 'a'.repeat(64); },
     ({ data }) => data.evidence_links.push(data.evidence_id),
     ({ result }) => result.integrity_contradictions.push({}),
-    ({ result }) => result.inventory_graph_sha256 = 'b'.repeat(64),
-    ({ result }) => result.statistics.parsed_javascript_files = Number.MAX_SAFE_INTEGER,
-    ({ result }) => result.statistics.modules = -1,
-    ({ root }) => root.evidence.artifact.sha256 = '0'.repeat(64),
-    ({ root }) => root.properties.bytes++,
+    ({ result }) => { result.inventory_graph_sha256 = 'b'.repeat(64); },
+    ({ result }) => { result.statistics.parsed_javascript_files = Number.MAX_SAFE_INTEGER; },
+    ({ result }) => { result.statistics.modules = -1; },
+    ({ root }) => { root.evidence.artifact.sha256 = '0'.repeat(64); },
+    ({ root }) => { root.properties.bytes++; },
     ({ graph }) => graph.nodes.push(graph.nodes[0]),
-    ({ graph }) => graph.coverage.truncated = true,
-    ({ graph }) => graph.root_node_ids[0] = 'missing',
-    ({ semantic }) => semantic.root_artifact_sha256 = 'c'.repeat(64),
-    ({ semantic }) => semantic.nodes[0].application_node_ids = ['missing'],
-    ({ semantic }) => semantic.evidence_contexts = [],
-    ({ semantic }) => semantic.unknowns = [null],
-    ({ semantic }) => semantic.coverage.omitted_unknown_occurrences = -1,
-    ({ semantic }) => semantic.coverage.families[0].retained_relations = 400,
+    ({ graph }) => { graph.coverage.truncated = true; },
+    ({ graph }) => { graph.root_node_ids[0] = 'missing'; },
+    ({ semantic }) => { semantic.root_artifact_sha256 = 'c'.repeat(64); },
+    ({ semantic }) => { semantic.nodes[0].application_node_ids = ['missing']; },
+    ({ semantic }) => { semantic.evidence_contexts = []; },
+    ({ semantic }) => { semantic.unknowns = [null]; },
+    ({ semantic }) => { semantic.coverage.omitted_unknown_occurrences = -1; },
+    ({ semantic }) => { semantic.coverage.families[0].retained_relations = 400; },
     ({ semantic }) => semantic.coverage.families[0].unknown_ids.push('absent'),
-    ({ semantic }) => semantic.coverage.status = 'complete',
+    ({ semantic }) => { semantic.coverage.status = 'complete'; },
     ({ semantic }) => semantic.coverage.families.pop(),
   ];
   for (const mutate of mutations) assert.equal(changed(mutate).status, 'REJECTED', String(mutate));
 });
 
 test('unknowns propagate, missing Electron coverage cannot become an observed zero', () => {
-  const outcome = changed(({ semantic }) => semantic.coverage.families[0].status = 'unsupported');
+  const outcome = changed(({ semantic }) => { semantic.coverage.families[0].status = 'unsupported'; });
   assert.equal(outcome.node.payload.coverage, 'unknown');
   assert.equal(outcome.node.payload.analysis.ipcOperations, null);
-  const partial = changed(({ result }) => result.summary.electron_semantics = 'partial');
+  const partial = changed(({ result }) => { result.summary.electron_semantics = 'partial'; });
   assert.equal(partial.node.payload.analysis.ipcOperations, 0);
 });
 
@@ -183,6 +190,24 @@ test('a directory uses the approved inventory digest only and never reads the pa
   const ok = changed(directory, options, null);
   assert.equal(ok.node.payload.artifact.binding, 'host-inventory-only');
   assert.equal(ok.evidence, 'NOT VERIFIED');
+});
+
+test('caller spelling is hashed separately from the resolved subject and result', () => {
+  const relative = changed(({ data }) => { data.parameters.input_path = './sample.asar'; });
+  assert.equal(relative.status, 'REVIEW_ONLY');
+  assert.notEqual(relative.node.payload.evidenceId, review().node.payload.evidenceId);
+  assert.doesNotMatch(JSON.stringify(relative), /sample/);
+  refused(changed(({ data }) => { data.subject.local_path = '/different.asar'; }));
+  refused(changed(({ result }) => { result.input_path = '/different.asar'; }));
+});
+
+test('quoted separators, brackets and escapes do not count as JSON structure', () => {
+  const punctuation = changed(({ data }) => {
+    data.subject.name = String.raw`private\":\\${'[{,:'.repeat(45)}`;
+  });
+  assert.equal(punctuation.status, 'REVIEW_ONLY');
+  assert.equal(punctuation.node.payload.evidenceId, review().node.payload.evidenceId);
+  assert.doesNotMatch(JSON.stringify(punctuation), /private/);
 });
 
 test('record digest binds even excluded metadata, only safe fields leave the reader', () => {
@@ -201,9 +226,9 @@ test('record digest binds even excluded metadata, only safe fields leave the rea
 test('malformed UTF-8, depth, duplicate or escaped keys, oversize and shared memory are refused', () => {
   for (const bytes of [
     Buffer.from([255]), Buffer.alloc(0), Buffer.alloc(2 * 1024 * 1024 + 1),
-    Buffer.from('['.repeat(41) + ']'.repeat(41)),
-    Buffer.from('{"evidence_format":2,' + record.toString().slice(1)),
-    Buffer.from('{"evidence_\\u0066ormat":2,' + record.toString().slice(1)),
+    Buffer.from(`${'['.repeat(41)}${']'.repeat(41)}`),
+    Buffer.from(`{"evidence_format":2,${record.toString().slice(1)}`),
+    Buffer.from(`{"evidence_\\u0066ormat":2,${record.toString().slice(1)}`),
     Buffer.from(record.toString().replace('"modules":1', '"modules":1e500')),
     Buffer.from(new SharedArrayBuffer(record.length)),
   ]) refused(review({ recordSha256: sha(bytes) }, bytes));
@@ -233,9 +258,9 @@ test('linked semantic relations must point to known nodes and a real evidence co
   refused(changed(args => withRelation(args, { resolution: 'estimated' })));
   refused(changed(args => {
     withRelation(args);
-    for (const f of args.semantic.coverage.families) f.retained_relations = Number(f.family === 'timer');
+    for (const family of args.semantic.coverage.families) family.retained_relations = Number(family.family === 'timer');
   }));
-  refused(changed(({ semantic }) => semantic.nodes[0].evidence.context_id = 'unbound'));
+  refused(changed(({ semantic }) => { semantic.nodes[0].evidence.context_id = 'unbound'; }));
 });
 
 test('numeric tokens must round-trip before hashing or projecting any counts', () => {
@@ -256,12 +281,12 @@ test('an archive digest covers only the supplied archive', () => {
 
 test('resealed evidence still requires traceable, referenced and internally consistent contexts', () => {
   for (const mutate of [
-    c => { for (const key of Object.keys(c)) delete c[key]; },
-    c => c.artifact.artifact_id = 'art_' + '0'.repeat(64),
-    c => c.confidence = 'unknown',
-    c => c.state = 'inferred',
-    c => c.coverage.status = 'partial',
-    c => c.extractor.version = '',
+    context => { for (const key of Object.keys(context)) delete context[key]; },
+    context => { context.artifact.artifact_id = `art_${'0'.repeat(64)}`; },
+    context => { context.confidence = 'unknown'; },
+    context => { context.state = 'inferred'; },
+    context => { context.coverage.status = 'partial'; },
+    context => { context.extractor.version = ''; },
   ]) {
     const outcome = changed(({ semantic }) => {
       const context = semantic.evidence_contexts[0];
@@ -276,16 +301,17 @@ test('resealed evidence still requires traceable, referenced and internally cons
     refresh(extra, 'context_id', 'jsrg_evidence');
     semantic.evidence_contexts.push(extra);
   }));
-  refused(changed(({ semantic }) => semantic.nodes[0].evidence.location =
-    { available: false, reason: 'unknown', detail: 'Missing' }));
-  refused(changed(({ root }) => root.evidence.location = {}));
+  refused(changed(({ semantic }) => {
+    semantic.nodes[0].evidence.location = { available: false, reason: 'unknown', detail: 'Missing' };
+  }));
+  refused(changed(({ root }) => { root.evidence.location = {}; }));
 });
 
 test('root IDs, function owners, relation totals and family ordering must agree', () => {
   for (const mutate of [
     ({ graph }) => graph.root_node_ids.push(graph.root_node_ids[0]),
     ({ semantic }) => semantic.root_node_ids.push(semantic.root_node_ids[0]),
-    ({ semantic }) => semantic.nodes[0].function_node_id = semantic.nodes[0].node_id,
+    ({ semantic }) => { semantic.nodes[0].function_node_id = semantic.nodes[0].node_id; },
     ({ semantic }) => semantic.coverage.families.reverse(),
     ({ semantic }) => {
       semantic.coverage.omitted_relations = 0;
@@ -299,15 +325,20 @@ test('root IDs, function owners, relation totals and family ordering must agree'
 });
 
 test('unknown facts must belong to one family and refer to unknown evidence', () => {
-  function addUnknown({ semantic }, mode = '') {
+  function unknownContext(semantic, mode) {
     const origin = semantic.evidence_contexts[0];
+    if (mode === 'observed') return origin;
     const context = { ...origin, authority: 'unknown', state: 'unknown', confidence: 'unknown',
       limitations: ['Synthetic unknown'] };
     refresh(context, 'context_id', 'jsrg_evidence');
-    if (mode !== 'observed') semantic.evidence_contexts.push(context);
+    semantic.evidence_contexts.push(context);
+    return context;
+  }
+  function addUnknown({ semantic }, mode) {
+    const context = unknownContext(semantic, mode);
     const fact = { family: 'boundary', node_id: null, candidate_node_ids: [],
       reason: 'unknown-value', relation_kinds: ['parses'], detail: 'Synthetic unknown',
-      evidence: { context_id: mode === 'observed' ? origin.context_id : context.context_id,
+      evidence: { context_id: context.context_id,
         location: semantic.nodes[0].evidence.location } };
     if (mode === 'wrong') fact.relation_kinds = ['reads'];
     if (mode === 'empty') fact.relation_kinds = [];
@@ -334,7 +365,7 @@ test('requested paths and IPC counts agree with the projected scope', () => {
   refused(changed(args => { select(args); delete args.data.parameters.source_paths; }));
   refused(changed(args => { select(args); delete args.result.source_selection; }));
   refused(changed(args => { select(args); args.result.source_selection.requested_paths.pop(); }));
-  refused(changed(({ result }) => result.summary.ipc.main_handlers = 400));
+  refused(changed(({ result }) => { result.summary.ipc.main_handlers = 400; }));
   refused(changed(({ result }) => {
     result.summary.ipc.operations = 2;
     result.summary.ipc.paired_renderer_transmissions = 1;
@@ -344,8 +375,7 @@ test('requested paths and IPC counts agree with the projected scope', () => {
 test('intact old IDs cannot back modified graphs, even after the outer record is resealed', () => {
   const data = JSON.parse(record);
   data.normalized_result.graph.nodes[0].observations[0].label = 'altered label';
-  const { evidence_id, evidence_format, subject, ...body } = data;
-  data.evidence_id = seal('ev', { ...body, subject: subject.identity });
+  resealEvidence(data);
   const bytes = Buffer.from(JSON.stringify(data));
   refused(review({ recordSha256: sha(bytes) }, bytes));
 });
@@ -403,5 +433,5 @@ test('fingerprints require valid status and limitations as well as function iden
 });
 
 test('a non-complete semantic graph must identify its limitations', () => {
-  refused(changed(({ semantic }) => semantic.limitations = []));
+  refused(changed(({ semantic }) => { semantic.limitations = []; }));
 });

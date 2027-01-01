@@ -21,12 +21,12 @@ test('every missing or invalid prerequisite fails closed', () => {
   assert.equal(assessReaDiscovery({ ...ready, packageVersion: 'latest' }, tools).status, 'DISABLED');
 });
 test('discovery cannot become proof of invocation or a grant', () => {
-  const r = assessReaDiscovery(ready, tools);
-  assert.equal(r.status, 'CATALOG_OBSERVED');
-  assert.equal(r.evidence, 'NOT VERIFIED');
-  assert.equal(r.executionAuthorized, false);
-  assert.equal(r.writeAuthorized, false);
-  assert.equal(r.paidInferenceAuthorized, false);
+  const discovery = assessReaDiscovery(ready, tools);
+  assert.equal(discovery.status, 'CATALOG_OBSERVED');
+  assert.equal(discovery.evidence, 'NOT VERIFIED');
+  assert.equal(discovery.executionAuthorized, false);
+  assert.equal(discovery.writeAuthorized, false);
+  assert.equal(discovery.paidInferenceAuthorized, false);
 });
 test('rejects missing, ambiguous, oversized or inherited tool metadata', () => {
   for (const catalog of [null, {}, {tools: []}, {tools: [{name: 'other'}]},
