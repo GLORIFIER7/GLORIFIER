@@ -45,7 +45,7 @@ import { registerAutopilotCloseoutRoutes } from './src/lib/autopilot-closeout-ro
 import { initializeAgentHarnessPersistence, getAgentHarnessPersistenceStatus } from './src/lib/ai/agent-harness';
 import { initializeAgentStateFallbackWhenDatabaseMissing } from './src/lib/agent-persistence-bootstrap';
 import { initializeGLREconomicLayer, glrEconomicPolicy, createGLRPaymentIntent, authorizeGLRPaymentIntent, commitGLRPaymentIntent, recordGLRSettlementEvidence, getGLRPaymentIntent, listGLRPaymentIntents, getGLREconomicSnapshot } from './src/lib/glr-economic-layer';
-import { addBrandTerm, listBrandTerms, listBrandObservations, listBrandAlerts, recordBrandObservation, classifyBrandMatch, isBrandObservationTimestamp } from './src/lib/brand-monitor';
+import { addBrandTerm, BrandTermLimitReached, BrandTermConflict, InvalidBrandTerm, listBrandTerms, listBrandObservations, listBrandAlerts, recordBrandObservation, classifyBrandMatch, isBrandObservationTimestamp } from './src/lib/brand-monitor';
 import { initializeConnectionRegistry, registerConnection, listConnections, getConnection, recordConnectionEvent, requestConnectionApproval, listPendingConnectionApprovals, getConnectionApproval, decideConnectionApproval, verifyConnection, type ConnectionRecord } from './src/lib/connection-registry';
 import { isConnectionAuthorizationCurrent, connectionRequiresHumanApproval, matchesAgentTaskApprovalScope } from './src/lib/connection-approval';
 import { ensureGlobalProviderConnections, getGlobalCollaborationStatus, recordGlobalCollaboration } from './src/lib/global-collaboration';
@@ -737,12 +737,12 @@ app.get('/api/brand-monitor/terms', async (_req: Request, res: Response) => {
 
 app.post('/api/brand-monitor/terms', requireOwnerOrInternalService, async (req: Request, res: Response) => {
   try {
-    const term = String(req.body?.term || '').trim();
-    if (!term) return res.status(400).json({ error: 'term is required' });
     const created = await addBrandTerm(req.body);
-    res.status(201).json(created);
-  } catch (error: any) {
-    res.status(500).json({ error: 'Unable to add brand term', details: error?.message });
+    return res.status(201).json(created);
+  } catch (error) {
+    if (error instanceof InvalidBrandTerm) return apiError(res, 400, error.message);
+    if (error instanceof BrandTermLimitReached || error instanceof BrandTermConflict) return apiError(res, 409, error.message);
+    return unexpectedError(res, 500, 'Unable to add brand term', error);
   }
 });
 
@@ -785,7 +785,7 @@ app.post('/api/brand-monitor/scan', requireBrandScanOrOwner, async (req: Request
     if (prepared.some(input => !terms.has(input.termId))) return apiError(res, 400, 'Unknown or unmonitored brand term');
     let recorded = 0;
     for (const input of prepared) {
-      const classification = classifyBrandMatch(terms.get(input.termId)!, input.matchedText, input.sourceUrl);
+      const classification = classifyBrandMatch(terms.get(input.termId)!, input.matchedText, input.sourceUrl, input.context);
       if (await recordBrandObservation({ ...input, classification })) recorded += 1;
     }
     res.json({ ok: true, status: 'observations_ingested', cleanScanVerified: false, received: observations.length, recorded, timestamp: new Date().toISOString() });
