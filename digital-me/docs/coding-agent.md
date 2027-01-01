@@ -46,3 +46,43 @@ deployment, approval or merge authority. Its scope must be checked again before 
 future action. No dispatcher invokes it yet; existing callers remain unchanged.
 See [T3 Code capability adoption](../../docs/architecture/t3code-capability-adoption.md)
 for provenance and the next integration gates.
+
+## Reading scheduler evidence
+
+Use the [unattended operation runbook](../../docs/operations/DIGITAL-ME-UNATTENDED-OPERATION.md)
+for owner admission, grants and approvals. A routine tick has no App key and does
+not claim a repair. Its dispatcher can report `IDLE` while `eligibleMissions`
+is positive. Read the new `handoff` object alongside `outcome`.
+
+| Handoff status | Meaning |
+| --- | --- |
+| `PUBLICATION_APPROVAL_REQUIRED` | A routine tick requests the separate approval job. Check this run in Actions before starting another. |
+| `NO_ELIGIBLE_MISSION` | No grant-filtered candidate was found. Inspect `grantPlan` for the missing prerequisite. |
+| `PUBLISH_JOB` | This is the separate publication job. Check its result and independent readback. |
+| `TICK_FAILED` | The tick failed. No new approval request is emitted. |
+
+Only the first status emits `publication_required=true`. The handoff cannot
+prove a claim, approval or publication. The publish job must check current
+signed main, grant, revocation, remaining lease and independent approval.
+
+### Local proof and recovery limits
+
+The four reviewed recipe paths share `repair-test-process.mjs`. It runs the
+Node TAP tests without a shell, passes only `CI=true`, and keeps each recipe's
+timeout and per-stream byte limits. POSIX runners use a dedicated process
+group. A failed start, timeout, output overflow, a leaked group after test exit, or a
+signal invalidates the proof. Windows only stops the direct child. Separate sessions,
+abrupt supervisor death, filesystem access and network egress still need
+independent host containment. Only use reviewed inputs on disposable checkouts.
+
+Interrupted recovery requires the exact-source opt-in documented in the
+runbook. Inconsistent current-attempt receipts leave a mission unresolved.
+Recovery compares the fresh scope and lease before writing. It counts a saved
+transition only when the returned version, state, receipt and evidence agree.
+If the acknowledgement is uncertain, inspect the durable row before proceeding.
+
+Run `npm run test:digital-me` from a clean checkout of the proposed revision.
+Some tests compare paths with committed Git objects. The local PostgreSQL
+acceptance suite also needs matching server and `psql` executables in
+`ACCEPTANCE_PG_BIN`. GitHub, signatures, approval and CI in that suite are
+simulated. It cannot certify unattended live execution.
