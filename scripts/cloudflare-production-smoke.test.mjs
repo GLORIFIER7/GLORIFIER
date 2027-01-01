@@ -753,7 +753,7 @@ test('full-stack smoke sends every probe only to the fixed public Pages origin',
     });
     assert.equal(rejected.status, 1);
     for (const name of ['app-state-auth-boundary', 'identity-readiness', 'operational-reports', 'runtime-verification']) {
-      assert.ok(rejected.stderr.includes('cloudflare-' + name));
+      assert.ok(rejected.stderr.includes(`cloudflare-${name}`));
     }
     assert.doesNotMatch(rejected.stdout + rejected.stderr, /do-not-log/);
     assert.ok(requests.every(({ redirect }) => redirect === 'error'));
