@@ -25,7 +25,7 @@ Authoritative references:
 
 - [ACS provenance model](https://owaspacs.org/docs/concepts/provenance/)
 - [ACS trust basis](https://owaspacs.org/docs/concepts/trust/)
-- [ACS specification and profile overview](https://owaspacs.org/docs/acs/)
+- [ACS specification and profile overview](https://owasp-genai-acs.org/docs/acs/)
 
 The ACS documentation distinguishes provenance (where data came from and how it was derived) from trust basis (the grounds on which a Guardian may rely on the data). Its provenance object carries framework-assigned `origin`, `source_id`, and `derived_from` fields. The framework, not the LLM or data producer, assigns those fields from the execution path. Lineage is transitive: summaries and compacted content retain the lineage of their inputs.
 
