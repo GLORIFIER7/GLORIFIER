@@ -1,4 +1,4 @@
-import { extractGreedyBracedText } from './src/lib/linear-string.js';
+import { parseResearchJsonObject } from './src/lib/linear-string.js';
 import express, { Request, Response } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { isIP } from 'node:net';
@@ -1681,6 +1681,15 @@ Provider identity, execution, terms, data retention, and training policy are NOT
   }
 });
 
+/** Answers with the JSON object that the model wrote and the model that wrote it, or says that there is none. */
+function sendModelJson(res: Response, execution: ModelExecutionResult, unavailable: Record<string, unknown>) {
+  const answer = parseResearchJsonObject(execution.text);
+  if (!Object.keys(answer).length) {
+    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', ...unavailable, ...incompleteExecutionFields(execution) });
+  }
+  return res.json({ ...answer, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
+}
+
 // 3. AI Offer Evaluator endpoint
 app.post('/api/ai/evaluate-offer', requireObject('offer'), async (req: Request, res: Response) => {
   try {
@@ -1713,31 +1722,7 @@ Return a valid JSON object with:
       jsonMode: true
     });
 
-    if (execution.text) {
-      try {
-        const parsed = JSON.parse(execution.text);
-        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-      } catch {
-        // Try extracting JSON block if wrapped
-        const jsonMatch = extractGreedyBracedText(execution.text);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch);
-          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-        }
-      }
-    }
-
-    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic score or verdict was generated.' , ...incompleteExecutionFields(execution) });
-    /* const isRisky = offer.offeredCompUsd < (userPolicy?.minimumMonthlyFloorUsd || 30) || (offer.maxEpsilonAllowed || 0) > 1.0;
-    res.json({
-      score: isRisky ? 35 : 92,
-      verdict: isRisky ? 'CAUTION' : 'RECOMMEND',
-      reasoning: isRisky 
-        ? `Offer falls below user floor ($${offer.offeredCompUsd} vs $${userPolicy?.minimumMonthlyFloorUsd}) or requests excessive leakage epsilon (${offer.maxEpsilonAllowed}).`
-        : `Audited buyer with strict retention boundaries (${offer.retentionWindowDays} days) and fair market compensation.`,
-      modelUsed: chosenModel,
-      provider: 'GPT Valuation Engine'
-    }); */
+    return sendModelJson(res, execution, { executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic score or verdict was generated.' });
   } catch (err) {
     return unexpectedError(res, 500, 'Evaluation failed', err);
   }
@@ -1772,42 +1757,15 @@ Format as JSON with keys:
       jsonMode: true
     });
 
-    if (execution.text) {
-      try {
-        const parsed = JSON.parse(execution.text);
-        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-      } catch {
-        const match = extractGreedyBracedText(execution.text);
-        if (match) {
-          const parsed = JSON.parse(match);
-          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-        }
-      }
-    }
-
-    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic metrics were generated.' , ...incompleteExecutionFields(execution) });
-    /* res.json({
-      reidentificationRisk: 'Moderate (28%)',
-      recommendedEpsilon: 0.35,
-      kAnonymityMin: 50,
-      fairMarketMonthlyUsd: 42.50,
-      sanitizationReport: 'High-entropy identifiers detected (IP, timestamp offsets). Recommend Laplacian noise perturbation on temporal features and postal code 3-digit aggregation.',
-      modelUsed: chosenModel,
-      provider: 'GPT Privacy Pipeline'
-    }); */
-  } catch (err: any) {
-    console.error('Audit footprint error:', err);
-    res.status(500).json({ error: 'Audit failed' });
+    return sendModelJson(res, execution, { executionStatus: execution.executionStatus, providerStatus: execution.providerStatus, providerErrors: execution.providerErrors, computeError: execution.computeError, truth: 'AI execution did not succeed; no synthetic metrics were generated.' });
+  } catch (err) {
+    return unexpectedError(res, 500, 'Audit failed', err);
   }
 });
 
 // 5. Statutory Clawback Notice Generator
-app.post('/api/ai/generate-clawback', async (req: Request, res: Response) => {
-  try {
-    const { brokerName, complianceStatute, recordCount, model } = req.body;
-    const chosenModel = model || 'gpt-4o';
-
-    const prompt = `Draft an authoritative, legally binding statutory demand letter for personal data deletion and accounting of unauthorized monetization profits:
+function clawbackPrompt({ brokerName, complianceStatute, recordCount }: Record<string, unknown>): string {
+  return `Draft an authoritative, legally binding statutory demand letter for personal data deletion and accounting of unauthorized monetization profits:
 Target Data Broker: ${brokerName}
 Statutes: ${complianceStatute || 'CCPA § 1798.105, GDPR Art. 17, CPRA, and California SB 362'}
 Estimated records held: ${recordCount || 400}
@@ -1816,6 +1774,13 @@ Include:
 - Demand for cryptographic Proof of Deletion
 - Prohibition of future re-ingestion
 Return JSON with { documentTitle: string, legalNotice: string }`;
+}
+
+app.post('/api/ai/generate-clawback', async (req: Request, res: Response) => {
+  try {
+    const chosenModel = req.body.model || 'gpt-4o';
+
+    const prompt = clawbackPrompt(req.body);
 
     const systemPrompt = `You are a Senior Privacy Attorney & Sovereign Data Agent using ${chosenModel}. Draft formal statutory notices with unyielding legal authority. Return strictly in JSON format.`;
 
@@ -1828,29 +1793,9 @@ Return JSON with { documentTitle: string, legalNotice: string }`;
       jsonMode: true
     });
 
-    if (execution.text) {
-      try {
-        const parsed = JSON.parse(execution.text);
-        return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-      } catch {
-        const match = extractGreedyBracedText(execution.text);
-        if (match) {
-          const parsed = JSON.parse(match);
-          return res.json({ ...parsed, modelUsed: execution.modelUsed, provider: execution.provider, ...servedModelEvidence(execution.modelUsed, execution.servedModel) });
-        }
-      }
-    }
-
-    return res.status(503).json({ ok: false, error: 'No verified AI/provider response is currently available.', providerStatus: 'No live legal-drafting response was returned; no synthetic statutory notice was generated.' , ...incompleteExecutionFields(execution) });
-    /* res.json({
-      documentTitle: `STATUTORY NOTICE OF DATA ERASURE & ACCOUNTING OF PROFITS`,
-      legalNotice: `DEMAND FOR IMMEDIATE EXPUNGEMENT AND STATUTORY ACCOUNTING\n\nTo: Compliance Officer, ${brokerName}\n\nPursuant to ${complianceStatute || 'CCPA § 1798.105, GDPR Art. 17, and the California Delete Act'}:\n\n1. You are hereby formally notified to immediately purge, delete, and cease commercial syndication of all consumer profiles, device telemetry, and identity graphs associated with the undersigned (estimated ${recordCount || 350} records held).\n2. Provide a cryptographic Certificate of Deletion within thirty (30) calendar days.\n3. Disclose all third-party downstream licensees who received telemetry for financial gain.`,
-      modelUsed: chosenModel,
-      provider: 'GPT Legal Synthesis'
-    }); */
-  } catch (err: any) {
-    console.error('Clawback error:', err);
-    res.status(500).json({ error: 'Notice generation failed' });
+    return sendModelJson(res, execution, { providerStatus: 'No live legal-drafting response was returned; no synthetic statutory notice was generated.' });
+  } catch (err) {
+    return unexpectedError(res, 500, 'Notice generation failed', err);
   }
 });
 

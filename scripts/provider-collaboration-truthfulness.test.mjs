@@ -16,7 +16,7 @@ import { apiError, requireObject, unexpectedError } from '../src/lib/api-failure
 import { connectionRequiresHumanApproval, isConnectionAuthorizationCurrent, matchesAgentTaskApprovalScope } from '../src/lib/connection-approval.ts';
 import { isIndependentComputeFallbackAllowed, normalizeSavedModelPreference } from '../src/lib/ai/model-selection.ts';
 import { readPublicRepairList } from '../src/lib/ai/public-repair-list.ts';
-import { extractGreedyBracedText } from '../src/lib/linear-string.ts';
+import { parseResearchJsonObject } from '../src/lib/linear-string.ts';
 import { dataStatusFigures } from '../src/lib/screen-results.ts';
 import { REPOSITORY, buildQueue, renderIssue } from './repair-queue.mjs';
 
@@ -36,6 +36,8 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
       'function incompleteExecutionFields(',
       'function settledExecutionDiagnostics(',
       'function unavailableOrIncompleteLabel(',
+      'function sendModelJson(',
+      'function clawbackPrompt(',
       'async function standingGeminiRun(',
       'async function runModelExecution(',
       'async function runIntelligenceModel(',
@@ -79,7 +81,7 @@ function aiRoutes(answers, reserveAiRequest = async () => true, onDispatch = () 
       return unexpectedError(...answer);
     },
     process: { env: standing.runtime?.env ?? {} },
-    extractGreedyBracedText,
+    parseResearchJsonObject,
     isIndependentComputeFallbackAllowed,
     normalizeBrokerPolicyContext,
     normalizeSavedModelPreference,
@@ -456,6 +458,17 @@ test('AI answers report the requested model and the model the provider says answ
     const { ai } = (await aiRoutes({ openai: { model: 'asked', servedModel, text: 'probe' } })('/api/runtime-verification')).body.checks;
     assert.equal(ai.model, 'asked');
     assert.deepEqual([ai.provider, ai.servedModel, ai.servedModelVerification], expected);
+  }
+});
+
+test('an answer that holds no JSON is reported as no answer, not as a failure of ours', async () => {
+  for (const text of ['I would take it {or not}.', '[1, 2]', 'No.']) {
+    const call = aiRoutes({ openai: { model: 'asked', text } });
+    for (const path of ['/api/ai/evaluate-offer', '/api/ai/audit-footprint', '/api/ai/generate-clawback']) {
+      const { status, body } = await call(path, { offer: {} });
+      assert.equal(status, 503, `${path}: ${text}`);
+      assert.equal(body.error, 'No verified AI/provider response is currently available.');
+    }
   }
 });
 
