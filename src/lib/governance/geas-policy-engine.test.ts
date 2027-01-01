@@ -88,3 +88,44 @@ test('preview requires own explicit fields and ignores inherited optional flags'
   const input = Object.assign(Object.create({ externallyIrreversible: true }), base);
   assert.equal(evaluateGeasPolicyPreview(input).decision, 'allow');
 });
+
+test('trusted GEAS input rejects contradictory or non-boolean evidence and malformed context', () => {
+  for (const malformed of [null, [], Object.create(base),
+    { ...base, externallyIrreversible: 0 }, { ...base, hasEvidence: 'true' },
+    { ...base, verifiedRevenue: 1 }, { ...base, estimatedRevenue: 'false' },
+    { ...base, action: 'payment.capture', evidenceVerified: 'false' },
+    { ...base, action: 'payment.capture', hasEvidence: false, evidenceVerified: true },
+  ]) {
+    assert.equal(evaluateGeasPolicy(malformed as PolicyContext).decision, 'deny');
+  }
+  const payment = { ...base, action: 'payment.capture', get evidenceVerified(): boolean {
+    throw new Error('policy must never invoke an accessor');
+  }};
+  assert.equal(evaluateGeasPolicy(payment).decision, 'deny');
+});
+
+test('conflicting revenue classifications and unavailable inputs are denied', () => {
+  assert.equal(evaluateGeasPolicy({ ...base, hasEvidence:true, evidenceVerified:true,
+    verifiedRevenue:true, estimatedRevenue:true }).decision, 'deny');
+  const {proxy, revoke} = Proxy.revocable(base, {});
+  revoke();
+  assert.equal(evaluateGeasPolicy(proxy).decision, 'deny');
+  assert.equal(evaluateGeasPolicyPreview(proxy).decision, 'deny');
+  assert.equal(evaluateGeasPolicyPreview(proxy).executionAuthorized, false);
+});
+
+test('contradictions and malformed flags retain priority over identity and approval decisions', () => {
+  assert.deepEqual(evaluateGeasPolicy({ ...base, actorType: 'invalid' as PolicyContext['actorType'],
+    risk: 'critical', evidenceVerified: 'true' as unknown as boolean }), {
+    decision: 'deny', reasons: ['invalid policy evidence or action flag'],
+  });
+  assert.deepEqual(evaluateGeasPolicy({ ...base, actorType: 'invalid' as PolicyContext['actorType'],
+    risk: 'critical', estimatedRevenue: true, verifiedRevenue: true }), {
+    decision: 'deny', reasons: ['estimated value cannot be treated as verified revenue'],
+  });
+  assert.deepEqual(evaluateGeasPolicy({ ...base, risk: 'critical', action: 'Payment.capture',
+    externallyIrreversible: true, estimatedRevenue: true }), {
+    decision: 'require_approval', reasons: ['estimated value cannot be treated as verified revenue',
+      'irreversible external actions require explicit authorization'],
+  });
+});
