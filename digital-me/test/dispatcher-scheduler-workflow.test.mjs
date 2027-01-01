@@ -158,11 +158,14 @@ test('a push to main also starts a tick, because GitHub drops most cron events h
 });
 
 test('the routine tick runs without the App key and asks for the signing job only when a granted mission waits',()=>{
-  assert.match(entry,/import \{resolveSchedulerMode,publicationOutput\} from '\.\/dispatcher-scheduler-mode\.mjs';/);
+  assert.match(entry,/import \{resolveSchedulerMode,publicationHandoff,publicationOutput\} from '\.\/dispatcher-scheduler-mode\.mjs';/);
   assert.match(entry,/const mode=resolveSchedulerMode\(env,pem\);/);
   assert.match(entry,/if\(mode==='routine'\)return \[\];/);
   assert.match(entry,/publish:async\(candidate,fence\)=>\{requireThat\(mode==='publish'\);/);
-  assert.match(entry,/appendFileSync\(env\.GITHUB_OUTPUT,publicationOutput\(\{mode,eligibleMissions:eligible\.length\}\)\)/);
+  assert.match(entry,/const handoffInput=\{mode,eligibleMissions:eligible\.length,failed:result\.outcome\?\.failed!==false\};/);
+  assert.match(entry,/const handoff=publicationHandoff\(handoffInput\);/);
+  assert.match(entry,/appendFileSync\(env\.GITHUB_OUTPUT,publicationOutput\(handoffInput\)\)/);
+  assert.ok(entry.includes('grantPlan,handoff,eligibleMissions:eligible.length'));
   assert.ok(entry.indexOf('const mode=resolveSchedulerMode(env,pem)')<entry.indexOf('const options=config(db)'));
 });
 

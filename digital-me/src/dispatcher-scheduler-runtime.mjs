@@ -1,3 +1,4 @@
+import {recoveryAcknowledged} from './dispatcher-interruption-recovery.mjs';
 import {createHash} from 'node:crypto';
 import {readCodexMissionBinding,validCodexGrantBinding} from './dispatcher-codex-standing-scope.mjs';
 import {isReviewedDispatcherRecipe} from './dispatcher-recipe-catalog.mjs';
@@ -88,7 +89,7 @@ export async function quarantineExpired({rows,store,now}){
     const event={schemaVersion:1,missionId:row.id,repository:repo,base:p.base,recipeId:reviewed?p.recipeId:null,grantId:p.grantId,workerId:row.leaseOwner,attempt:p.attempts,maximumCostMicrousd:0,phase:'quarantined',outcome:reviewed?'RECONCILIATION_REQUIRED':'UNREVIEWED_RECIPE_QUARANTINED',at,...(reviewed&&hash(p.digest)?{candidateDigest:p.digest}:{})};
     const next={...row,status:'reconciliation-required',verificationState:'reconciliation-required',updatedAt:at,dispatcher:{...p,phase:'quarantined',provenance:[...(Array.isArray(p.provenance)?p.provenance.slice(-4):[]),event]}};
     delete next.leaseOwner;delete next.leaseExpiresAt;delete next.nextRunAt;
-    if(!await store.save(next,row.version))throw Error('SCHEDULER_RECOVERY_INCOMPLETE');
+    if(!recoveryAcknowledged(await store.save(next,row.version),next,row.version))throw Error('SCHEDULER_RECOVERY_INCOMPLETE');
   }
   return rows.length;
 }
