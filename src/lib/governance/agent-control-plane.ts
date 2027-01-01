@@ -21,29 +21,40 @@ function cloneAgent(agent: AgentIdentity): AgentIdentity {
 const AGENT_RISK_LEVELS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'critical']);
 const AGENT_LIFECYCLES: ReadonlySet<string> = new Set(['registered', 'active', 'paused', 'quarantined', 'revoked']);
 
-function copyScopeList(input: string[]): string[] {
+const copyScopeEntry = (input: string[], index: number): string => {
+  const item = Object.getOwnPropertyDescriptor(input, index)?.value;
+  if (typeof item !== 'string' || !item || item !== item.trim()) throw new Error('invalid agent policy entry');
+  return item;
+};
+
+const copyScopeList = (input: string[]): string[] => {
   if (!Array.isArray(input)) throw new Error('invalid agent policy list');
   const result: string[] = [];
-  for (let i = 0; i < input.length; i++) {
-    const item = Object.getOwnPropertyDescriptor(input, i)?.value;
-    if (typeof item !== 'string' || !item || item !== item.trim()) throw new Error('invalid agent policy entry');
-    result.push(item);
-  }
+  for (let i = 0; i < input.length; i++) result.push(copyScopeEntry(input, i));
   return result;
-}
+};
 
-export function registerAgent(request: Omit<AgentIdentity, 'registeredAt' | 'updatedAt'>): AgentIdentity {
-  const input = policyData(request);
-  if (!input) throw new Error('invalid agent registration');
-  // An unknown risk level would otherwise be ignored when the effective risk is computed,
-  // and an unknown lifecycle would be stored as-is. Reject both before anything is stored.
+type AgentRegistration = Omit<AgentIdentity, 'registeredAt' | 'updatedAt'>;
+
+const requireRegistrationIdentity = (input: AgentRegistration): void => {
   if (typeof input.agentId !== 'string' || !input.agentId.trim()) throw new Error('agentId is required');
   // Identity must be exact: a padded id would be stored under a key that lookups by the plain id never find.
   if (input.agentId !== input.agentId.trim()) throw new Error('agentId must not have leading or trailing whitespace');
   if (typeof input.role !== 'string' || !input.role.trim()) throw new Error('role is required');
+};
+
+const requireRegistrationPolicy = (input: AgentRegistration): void => {
+  // Unknown risk and lifecycle values must not be ignored or stored.
   if (!AGENT_RISK_LEVELS.has(input.riskLevel)) throw new Error('Unrecognised agent risk level');
   if (!AGENT_LIFECYCLES.has(input.lifecycle)) throw new Error('Unrecognised agent lifecycle');
   if (typeof input.humanApprovalRequired !== 'boolean') throw new Error('humanApprovalRequired must be a boolean');
+};
+
+export function registerAgent(request: AgentRegistration): AgentIdentity {
+  const input = policyData(request);
+  if (!input) throw new Error('invalid agent registration');
+  requireRegistrationIdentity(input);
+  requireRegistrationPolicy(input);
   const now = new Date().toISOString();
   const existing = agents.get(input.agentId);
   // Revocation is terminal. Re-registering the same identity must not silently restore its authority;
@@ -60,6 +71,7 @@ export function registerAgent(request: Omit<AgentIdentity, 'registeredAt' | 'upd
   agents.set(input.agentId, value);
   return cloneAgent(value);
 }
+
 export function getAgent(agentId: string): AgentIdentity | null {
   const agent = agents.get(agentId);
   return agent ? cloneAgent(agent) : null;
@@ -67,46 +79,53 @@ export function getAgent(agentId: string): AgentIdentity | null {
 export function listControlledAgents(): AgentIdentity[] {
   return Array.from(agents.values(), cloneAgent);
 }
-export function authorizeAgentAction(agentId: string, request: {
+type AgentAction = {
   capability: string; tool?: string; dataScope?: string; risk?: AgentActionRisk;
   externallyIrreversible?: boolean; humanAuthorized?: boolean;
-}) {
+};
+
+const optionalBoolean = (value: unknown): boolean => value === undefined || typeof value === 'boolean';
+
+const validAction = (action: AgentAction | null): action is AgentAction => Boolean(
+  action && typeof action.capability === 'string' &&
+  optionalBoolean(action.humanAuthorized) && optionalBoolean(action.externallyIrreversible),
+);
+
+const scopeDenial = (agent: AgentIdentity, action: AgentAction) => {
+  if (!agent.capabilities.includes(action.capability)) return 'capability_denied' as const;
+  if (action.tool !== undefined && !agent.allowedTools.includes(action.tool)) return 'tool_denied' as const;
+  if (action.dataScope !== undefined && !agent.allowedDataScopes.includes(action.dataScope)) return 'data_scope_denied' as const;
+  return null;
+};
+
+const highImpact = (risk: AgentActionRisk | undefined) => risk === 'high' || risk === 'critical';
+
+const requiresAgentApproval = (
+  agent: AgentIdentity, action: AgentAction, policy: NonNullable<ReturnType<typeof getCapabilityPolicy>>,
+): boolean => agent.humanApprovalRequired || policy.requiresHumanApproval || !policy.reversible ||
+  action.externallyIrreversible === true || [agent.riskLevel, policy.risk, action.risk].some(highImpact);
+
+export function authorizeAgentAction(agentId: string, request: AgentAction) {
   const agent = agents.get(agentId);
   if (!agent) return { allowed: false, reason: 'agent_not_registered' as const };
   if (agent.lifecycle !== 'active') return { allowed: false, reason: `agent_${agent.lifecycle}` };
   const action = policyData(request);
-  if (!action || typeof action.capability !== 'string' ||
-      (action.humanAuthorized !== undefined && typeof action.humanAuthorized !== 'boolean') ||
-      (action.externallyIrreversible !== undefined && typeof action.externallyIrreversible !== 'boolean')) {
-    return { allowed: false, reason: 'invalid_action' as const };
-  }
-  if (!agent.capabilities.includes(action.capability)) return { allowed: false, reason: 'capability_denied' as const };
-  if (action.tool !== undefined && !agent.allowedTools.includes(action.tool)) return { allowed: false, reason: 'tool_denied' as const };
-  if (action.dataScope !== undefined && !agent.allowedDataScopes.includes(action.dataScope)) return { allowed: false, reason: 'data_scope_denied' as const };
+  if (!validAction(action)) return { allowed: false, reason: 'invalid_action' as const };
+  const denied = scopeDenial(agent, action);
+  if (denied) return { allowed: false, reason: denied };
 
   // Capabilities must resolve to the central policy; client-supplied risk cannot lower that policy.
   const policy = getCapabilityPolicy(action.capability);
   if (!policy) return { allowed: false, reason: 'capability_policy_missing' as const };
-
-  const riskRank: Record<AgentActionRisk, number> = { low: 0, medium: 1, high: 2, critical: 3 };
   if (action.risk !== undefined && !AGENT_RISK_LEVELS.has(action.risk)) {
     return { allowed: false, reason: 'invalid_action_risk' as const };
   }
-  const risks: AgentActionRisk[] = [agent.riskLevel, policy.risk];
-  if (action.risk !== undefined) risks.push(action.risk);
-  const effectiveRisk = risks.reduce((highest, current) =>
-    riskRank[current] > riskRank[highest] ? current : highest, 'low' as AgentActionRisk);
-
-  const approvalRequired = agent.humanApprovalRequired
-    || policy.requiresHumanApproval
-    || !policy.reversible
-    || action.externallyIrreversible === true
-    || riskRank[effectiveRisk] >= riskRank.high;
-  if (approvalRequired && action.humanAuthorized !== true) {
+  if (requiresAgentApproval(agent, action, policy) && action.humanAuthorized !== true) {
     return { allowed: false, reason: 'human_authorization_required' as const };
   }
   return { allowed: true as const, reason: 'authorized' as const };
 }
+
 function transitionAgent(agentId: string, lifecycle: AgentLifecycle, allowedFrom?: ReadonlySet<AgentLifecycle>) {
   const agent = agents.get(agentId); if (!agent) return null;
   if (agent.lifecycle === 'revoked') {

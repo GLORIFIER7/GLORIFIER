@@ -9,13 +9,17 @@ export interface PolicyResult { decision: PolicyDecision; reasons: string[]; }
 const ACTOR_TYPES: ReadonlySet<string> = new Set(['human', 'agent', 'system']);
 const RISK_LEVELS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'critical']);
 
+const plainPolicyObject = (input: unknown): input is object => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const prototype = Object.getPrototypeOf(input);
+  return prototype === null || prototype === Object.prototype;
+};
+
 /** Authorization inputs are plain data. Never read approval or evidence from
  * a prototype or execute an accessor while evaluating a decision. */
 export function policyData<T extends object>(input: T): T | null {
   try {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
-    const prototype = Object.getPrototypeOf(input);
-    if (prototype !== null && prototype !== Object.prototype) return null;
+    if (!plainPolicyObject(input)) return null;
     const snapshot = Object.create(null);
     for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input))) {
       if (!Object.hasOwn(descriptor, 'value')) return null;
@@ -27,41 +31,50 @@ export function policyData<T extends object>(input: T): T | null {
   }
 }
 
+const validOptionalFlags = (flags: unknown[]): boolean =>
+  flags.every(flag => flag === undefined || typeof flag === 'boolean');
+
+const validateEvidenceFlags = (ctx: PolicyContext): string | null => {
+  if (!validOptionalFlags([ctx.hasEvidence, ctx.evidenceVerified, ctx.externallyIrreversible,
+    ctx.estimatedRevenue, ctx.verifiedRevenue])) return 'invalid policy evidence or action flag';
+  if (ctx.estimatedRevenue && ctx.verifiedRevenue) return 'estimated value cannot be treated as verified revenue';
+  if (ctx.evidenceVerified && ctx.hasEvidence === false) return 'verified evidence cannot be absent';
+  return null;
+};
+
+const validateContextIdentity = (ctx: PolicyContext): string | null => {
+  // Callers (including HTTP request bodies) can send values outside the declared types.
+  // An unrecognised actor or risk level must never fall through to 'allow'.
+  if (!ACTOR_TYPES.has(ctx.actorType)) return 'unrecognised actor type';
+  if (!RISK_LEVELS.has(ctx.risk)) return 'unrecognised risk level';
+  if (typeof ctx.action !== 'string' || !ctx.action.trim()) return 'action is required';
+  if (ctx.verifiedRevenue && !ctx.evidenceVerified) return 'verified revenue requires verified evidence';
+  return null;
+};
+
+const approvalReason = (ctx: PolicyContext): string | null => {
+  if (ctx.externallyIrreversible) return 'irreversible external actions require explicit authorization';
+  if (ctx.risk === 'high' || ctx.risk === 'critical') return 'high-impact actions require explicit human authorization';
+  if (ctx.action.toLowerCase().includes('payment') && !ctx.evidenceVerified) return 'payment actions require qualifying external evidence';
+  return null;
+};
+
 export function evaluateGeasPolicy(input: PolicyContext): PolicyResult {
   const ctx = policyData(input);
   if (!ctx) return { decision: 'deny', reasons: ['invalid policy context'] };
-  if ([ctx.hasEvidence, ctx.evidenceVerified, ctx.externallyIrreversible, ctx.estimatedRevenue, ctx.verifiedRevenue]
-    .some(flag => flag !== undefined && typeof flag !== 'boolean')) {
-    return { decision: 'deny', reasons: ['invalid policy evidence or action flag'] };
-  }
-  if (ctx.estimatedRevenue && ctx.verifiedRevenue) {
-    return { decision: 'deny', reasons: ['estimated value cannot be treated as verified revenue'] };
-  }
-  if (ctx.evidenceVerified && ctx.hasEvidence === false) {
-    return { decision: 'deny', reasons: ['verified evidence cannot be absent'] };
-  }
+  const invalid = validateEvidenceFlags(ctx) ?? validateContextIdentity(ctx);
+  if (invalid) return { decision: 'deny', reasons: [invalid] };
+
   const reasons: string[] = [];
-  // Callers (including HTTP request bodies) can send values outside the declared types.
-  // An unrecognised actor or risk level must never fall through to 'allow'.
-  if (!ACTOR_TYPES.has(ctx.actorType)) return { decision: 'deny', reasons: ['unrecognised actor type'] };
-  if (!RISK_LEVELS.has(ctx.risk)) return { decision: 'deny', reasons: ['unrecognised risk level'] };
-  if (typeof ctx.action !== 'string' || !ctx.action.trim()) return { decision: 'deny', reasons: ['action is required'] };
-  if (ctx.verifiedRevenue && !ctx.evidenceVerified) return { decision: 'deny', reasons: ['verified revenue requires verified evidence'] };
   if (ctx.estimatedRevenue && !ctx.verifiedRevenue) reasons.push('estimated value cannot be treated as verified revenue');
-  if (ctx.externallyIrreversible) {
-    reasons.push('irreversible external actions require explicit authorization');
-    return { decision: 'require_approval', reasons };
-  }
-  if (ctx.risk === 'high' || ctx.risk === 'critical') {
-    reasons.push('high-impact actions require explicit human authorization');
-    return { decision: 'require_approval', reasons };
-  }
-  if (ctx.action.toLowerCase().includes('payment') && !ctx.evidenceVerified) {
-    reasons.push('payment actions require qualifying external evidence');
+  const required = approvalReason(ctx);
+  if (required) {
+    reasons.push(required);
     return { decision: 'require_approval', reasons };
   }
   return { decision: 'allow', reasons: reasons.length ? reasons : ['policy requirements satisfied'] };
 }
+
 export function getGeasPolicy() {
   return { version: 'GEAS-3.1', principles: [
     'human authority remains final','provider-neutral execution','estimated value is never verified revenue',
@@ -95,8 +108,8 @@ function previewPolicyData(input: unknown): PolicyResult & { executionAuthorized
   if (typeof actorType !== 'string' || !ACTOR_TYPES.has(actorType)) return deny('unrecognised actor type');
   if (typeof risk !== 'string' || !RISK_LEVELS.has(risk)) return deny('unrecognised risk level');
   if (typeof action !== 'string' || !action.trim()) return deny('action is required');
-  if ([own('hasEvidence'), own('evidenceVerified'), externallyIrreversible, estimatedRevenue, verifiedRevenue]
-    .some(flag => flag !== undefined && typeof flag !== 'boolean')) return deny('invalid policy evidence or action flag');
+  if (!validOptionalFlags([own('hasEvidence'), own('evidenceVerified'), externallyIrreversible,
+    estimatedRevenue, verifiedRevenue])) return deny('invalid policy evidence or action flag');
 
   return {
     ...evaluateGeasPolicy({

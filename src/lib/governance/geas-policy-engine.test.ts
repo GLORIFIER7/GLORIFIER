@@ -113,3 +113,19 @@ test('conflicting revenue classifications and unavailable inputs are denied', ()
   assert.equal(evaluateGeasPolicyPreview(proxy).decision, 'deny');
   assert.equal(evaluateGeasPolicyPreview(proxy).executionAuthorized, false);
 });
+
+test('contradictions and malformed flags retain priority over identity and approval decisions', () => {
+  assert.deepEqual(evaluateGeasPolicy({ ...base, actorType: 'invalid' as PolicyContext['actorType'],
+    risk: 'critical', evidenceVerified: 'true' as unknown as boolean }), {
+    decision: 'deny', reasons: ['invalid policy evidence or action flag'],
+  });
+  assert.deepEqual(evaluateGeasPolicy({ ...base, actorType: 'invalid' as PolicyContext['actorType'],
+    risk: 'critical', estimatedRevenue: true, verifiedRevenue: true }), {
+    decision: 'deny', reasons: ['estimated value cannot be treated as verified revenue'],
+  });
+  assert.deepEqual(evaluateGeasPolicy({ ...base, risk: 'critical', action: 'Payment.capture',
+    externallyIrreversible: true, estimatedRevenue: true }), {
+    decision: 'require_approval', reasons: ['estimated value cannot be treated as verified revenue',
+      'irreversible external actions require explicit authorization'],
+  });
+});

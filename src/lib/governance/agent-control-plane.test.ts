@@ -335,3 +335,27 @@ test('HTTP adapters default only missing data and require a literal approval fro
     assert.equal(authorizeAgentRequest(id, {...action, ...field}, true).allowed, false);
   }
 });
+
+test('each risk and authority flag independently gates the same scoped action', () => {
+  const risks = ['low', 'medium', 'high', 'critical'] as const;
+  let count = 0;
+  for (const agentRisk of risks) {
+    for (const agentApproval of [false, true]) {
+      const id = 'risk-matrix-' + count++;
+      registerTestAgent(id, { riskLevel: agentRisk, humanApprovalRequired: agentApproval });
+      for (const risk of [undefined, ...risks]) {
+        for (const externallyIrreversible of [false, true]) {
+          for (const humanAuthorized of [false, true]) {
+            const high = agentRisk === 'high' || agentRisk === 'critical' || risk === 'high' || risk === 'critical';
+            const expected = humanAuthorized || !(agentApproval || externallyIrreversible || high);
+            assert.equal(authorizeAgentAction(id, {
+              capability: 'read.repository', tool: 'browser', dataScope: 'public', risk,
+              externallyIrreversible, humanAuthorized,
+            }).allowed, expected);
+          }
+        }
+      }
+    }
+  }
+  assert.equal(count, 8);
+});
