@@ -248,7 +248,7 @@ export class PostgresMemoryHistoryStore {
   async revert(scope: MemoryScope, memoryKey: string, toVersion: number, expectedSha256: string): Promise<MemoryWrite> {
     // Start at the pointer. A locally consistent pair at the target can still
     // belong to a detached history. Include the largest legal version.
-    const [head] = await this.history(scope, memoryKey, 1, Number.MAX_SAFE_INTEGER + 1);
+    const [head] = await this.history(scope, memoryKey, 1);
     if (!head || !Number.isSafeInteger(toVersion) || toVersion < 1 || toVersion > head.version ||
         (memoryRevisionSha256(head) !== expectedSha256 && head.supersedesSha256 !== expectedSha256)) {
       return { outcome: 'conflict', record: head ?? null };
@@ -272,43 +272,47 @@ export class PostgresMemoryHistoryStore {
   }
 
   /** Newest first, at most 100 per call. */
-  async history(scope: MemoryScope, memoryKey: string, limit = 25, beforeVersion = Number.MAX_SAFE_INTEGER): Promise<MemoryRecordV2[]> {
+  async history(scope: MemoryScope, memoryKey: string, limit = 25, beforeVersion?: number): Promise<MemoryRecordV2[]> {
+    if (beforeVersion !== undefined && (!Number.isSafeInteger(beforeVersion) || beforeVersion < 1)) {
+      throw new Error('invalid memory history cursor');
+    }
     const bounded = Math.max(1, Math.min(100, Math.trunc(limit)));
     // Read the exclusive cursor row as well. Even a one-row page must
     // match its immediate successor or the current head. Read the
     // pointer and page in one snapshot so an erase cannot split the two.
+    // NULL is the first-page cursor; even the largest safe integer is a real revision.
     const { rows } = await this.transaction(query => query(`SELECT page.memory_key AS "memoryKey", page.version,
         page.revision_sha256 AS "revisionSha256", page.line, head.record_id AS "headRecordId",
         head.version AS "headVersion", head.revision_sha256 AS "headSha256"
       FROM (
         SELECT memory_key, version, revision_sha256, line FROM glorifier_memory_revisions
-        WHERE ${scopeFilter} AND memory_key = $3 AND version <= $4 ORDER BY version DESC LIMIT $5
+        WHERE ${scopeFilter} AND memory_key = $3 AND ($4::bigint IS NULL OR version <= $4) ORDER BY version DESC LIMIT $5
       ) page FULL JOIN (
         SELECT memory_key, record_id, version, revision_sha256 FROM glorifier_memory_heads
         WHERE ${scopeFilter} AND memory_key = $3
       ) head USING (memory_key) ORDER BY page.version DESC`,
-    [scope.tenantId, scope.subjectId, memoryKey, beforeVersion, bounded + 1]));
+    [scope.tenantId, scope.subjectId, memoryKey, beforeVersion ?? null, bounded + 1]));
     const error = () => new Error('stored memory history integrity check failed');
     const records: MemoryRecordV2[] = [];
     let newer: MemoryRecordV2 | undefined;
     for (const row of rows) {
       if (records.length === bounded) break;
       // A migrated anchor may start at a version above the requested cursor.
-      if (row.version === null && Number(row.headVersion) > beforeVersion) return [];
+      if (row.version === null && beforeVersion !== undefined && Number(row.headVersion) > beforeVersion) return [];
       if (typeof row.line !== 'string') throw error();
       let record: MemoryRecordV2;
       try { record = parseMemoryLineV2(Buffer.from(row.line)); } catch { throw error(); }
       const atHead = String(record.version) === String(row.headVersion);
       if (record.tenantId !== scope.tenantId || record.subjectId !== scope.subjectId ||
           record.memoryKey !== memoryKey || record.memoryKey !== row.memoryKey ||
-          String(record.version) !== String(row.version) || record.version > beforeVersion ||
+          String(record.version) !== String(row.version) || (beforeVersion !== undefined && record.version > beforeVersion) ||
           record.recordId !== row.headRecordId || record.version > Number(row.headVersion) ||
           memoryRevisionSha256(record) !== row.revisionSha256 || (atHead && row.revisionSha256 !== row.headSha256) ||
           (newer ? !followsRevision(record, newer) : !atHead && record.version !== beforeVersion)) {
         throw error();
       }
       newer = record;
-      if (record.version < beforeVersion) records.push(record);
+      if (beforeVersion === undefined || record.version < beforeVersion) records.push(record);
     }
     if (records.length < bounded && newer?.supersedesSha256) throw error();
     return records;

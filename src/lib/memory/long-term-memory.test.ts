@@ -318,7 +318,7 @@ test('v2 history and revert refuse tampered or foreign revision rows', async () 
       assert.match(sql, /^SELECT /, 'invalid history must never reach a write');
       assert.match(sql, /FROM glorifier_memory_revisions/);
       assert.match(sql, /FROM glorifier_memory_heads/);
-      assert.match(sql, /version <= \$4 ORDER BY version DESC LIMIT \$5/);
+      assert.match(sql, /\(\$4::bigint IS NULL OR version <= \$4\) ORDER BY version DESC LIMIT \$5/);
       assert.deepEqual(values.slice(0, 3), [good.tenantId, good.subjectId, good.memoryKey]);
       const head = { headRecordId: record.recordId, headVersion: rows[0]?.version, headSha256: rows[0]?.revisionSha256 };
       return { rows: rows.map(value => ({ ...head, ...value })) };
@@ -348,6 +348,39 @@ test('v2 history and revert refuse tampered or foreign revision rows', async () 
   const fork = { ...second, supersedesSha256: 'f'.repeat(64) };
   await assert.rejects(subject([{ ...secondRow, revisionSha256: memoryRevisionSha256(fork), line: canonicalMemoryLine(fork) }, row])
     .store.history(good, good.memoryKey), /stored memory history integrity/);
+});
+
+test('v2 history includes the maximum safe head without an unsafe cursor sentinel', async () => {
+  const { PostgresMemoryHistoryStore } = await import('./postgres-memory-history.ts');
+  const { canonicalMemoryLine, memoryRevisionSha256, checkMemoryRecordV2, memoryV2Format } =
+    await import('./memory-record-v2.ts');
+  const head = checkMemoryRecordV2({ ...good, classification: 'internal', status: 'NOT VERIFIED',
+    format: memoryV2Format, recordId: 'mem_' + 'a'.repeat(32), version: Number.MAX_SAFE_INTEGER,
+    supersedesSha256: null, sourceRevision: null, sourceSha256: null, expiresAt: null,
+    createdAt: '2026-12-29T00:00:00.000Z', updatedAt: '2026-12-29T00:00:00.000Z' });
+  const digest = memoryRevisionSha256(head);
+  const row = { memoryKey: head.memoryKey, version: String(head.version), revisionSha256: digest,
+    line: canonicalMemoryLine(head), headRecordId: head.recordId, headVersion: String(head.version), headSha256: digest };
+  const cursors: unknown[] = [];
+  const query: MemoryQuery = async (sql, values = []) => {
+    assert.match(sql, /^SELECT /, 'history and refused revert must not write');
+    cursors.push(values[3]);
+    return { rows: [row] };
+  };
+  const store = new PostgresMemoryHistoryStore(async work => work(query));
+  assert.deepEqual(await store.history(good, good.memoryKey), [head]);
+  assert.equal(cursors.at(-1), null, 'uncapped first page uses no numeric sentinel');
+  assert.deepEqual(await store.history(good, good.memoryKey, 1, Number.MAX_SAFE_INTEGER), []);
+  assert.equal(cursors.at(-1), Number.MAX_SAFE_INTEGER, 'an explicit cursor stays exclusive');
+  assert.deepEqual(await store.revert(good, good.memoryKey, head.version, 'b'.repeat(64)), {
+    outcome: 'conflict', record: head,
+  });
+  assert.equal(cursors.at(-1), null);
+  const reads = cursors.length;
+  for (const invalid of [Number.MAX_SAFE_INTEGER + 1, Infinity, NaN, 1.5]) {
+    await assert.rejects(store.history(good, good.memoryKey, 1, invalid), /invalid memory history cursor/);
+  }
+  assert.equal(cursors.length, reads, 'invalid cursors must not reach the database');
 });
 
 test('v2 duplicate detection binds a matched statement to its scoped head', async () => {

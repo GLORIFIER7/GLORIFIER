@@ -275,6 +275,19 @@ test('a linked import cannot start with a missing predecessor, but a migrated an
   assert.deepEqual(await store.get(mine, 'unrelated'), unrelated);
 });
 
+test('the maximum safe revision is visible on the first history page and an explicit cursor remains exclusive', async () => {
+  const first = await stored(draft('large-version'));
+  assert.equal(await store.erase(mine, first.memoryKey, digest(first)), true);
+  const legacy = { ...first, version: Number.MAX_SAFE_INTEGER };
+  const anchor = formatMemoryBundle([legacy]);
+  await store.applyImport(mine, anchor, (await store.planImport(mine, anchor)).planSha256);
+  assert.deepEqual(await store.history(mine, first.memoryKey), [legacy]);
+  assert.deepEqual(await store.history(mine, first.memoryKey, 1, Number.MAX_SAFE_INTEGER), []);
+  assert.deepEqual(await store.revert(mine, first.memoryKey, 1, digest(legacy)), { outcome: 'conflict', record: legacy });
+  await assert.rejects(store.history(mine, first.memoryKey, 1, Number.MAX_SAFE_INTEGER + 1), /invalid memory history cursor/);
+  assert.deepEqual(await store.get(mine, first.memoryKey), legacy);
+});
+
 test('an erase cannot remove the reviewed history between planning and appending a revision', async () => {
   const first = await stored(draft('note'));
   const next = { ...first, content: 'later', version: 2, supersedesSha256: digest(first) };
