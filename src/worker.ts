@@ -150,6 +150,8 @@ const identityResponse = (env: CloudflareEnv): Response => {
   });
 };
 
+const hasAssetsBinding = (env: CloudflareEnv) => typeof env.ASSETS?.fetch === 'function';
+
 const healthResponse = (method: string, env: CloudflareEnv): Response => {
   if (method !== 'GET' && method !== 'HEAD') {
     return Response.json({ ok: false, error: 'Method not allowed' }, {
@@ -166,7 +168,7 @@ const healthResponse = (method: string, env: CloudflareEnv): Response => {
     layer: 'cloudflare-worker',
     checks: {
       worker: 'ok',
-      assetsBindingConfigured: Boolean(env.ASSETS),
+      assetsBindingConfigured: hasAssetsBinding(env),
     },
     dependencies: {
       backend: 'not-probed',
@@ -616,7 +618,7 @@ const runtimeVerificationHttpResponse = (
 
 const runtimeVerificationChecks = (env: CloudflareEnv): Record<string, unknown> => ({
   worker: { ok: true, layer: 'cloudflare-worker' },
-  assets: { ok: Boolean(env.ASSETS) },
+  assets: { ok: hasAssetsBinding(env), probe: 'binding-only' },
   neural: neuralConfigurationStatus(env),
   authentication: { ok: null, status: 'not-probed', reason: 'No public authentication probe is configured.' },
   ai: { ok: null, executed: false, status: 'not-probed', reason: 'AI provider calls are excluded from this infrastructure probe.' },
@@ -686,6 +688,12 @@ export const runtimeVerificationResponse = (
 
   const provider = selectedDatabaseProvider(env);
   const checks = runtimeVerificationChecks(env);
+  if (!hasAssetsBinding(env)) {
+    checks.database = { ok: null, status: 'not-probed' };
+    return Promise.resolve(runtimeVerificationHttpResponse(request, {
+      ok: false, status: 'degraded', generatedAt: new Date().toISOString(), checks,
+    }, 503));
+  }
   if (provider === 'neon') return neonRuntimeVerificationResponse(request, env, checks, neonCountReader);
   if (provider === 'supabase') return supabaseRuntimeVerificationResponse(request, env, checks);
 

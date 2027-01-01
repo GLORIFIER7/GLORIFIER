@@ -52,6 +52,36 @@ void test('MCP unknown tools return correlated protocol errors without quota, up
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+void test('readiness fails closed if the assets binding cannot serve requests', async () => {
+  const invalidBindings: unknown[] = [undefined, {}, { fetch: false }];
+  for (const assets of invalidBindings) {
+    const env = {
+      ASSETS: assets as CloudflareEnv['ASSETS'],
+      GLORIFIER_DATABASE_PROVIDER: 'neon',
+      HYPERDRIVE: { connectionString: 'postgresql://hyperdrive.test/glorifier' },
+    };
+    for (const method of ['GET', 'HEAD']) {
+      let queries = 0;
+      const response = await runtimeVerificationResponse(
+        new Request('https://preview.example.test/api/health/ready', { method }),
+        env,
+        async () => { queries++; throw new Error('Unexpected database call'); },
+      );
+      assert.equal(response.status, 503);
+      assert.equal(queries, 0);
+      if (method === 'HEAD') {
+        assert.equal(await response.text(), '');
+      } else {
+        const body = await response.json() as { ok: boolean; status: string; checks: { assets: { ok: boolean }; database: { status: string } } };
+        assert.equal(body.ok, false);
+        assert.equal(body.status, 'degraded');
+        assert.equal(body.checks.assets.ok, false);
+        assert.equal(body.checks.database.status, 'not-probed');
+      }
+    }
+  }
+});
+
 void test('worker regression suite', async () => {
 type TestEnv = CloudflareEnv;
 

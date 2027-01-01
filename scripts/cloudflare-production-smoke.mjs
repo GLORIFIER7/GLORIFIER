@@ -164,7 +164,11 @@ export const validateRuntimeVerification = (body) => {
   assert.equal(body?.checks?.database?.ok, true);
   assert.equal(body?.checks?.database?.source, 'neon-hyperdrive',
     'runtime verification must prove Neon is the live database provider');
-  assert.equal(body?.checks?.database?.connectionRegistryRows >= 0, true);
+  const { probe, connectionRegistryRows } = body.checks.database;
+  assert.equal(probe, 'fixed-operational-exact-count-query',
+    'runtime verification must identify the exact operational count probe');
+  assert.ok(Number.isSafeInteger(connectionRegistryRows) && connectionRegistryRows >= 0,
+    'runtime verification must supply a safe non-negative registry count');
   return body.checks;
 };
 
@@ -245,6 +249,7 @@ const sleep = (milliseconds) => new Promise((resolvePromise) => setTimeout(resol
 const readJsonResponse = async (fetchRequest, options) => {
   const response = await fetchRequest({
     ...options,
+    redirect: 'error',
     signal: AbortSignal.timeout(15_000),
   });
   const raw = await response.text();
@@ -413,6 +418,7 @@ const verifyWorkerAndDatabase = async () => {
   const health = await requestJson(fetchProductionHealth);
   assert.equal(health.body?.ok, true);
   assert.equal(health.body?.status, 'worker-ready');
+  assert.equal(health.body?.layer, 'cloudflare-worker');
 
   console.log('GLORIFIER production smoke: checking Neon exact operational counts');
   const reports = await requestJson(fetchProductionReports);
@@ -424,13 +430,27 @@ const verifyWorkerAndDatabase = async () => {
   return { counts, runtime };
 };
 
+export const validateAuthenticationRejection = (body, status) => {
+  assert.ok(status === 401 && body?.ok === false && body.code === 'AUTHENTICATION_REQUIRED',
+    'unauthenticated /api/app-state must return a structured authentication-required response');
+  return body;
+};
+
+export const validateIdentityResponse = (body, status) => {
+  const identity = body?.identity;
+  const ready = status === 200 && body?.ok === true && body.status === 'ready' &&
+    identity?.ready === true && identity.domainConfigured === true && identity.emailConfigured === true &&
+    identity.domainOwnedOrVerified === true && ['owned', 'verified', 'active'].includes(identity.domainStatus);
+  const deferred = status === 503 && body?.ok === false && body.status === 'not-ready' &&
+    identity?.ready === false && identity.domainConfigured === false && identity.domainStatus === 'not-configured';
+  assert.ok(ready || deferred, 'unexpected organizational identity response');
+  return body;
+};
+
 const verifyUnauthenticatedBoundary = async () => {
   console.log('GLORIFIER production smoke: checking unauthenticated application boundary');
   const appState = await requestJson(fetchProductionAppState, {}, [401]);
-  const validAuthFailure = appState.body?.code === 'AUTHENTICATION_REQUIRED' ||
-    (appState.body?.code === undefined && appState.body?.ok === false);
-  assert.equal(validAuthFailure, true,
-    'unauthenticated /api/app-state must return a structured authentication-required response');
+  validateAuthenticationRejection(appState.body, appState.status);
 };
 
 const reportReadinessWarnings = (identity, runtime, neuralBridge) => {
@@ -455,7 +475,9 @@ const reportReadinessWarnings = (identity, runtime, neuralBridge) => {
 
 const verifyIdentity = async () => {
   console.log('GLORIFIER production smoke: checking organizational identity readiness');
-  return requestJson(fetchProductionIdentity, {}, [200, 503]);
+  const identity = await requestJson(fetchProductionIdentity, {}, [200, 503]);
+  validateIdentityResponse(identity.body, identity.status);
+  return identity;
 };
 
 const SAFE_SMOKE_FAILURE_MESSAGES = new Map([
