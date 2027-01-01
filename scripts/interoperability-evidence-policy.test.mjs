@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { evaluateCloudAudits } from './cloud-audit-evidence.mjs';
 import {
   hasEvidenceForDeclaredTargetEnvironment,
   hasEvidenceForEveryDeclaredTargetEnvironment,
@@ -319,11 +323,6 @@ test('identity-free labels ignore case but not suffixes or punctuation', () => {
   assert.equal(hasEvidenceForDeclaredTargetEnvironment('Staging Alpha; run 42', ['staging alpha']), false);
   assert.equal(hasEvidenceForDeclaredTargetEnvironment('STAGING/ALPHA', ['staging-alpha']), false);
 });
-
-import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { evaluateCloudAudits } from './cloud-audit-evidence.mjs';
 
 const revision = '1'.repeat(40);
 const audit = (provider, target) => ({
