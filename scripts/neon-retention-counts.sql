@@ -12,7 +12,7 @@ BEGIN TRANSACTION READ ONLY;
 
 SELECT '### ' || :'heading';
 SELECT '';
-SELECT 'Database size (logical, current branch): **' || pg_size_pretty(pg_database_size(current_database())) || '**';
+SELECT 'Database disk usage (current database only): **' || pg_size_pretty(pg_database_size(current_database())) || '**';
 SELECT '';
 SELECT '| Table | Rows | Rows older than the newest ' || :keep_rows || ' | Total size |';
 SELECT '| --- | --- | --- | --- |';

@@ -4,6 +4,7 @@ import test from 'node:test';
 
 const workflow = readFileSync(new URL('../.github/workflows/neon-storage-report.yml', import.meta.url), 'utf8');
 const query = readFileSync(new URL('./neon-storage-report.sql', import.meta.url), 'utf8');
+const retentionCounts = readFileSync(new URL('./neon-retention-counts.sql', import.meta.url), 'utf8');
 
 test('Neon storage report runs only when the owner starts it on main', () => {
   assert.match(workflow, /^on:\n  workflow_dispatch:\s*$/m);
@@ -46,6 +47,11 @@ test('storage evidence distinguishes measured database bytes from an unobserved 
   assert.match(query, /project quota and billable usage are not verified/i);
   assert.match(query, /SET LOCAL lock_timeout = '2s';/);
   assert.match(query, /SET LOCAL statement_timeout = '30s';/);
+});
+
+test('the storage and retention reports give the same measured size the same label', () => {
+  const sizeLine = "SELECT 'Database disk usage (current database only): **' || pg_size_pretty(pg_database_size(current_database())) || '**';";
+  for (const report of [query, retentionCounts]) assert.ok(report.includes(sizeLine));
 });
 
 test('catalog identifiers cannot inject actions commands or markdown into storage summaries', () => {
