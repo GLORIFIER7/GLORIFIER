@@ -384,16 +384,19 @@ assert.equal(isTrustedCuratedRedirectTarget(new URL('https://owaspacs.org/docs/a
 assert.equal(isTrustedCuratedRedirectTarget(new URL('https://docs.cloud.google.com/architecture/framework/perspectives/agentic-ai/cost-optimization'), new URL('https://docs.cloud.google.com/architecture/framework/perspectives/agentic-ai/reliability')), false);
 
 const otelGenAiAgentSource = model.sources.find((source) => source.id === 'otel-genai-agents');
-if (otelGenAiAgentSource?.url !== 'https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/gen-ai-agent-spans.md') {
+if (otelGenAiAgentSource?.url !== 'https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/invoke-agent.md') {
   throw new Error('OpenTelemetry GenAI agent source must target the canonical agent-span specification');
 }
+assert.equal(isTrustedArchitectureSourceUrl('https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/gen-ai-agent-spans.md'), false);
+assert.equal(isTrustedCuratedRedirectTarget(new URL('https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/gen-ai-agent-spans.md'), new URL('https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/invoke-agent.md')), false);
+assert.equal(isTrustedCuratedRedirectTarget(new URL('https://docs.cloud.google.com/'), new URL('https://docs.cloud.google.com/architecture/framework/perspectives/agentic-ai/reliability')), false);
 const otelAgentKeywords = getSourcePatternKeywords('otel-genai-agents');
 const otelAgentSpecExcerpt = 'Status: Development. Describes an in-process GenAI agent, workflow, or framework entrypoint invocation.';
 if (otelAgentKeywords.length !== 1
     || otelAgentKeywords[0] !== 'Describes an in-process GenAI agent'
     || findEarliestKeywordIndex(otelAgentSpecExcerpt, otelAgentKeywords)
       !== otelAgentSpecExcerpt.indexOf('Describes an in-process GenAI agent')
-    || !isTrustedArchitectureSourceUrl('https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/gen-ai-agent-spans.md')) {
+    || !isTrustedArchitectureSourceUrl('https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/invoke-agent.md')) {
   throw new Error('OpenTelemetry agent-span evidence must use the raw authoritative specification and substantive source-specific matching');
 }
 const focus15Source = model.sources.find((source) => source.id === 'finops-focus-1-5-release-scope');
@@ -765,7 +768,7 @@ const approvedCuratedSourceUrls = [
   'https://www.nist.gov/blogs/cybersecurity-insights/design-tenets-agent-identity-management-systems',
   'https://docs.cloud.google.com/bigquery/docs/external-data-sources',
   'https://owasp-genai-acs.org/docs/acs/',
-  'https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/gen-ai-agent-spans.md',
+  'https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/invoke-agent.md',
   'https://airc.nist.gov/airmf-resources/playbook/',
   'https://raw.githubusercontent.com/GenAI-Security-Project/translations/main/owasp-top-10-for-agentic-applications-2026-12-6-1/_source/ASI01_Agent_Goal_Hijack.md',
   'https://focus.finops.org/docs/specification/v1-4/features/invoice-reconciliation/',
@@ -1091,7 +1094,7 @@ const staleOpenTelemetryObservation: SourceObservation = {
   status: 200,
   contentHash: 'b'.repeat(64),
   observedAt: '2026-11-14T03:00:00.000Z',
-  finalUrl: 'https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/gen-ai-agent-spans.md',
+  finalUrl: 'https://raw.githubusercontent.com/open-telemetry/semantic-conventions-genai/main/docs/gen-ai/invoke-agent.md',
   evidenceExcerpt: 'Navigation Menu Sign in Products Platform GitHub Repository hosting and collaboration',
   evidenceStatus: 'content-matched',
 };
