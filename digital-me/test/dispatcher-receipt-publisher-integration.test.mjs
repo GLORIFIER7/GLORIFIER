@@ -10,7 +10,7 @@ const base='a'.repeat(40),head='d'.repeat(40),missionId='mission-coding-'+'c'.re
 // shallow CI checkouts. The production recipe checks both Git and SHA-256
 // identities before deriving the manifest. No historical code is executed.
 const source=['mission-dispatcher','dispatcher-provenance'].map(name=>
-  readFileSync(new URL('./fixtures/'+name+'.pre-repair.txt',import.meta.url)));
+  readFileSync(new URL(`./fixtures/${name}.pre-repair.txt`,import.meta.url)));
 assert.equal(repairStatus(source),'repair-required');
 function fixture(failAt=0){
   const manifest=deriveRepair(source), candidate={missionId,base,recipeId,status:'candidate-created',baselinePassed:true,redReproduced:true,greenPassed:true,...manifest};

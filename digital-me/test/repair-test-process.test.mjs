@@ -44,7 +44,7 @@ test('proof output overflow is never a red or green proof', async t => {
 // The helper ignores SIGTERM and has no inherited pipes. Its own finite lifetime
 // keeps even a regressed test bounded. A parent-only kill leaves a marker behind.
 for (const mode of ['timeout', 'successful exit', 'output overflow']) {
-  test('POSIX proof group stops the helper on ' + mode, { skip: process.platform === 'win32' }, async t => {
+  test(`POSIX proof group stops the helper on ${mode}`, { skip: process.platform === 'win32' }, async t => {
     const cwd = fixture(t, `
       import { spawn } from 'node:child_process';
       import { existsSync } from 'node:fs';
@@ -72,7 +72,7 @@ for (const mode of ['timeout', 'successful exit', 'output overflow']) {
 }
 
 for (const [signal, handled] of [['SIGTERM', false], ['SIGINT', false], ['SIGHUP', false], ['SIGTERM', true]]) {
-  test('supervisor ' + signal + ' stops the proof and preserves ' + (handled ? 'prior listener' : 'exit signal'),
+  test(`supervisor ${signal} stops the proof and preserves ${handled ? 'prior listener' : 'exit signal'}`,
     { skip: process.platform === 'win32', timeout: 15_000 }, async t => {
       const cwd = fixture(t, `
         import { writeFileSync } from 'node:fs';

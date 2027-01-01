@@ -204,10 +204,10 @@ test('a fresh read that changes the mission scope or renews the lease prevents r
   const original=stopped({status:'executing',phase:'preparing',leaseOwner:'github-run-1',leaseExpiresAt:ago(1)});
   for(const changes of [{id:missionId(2)},{requester:'github:2'},{title:'GitHub proposal #77'},
     {leaseOwner:'github-run-3'},{leaseExpiresAt:ago(-1)},{objective:'changed'}]){
-    const f=world([original]);
-    const report=await f.run({store:{...f.store,get:async()=>({...original,...changes})}});
+    const fixture=world([original]);
+    const report=await fixture.run({store:{...fixture.store,get:()=>Promise.resolve({...original,...changes})}});
     assert.deepEqual(report,{...none,raced:1});
-    assert.deepEqual(f.writes,[]);
+    assert.deepEqual(fixture.writes,[]);
   }
 });
 
@@ -237,18 +237,18 @@ test('ambiguous or incomplete current-attempt receipts cannot be used for retry 
   invalid.push(mixed,reversed,missing,duplicate,wrongPhase,partial);
   for(const row of invalid){
     assert.equal(readInterruption(row,now),null);
-    const f=world([row],async()=>({status:'ABSENT'}));
-    assert.deepEqual(await f.run(),{...none,unresolved:1});
-    assert.deepEqual(f.writes,[]);
+    const fixture=world([row],()=>Promise.resolve({status:'ABSENT'}));
+    assert.deepEqual(await fixture.run(),{...none,unresolved:1});
+    assert.deepEqual(fixture.writes,[]);
   }
 });
 
 test('an acknowledgement missing the saved receipt cannot count as recovered',async()=>{
   for(const altered of [{dispatcher:{}},{leaseOwner:'other'},{requester:'other'},{id:missionId(7)},
     {verificationState:'verified'}]){
-    const f=world([stopped()]);
-    const store={...f.store,save:async(next,version)=>({...next,version:version+1,...altered})};
-    assert.deepEqual(await f.run({store}),{...none,raced:1});
+    const fixture=world([stopped()]);
+    const store={...fixture.store,save:(next,version)=>Promise.resolve({...next,version:version+1,...altered})};
+    assert.deepEqual(await fixture.run({store}),{...none,raced:1});
   }
 });
 
@@ -265,4 +265,21 @@ test('a prior attempt and JSONB key reordering preserve one valid recovery recei
   assert.equal(f.row().dispatcher.provenance.at(-1).outcome,'SIGNED_DRAFT_VERIFIED');
   assert.deepEqual(await f.run({store}),{...none,raced:1});
   assert.deepEqual(f.writes,[missionId()]);
+});
+
+test('interruption receipt ordering and independent proof gates remain fail closed',()=>{
+  const valid=stopped({intent:true});
+  assert.equal(readInterruption(valid,now).kind,'publication');
+  for(const key of ['baselinePassed','redReproduced','greenPassed','independentVerifierPassed']){
+    const row=structuredClone(valid);
+    row.dispatcher.provenance[1].candidateVerification[key]=false;
+    assert.equal(readInterruption(row,now),null,key);
+  }
+  const reversed=structuredClone(valid);
+  reversed.dispatcher.provenance[1].at=ago(minutes(31));
+  assert.equal(readInterruption(reversed,now),null);
+  const expired=stopped({status:'executing',phase:'publishing',intent:true,leaseOwner:'github-run-1',leaseExpiresAt:ago(0)});
+  assert.equal(readInterruption(expired,now).kind,'publication');
+  expired.leaseExpiresAt=ago(-1);
+  assert.equal(readInterruption(expired,now),null);
 });
