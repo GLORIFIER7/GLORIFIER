@@ -56,8 +56,12 @@ async function main() {
   });
   const write = (name, text) => writeFileSync(join(values.out, name), text);
   write('result.json', `${JSON.stringify({schema: 'glorifier.coding-result/v1', job, base: workspace.base, ...result, candidateSha256: candidate?.sha256 ?? null, journalSha256: journal.digest()}, null, 2)}\n`);
-  if (candidate) write('candidate.json', `${JSON.stringify(candidate)}\n`);
   const change = candidate || unfinished ? workspace.changes().diff : '';
+  if (candidate) {
+    write('candidate.json', `${JSON.stringify(candidate)}\n`);
+    // The page of a run shows the change only after a sign-in. A program can read the log, so the change can be checked there before it is approved.
+    say({type: 'change', sha256: candidate.sha256, diff: change});
+  }
   if (change) write('change.diff', change);
   write('report.md', describeRun({job, result, change}));
   say({type: 'ended', status: result.status, reason: result.reason, title: result.title, steps: result.steps, seconds: result.seconds, tokens: result.tokens, model: result.model});
