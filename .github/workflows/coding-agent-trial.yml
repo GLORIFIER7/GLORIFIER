@@ -1,7 +1,8 @@
 name: GLORIFIER coding agent — open model trial
 
-# A bounded trial on GitHub's free runners: which open model fits, how fast it is, and whether the
-# machine can hold untrusted code in a sandbox. No secret, key, write permission or paid service.
+# A bounded trial on GitHub's free runners: the coding agent with an open model does jobs on this
+# repository that it has never seen. The result is a file to look at. No secret, key, write
+# permission or paid service, and nothing is pushed or published.
 on:
   push:
     branches: [claude/glorifier-coding-agent-p9hn7y]
@@ -14,76 +15,89 @@ concurrency:
   group: glorifier-coding-agent-trial
   cancel-in-progress: true
 
+env:
+  LLAMA_BUILD: b12939
+  LLAMA_SHA256_X64: eebe8be35ecdb31d4c34ee1c80bcc3e8b197c5373874a37818e170d60679cdd6
+  LLAMA_SHA256_ARM64: 5053685e9da677cd272417ce2cc219dbf6667b004b71263a22d54c206bc2a1c8
+  MODEL_URL: https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/41e8a94d15d62070b36cf4553a0250717ecf46b8/gpt-oss-20b-MXFP4.gguf
+  MODEL_SHA256: 27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901
+
 jobs:
-  measure:
+  work:
     if: github.repository == 'GLORIFIER7/GLORIFIER' && github.actor_id == '32674233'
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 5
       matrix:
         include:
-          - { runner: ubuntu-24.04, arch: x64, model: gpt-oss-20b, repo: ggml-org/gpt-oss-20b-GGUF, file: gpt-oss-20b-MXFP4.gguf }
-          - { runner: ubuntu-24.04-arm, arch: arm64, model: gpt-oss-20b, repo: ggml-org/gpt-oss-20b-GGUF, file: gpt-oss-20b-MXFP4.gguf }
-          - { runner: ubuntu-24.04-arm, arch: arm64, model: qwen3.5-9b, repo: unsloth/Qwen3.5-9B-GGUF, file: Qwen3.5-9B-Q4_K_M.gguf }
-          - { runner: ubuntu-24.04-arm, arch: arm64, model: gemma-4-12b, repo: unsloth/gemma-4-12B-it-qat-GGUF, file: gemma-4-12B-it-qat-UD-Q4_K_XL.gguf }
-    name: ${{ matrix.model }} on ${{ matrix.runner }}
+          - { job: verdict, runner: ubuntu-24.04-arm, arch: arm64 }
+          - { job: bounded, runner: ubuntu-24.04-arm, arch: arm64 }
+          - { job: elapsed, runner: ubuntu-24.04-arm, arch: arm64 }
+          - { job: question, runner: ubuntu-24.04-arm, arch: arm64 }
+          - { job: bounded, runner: ubuntu-24.04, arch: x64 }
+    name: ${{ matrix.job }} on ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 200
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Get the agent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          path: agent
+      - name: Get the repository to work on
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 81d83a021cfc32541f4a02040fa67c2ea4a14335
+          path: work
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Describe the machine
+      - name: Install the packages that its tests need
+        working-directory: work
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Prepare the sealed box
         run: |
-          nproc; lscpu | grep -E 'Model name|Flags|Features' | cut -c1-900; free -m; df -h / /mnt 2>/dev/null || df -h /
-      - name: Try the sandbox
-        run: |
-          set -uo pipefail
-          sysctl kernel.apparmor_restrict_unprivileged_userns || true
-          sudo apt-get install -y -qq bubblewrap >/dev/null 2>&1 || { sudo apt-get update -qq; sudo apt-get install -y -qq bubblewrap >/dev/null; }
-          bwrap --version
-          probe() { bwrap --unshare-all --die-with-parent --new-session --clearenv --cap-drop ALL --ro-bind / / --tmpfs /tmp --proc /proc --dev /dev sh -c 'id; grep CapEff /proc/self/status; (echo > /dev/tcp/1.1.1.1/443) 2>&1 | head -1; cat /proc/net/route | wc -l'; }
-          if probe; then echo 'SANDBOX unprivileged works'; else
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            if probe; then echo 'SANDBOX works after the sysctl'; else echo 'SANDBOX unavailable'; fi
-          fi
-      - name: Get llama.cpp
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Get the model server
         env:
-          GH_TOKEN: ${{ github.token }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          # Prebuilt binaries ship with the numbered build releases, not with the one marked latest.
-          gh api repos/ggml-org/llama.cpp/releases/tags/b12939 > "$RUNNER_TEMP/release.json"
-          jq -r '.tag_name, (.assets[] | select(.name | test("-bin-ubuntu-(x64|arm64)")) | "\(.name) \(.size) \(.digest)")' "$RUNNER_TEMP/release.json"
-          URL="$(jq -r --arg a "$ARCH" '[.assets[] | select(.name | test("-bin-ubuntu-" + $a + "\\.tar\\.gz$"))][0].browser_download_url' "$RUNNER_TEMP/release.json")"
-          DIGEST="$(jq -r --arg a "$ARCH" '[.assets[] | select(.name | test("-bin-ubuntu-" + $a + "\\.tar\\.gz$"))][0].digest' "$RUNNER_TEMP/release.json")"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llama.tar.gz" "$URL"
-          echo "${DIGEST#sha256:}  $RUNNER_TEMP/llama.tar.gz" | sha256sum -c -
+          SHA="$LLAMA_SHA256_X64"; if [ "$ARCH" = arm64 ]; then SHA="$LLAMA_SHA256_ARM64"; fi
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llama.tar.gz" "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_BUILD/llama-$LLAMA_BUILD-bin-ubuntu-$ARCH.tar.gz"
+          echo "$SHA  $RUNNER_TEMP/llama.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/llama" && tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama"
-          find "$RUNNER_TEMP/llama" -name llama-server
       - name: Get the model
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/model.gguf" "$MODEL_URL"
+          echo "$MODEL_SHA256  $RUNNER_TEMP/model.gguf" | sha256sum -c -
+      - name: Do the job
         env:
-          MODEL_REPO: ${{ matrix.repo }}
-          MODEL_FILE: ${{ matrix.file }}
+          JOB: ${{ matrix.job }}
         run: |
           set -euo pipefail
-          curl -fsSI "https://huggingface.co/$MODEL_REPO/resolve/main/$MODEL_FILE" | grep -iE '^x-(repo-commit|linked-(size|etag))' || true
-          time curl -fsSL --retry 3 -o "$RUNNER_TEMP/model.gguf" "https://huggingface.co/$MODEL_REPO/resolve/main/$MODEL_FILE"
-          ls -l "$RUNNER_TEMP/model.gguf"; sha256sum "$RUNNER_TEMP/model.gguf"; df -h /
-      - name: Measure speed and tool use
-        run: |
-          set -euo pipefail
-          SERVER="$(find "$RUNNER_TEMP/llama" -name llama-server | head -1)"
-          "$SERVER" --version 2>&1 | head -5 || true
-          "$SERVER" -m "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port 8080 -c 16384 -np 1 -t 4 --jinja > "$RUNNER_TEMP/server.log" 2>&1 &
-          for i in $(seq 1 180); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
-          echo "ready after about $((i * 2)) s"; free -m
-          node digital-me/src/coding-agent/trial-probe.mjs || true
-          free -m; tail -5 "$RUNNER_TEMP/server.log"
+          lscpu | grep 'Model name'
+          "$RUNNER_TEMP/llama/llama-$LLAMA_BUILD/llama-server" -m "$RUNNER_TEMP/model.gguf" --alias gpt-oss-20b --host 127.0.0.1 --port 8080 -c 24576 -np 1 -t 4 --jinja > "$RUNNER_TEMP/server.log" 2>&1 &
+          for _ in $(seq 1 180); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
+          free -m
+          jq --arg name "$JOB" --arg until "$(date -u -d '+4 hours' +%Y-%m-%dT%H:%M:%SZ)" \
+            '.[] | select(.name == $name) | {id: ("trial-" + .name), kind, goal, expiresAt: $until}' agent/digital-me/src/coding-agent/trial-jobs.json > "$RUNNER_TEMP/job.json"
+          node agent/digital-me/src/coding-agent/cli.mjs --job "$RUNNER_TEMP/job.json" --repository work --model http://127.0.0.1:8080 --out "$RUNNER_TEMP/out" --minutes 170 || echo "The job ended without a finished change."
+          free -m
+          jq . "$RUNNER_TEMP/out/result.json"
+          if [ -f "$RUNNER_TEMP/out/change.diff" ]; then cat "$RUNNER_TEMP/out/change.diff"; fi
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-${{ matrix.job }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out
+          retention-days: 14

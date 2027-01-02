@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {openWorkspace} from '../src/coding-agent/workspace.mjs';
+import {makeRepository} from './fixtures/coding-agent-repository.mjs';
+
+const pages = 'export function pageCount(total, size) {\n  return Math.floor(total / size);\n}\n';
+function open(t, files = {}) {
+  const root = makeRepository(t, {'src/pages.mjs': pages, 'README.md': '# Pages\n', ...files});
+  return {root, workspace: openWorkspace(root)};
+}
+
+test('lists folders with their size and finds files by part of their name', t => {
+  const {workspace} = open(t, {'src/deep/a.mjs': 'a\n', 'src/deep/b.mjs': 'b\n'});
+  assert.match(workspace.list({}).text, /^README\.md\nsrc\/ \(3 files\)$/m);
+  assert.match(workspace.list({path: 'src'}).text, /^src\/deep\/ \(2 files\)\nsrc\/pages\.mjs$/m);
+  assert.match(workspace.list({name: 'PAGES'}).text, /^src\/pages\.mjs$/m);
+  assert.equal(workspace.list({path: 'missing'}).ok, false);
+});
+
+test('searches tracked and new files and cuts long answers', t => {
+  const {workspace} = open(t, {'src/many.mjs': 'needle\n'.repeat(200), 'src/wide.mjs': `needle ${'x'.repeat(900)}\n`});
+  workspace.write({path: 'src/new.mjs', content: 'const fresh = 1;\n'});
+  assert.match(workspace.search({text: 'fresh ='}).text, /^src\/new\.mjs:1: const fresh = 1;$/m);
+  const many = workspace.search({text: 'needle', path: 'src/many.mjs'});
+  assert.match(many.text, /200 matches, the first 40 are shown/);
+  assert.ok(workspace.search({text: 'needle', path: 'src/wide.mjs'}).text.length < 400);
+  assert.match(workspace.search({text: 'page.ount\\(', regex: true}).text, /src\/pages\.mjs:1:/);
+  assert.match(workspace.search({text: 'page.ount('}).text, /No match/);
+  assert.equal(workspace.search({text: '(', regex: true}).ok, false);
+});
+
+test('reads numbered lines in bounded parts', t => {
+  const {workspace} = open(t, {'src/long.mjs': Array.from({length: 500}, (_, i) => `line ${i + 1}`).join('\n') + '\n'});
+  const first = workspace.read({path: 'src/long.mjs'});
+  assert.match(first.text, /^src\/long\.mjs, lines 1 to 160 of 500\n1\| line 1\n2\| line 2\n/);
+  assert.match(workspace.read({path: 'src/long.mjs', start: 490, end: 900}).text, /lines 490 to 500 of 500\n490\| line 490\n/);
+  const wrong = workspace.read({path: 'src/page.mjs'});
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.text, /Did you mean src\/pages\.mjs\?/);
+});
+
+test('refuses credentials, git internals, outside paths and links', t => {
+  const {root, workspace} = open(t, {'src/key.mjs': `const k = 'ghp_${'a1'.repeat(18)}';\n`});
+  const outside = mkdtempSync(join(tmpdir(), 'coding-agent-outside-'));
+  t.after(() => rmSync(outside, {recursive: true, force: true}));
+  writeFileSync(join(outside, 'secret.txt'), 'outside\n');
+  symlinkSync(join(outside, 'secret.txt'), join(root, 'src/link.txt'));
+  symlinkSync(outside, join(root, 'linked'));
+  for (const path of ['.git/config', '../x', '.env', 'src/link.txt', 'linked/secret.txt', 'src/key.mjs', 'src']) {
+    assert.equal(workspace.read({path}).ok, false, path);
+  }
+  assert.equal(workspace.write({path: 'linked/new.mjs', content: 'x\n'}).ok, false);
+  assert.doesNotMatch(workspace.search({text: 'ghp_'}).text, /a1a1/);
+});
+
+test('replaces one exact piece of text', t => {
+  const {root, workspace} = open(t);
+  const result = workspace.edit({path: 'src/pages.mjs', old_text: 'Math.floor(total / size)', new_text: 'Math.ceil(total / size)'});
+  assert.equal(result.ok, true);
+  assert.match(result.text, /2\| {3}return Math\.ceil\(total \/ size\);/);
+  assert.equal(readFileSync(join(root, 'src/pages.mjs'), 'utf8'), pages.replace('floor', 'ceil'));
+});
+
+test('helps a model whose text does not match exactly', t => {
+  const {root, workspace} = open(t, {'src/twice.mjs': 'go();\nstop();\ngo();\n', 'src/crlf.mjs': 'a();\r\nb();\r\n'});
+  const copied = workspace.edit({path: 'src/pages.mjs', old_text: '2|   return Math.floor(total / size);  ', new_text: '2|   return Math.ceil(total / size);'});
+  assert.equal(copied.ok, true);
+  assert.equal(readFileSync(join(root, 'src/pages.mjs'), 'utf8'), pages.replace('floor', 'ceil'));
+  const indented = workspace.edit({path: 'src/pages.mjs', old_text: 'return   Math.ceil(total/size);', new_text: 'x'});
+  assert.equal(indented.ok, false);
+  assert.match(indented.text, /closest text in the file is:\n {2}return Math\.ceil\(total \/ size\);/);
+  const twice = workspace.edit({path: 'src/twice.mjs', old_text: 'go();', new_text: 'run();'});
+  assert.equal(twice.ok, false);
+  assert.match(twice.text, /2 places, at lines 1 and 3/);
+  assert.equal(workspace.edit({path: 'src/crlf.mjs', old_text: 'a();\nb();', new_text: 'a();\nc();'}).ok, true);
+  assert.equal(readFileSync(join(root, 'src/crlf.mjs'), 'utf8'), 'a();\r\nc();\r\n');
+  assert.equal(workspace.edit({path: 'src/pages.mjs', old_text: 'total', new_text: 'total'}).ok, false);
+});
+
+test('creates new files, never overwrites an existing one and keeps owner files closed', t => {
+  const {root, workspace} = open(t, {'.gitignore': 'dist\n', 'package.json': '{}\n'});
+  assert.equal(workspace.write({path: 'src/more/new.mjs', content: 'export const a = 1;'}).ok, true);
+  assert.equal(readFileSync(join(root, 'src/more/new.mjs'), 'utf8'), 'export const a = 1;\n');
+  assert.equal(workspace.write({path: 'src/more/new.mjs', content: 'export const a = 2;\n'}).ok, true);
+  const existing = workspace.write({path: 'src/pages.mjs', content: 'x\n'});
+  assert.equal(existing.ok, false);
+  assert.match(existing.text, /edit_file/);
+  assert.match(workspace.write({path: 'dist/a.js', content: 'x\n'}).text, /ignored by git/);
+  assert.match(workspace.edit({path: 'package.json', old_text: '{}', new_text: '{"a":1}'}).text, /owner/);
+  assert.match(workspace.write({path: '.github/workflows/a.yml', content: 'x\n'}).text, /owner/);
+});
+
+test('reports the change from git, by content, and takes it back', t => {
+  const {root, workspace} = open(t, {'src/old.mjs': 'old\n'});
+  assert.deepEqual(workspace.changes().files, []);
+  workspace.edit({path: 'src/pages.mjs', old_text: 'floor', new_text: 'ceil'});
+  workspace.write({path: 'src/new.mjs', content: 'export const a = 1;\n'});
+  workspace.remove({path: 'src/old.mjs'});
+  const change = workspace.changes();
+  assert.deepEqual(change.files.map(({path, kind, additions, deletions}) => [path, kind, additions, deletions]),
+    [['src/new.mjs', 'added', 1, 0], ['src/old.mjs', 'deleted', 0, 1], ['src/pages.mjs', 'changed', 1, 1]]);
+  assert.match(change.diff, /^-  return Math\.floor/m);
+  assert.match(change.diff, /^\+  return Math\.ceil/m);
+  assert.equal(execFileSync('git', ['-C', root, 'diff', '--cached', '--name-only'], {encoding: 'utf8'}), '', 'the real index is untouched');
+  for (const path of ['src/pages.mjs', 'src/new.mjs', 'src/old.mjs']) assert.equal(workspace.revert({path}).ok, true, path);
+  assert.deepEqual(workspace.changes().files, []);
+});
+
+test('pins the base commit and ignores hooks and settings of the repository', t => {
+  const {root, workspace} = open(t);
+  assert.match(workspace.base, /^[0-9a-f]{40}$/);
+  mkdirSync(join(root, '.git/hooks'), {recursive: true});
+  const marker = join(root, '.git/ran');
+  writeFileSync(join(root, '.git/fsmonitor.sh'), `#!/bin/sh\ntouch '${marker}'\n`);
+  chmodSync(join(root, '.git/fsmonitor.sh'), 0o755);
+  execFileSync('git', ['-C', root, 'config', 'core.fsmonitor', join(root, '.git/fsmonitor.sh')]);
+  execFileSync('git', ['-C', root, 'config', 'diff.external', join(root, '.git/fsmonitor.sh')]);
+  workspace.edit({path: 'src/pages.mjs', old_text: 'floor', new_text: 'ceil'});
+  assert.equal(workspace.changes().files.length, 1);
+  assert.throws(() => readFileSync(marker), {code: 'ENOENT'});
+  assert.throws(() => openWorkspace(join(root, 'src')), /top folder/);
+});
+
+test('refuses to start on a checkout that already holds changes', t => {
+  const {root} = open(t);
+  writeFileSync(join(root, 'README.md'), 'changed\n');
+  assert.throws(() => openWorkspace(root), /clean checkout/);
+});

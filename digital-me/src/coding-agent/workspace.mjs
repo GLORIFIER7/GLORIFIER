@@ -1,0 +1,271 @@
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {basename, dirname, join} from 'node:path';
+import {containsCredential, isReadable, isWritable, workspacePath} from './policy.mjs';
+
+// The files a coding job works on: one clean git checkout, changed only through the methods
+// below. Every method answers {ok, text}: `text` is what the model reads, so a mistake comes
+// back as help instead of an exception.
+const READ_LINES = 160, READ_BYTES = 14_000, SEARCH_LINES = 40, LINE_WIDTH = 220, LIST_ENTRIES = 80;
+const MAX_FILE_BYTES = 2_000_000, MAX_WRITE_BYTES = 60_000;
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const good = text => ({ok: true, text});
+const bad = text => ({ok: false, text});
+const short = line => line.length > LINE_WIDTH ? `${line.slice(0, LINE_WIDTH)}…` : line;
+const numbered = (lines, first) => lines.map((line, index) => `${first + index}| ${line}`).join('\n');
+
+// Nothing in the checkout or on the machine may make git run another program.
+const GIT_ENV = {LC_ALL: 'C', HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0'};
+const GIT_SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', '-c', 'core.autocrlf=false', '-c', 'safe.directory=*'];
+
+export function openWorkspace(directory) {
+  const root = realpathSync(directory);
+  function git(args, {env = {}, allow = [0]} = {}) {
+    const run = spawnSync('git', ['-C', root, ...GIT_SAFE, ...args], {
+      env: {PATH: process.env.PATH, ...GIT_ENV, ...env}, maxBuffer: 64 * 1024 * 1024, timeout: 30_000,
+    });
+    if (run.error || !allow.includes(run.status)) throw Error(`git ${args[0]} failed: ${String(run.stderr ?? run.error).trim().slice(0, 300)}`);
+    return {status: run.status, out: run.stdout};
+  }
+  const list = args => git(args).out.toString('utf8').split('\0').filter(Boolean);
+
+  if (realpathSync(git(['rev-parse', '--show-toplevel']).out.toString('utf8').trim()) !== root) throw Error('The coding agent needs the top folder of a git checkout.');
+  const base = git(['rev-parse', '--verify', 'HEAD^{commit}']).out.toString('utf8').trim();
+  if (git(['status', '--porcelain', '-z']).out.length > 0) throw Error('The coding agent needs a clean checkout to start from.');
+
+  const files = () => list(['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--deduplicate'])
+    .filter(path => isReadable(path) && existsSync(join(root, path))).sort();
+  const original = path => git(['cat-file', 'blob', `${base}:${path}`], {allow: [0, 128]});
+
+  /** The regular file behind a path, reached without following any link, or null. */
+  function regular(path) {
+    const full = join(root, path);
+    try {
+      const entry = lstatSync(full);
+      return entry.isFile() && realpathSync(full) === full ? {full, entry} : null;
+    } catch { return null; }
+  }
+  function contents(path) {
+    const file = regular(path);
+    if (!file || file.entry.size > MAX_FILE_BYTES) return null;
+    const handle = openSync(file.full, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const bytes = readFileSync(handle);
+      return bytes.includes(0) ? null : bytes.toString('utf8');
+    } finally { closeSync(handle); }
+  }
+  /** True when no existing folder on the way to a path is a link. */
+  function direct(path) {
+    for (let folder = dirname(path); ; folder = dirname(folder)) {
+      const full = join(root, folder);
+      if (existsSync(full)) return realpathSync(full) === full;
+      if (folder === '.') return true;
+    }
+  }
+  function store(path, text, mode) {
+    if (!direct(path)) return false;
+    mkdirSync(dirname(join(root, path)), {recursive: true});
+    const full = join(root, path), draft = `${full}.coding-agent-draft`;
+    const handle = openSync(draft, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode ?? 0o644);
+    try { writeSync(handle, text); } finally { closeSync(handle); }
+    renameSync(draft, full);
+    return true;
+  }
+  function suggestion(path) {
+    const stem = name => basename(name).toLowerCase().replace(/\..*$/, '');
+    const wanted = stem(path);
+    const near = files().filter(file => wanted.length > 2 && (stem(file).startsWith(wanted) || wanted.startsWith(stem(file)) && stem(file).length > 2));
+    near.sort((left, right) => Math.abs(stem(left).length - wanted.length) - Math.abs(stem(right).length - wanted.length));
+    return near.length ? ` Did you mean ${near.slice(0, 3).join(' or ')}?` : ' Use list_files or search to find it.';
+  }
+  function load(path) {
+    const clean = workspacePath(path);
+    if (!clean || !isReadable(clean)) return {error: bad(`${JSON.stringify(path)} can't be opened. Use a path inside the repository, such as src/lib/example.ts.`)};
+    const text = contents(clean);
+    if (text === null) return {error: bad(`There is no readable text file at ${clean}.${suggestion(clean)}`)};
+    if (containsCredential(text)) return {error: bad(`${clean} holds something that looks like a credential, so it stays closed.`)};
+    return {path: clean, text};
+  }
+  const closed = path => bad(`${path} is for the owner to change, not for the coding agent. Solve the job without it, or say in finish what the owner has to change there.`);
+
+  return {
+    root, base, files, contents,
+
+    list({path = '', name} = {}) {
+      const folder = path === '' || path === '.' || path === './' ? '' : workspacePath(path.replace(/\/+$/, ''));
+      if (folder === null) return bad('Give a folder inside the repository, such as src/lib.');
+      const inside = files().filter(file => folder === '' || file.startsWith(`${folder}/`));
+      if (inside.length === 0) return bad(`There is no folder ${folder}.${suggestion(folder)}`);
+      let entries;
+      if (name) entries = inside.filter(file => basename(file).toLowerCase().includes(name.toLowerCase()));
+      else {
+        const counts = new Map();
+        for (const file of inside) {
+          const rest = folder === '' ? file : file.slice(folder.length + 1), at = rest.indexOf('/');
+          const entry = at === -1 ? file : `${folder && `${folder}/`}${rest.slice(0, at)}/`;
+          counts.set(entry, (counts.get(entry) ?? 0) + 1);
+        }
+        entries = [...counts].map(([entry, count]) => entry.endsWith('/') ? `${entry} (${count} files)` : entry);
+      }
+      if (entries.length === 0) return good(`No file name in ${folder || 'the repository'} contains "${name}".`);
+      const more = entries.length > LIST_ENTRIES ? `\n(${entries.length} entries, the first ${LIST_ENTRIES} are shown. Give a folder or a name.)` : '';
+      return good(entries.slice(0, LIST_ENTRIES).join('\n') + more);
+    },
+
+    search({text, path, regex = false}) {
+      const folder = path === undefined || path === '' || path === '.' ? null : workspacePath(path.replace(/\/+$/, ''));
+      if (path && path !== '.' && folder === null) return bad('Give a folder or file inside the repository.');
+      let found;
+      try {
+        found = git(['--literal-pathspecs', 'grep', '--untracked', '-n', '-I', '-z', '--no-color', regex ? '-E' : '-F', '-e', text, '--', folder ?? '.'], {allow: [0, 1]}).out.toString('utf8');
+      } catch { return bad('That search pattern is not valid. Search for plain text, or fix the regular expression.'); }
+      const lines = found.split('\n').filter(Boolean).map(line => line.split('\0')).filter(([file]) => isReadable(file));
+      if (lines.length === 0) return good(`No match for ${JSON.stringify(text)}${folder ? ` in ${folder}` : ''}.`);
+      const shown = lines.slice(0, SEARCH_LINES).map(([file, number, ...rest]) => {
+        const line = rest.join(' ').trim();
+        return `${file}:${number}: ${containsCredential(line) ? '(left out: looks like a credential)' : short(line)}`;
+      });
+      const more = lines.length > SEARCH_LINES ? `\n(${lines.length} matches, the first ${SEARCH_LINES} are shown. Search in one folder or for a longer text.)` : '';
+      return good(shown.join('\n') + more);
+    },
+
+    read({path, start = 1, end}) {
+      const file = load(path);
+      if (file.error) return file.error;
+      const lines = file.text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+      const first = Math.min(Math.max(1, start), lines.length);
+      let last = Math.min(lines.length, Math.max(first, end ?? first + READ_LINES - 1), first + READ_LINES - 1);
+      let body = numbered(lines.slice(first - 1, last).map(short), first);
+      while (Buffer.byteLength(body) > READ_BYTES && last > first) {
+        last = first + Math.floor((last - first) / 2);
+        body = numbered(lines.slice(first - 1, last).map(short), first);
+      }
+      return good(`${file.path}, lines ${first} to ${last} of ${lines.length}\n${body}\n`);
+    },
+
+    edit({path, old_text: before, new_text: after}) {
+      const file = load(path);
+      if (file.error) return file.error;
+      if (!isWritable(file.path)) return closed(file.path);
+      const crlf = file.text.includes('\r\n');
+      const text = crlf ? file.text.replace(/\r\n/g, '\n') : file.text;
+      const unix = value => value.replace(/\r\n/g, '\n');
+      const unnumbered = value => value.split('\n').every(line => /^ *\d+\| ?/.test(line)) ? value.split('\n').map(line => line.replace(/^ *\d+\| ?/, '')).join('\n') : value;
+      const loose = value => value.split('\n').map(line => line.trimEnd()).join('\n');
+      let wanted = unix(before), replacement = unix(after);
+      if (!wanted.trim()) return bad('old_text must hold the text to replace. To add lines, take an existing line as old_text and repeat it in new_text.');
+      if (!text.includes(wanted)) {
+        // Copied line numbers and lost or added spaces at line ends are the usual slips.
+        const plain = unnumbered(wanted);
+        if (plain !== wanted) { wanted = plain; replacement = unnumbered(replacement); }
+        if (!text.includes(wanted) && loose(text) === text) wanted = loose(wanted);
+      }
+      if (wanted === replacement) return bad('old_text and new_text are the same, so nothing would change.');
+      const places = [];
+      for (let at = text.indexOf(wanted); at !== -1 && places.length < 50; at = text.indexOf(wanted, at + wanted.length)) places.push(at);
+      const lineAt = at => text.slice(0, at).split('\n').length;
+      if (places.length > 1) {
+        const where = places.map(lineAt);
+        return bad(`old_text is in ${places.length} places, at lines ${where.slice(0, -1).join(', ')} and ${where.at(-1)}. Add the lines around the one you mean.`);
+      }
+      if (places.length === 0) return bad(`old_text is not in ${file.path}.${closest(text, wanted)}`);
+      const next = text.slice(0, places[0]) + replacement + text.slice(places[0] + wanted.length);
+      if (Buffer.byteLength(next) > MAX_FILE_BYTES) return bad('The file would become too large.');
+      if (containsCredential(replacement)) return bad('new_text looks like it holds a credential. Read secrets from the environment instead.');
+      if (!store(file.path, crlf ? next.replace(/\n/g, '\r\n') : next, regular(file.path).entry.mode & 0o777)) return bad(`${file.path} can't be written.`);
+      const first = Math.max(1, lineAt(places[0]) - 2), lines = next.split('\n');
+      const last = Math.min(lines.length, lineAt(places[0]) + replacement.split('\n').length + 1, first + 40);
+      return good(`Changed ${file.path}. It now reads:\n${numbered(lines.slice(first - 1, last).map(short), first)}`);
+    },
+
+    write({path, content}) {
+      const clean = workspacePath(path);
+      if (!clean) return bad('Give a path inside the repository, such as src/lib/example.ts.');
+      if (!isWritable(clean)) return closed(clean);
+      if (!direct(clean) || existsSync(join(root, clean)) && !regular(clean)) return bad(`${clean} can't be written.`);
+      if (original(clean).status === 0) return bad(`${clean} already exists. Change it with edit_file, one piece at a time.`);
+      if (git(['check-ignore', '-q', '--', clean], {allow: [0, 1]}).status === 0) return bad(`${clean} is ignored by git, so it would not be part of the change. Choose another place.`);
+      if (Buffer.byteLength(content) > MAX_WRITE_BYTES || content.includes('\0')) return bad('Write text of at most 60 kB, or split it into several files.');
+      if (containsCredential(content)) return bad('The content looks like it holds a credential. Read secrets from the environment instead.');
+      if (!store(clean, content.endsWith('\n') || content === '' ? content : `${content}\n`)) return bad(`${clean} can't be written.`);
+      return good(`Wrote ${clean}, ${content.replace(/\n$/, '').split('\n').length} lines.`);
+    },
+
+    remove({path}) {
+      const clean = workspacePath(path);
+      if (!clean || !isReadable(clean) || !regular(clean)) return bad(`There is no file ${JSON.stringify(path)}.`);
+      if (!isWritable(clean)) return closed(clean);
+      unlinkSync(join(root, clean));
+      return good(`Deleted ${clean}.`);
+    },
+
+    revert({path}) {
+      const clean = workspacePath(path);
+      if (!clean || !isWritable(clean)) return bad('Give a path that this job changed.');
+      const first = original(clean);
+      if (first.status === 0) {
+        const mode = git(['--literal-pathspecs', 'ls-tree', base, '--', clean]).out.toString('utf8').startsWith('100755') ? 0o755 : 0o644;
+        return store(clean, first.out, mode) ? good(`${clean} is back to how it was at the start.`) : bad(`${clean} can't be written.`);
+      }
+      if (!regular(clean)) return bad(`${clean} was not changed.`);
+      unlinkSync(join(root, clean));
+      return good(`Removed the new file ${clean}.`);
+    },
+
+    /** What differs from the base commit, read from git with an index of its own. */
+    changes() {
+      const folder = mkdtempSync(join(tmpdir(), 'coding-agent-index-'));
+      const env = {GIT_INDEX_FILE: join(folder, 'index')};
+      try {
+        git(['read-tree', base], {env});
+        git(['add', '-A'], {env});
+        const compare = ['diff', '--cached', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color'];
+        const kinds = {A: 'added', D: 'deleted', M: 'changed', T: 'changed'};
+        const raw = git([...compare, '--raw', '--no-abbrev', '-z', base], {env}).out.toString('utf8').split('\0');
+        const files = new Map();
+        for (let at = 0; at + 1 < raw.length; at += 2) {
+          const [, mode, , , status] = raw[at].split(' ');
+          files.set(raw[at + 1], {path: raw[at + 1], kind: kinds[status] ?? 'changed', symlink: raw[at].startsWith(':120000') || mode === '120000'});
+        }
+        for (const line of git([...compare, '--numstat', '-z', base], {env}).out.toString('utf8').split('\0').filter(Boolean)) {
+          const [additions, deletions, path] = line.split('\t');
+          Object.assign(files.get(path), additions === '-' ? {binary: true, additions: 0, deletions: 0} : {binary: false, additions: Number(additions), deletions: Number(deletions)});
+        }
+        const problems = git([...compare, '--check', base], {env, allow: [0, 2]}).out.toString('utf8').trim();
+        return {files: [...files.values()], diff: git([...compare, base], {env}).out.toString('utf8'), whitespace: problems};
+      } finally { rmSync(folder, {recursive: true, force: true}); }
+    },
+
+    /** The bytes of a file at the base commit, or null where it did not exist. */
+    baseContents(path) {
+      const first = original(path);
+      return first.status === 0 ? first.out : null;
+    },
+
+    /** Everything a publisher needs to make the same change on the same base, and nothing else. */
+    candidate() {
+      const change = this.changes();
+      const files = change.files.map(({path, kind}) => {
+        const before = this.baseContents(path), now = kind === 'deleted' ? null : readFileSync(join(root, path));
+        return {path, before: before && sha256(before), after: now && sha256(now), contents: now && now.toString('base64')};
+      });
+      return {schema: 'glorifier.coding-candidate/v1', base, files, sha256: sha256(JSON.stringify([base, files.map(({path, before, after}) => [path, before, after])]))};
+    },
+  };
+}
+
+/** The part of a file that looks most like the text a model asked for. */
+function closest(text, wanted) {
+  const words = value => new Set(value.toLowerCase().match(/[a-z_$][\w$]*/g) ?? []);
+  const lines = text.split('\n'), size = Math.min(wanted.split('\n').length, 12), target = words(wanted);
+  let best = -1, score = 0;
+  for (let at = 0; at + size <= lines.length && lines.length < 20_000; at++) {
+    const here = words(lines.slice(at, at + size).join('\n'));
+    const shared = [...target].filter(word => here.has(word)).length / Math.max(1, target.size + here.size);
+    if (shared > score) { score = shared; best = at; }
+  }
+  if (best === -1 || score < 0.25) return ' Read the file again and copy the text exactly.';
+  return ` Copy it exactly. The closest text in the file is:\n${lines.slice(best, best + size).join('\n')}`;
+}

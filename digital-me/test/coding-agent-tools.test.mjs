@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createTools} from '../src/coding-agent/tools.mjs';
+import {openWorkspace} from '../src/coding-agent/workspace.mjs';
+import {makeRepository} from './fixtures/coding-agent-repository.mjs';
+
+function start(t, {run = async () => ({exitCode: 0, timedOut: false, output: 'fine\n', durationMs: 1200})} = {}) {
+  const workspace = openWorkspace(makeRepository(t, {'src/a.mjs': 'export const a = 1;\n', 'src/[id].mjs': 'x\n'}));
+  const events = [], commands = [];
+  const sandbox = {run: async (command, options) => { commands.push(command); return run(command, options); }};
+  const job = {id: 'mission-coding-1', expiresAt: '2027-01-02T12:00:00Z'};
+  return {workspace, events, commands, tools: createTools({job, workspace, sandbox, commandLimit: 2, now: () => Date.UTC(2027, 0, 2, 6), onReceipt: receipt => events.push(receipt)})};
+}
+
+test('describes every tool to the model and calls nothing else', async t => {
+  const {tools} = start(t);
+  assert.deepEqual(tools.definitions.map(({function: {name}}) => name),
+    ['list_files', 'search', 'read_file', 'edit_file', 'write_file', 'delete_file', 'revert_file', 'run_command', 'update_plan', 'finish', 'give_up']);
+  for (const {function: {description, parameters}} of tools.definitions) assert.ok(description.length > 20 && parameters.type === 'object');
+  assert.match((await tools.call('merge_pull_request', {})).text, /There is no tool merge_pull_request/);
+});
+
+test('runs a tool through the governed gate and keeps its receipt', async t => {
+  const {tools, events, workspace} = start(t);
+  const result = await tools.call('edit_file', {path: 'src/a.mjs', old_text: '1', new_text: '2'});
+  assert.equal(result.ok, true);
+  assert.equal(workspace.changes().files.length, 1);
+  const [receipt] = events;
+  assert.equal(receipt.receiptVersion, 'glorifier.tool-call-receipt/v1');
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.missionId, 'mission-coding-1');
+  assert.equal(receipt.target, 'workspace:src/a.mjs');
+  assert.equal(JSON.stringify(receipt).includes('export const'), false, 'a receipt holds digests, not contents');
+});
+
+test('explains wrong arguments instead of guessing', async t => {
+  const {tools} = start(t);
+  assert.match((await tools.call('read_file', {})).text, /read_file needs path/);
+  assert.match((await tools.call('read_file', {path: 5})).text, /path has to be text/);
+  assert.match((await tools.call('read_file', {path: 'src/a.mjs', lines: 4})).text, /does not take lines/);
+  assert.equal((await tools.call('read_file', {path: 'src/a.mjs', start: '1', end: null})).ok, true);
+  assert.equal((await tools.call('read_file', {path: 'src/[id].mjs'})).ok, true, 'any legal file name works');
+});
+
+test('reports a command with its result and stops at the limit', async t => {
+  const {tools, commands} = start(t, {run: async () => ({exitCode: 1, timedOut: false, output: '✔ good (1ms)\n✖ wrong\n', durationMs: 2100})});
+  const result = await tools.call('run_command', {command: 'node --test'});
+  assert.deepEqual(result, {ok: false, text: 'Exit code 1 after 2 s.\n✖ wrong'});
+  await tools.call('run_command', {command: 'node --test'});
+  assert.match((await tools.call('run_command', {command: 'node --test'})).text, /No more commands/);
+  assert.equal(commands.length, 2);
+});
+
+test('does nothing after the permission for the job has run out', async t => {
+  const {workspace} = start(t);
+  const tools = createTools({job: {id: 'mission-coding-1', expiresAt: '2027-01-02T05:00:00Z'}, workspace, sandbox: {}, now: () => Date.UTC(2027, 0, 2, 6)});
+  const result = await tools.call('write_file', {path: 'src/b.mjs', content: 'x\n'});
+  assert.equal(result.ok, false);
+  assert.match(result.text, /permission/);
+  assert.equal(workspace.changes().files.length, 0);
+});
