@@ -6,6 +6,9 @@ On an open issue or PR, the owner can use an exact comment `/glorifier plan`, `/
 
 Install only via an App-signed, reviewed PR; verify the issue_comment workflow is allowed by repository Actions policy. No App key is needed for this phase. Validate an owner command and a denied non-owner command after merging. Preserve signed commits, required CI, independent review, and the zero-budget constraint.
 
+The commands `fix`, `plan` and `explain` on an issue of the owner can also start
+[the coding agent](../../docs/architecture/coding-agent.md), when the owner has switched it on.
+
 ## Subsequent acceptance gates (not implemented here)
 
 1. Attach proposals to the existing GEAS mission ledger using an atomic unique comment-ID constraint, authorization recheck, source-SHA pinning, cancellation and lease/retry limits.

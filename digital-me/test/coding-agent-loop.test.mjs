@@ -108,6 +108,14 @@ test('answers a question without changing anything', async t => {
   assert.equal(workspace.changes().files.length, 0);
 });
 
+test('takes an answer that the model writes as plain text', async t => {
+  const text = 'The count rounds down, in src/pages.mjs line 1. A partly filled page is left out of the count.';
+  const {result} = await start(t, [call('read_file', {path: 'src/pages.mjs'}), {text}], {kind: 'question'});
+  assert.deepEqual([result.status, result.title, result.summary], ['answered', 'Answer', text]);
+  const unread = await start(t, [{text}, call('read_file', {path: 'src/pages.mjs'}), {text}], {kind: 'question'});
+  assert.equal(unread.requests.length, 3, 'an answer given before anything was read does not count');
+});
+
 test('does not start without a sealed box, and says so when the model fails or gives up', async t => {
   const closed = await start(t, [], {probe: {ok: false, failures: ['network 1.1.1.1']}});
   assert.equal(closed.result.status, 'blocked');

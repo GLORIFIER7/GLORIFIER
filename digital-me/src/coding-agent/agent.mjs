@@ -84,7 +84,7 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
     journal.add('context.shortened', {kept: entries.length, archive});
   }
 
-  let silent = 0, finishes = 0, last = null, repeats = 0;
+  let silent = 0, finishes = 0, last = null, repeats = 0, looked = false;
   while (steps < limits.steps) {
     if (signal?.aborted) return end('stopped', 'The job was stopped.');
     if (now() - started > limits.minutes * 60_000) return end('stopped', `The job did not end within ${limits.minutes} minutes.`);
@@ -102,6 +102,7 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
     journal.add('model.answered', {step: steps, model: served, usage: answer.usage, speed: answer.speed, thought: answer.reasoning.slice(0, 2_000), text: answer.text.slice(0, 2_000), call: asked && {name: asked.name, ...(asked.error ? {error: asked.error} : {arguments: asked.args})}});
 
     if (!asked) {
+      if (question && looked && answer.finish === 'stop' && answer.text.trim().length >= 60) return end('answered', null, {title: 'Answer', summary: answer.text.trim().slice(0, 6_000)});
       silent += 1;
       if (silent === 3) return end('stopped', 'The model made no tool call three times in a row.');
       add('message', {role: 'assistant', content: answer.text.slice(0, 2_000) || '(nothing)'});
@@ -146,6 +147,7 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
 
     let outcome;
     try { outcome = await tools.call(asked.name, args); } catch (failure) { return end('stopped', failure.message); }
+    looked = true;
     if (outcome.over) return end('stopped', outcome.text);
     const same = JSON.stringify([asked.name, args, outcome.text]);
     repeats = same === last ? repeats + 1 : 0;
