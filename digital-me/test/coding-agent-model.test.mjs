@@ -50,6 +50,9 @@ test('reads a tool call in the forms open models write', () => {
   assert.deepEqual(readToolCall({calls: [], text: 'I will look.\n```json\n{"name": "search", "arguments": {"text": "x"}}\n```'}), {id: null, name: 'search', args: {text: 'x'}});
   assert.deepEqual(readToolCall({calls: [], text: '<tool_call>\n{"name": "read_file", "arguments": {"path": "a"}}\n</tool_call>'}), {id: null, name: 'read_file', args: {path: 'a'}});
   assert.equal(readToolCall({calls: [], text: 'All done.'}), null);
+  const finish = {id: null, name: 'finish', args: {title: 'Count pages', summary: 'It rounds up.\nTested.'}};
+  for (const text of ['{"title":"Count pages","summary":"It rounds up.\\nTested."}', '**Title:** Count pages\n\n**Summary:**  \nIt rounds up.\nTested.\n', 'Title: Count pages\nSummary: It rounds up.\nTested.']) assert.deepEqual(readToolCall({calls: [], text}), finish, text);
+  assert.equal(readToolCall({calls: [], text: '{"title":"Count pages"}'}), null);
   assert.match(readToolCall({calls: [{id: 'a', name: 'search', arguments: '{"text": "x'}], text: ''}).error, /not complete JSON/);
   assert.match(readToolCall({calls: [{id: 'a', name: 'search', arguments: '["x"]'}], text: ''}).error, /JSON object/);
 });

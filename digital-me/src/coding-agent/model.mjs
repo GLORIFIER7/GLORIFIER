@@ -109,9 +109,16 @@ function writtenCall(text) {
   } catch { return null; }
 }
 
+/** The words for finish, when the model wrote them down instead of calling it. */
+function writtenFinish(text) {
+  let [, title, summary] = /^(?:\*\*)?Title:([^\n]+)\n\s*(?:\*\*)?Summary:([\s\S]+)$/.exec(text.trim()) ?? [];
+  if (text.trim().startsWith('{')) try { ({title, summary} = JSON.parse(text)); } catch { return null; }
+  return typeof title === 'string' && typeof summary === 'string' ? {id: null, name: 'finish', arguments: {title: title.replace(/^\*\*/, '').trim(), summary: summary.replace(/^\*\*/, '').trim()}} : null;
+}
+
 /** The first tool call of an answer as {id, name, args}, {id, name, error}, or null. */
 export function readToolCall({calls, text = ''}) {
-  const call = calls[0] ?? writtenCall(text);
+  const call = calls[0] ?? writtenCall(text) ?? writtenFinish(text);
   if (!call) return null;
   const {id, name, arguments: raw} = call;
   let args = raw;
