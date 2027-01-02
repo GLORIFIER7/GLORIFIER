@@ -6,13 +6,35 @@ import {request} from 'node:http';
 const MAX_ANSWER_BYTES = 4_000_000;
 
 function localAddress(endpoint) {
-  let url;
-  try { url = new URL(endpoint); } catch { url = null; }
-  if (!url || url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
-      url.username || url.password || url.search || url.hash || url.pathname !== '/') {
-    throw Error('The model has to run on this machine, for example at http://127.0.0.1:8080.');
-  }
+  const url = URL.parse(endpoint);
+  // The plain address and nothing else: no name and password, path, query or other host.
+  const plain = url && ['127.0.0.1', 'localhost', '[::1]'].some(host => url.href === `http://${host}${url.port && `:${url.port}`}/`);
+  if (!plain) throw Error('The model has to run on this machine, for example at http://127.0.0.1:8080.');
   return url.origin;
+}
+
+/** What the server says about an error, when it says it in the usual form. */
+function explanation(body) {
+  try { return `: ${String(JSON.parse(body).error.message).slice(0, 300)}`; } catch { return ''; }
+}
+
+/** Adds one event of the stream to the answer. */
+function collect(answer, event) {
+  if (event.error) throw Error(`The model server failed: ${String(event.error.message).slice(0, 300)}`);
+  const choice = event.choices?.[0], {content, reasoning_content: reasoning, tool_calls: calls = []} = choice?.delta ?? {};
+  answer.model = event.model ?? answer.model;
+  answer.finish = choice?.finish_reason ?? answer.finish;
+  answer.text += content ?? '';
+  answer.reasoning += reasoning ?? '';
+  for (const {index, id, function: part = {}} of calls) {
+    const call = answer.calls[index] ??= {id: null, name: '', arguments: ''};
+    call.id ??= id ?? null;
+    call.name += part.name ?? '';
+    call.arguments += part.arguments ?? '';
+  }
+  const {usage, timings} = event;
+  if (usage) answer.usage = {prompt: usage.prompt_tokens, cached: usage.prompt_tokens_details?.cached_tokens ?? 0, written: usage.completion_tokens};
+  if (timings) answer.speed = {read: timings.prompt_per_second, write: timings.predicted_per_second};
 }
 
 export function createModel({endpoint, temperature = 0.2, maxTokens = 2_000, silenceMs = 1_800_000}) {
@@ -31,16 +53,14 @@ export function createModel({endpoint, temperature = 0.2, maxTokens = 2_000, sil
         response.setEncoding('utf8');
         response.on('data', part => {
           size += part.length;
-          if (size > MAX_ANSWER_BYTES) return call.destroy(Error('The model wrote too much.'));
-          if (response.statusCode === 200 && onData) onData(part);
+          if (size > MAX_ANSWER_BYTES) call.destroy(Error('The model wrote too much.'));
+          else if (response.statusCode === 200 && onData) onData(part);
           else kept += part;
         });
         response.once('error', reject);
         response.once('end', () => {
-          if (response.statusCode === 200) return resolve(kept);
-          let message = '';
-          try { message = JSON.parse(kept).error.message; } catch { /* the number says enough */ }
-          reject(Error(`The model server answered ${response.statusCode}${message ? `: ${String(message).slice(0, 300)}` : ''}`));
+          if (response.statusCode === 200) resolve(kept);
+          else reject(Error(`The model server answered ${response.statusCode}${explanation(kept)}`));
         });
       });
       call.setTimeout(silenceMs, () => call.destroy(Error('The model server was silent for too long.')));
@@ -58,22 +78,6 @@ export function createModel({endpoint, temperature = 0.2, maxTokens = 2_000, sil
     async complete({messages, tools, signal}) {
       const answer = {text: '', reasoning: '', calls: [], finish: null, model: 'unknown', usage: null, speed: null};
       let rest = '', done = false;
-      function take(event) {
-        answer.model = event.model ?? answer.model;
-        const choice = event.choices?.[0], delta = choice?.delta ?? {};
-        answer.text += delta.content ?? '';
-        answer.reasoning += delta.reasoning_content ?? '';
-        for (const part of delta.tool_calls ?? []) {
-          const call = answer.calls[part.index] ??= {id: null, name: '', arguments: ''};
-          call.id ??= part.id ?? null;
-          call.name += part.function?.name ?? '';
-          call.arguments += part.function?.arguments ?? '';
-        }
-        answer.finish = choice?.finish_reason ?? answer.finish;
-        if (event.usage) answer.usage = {prompt: event.usage.prompt_tokens, cached: event.usage.prompt_tokens_details?.cached_tokens ?? 0, written: event.usage.completion_tokens};
-        if (event.timings) answer.speed = {read: event.timings.prompt_per_second, write: event.timings.predicted_per_second};
-        if (event.error) throw Error(`The model server failed: ${String(event.error.message).slice(0, 300)}`);
-      }
       let failure = null;
       await send('/v1/chat/completions', {
         messages, ...(tools ? {tools, parallel_tool_calls: false} : {}), temperature, max_tokens: maxTokens, stream: true, stream_options: {include_usage: true}, cache_prompt: true,
@@ -84,7 +88,7 @@ export function createModel({endpoint, temperature = 0.2, maxTokens = 2_000, sil
           if (!line.startsWith('data:') || failure) continue;
           const data = line.slice(5).trim();
           if (data === '[DONE]') done = true;
-          else try { take(JSON.parse(data)); } catch (error) { failure = error; }
+          else try { collect(answer, JSON.parse(data)); } catch (error) { failure = error; }
         }
       }});
       if (failure) throw failure;
@@ -95,23 +99,25 @@ export function createModel({endpoint, temperature = 0.2, maxTokens = 2_000, sil
   };
 }
 
-/** The first tool call of an answer, or null. Open models sometimes write the call as text. */
+const WRITTEN_CALLS = [/<tool_call>\s*(\{[\s\S]*?\})\s*(?:<\/tool_call>|$)/, /```(?:json|tool_call)?\s*(\{[\s\S]*?\})\s*```/, /^\s*(\{"name"[\s\S]*\})\s*$/];
+/** A call that the model wrote into its text, which open models do at times. */
+function writtenCall(text) {
+  const found = WRITTEN_CALLS.map(form => form.exec(text)).find(Boolean);
+  if (!found) return null;
+  try {
+    const {name, arguments: args, parameters} = JSON.parse(found[1]);
+    return typeof name === 'string' ? {id: null, name, arguments: args ?? parameters ?? {}} : null;
+  } catch { return null; }
+}
+
+/** The first tool call of an answer as {id, name, args}, {id, name, error}, or null. */
 export function readToolCall({calls, text = ''}) {
-  let id = null, name, raw;
-  if (calls.length > 0) ({id, name, arguments: raw} = calls[0]);
-  else {
-    const written = /<tool_call>\s*(\{[\s\S]*?\})\s*(?:<\/tool_call>|$)/.exec(text) ?? /```(?:json|tool_call)?\s*(\{[\s\S]*?\})\s*```/.exec(text) ?? /^\s*(\{"name"[\s\S]*\})\s*$/.exec(text);
-    if (!written) return null;
-    try {
-      const parsed = JSON.parse(written[1]);
-      if (typeof parsed.name !== 'string') return null;
-      name = parsed.name;
-      raw = parsed.arguments ?? parsed.parameters ?? {};
-    } catch { return null; }
-  }
+  const call = calls[0] ?? writtenCall(text);
+  if (!call) return null;
+  const {id, name, arguments: raw} = call;
   let args = raw;
   if (typeof raw === 'string') {
-    try { args = raw.trim() === '' ? {} : JSON.parse(raw); } catch {
+    try { args = JSON.parse(raw.trim() || '{}'); } catch {
       return {id, name, error: 'The arguments are not complete JSON. Send the call again, with a shorter text if it was long.'};
     }
   }

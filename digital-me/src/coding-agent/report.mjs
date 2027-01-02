@@ -1,7 +1,7 @@
 // Words about a job for people. What the model or the owner wrote is always quoted as plain text.
 /** One plain line: no markup, and nothing that GitHub reads as a mention or an issue number. */
 export function plainTitle(text) {
-  return text.split('\n')[0].replace(/<[^>]*>|[`*_~<>[\]|\\]/g, '').replace(/@/g, '').replace(/#(?=\d)/g, 'no. ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Change by the coding agent';
+  return text.split('\n')[0].replace(/[`*_~<>[\]|\\@]/g, '').replace(/#(?=\d)/g, 'no. ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Change by the coding agent';
 }
 const quoted = text => `\`\`\`\`text\n${text.replace(/`{4,}/g, '```')}\n\`\`\`\``;
 const box = on => on ? '[x]' : '[ ]';

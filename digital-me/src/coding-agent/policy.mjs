@@ -40,8 +40,8 @@ const CREDENTIALS = [
 
 /** A clean path inside the repository, or null. */
 export function workspacePath(path) {
-  if (typeof path !== 'string' || path.length === 0 || path.length > 300 || /[\0-\x1f\x7f\\]/.test(path)) return null;
-  const clean = path.replace(/^(?:\.\/)+/, '');
+  if (typeof path !== 'string' || path.length === 0 || path.length > 300 || [...path].some(sign => sign < ' ' || sign === '\x7f' || sign === '\\')) return null;
+  const clean = path.startsWith('./') ? path.slice(2) : path;
   if (clean.startsWith('/') || /^[A-Za-z]:/.test(clean)) return null;
   const parts = clean.split('/');
   return parts.some(part => part === '' || part === '.' || part === '..' || /^\.(?:git|hg|svn)$/i.test(part)) ? null : clean;

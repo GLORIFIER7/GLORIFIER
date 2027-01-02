@@ -6,9 +6,9 @@ import {describeChange, plainTitle} from './report.mjs';
 // app. It runs in a job of its own, after an independent approval, on a clean checkout. The
 // candidate is data: it is compared, never executed. There is no call here to approve or merge.
 const REPOSITORY = 'GLORIFIER7/GLORIFIER', ROOT = `/repos/${REPOSITORY}`, BOT = 'glorifier-digital-me[bot]';
-const hash = (kind, value) => createHash(kind).update(value).digest('hex');
-const gitBlob = bytes => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+const sha256 = value => createHash('sha256').update(value).digest('hex');
 const isCommit = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+const statusOf = (before, after) => after === null ? 'removed' : before === null ? 'added' : 'modified';
 function need(condition, message) { if (!condition) throw Error(message); }
 
 export async function publishCandidate({api, job, result, candidate, expected, workspace}) {
@@ -19,16 +19,19 @@ export async function publishCandidate({api, job, result, candidate, expected, w
   const change = workspace.changes(), review = reviewChange({files: change.files, diffText: change.diff});
   need(review.allowed, `The change is not allowed (${review.reason}).`);
 
-  const branch = `digital-me/code-${hash('sha256', `${job.id}\n${expected}`).slice(0, 20)}`, ref = `refs/heads/${branch}`;
+  const branch = `digital-me/code-${sha256(`${job.id}\n${expected}`).slice(0, 20)}`, ref = `refs/heads/${branch}`;
   const title = plainTitle(result.title);
   const exactCommit = async head => {
     need(isCommit(head) && head !== base, 'GitHub did not return a new commit.');
     const commit = await api(`${ROOT}/commits/${head}`);
     need(commit?.sha === head && commit.commit?.verification?.verified === true && commit.commit.verification.reason === 'valid' && commit.author?.login === BOT &&
       commit.parents?.length === 1 && commit.parents[0].sha === base && commit.files?.length === candidate.files.length &&
-      candidate.files.every(({path, before, after, contents}) => commit.files.some(file => file.filename === path &&
-        file.status === (after === null ? 'removed' : before === null ? 'added' : 'modified') && (after === null || file.sha === gitBlob(Buffer.from(contents, 'base64'))))),
+      candidate.files.every(({path, before, after}) => commit.files.some(file => file.filename === path && file.status === statusOf(before, after))),
     'The commit on GitHub is not the checked change, signed by the app.');
+    for (const {path, after} of candidate.files.filter(file => file.after !== null)) {
+      const file = await api(`${ROOT}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${head}`);
+      need(file?.type === 'file' && file.path === path && file.encoding === 'base64' && sha256(Buffer.from(file.content, 'base64')) === after, `${path} on GitHub is not the checked file.`);
+    }
   };
   const exactPull = (pull, head) => need(Number.isSafeInteger(pull?.number) && pull.state === 'open' && pull.draft === true && pull.user?.login === BOT &&
     pull.base?.ref === 'main' && pull.base.repo?.full_name === REPOSITORY && pull.head?.ref === branch && pull.head.sha === head && pull.head.repo?.full_name === REPOSITORY,

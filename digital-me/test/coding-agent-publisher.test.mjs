@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import {cpSync, mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -10,7 +9,6 @@ import {openWorkspace} from '../src/coding-agent/workspace.mjs';
 import {makeRepository} from './fixtures/coding-agent-repository.mjs';
 
 const REPO = 'GLORIFIER7/GLORIFIER', ROOT = `/repos/${REPO}`, BOT = 'glorifier-digital-me[bot]', HEAD = 'c'.repeat(40);
-const blob = bytes => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 const job = {id: 'mission-coding-1', kind: 'fix', goal: 'pageCount(11, 5) must be 3.', issue: 1700};
 const result = {title: 'Count a partly filled page', summary: 'It rounds up now. Thanks @someone, fixes #12.', model: 'gpt-oss-20b', steps: 9, seconds: 1800, tokens: {read: 9000, cached: 8000, written: 700},
   checks: [{name: 'src/pages.test.mjs', outcome: 'passed'}, {name: 'new tests fail without the change', outcome: 'passed'}], journalSha256: 'd'.repeat(64)};
@@ -32,7 +30,7 @@ function prepare(t, change = workspace => {
 function github({candidate, base}, changes = {}) {
   const calls = [], branches = new Map(changes.branches ?? []), pulls = [...(changes.pulls ?? [])];
   const commit = () => ({sha: HEAD, author: {login: BOT}, parents: [{sha: base}], commit: {verification: {verified: true, reason: 'valid'}},
-    files: candidate.files.map(({path, before, after, contents}) => ({filename: path, status: after === null ? 'removed' : before === null ? 'added' : 'modified', sha: after === null ? 'e'.repeat(40) : blob(Buffer.from(contents, 'base64'))})), ...changes.commit});
+    files: candidate.files.map(({path, before, after}) => ({filename: path, status: after === null ? 'removed' : before === null ? 'added' : 'modified'})), ...changes.commit});
   const api = async (path, method = 'GET', body) => {
     calls.push({path, method, body});
     if (path.startsWith(`${ROOT}/pulls?`)) return pulls;
@@ -40,6 +38,10 @@ function github({candidate, base}, changes = {}) {
     if (path === `${ROOT}/git/refs`) { branches.set(body.ref, body.sha); return {ref: body.ref, object: {sha: body.sha}}; }
     if (path === '/graphql') return {data: {createCommitOnBranch: {commit: {oid: HEAD}}}};
     if (path === `${ROOT}/commits/${HEAD}`) return commit();
+    if (path.startsWith(`${ROOT}/contents/`) && path.endsWith(`?ref=${HEAD}`)) {
+      const name = path.slice(`${ROOT}/contents/`.length).split('?')[0];
+      return {type: 'file', path: name, encoding: 'base64', content: changes.readBack ?? candidate.files.find(file => file.path === name).contents};
+    }
     if (path === `${ROOT}/pulls` && method === 'POST') {
       const pull = {number: 1701, state: 'open', draft: true, user: {login: BOT}, html_url: 'https://github.com/GLORIFIER7/GLORIFIER/pull/1701', base: {ref: 'main', repo: {full_name: REPO}}, head: {ref: body.head, sha: HEAD, repo: {full_name: REPO}}, ...changes.pull};
       pulls.push(pull);
@@ -100,12 +102,15 @@ test('opens no pull request when the commit is not what was asked for', async t 
     await assert.rejects(publish(prepared, api), /commit/);
     assert.ok(!calls.some(call => call.path === `${ROOT}/pulls` && call.method === 'POST'));
   }
+  const other = prepare(t), altered = github({...other, base: other.workspace.base}, {readBack: Buffer.from('other\n').toString('base64')});
+  await assert.rejects(publish(other, altered.api), /not the checked file/);
+  assert.ok(!altered.calls.some(call => call.path === `${ROOT}/pulls` && call.method === 'POST'));
   const prepared = prepare(t);
   await assert.rejects(publish(prepared, github({...prepared, base: prepared.workspace.base}, {pull: {draft: false}}).api), /draft/);
 });
 
 test('words of the model can call nobody and close nothing', () => {
-  assert.equal(plainTitle('Fixes #12: ping @owner <b>now</b> `x`\n\nmore'), 'Fixes no. 12: ping owner now x');
+  assert.equal(plainTitle('Fixes #12: ping @owner <b>now</b> `x`\n\nmore'), 'Fixes no. 12: ping owner bnow/b x');
   const text = describeChange({job, result, candidate: {base: 'a'.repeat(40), sha256: 'b'.repeat(64), files: [{path: 'src/pages.mjs', before: 'x', after: 'y'}]}});
   const outside = text.replace(/````text[\s\S]*?````/g, '');
   assert.doesNotMatch(outside, /@someone|fixes #12/);

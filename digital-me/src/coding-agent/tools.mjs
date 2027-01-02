@@ -24,21 +24,24 @@ const SPECIFICATIONS = {
 const definitions = Object.entries(SPECIFICATIONS).map(([name, [description, properties, required]]) =>
   ({type: 'function', function: {name, description, parameters: {type: 'object', properties, required}}}));
 
-/** Settles harmless slips, such as a number in quotes, and explains the others. */
+// How a value is read for each type. A harmless slip, such as a number in quotes, is settled.
+const READERS = {
+  integer(value) {
+    const number = typeof value === 'string' && /^\d{1,7}$/.test(value.trim()) ? Number(value) : value;
+    return Number.isSafeInteger(number) ? {value: number} : {error: 'has to be a whole number'};
+  },
+  boolean: value => ({value: value === true || value === 'true'}),
+  string: value => typeof value === 'string' ? {value} : {error: 'has to be text'},
+};
 function readArguments(name, given) {
   const [, properties, required] = SPECIFICATIONS[name];
   const args = {};
   for (const [key, value] of Object.entries(given)) {
     if (!Object.hasOwn(properties, key)) return {error: `${name} does not take ${key}. It takes ${Object.keys(properties).join(', ')}.`};
     if (value === null || value === undefined) continue;
-    const {type} = properties[key];
-    if (type === 'integer') {
-      const number = typeof value === 'string' && /^\d{1,7}$/.test(value.trim()) ? Number(value) : value;
-      if (!Number.isSafeInteger(number)) return {error: `${key} has to be a whole number.`};
-      args[key] = number;
-    } else if (type === 'boolean') args[key] = value === true || value === 'true';
-    else if (typeof value === 'string') args[key] = value;
-    else return {error: `${key} has to be text.`};
+    const read = READERS[properties[key].type](value);
+    if (read.error) return {error: `${key} ${read.error}.`};
+    args[key] = read.value;
   }
   const missing = required.filter(key => !Object.hasOwn(args, key));
   return missing.length ? {error: `${name} needs ${missing.join(' and ')}.`} : {args};
@@ -49,10 +52,10 @@ export function createTools({job, workspace, sandbox, commandLimit = 40, now = D
   let calls = 0, commands = 0;
   const claimed = new Set();
 
-  async function command({command: line}, {signal: stop}) {
+  async function command({command: script}, {signal: stop}) {
     if (commands >= commandLimit) return {ok: false, text: 'No more commands are left for this job. Finish with what you know.'};
     commands += 1;
-    const result = await sandbox.run(line, {timeoutMs: 110_000, signal: stop});
+    const result = await sandbox.run(script, {timeoutMs: 110_000, signal: stop});
     const seconds = Math.round(result.durationMs / 1000);
     const head = result.timedOut ? `Stopped after ${seconds} s, because it ran too long.` : `Exit code ${result.exitCode} after ${seconds} s.`;
     return {ok: result.exitCode === 0 && !result.timedOut, text: `${head}\n${condense(result.output, 5_000)}`.trim()};
@@ -74,16 +77,16 @@ export function createTools({job, workspace, sandbox, commandLimit = 40, now = D
       timeoutMs: name === 'run_command' ? 120_000 : 60_000, maxAttempts: 1, idempotent: false,
       validateTarget: target => target.startsWith(name === 'run_command' ? 'sandbox:command' : 'workspace:'),
       validateArgs: args => readArguments(name, args).error === undefined,
-      handler: async (args, context) => handler(args, context),
+      handler,
     })),
-    resolveSessionPrincipal: async id => id === sessionId ? principal : null,
+    resolveSessionPrincipal: id => Promise.resolve(id === sessionId ? principal : null),
     // The admitted job is the grant: any of the tools above, for its own workspace, until it expires.
-    resolveGrant: async call => ({
+    resolveGrant: call => Promise.resolve({
       grantId: `${job.id}:grant`, principal, missionId: job.id, tool: call.tool, target: call.target,
       expiresAt: job.expiresAt, revoked: false, evidence: 'VERIFIED', zeroCost: true, humanApproved: false,
     }),
-    claimCall: async id => !claimed.has(id) && Boolean(claimed.add(id)),
-    consumeQuota: async () => true,
+    claimCall: id => Promise.resolve(!claimed.has(id) && Boolean(claimed.add(id))),
+    consumeQuota: () => Promise.resolve(true),
   });
 
   return {

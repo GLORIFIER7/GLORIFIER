@@ -8,6 +8,9 @@ name: GLORIFIER Digital Me — coding agent
 # repository variable DIGITAL_ME_CODING_AGENT_ENABLED to true (see the calling job).
 on:
   workflow_call:
+    secrets:
+      DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY:
+        required: false
 
 permissions: {}
 
@@ -67,10 +70,10 @@ jobs:
       - name: Get the model and its server
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llama.tar.gz" "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_BUILD/llama-$LLAMA_BUILD-bin-ubuntu-arm64.tar.gz"
+          curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/llama.tar.gz" "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_BUILD/llama-$LLAMA_BUILD-bin-ubuntu-arm64.tar.gz"
           echo "$LLAMA_SHA256  $RUNNER_TEMP/llama.tar.gz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/llama" && tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/model.gguf" "$MODEL_URL"
+          curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/model.gguf" "$MODEL_URL"
           echo "$MODEL_SHA256  $RUNNER_TEMP/model.gguf" | sha256sum -c -
       - name: Do the job
         id: work

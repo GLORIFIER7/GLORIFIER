@@ -13,7 +13,8 @@ test('the coding agent starts only from an admitted command and only when the ow
   assert.doesNotMatch(workflow, /^ {2}(?:push|pull_request|pull_request_target|schedule|workflow_dispatch|issue_comment):/m);
   const caller = jobOf(intake, 'code');
   for (const guard of ['needs: admit', "github.actor_id == '32674233'", "vars.DIGITAL_ME_CODING_AGENT_ENABLED == 'true'", '!github.event.issue.pull_request', 'github.run_attempt == 1']) assert.ok(caller.includes(guard), guard);
-  assert.doesNotMatch(caller, /secrets\.|: write/);
+  assert.deepEqual(caller.match(/secrets\.\w+|secrets: inherit/g), ['secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY'], 'one secret is named, and no other is passed on');
+  assert.doesNotMatch(caller, /: write|steps:|run:/);
   assert.match(jobOf(workflow, 'code'), /vars\.DIGITAL_ME_CODING_AGENT_ENABLED == 'true'/);
 });
 

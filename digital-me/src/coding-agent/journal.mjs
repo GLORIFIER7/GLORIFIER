@@ -26,9 +26,9 @@ export function createJournal({path = null, now = Date.now, onEvent} = {}) {
 export function verifyJournal(text) {
   let previous = START, events = 0;
   for (const line of text.split('\n').filter(Boolean)) {
-    let event;
-    try { event = JSON.parse(line); } catch { return {ok: false, events, sha256: previous}; }
-    if (event.previous !== previous) return {ok: false, events, sha256: previous};
+    let before = null;
+    try { before = JSON.parse(line).previous; } catch { /* a line that is no event breaks the chain as well */ }
+    if (before !== previous) return {ok: false, events, sha256: previous};
     previous = sha256(line);
     events += 1;
   }

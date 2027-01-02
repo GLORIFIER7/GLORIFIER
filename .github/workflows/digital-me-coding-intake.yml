@@ -98,9 +98,10 @@ jobs:
       actions: read
       contents: read
     uses: ./.github/workflows/digital-me-coding-agent.yml
-    # GitHub gives an environment secret to a called workflow only when the caller passes secrets on.
-    # The called jobs name one secret, in the publish job alone; a test holds them to that.
-    secrets: inherit
+    secrets:
+      # GitHub gives an environment secret to a called job only when the caller names it. Here the
+      # name has no value: the key lives in the digital-me-publish environment of the publish job.
+      DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY }}
   admit-agent:
     permissions:
       contents: read

@@ -1,5 +1,6 @@
 import {existsSync} from 'node:fs';
 import {basename, join} from 'node:path';
+import {stripVTControlCharacters} from 'node:util';
 import {reviewChange} from './policy.mjs';
 
 // The gate at the end of a job. The harness runs it, never the model, so "done" means that these
@@ -19,7 +20,7 @@ const REASONS = {
 
 /** Leaves passing lines, colours and inner stack lines out, then keeps the start and the end. */
 export function condense(output, limit = 6_000) {
-  const text = output.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').split('\n')
+  const text = stripVTControlCharacters(output).split('\n')
     .filter(line => !/^\s*(?:✔ |ok \d+|# Subtest|at (?:.*\()?node:|ℹ (?:duration_ms|suites|cancelled|skipped|todo) )/.test(line))
     .join('\n').replace(/\n{3,}/g, '\n\n').trim();
   if (text.length <= limit) return text;
@@ -29,79 +30,87 @@ export function condense(output, limit = 6_000) {
 
 /** Test files that name a changed file in an import, a require or a path. */
 export function findRelatedTests(workspace, changed) {
-  const names = changed.filter(path => CODE.test(path) && !TEST.test(path)).map(path => basename(path).replace(CODE, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  if (names.length === 0) return [];
-  const mention = new RegExp(`['"\`/](?:${names.join('|')})(?:\\.[cm]?[jt]sx?)?['"\`]`);
-  const imports = /(?:from\s*|import\s*\(?\s*|require\s*\(\s*|join\(.*|URL\(\s*)(['"`][^'"`\n]+['"`])/g;
-  return workspace.files().filter(path => TEST.test(path)).filter(path => {
-    const text = workspace.contents(path) ?? '';
-    return [...text.matchAll(imports)].some(([, name]) => name.includes('/') && mention.test(name));
-  });
+  const names = new Set(changed.filter(path => CODE.test(path) && !TEST.test(path)).map(path => basename(path).replace(CODE, '')));
+  if (names.size === 0) return [];
+  const mentions = text => [...text.matchAll(/(['"`])([^'"`\n]{1,300})\1/g)].some(([, , literal]) => literal.includes('/') && names.has(basename(literal).replace(CODE, '')));
+  return workspace.files().filter(path => TEST.test(path) && mentions(workspace.contents(path) ?? ''));
 }
 
+const quote = path => `'${path.replace(/'/g, "'\\''")}'`;
 const testCommand = path => `node ${TYPED.test(path) ? '--import tsx/esm ' : ''}--test ${quote(path)}`;
-const quote = path => `'${path.replace(/'/g, `'\\''`)}'`;
+const late = result => result.timedOut ? ' (it did not finish in time)' : '';
 
-export async function verifyChange({job, workspace, sandbox, signal}) {
-  const checks = [];
-  const pass = (name, detail) => { checks.push({name, outcome: 'passed', ...detail}); };
-  const fail = (name, feedback, detail) => {
-    checks.push({name, outcome: 'failed', ...detail});
-    return {ok: false, feedback, checks};
-  };
-
-  const change = workspace.changes();
+// Each check looks at the change and returns nothing when it is fine, or {name, feedback} for the model.
+function limits({change, pass}) {
+  const name = 'change within the limits';
   const review = reviewChange({files: change.files, diffText: change.diff});
-  if (!review.allowed) return fail('change within the limits', `${REASONS[review.reason] ?? `The change is not allowed (${review.reason}).`}${review.path ? ` File: ${review.path}` : ''}`);
-  if (change.whitespace) return fail('change within the limits', `Remove the stray spaces or conflict marks:\n${change.whitespace.split('\n').slice(0, 8).join('\n')}`);
-  pass('change within the limits');
-
-  const present = change.files.filter(file => file.kind !== 'deleted').map(file => file.path);
-  const scripts = present.filter(path => SCRIPT.test(path)), typed = present.filter(path => TYPED.test(path));
-  if (scripts.length) {
-    const result = await sandbox.run(scripts.map(path => `node --check ${quote(path)}`).join(' && '), {timeoutMs: 60_000, signal});
-    if (result.exitCode !== 0) return fail('syntax', `The code does not parse:\n${condense(result.output, 2_000)}`);
-    pass('syntax');
-  }
-  if (typed.length && existsSync(join(workspace.root, 'tsconfig.json'))) {
-    const result = await sandbox.run('npx --no-install tsc --noEmit --pretty false', {timeoutMs: 600_000, signal});
-    if (result.timedOut) return fail('types', 'The type check did not finish in time.');
-    if (result.exitCode !== 0) return fail('types', `The type check fails:\n${condense(result.output, 3_000)}`);
-    pass('types');
-  }
-
-  const ownTests = present.filter(path => TEST.test(path));
-  const sources = change.files.map(file => file.path).filter(path => CODE.test(path) && !TEST.test(path));
-  const behaviour = ['fix', 'feature'].includes(job.kind) && sources.length > 0;
+  if (!review.allowed) return {name, feedback: `${REASONS[review.reason] ?? `The change is not allowed (${review.reason}).`}${review.path ? ` File: ${review.path}` : ''}`};
+  if (change.whitespace) return {name, feedback: `Remove the stray spaces or conflict marks:\n${change.whitespace.split('\n').slice(0, 8).join('\n')}`};
+  return pass(name);
+}
+async function syntax({present, run, pass}) {
+  const scripts = present.filter(path => SCRIPT.test(path));
+  if (scripts.length === 0) return undefined;
+  const result = await run(scripts.map(path => `node --check ${quote(path)}`).join(' && '), 1);
+  return result.exitCode === 0 ? pass('syntax') : {name: 'syntax', feedback: `The code does not parse:\n${condense(result.output, 2_000)}`};
+}
+async function types({present, workspace, run, pass}) {
+  if (!present.some(path => TYPED.test(path)) || !existsSync(join(workspace.root, 'tsconfig.json'))) return undefined;
+  const result = await run('npx --no-install tsc --noEmit --pretty false', 10);
+  return result.exitCode === 0 ? pass('types') : {name: 'types', feedback: `The type check fails${late(result)}:\n${condense(result.output, 3_000)}`};
+}
+async function tests({job, workspace, change, sources, ownTests, behaviour, run, pass, note}) {
   if (behaviour && ownTests.length === 0) {
-    return fail('new tests', `Add a test that shows the new behaviour, in the style of the tests next to ${sources[0]}. Without it nobody can tell that the change works.`);
+    return {name: 'new tests', feedback: `Add a test that shows the new behaviour, in the style of the tests next to ${sources[0]}. Without it nobody can tell that the change works.`};
   }
-  const base = new Map(change.files.filter(file => !ownTests.includes(file.path)).map(({path}) => [path, workspace.baseContents(path)]));
-  const allOld = new Map(change.files.map(({path}) => [path, workspace.baseContents(path)]));
+  const before = new Map(change.files.map(({path}) => [path, workspace.baseContents(path)]));
   const related = findRelatedTests(workspace, sources).filter(path => !ownTests.includes(path));
-  for (const path of [...ownTests, ...related].slice(0, MAX_TESTS)) {
-    const result = await sandbox.run(testCommand(path), {timeoutMs: 300_000, signal});
-    if (result.exitCode === 0) { pass(path, {own: ownTests.includes(path)}); continue; }
-    if (workspace.baseContents(path) !== null) {
-      const before = await sandbox.run(testCommand(path), {timeoutMs: 300_000, signal, replace: allOld});
-      if (before.exitCode !== 0 && !ownTests.includes(path)) { checks.push({name: path, outcome: 'failed before this change too'}); continue; }
-    }
-    return fail(path, `${path} fails${result.timedOut ? ' (it did not finish in time)' : ''}:\n${condense(result.output)}`);
+  const all = [...ownTests, ...related];
+  for (const path of all.slice(0, MAX_TESTS)) {
+    const own = ownTests.includes(path), result = await run(testCommand(path), 5);
+    if (result.exitCode === 0) pass(path, {own});
+    else if (!own && (await run(testCommand(path), 5, before)).exitCode !== 0) note(path, 'failed before this change too');
+    else return {name: path, feedback: `${path} fails${late(result)}:\n${condense(result.output)}`};
   }
-  if (related.length + ownTests.length > MAX_TESTS) checks.push({name: `${related.length + ownTests.length - MAX_TESTS} more related test files`, outcome: 'not run here'});
-
-  if (behaviour) {
-    let proven = false;
-    for (const path of ownTests) proven ||= (await sandbox.run(testCommand(path), {timeoutMs: 300_000, signal, replace: base})).exitCode !== 0;
-    if (!proven) return fail('new tests fail without the change', 'Your tests also pass without your change, so they do not show that it works. Test the behaviour that is new.');
-    pass('new tests fail without the change');
-  }
+  if (all.length > MAX_TESTS) note(`${all.length - MAX_TESTS} more related test files`, 'not run here');
+  return undefined;
+}
+async function proof({workspace, change, ownTests, behaviour, run, pass}) {
+  if (!behaviour) return undefined;
+  const name = 'new tests fail without the change';
+  const oldCode = new Map(change.files.filter(file => !ownTests.includes(file.path)).map(({path}) => [path, workspace.baseContents(path)]));
+  for (const path of ownTests) if ((await run(testCommand(path), 5, oldCode)).exitCode !== 0) return pass(name);
+  return {name, feedback: 'Your tests also pass without your change, so they do not show that it works. Test the behaviour that is new.'};
+}
+async function jobChecks({job, run, pass}) {
   for (const command of job.checks ?? []) {
-    const result = await sandbox.run(command, {timeoutMs: 900_000, signal});
-    if (result.exitCode !== 0) return fail(command, `The check "${command}" fails${result.timedOut ? ' (it did not finish in time)' : ''}:\n${condense(result.output)}`);
+    const result = await run(command, 15);
+    if (result.exitCode !== 0) return {name: command, feedback: `The check "${command}" fails${late(result)}:\n${condense(result.output)}`};
     pass(command);
   }
-  const untested = present.filter(path => !CODE.test(path) && !/\.(?:md|txt|css|html|svg|json)$/i.test(path));
-  if (untested.length) checks.push({name: untested.join(', '), outcome: 'no automatic check for this kind of file'});
+  return undefined;
+}
+function leftovers({present, note}) {
+  const unknown = present.filter(path => !CODE.test(path) && !/\.(?:md|txt|css|html|svg|json)$/i.test(path));
+  if (unknown.length) note(unknown.join(', '), 'no automatic check for this kind of file');
+}
+
+export async function verifyChange({job, workspace, sandbox, signal}) {
+  const checks = [], note = (name, outcome, detail = {}) => { checks.push({name, outcome, ...detail}); };
+  const change = workspace.changes();
+  const present = change.files.filter(file => file.kind !== 'deleted').map(file => file.path);
+  const sources = change.files.map(file => file.path).filter(path => CODE.test(path) && !TEST.test(path));
+  const context = {
+    job, workspace, change, present, sources, note, pass: (name, detail) => note(name, 'passed', detail),
+    ownTests: present.filter(path => TEST.test(path)), behaviour: ['fix', 'feature'].includes(job.kind) && sources.length > 0,
+    run: (command, minutes, replace) => sandbox.run(command, {timeoutMs: minutes * 60_000, signal, replace}),
+  };
+  for (const check of [limits, syntax, types, tests, proof, jobChecks, leftovers]) {
+    const failure = await check(context);
+    if (failure) {
+      note(failure.name, 'failed');
+      return {ok: false, feedback: failure.feedback, checks};
+    }
+  }
   return {ok: true, feedback: '', checks};
 }

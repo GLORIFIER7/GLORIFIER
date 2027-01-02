@@ -9,7 +9,7 @@ import {openWorkspace} from './workspace.mjs';
 const key = process.env.DIGITAL_ME_APP_PRIVATE_KEY;
 delete process.env.DIGITAL_ME_APP_PRIVATE_KEY;
 const [jobFile, folder, checkout] = process.argv.slice(2);
-let reason;
+let reason = null;
 try {
   if (!key) throw Error('The app key is not available to this job.');
   const read = name => JSON.parse(readFileSync(join(folder, name), 'utf8'));

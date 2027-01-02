@@ -17,14 +17,14 @@ const short = line => line.length > LINE_WIDTH ? `${line.slice(0, LINE_WIDTH)}â€
 const numbered = (lines, first) => lines.map((line, index) => `${first + index}| ${line}`).join('\n');
 
 // Nothing in the checkout or on the machine may make git run another program.
-const GIT_ENV = {LC_ALL: 'C', HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0'};
+const GIT_ENV = {PATH: '/usr/bin:/bin', LC_ALL: 'C', HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0'};
 const GIT_SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', '-c', 'core.autocrlf=false', '-c', 'safe.directory=*'];
 
 export function openWorkspace(directory) {
   const root = realpathSync(directory);
   function git(args, {env = {}, allow = [0]} = {}) {
     const run = spawnSync('git', ['-C', root, ...GIT_SAFE, ...args], {
-      env: {PATH: process.env.PATH, ...GIT_ENV, ...env}, maxBuffer: 64 * 1024 * 1024, timeout: 30_000,
+      env: {...GIT_ENV, ...env}, maxBuffer: 64 * 1024 * 1024, timeout: 30_000,
     });
     if (run.error || !allow.includes(run.status)) throw Error(`git ${args[0]} failed: ${String(run.stderr ?? run.error).trim().slice(0, 300)}`);
     return {status: run.status, out: run.stdout};
@@ -74,7 +74,7 @@ export function openWorkspace(directory) {
     return true;
   }
   function suggestion(path) {
-    const stem = name => basename(name).toLowerCase().replace(/\..*$/, '');
+    const stem = name => basename(name).toLowerCase().split('.')[0];
     const wanted = stem(path);
     const near = files().filter(file => wanted.length > 2 && (stem(file).startsWith(wanted) || wanted.startsWith(stem(file)) && stem(file).length > 2));
     near.sort((left, right) => Math.abs(stem(left).length - wanted.length) - Math.abs(stem(right).length - wanted.length));
@@ -88,6 +88,8 @@ export function openWorkspace(directory) {
     if (containsCredential(text)) return {error: bad(`${clean} holds something that looks like a credential, so it stays closed.`)};
     return {path: clean, text};
   }
+  /** A clean folder path, '' for the top folder, or null. */
+  const folderOf = path => ['', '.', './'].includes(path) ? '' : workspacePath(path.endsWith('/') ? path.slice(0, -1) : path);
   const closed = path => bad(`${path} is for the owner to change, not for the coding agent. Solve the job without it, or say in finish what the owner has to change there.`);
 
   return {
@@ -102,12 +104,12 @@ export function openWorkspace(directory) {
         const now = this.baseContents(path);
         if ((now && sha256(now)) !== before) throw Error(`${path} is not the file that the change was made from.`);
         if (given === null) unlinkSync(join(root, path));
-        else if (!store(path, Buffer.from(given, 'base64'), regular(path)?.entry.mode & 0o777 || undefined)) throw Error(`${path} can't be written.`);
+        else if (!store(path, Buffer.from(given, 'base64'), (regular(path)?.entry.mode & 0o777) || undefined)) throw Error(`${path} can't be written.`);
       }
     },
 
     list({path = '', name} = {}) {
-      const folder = path === '' || path === '.' || path === './' ? '' : workspacePath(path.replace(/\/+$/, ''));
+      const folder = folderOf(path);
       if (folder === null) return bad('Give a folder inside the repository, such as src/lib.');
       const inside = files().filter(file => folder === '' || file.startsWith(`${folder}/`));
       if (inside.length === 0) return bad(`There is no folder ${folder}.${suggestion(folder)}`);
@@ -128,11 +130,11 @@ export function openWorkspace(directory) {
     },
 
     search({text, path, regex = false}) {
-      const folder = path === undefined || path === '' || path === '.' ? null : workspacePath(path.replace(/\/+$/, ''));
-      if (path && path !== '.' && folder === null) return bad('Give a folder or file inside the repository.');
-      let found;
+      const folder = folderOf(path ?? '');
+      if (folder === null) return bad('Give a folder or file inside the repository.');
+      let found = '';
       try {
-        found = git(['--literal-pathspecs', 'grep', '--untracked', '-n', '-I', '-z', '--no-color', regex ? '-E' : '-F', '-e', text, '--', folder ?? '.'], {allow: [0, 1]}).out.toString('utf8');
+        found = git(['--literal-pathspecs', 'grep', '--untracked', '-n', '-I', '-z', '--no-color', regex ? '-E' : '-F', '-e', text, '--', folder || '.'], {allow: [0, 1]}).out.toString('utf8');
       } catch { return bad('That search pattern is not valid. Search for plain text, or fix the regular expression.'); }
       const lines = found.split('\n').filter(Boolean).map(line => line.split('\0')).filter(([file]) => isReadable(file));
       if (lines.length === 0) return good(`No match for ${JSON.stringify(text)}${folder ? ` in ${folder}` : ''}.`);
@@ -163,22 +165,11 @@ export function openWorkspace(directory) {
       if (file.error) return file.error;
       if (!isWritable(file.path)) return closed(file.path);
       const crlf = file.text.includes('\r\n');
-      const text = crlf ? file.text.replace(/\r\n/g, '\n') : file.text;
-      const unix = value => value.replace(/\r\n/g, '\n');
-      const unnumbered = value => value.split('\n').every(line => /^ *\d+\| ?/.test(line)) ? value.split('\n').map(line => line.replace(/^ *\d+\| ?/, '')).join('\n') : value;
-      const loose = value => value.split('\n').map(line => line.trimEnd()).join('\n');
-      let wanted = unix(before), replacement = unix(after);
+      const text = unix(file.text);
+      const {wanted, replacement} = fitToFile(text, unix(before), unix(after));
       if (!wanted.trim()) return bad('old_text must hold the text to replace. To add lines, take an existing line as old_text and repeat it in new_text.');
-      if (!text.includes(wanted)) {
-        // Copied line numbers and lost or added spaces at line ends are the usual slips.
-        const plain = unnumbered(wanted);
-        if (plain !== wanted) { wanted = plain; replacement = unnumbered(replacement); }
-        if (!text.includes(wanted) && loose(text) === text) wanted = loose(wanted);
-      }
       if (wanted === replacement) return bad('old_text and new_text are the same, so nothing would change.');
-      const places = [];
-      for (let at = text.indexOf(wanted); at !== -1 && places.length < 50; at = text.indexOf(wanted, at + wanted.length)) places.push(at);
-      const lineAt = at => text.slice(0, at).split('\n').length;
+      const places = placesOf(text, wanted), lineAt = at => text.slice(0, at).split('\n').length;
       if (places.length > 1) {
         const where = places.map(lineAt);
         return bad(`old_text is in ${places.length} places, at lines ${where.slice(0, -1).join(', ')} and ${where.at(-1)}. Add the lines around the one you mean.`);
@@ -229,8 +220,8 @@ export function openWorkspace(directory) {
 
     /** What differs from the base commit, read from git with an index of its own. */
     changes() {
-      const folder = mkdtempSync(join(tmpdir(), 'coding-agent-index-'));
-      const env = {GIT_INDEX_FILE: join(folder, 'index')};
+      const own = mkdtempSync(join(tmpdir(), 'coding-agent-index-'));
+      const env = {GIT_INDEX_FILE: join(own, 'index')};
       try {
         git(['read-tree', base], {env});
         git(['add', '-A'], {env});
@@ -248,7 +239,7 @@ export function openWorkspace(directory) {
         }
         const problems = git([...compare, '--check', base], {env, allow: [0, 2]}).out.toString('utf8').trim();
         return {files: [...files.values()], diff: git([...compare, base], {env}).out.toString('utf8'), whitespace: problems};
-      } finally { rmSync(folder, {recursive: true, force: true}); }
+      } finally { rmSync(own, {recursive: true, force: true}); }
     },
 
     /** The bytes of a file at the base commit, or null where it did not exist. */
@@ -262,11 +253,30 @@ export function openWorkspace(directory) {
       const change = this.changes();
       const files = change.files.map(({path, kind}) => {
         const before = this.baseContents(path), now = kind === 'deleted' ? null : readFileSync(join(root, path));
-        return {path, before: before && sha256(before), after: now && sha256(now), contents: now && now.toString('base64')};
+        return {path, before: before && sha256(before), after: now && sha256(now), contents: now?.toString('base64') ?? null};
       });
       return {schema: 'glorifier.coding-candidate/v1', base, files, sha256: sha256(JSON.stringify([base, files.map(({path, before, after}) => [path, before, after])]))};
     },
   };
+}
+
+const unix = text => text.replace(/\r\n/g, '\n');
+const NUMBERED = /^ *\d+\| ?/;
+/** Copied line numbers and lost or added spaces at line ends are the usual slips of a model. */
+function fitToFile(text, wanted, replacement) {
+  if (text.includes(wanted)) return {wanted, replacement};
+  const unnumbered = value => value.split('\n').every(line => NUMBERED.test(line)) ? value.split('\n').map(line => line.replace(NUMBERED, '')).join('\n') : value;
+  const loose = value => value.split('\n').map(line => line.trimEnd()).join('\n');
+  const plain = unnumbered(wanted), copied = plain !== wanted;
+  return {
+    wanted: !text.includes(plain) && loose(text) === text ? loose(plain) : plain,
+    replacement: copied ? unnumbered(replacement) : replacement,
+  };
+}
+function placesOf(text, wanted) {
+  const places = [];
+  for (let at = text.indexOf(wanted); at !== -1 && places.length < 50; at = text.indexOf(wanted, at + wanted.length)) places.push(at);
+  return places;
 }
 
 /** The part of a file that looks most like the text a model asked for. */

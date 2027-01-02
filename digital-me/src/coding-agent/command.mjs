@@ -18,10 +18,10 @@ export function jobFromCommand({env, event, now = Date.now}) {
 
   const options = {kind: mission.intent === 'fix' ? 'fix' : 'question', checks: []};
   const text = (body ?? '').replace(/\r\n/g, '\n').replace(/<!--[\s\S]*?(?:-->|$)/g, '').split('\n').filter(line => {
-    const option = /^(Kind|Check): *(.+?) *$/.exec(line);
-    if (!option) return true;
-    if (option[1] === 'Check') options.checks.push(option[2]);
-    else if (mission.intent === 'fix') options.kind = option[2].toLowerCase();
+    const [name, ...rest] = line.split(':'), value = rest.join(':').trim();
+    if (!['Kind', 'Check'].includes(name) || !value) return true;
+    if (name === 'Check') options.checks.push(value);
+    else if (mission.intent === 'fix') options.kind = value.toLowerCase();
     return false;
   }).join('\n').trim();
   const words = `${title}\n\n${text}`.trim();
