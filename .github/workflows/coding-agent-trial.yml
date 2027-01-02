@@ -1,0 +1,88 @@
+name: GLORIFIER coding agent — open model trial
+
+# A bounded trial on GitHub's free runners: which open model fits, how fast it is, and whether the
+# machine can hold untrusted code in a sandbox. No secret, key, write permission or paid service.
+on:
+  push:
+    branches: [claude/glorifier-coding-agent-p9hn7y]
+    paths:
+      - .github/workflows/coding-agent-trial.yml
+
+permissions: {}
+
+concurrency:
+  group: glorifier-coding-agent-trial
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    if: github.repository == 'GLORIFIER7/GLORIFIER' && github.actor_id == '32674233'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x64, model: gpt-oss-20b, repo: ggml-org/gpt-oss-20b-GGUF, file: gpt-oss-20b-MXFP4.gguf }
+          - { runner: ubuntu-24.04-arm, arch: arm64, model: gpt-oss-20b, repo: ggml-org/gpt-oss-20b-GGUF, file: gpt-oss-20b-MXFP4.gguf }
+          - { runner: ubuntu-24.04-arm, arch: arm64, model: qwen3.5-9b, repo: unsloth/Qwen3.5-9B-GGUF, file: Qwen3.5-9B-Q4_K_M.gguf }
+          - { runner: ubuntu-24.04-arm, arch: arm64, model: gemma-4-12b, repo: unsloth/gemma-4-12B-it-qat-GGUF, file: gemma-4-12B-it-qat-UD-Q4_K_XL.gguf }
+    name: ${{ matrix.model }} on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Describe the machine
+        run: |
+          nproc; lscpu | grep -E 'Model name|Flags|Features' | cut -c1-900; free -m; df -h / /mnt 2>/dev/null || df -h /
+      - name: Try the sandbox
+        run: |
+          set -uo pipefail
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          sudo apt-get install -y -qq bubblewrap >/dev/null 2>&1 || { sudo apt-get update -qq; sudo apt-get install -y -qq bubblewrap >/dev/null; }
+          bwrap --version
+          probe() { bwrap --unshare-all --die-with-parent --new-session --clearenv --cap-drop ALL --ro-bind / / --tmpfs /tmp --proc /proc --dev /dev sh -c 'id; grep CapEff /proc/self/status; (echo > /dev/tcp/1.1.1.1/443) 2>&1 | head -1; cat /proc/net/route | wc -l'; }
+          if probe; then echo 'SANDBOX unprivileged works'; else
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            if probe; then echo 'SANDBOX works after the sysctl'; else echo 'SANDBOX unavailable'; fi
+          fi
+      - name: Get llama.cpp
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          gh api repos/ggml-org/llama.cpp/releases/latest > "$RUNNER_TEMP/release.json"
+          jq -r '.tag_name, (.assets[] | select(.name | test("ubuntu")) | "\(.name) \(.size) \(.digest)")' "$RUNNER_TEMP/release.json"
+          URL="$(jq -r --arg a "$ARCH" '[.assets[] | select(.name | test("-bin-ubuntu-" + $a + "\\.tar\\.gz$"))][0].browser_download_url' "$RUNNER_TEMP/release.json")"
+          DIGEST="$(jq -r --arg a "$ARCH" '[.assets[] | select(.name | test("-bin-ubuntu-" + $a + "\\.tar\\.gz$"))][0].digest' "$RUNNER_TEMP/release.json")"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llama.tar.gz" "$URL"
+          echo "${DIGEST#sha256:}  $RUNNER_TEMP/llama.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/llama" && tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama"
+          find "$RUNNER_TEMP/llama" -name llama-server
+      - name: Get the model
+        env:
+          MODEL_REPO: ${{ matrix.repo }}
+          MODEL_FILE: ${{ matrix.file }}
+        run: |
+          set -euo pipefail
+          curl -fsSI "https://huggingface.co/$MODEL_REPO/resolve/main/$MODEL_FILE" | grep -iE '^x-(repo-commit|linked-(size|etag))' || true
+          time curl -fsSL --retry 3 -o "$RUNNER_TEMP/model.gguf" "https://huggingface.co/$MODEL_REPO/resolve/main/$MODEL_FILE"
+          ls -l "$RUNNER_TEMP/model.gguf"; sha256sum "$RUNNER_TEMP/model.gguf"; df -h /
+      - name: Measure speed and tool use
+        run: |
+          set -euo pipefail
+          SERVER="$(find "$RUNNER_TEMP/llama" -name llama-server | head -1)"
+          "$SERVER" --version 2>&1 | head -5 || true
+          "$SERVER" -m "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port 8080 -c 16384 -np 1 -t 4 --jinja > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 180); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
+          echo "ready after about $((i * 2)) s"; free -m
+          node digital-me/src/coding-agent/trial-probe.mjs || true
+          free -m; tail -5 "$RUNNER_TEMP/server.log"
