@@ -94,7 +94,7 @@ export const CodingJobs: React.FC = () => {
         </li>
       </ol>
       <p className="text-xs text-slate-400">
-        Only you can start a job. Zernaeus approves before a draft is opened, and nothing is merged or put live without your word.
+        Only the owner can start a job. The reviewer approves before a draft is opened, and nothing is merged or put live by itself.
       </p>
       <div className="border-t border-slate-800 pt-3">
         <div className="flex items-center justify-between gap-2">
