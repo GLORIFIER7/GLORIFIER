@@ -212,7 +212,8 @@ export function openWorkspace(directory) {
       const {text} = file, {wanted, given} = fitToFile(text, unix(before), unix(after));
       if (!wanted.trim()) return bad('old_text must hold the text to replace. To add lines, use insert_lines.');
       const places = placesOf(text, wanted), lineAt = at => text.slice(0, at).split('\n').length;
-      const replacement = tidy(given, file, text.slice(0, places[0] ?? 0));
+      const ahead = text.slice(0, places[0] ?? 0), plain = tidy(given, file, ahead);
+      const replacement = isInText(text, ahead) ? plain : withLevelRest(plain, file.path, ahead.slice(ahead.lastIndexOf('\n') + 1));
       if (wanted === replacement) return bad('old_text and new_text are the same, so nothing would change.');
       if (places.length > 1) {
         const where = places.map(lineAt);
@@ -373,11 +374,17 @@ function withIndent(text, indent, path) {
   return [indent + first, ...rest.map(line => placed || !line ? line : indent + line)].join('\n');
 }
 const widthOf = line => line.length - line.trimStart().length;
-/** After a finished statement the next line stands no deeper. So lines that do move back together. */
-function withLevelRest(text, path) {
+/** After a finished statement the next line stands no deeper, unless they belong to a case. So lines that do move back together. `head` is what stands in front of the text on its first line. */
+function withLevelRest(text, path, head = '') {
   const [first, ...rest] = text.split('\n'), filled = rest.filter(line => line.trim());
-  const extra = Math.min(...filled.map(widthOf)) - widthOf(first);
-  return !CODE.test(path) || !/[;}]\s*$/.test(first) || !filled.length || extra <= 0 ? text : [first, ...rest.map(line => line.slice(Math.min(extra, widthOf(line))))].join('\n');
+  const extra = Math.min(...filled.map(widthOf)) - widthOf(head + first);
+  if (!CODE.test(path) || !/[;}]\s*$/.test(first) || /^\s*(?:case\b|default:)/.test(head + first) || !filled.length || extra <= 0 || goesOnInText([first, ...rest])) return text;
+  return [first, ...rest.map(line => line.slice(Math.min(extra, widthOf(line))))].join('\n');
+}
+/** True when a template literal of these lines goes on in the next one. */
+function goesOnInText(lines) {
+  let inside = false;
+  return lines.some(line => (inside = inside !== opensText(line)));
 }
 /** A text without these signs at its end. A regular expression for this takes minutes on a long run of them. */
 function withoutEnd(text, signs) {
