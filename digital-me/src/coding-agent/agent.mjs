@@ -134,9 +134,11 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
     return Object.hasOwn(own, asked.name) ? own[asked.name](args) : useTool(asked.name, args);
   }
 
-  /** The server can't read every answer of the model. So ask again, with more freedom in the words, and say so after the second time. */
+  /** The server can't read every answer of the model. So ask again, by turns held to the form of a tool call and with more freedom in the words. */
   async function complete(conversation, tries = 1) {
-    try { return await model.complete({messages: conversation.messages(), tools: definitions, signal, temperature: [0.2, 0.6, 0.2, 0.6, 1][tries - 1]}); } catch (error) {
+    try {
+      return await model.complete({messages: conversation.messages(), tools: definitions, signal, callNow: tries % 2 === 0, temperature: [0.2, 0.2, 0.6, 0.6, 1][tries - 1]});
+    } catch (error) {
       if (signal?.aborted || tries === 5) throw error;
       journal.add('model.failed', {step: steps, tries, reason: error.message});
       if (tries === 2) conversation.say('user', 'Your last answer could not be read. Think briefly and answer with exactly one tool call.');

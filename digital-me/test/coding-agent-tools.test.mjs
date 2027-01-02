@@ -51,17 +51,46 @@ test('reports a command with its result and stops at the limit', async t => {
   assert.equal(commands.length, 2);
 });
 
-test('tells at once when an edit leaves a file that does not parse', async t => {
-  const broken = {exitCode: 1, timedOut: false, output: '✘ [ERROR] Expected identifier but found "+"\n\n    src/a.mjs:2:0:\n      2 │ + b\n\nnode:child_process:955\n    throw err;\n', durationMs: 90};
-  const {tools, commands} = start(t, {outcome: broken});
-  const result = await tools.call('insert_lines', {path: 'src/a.mjs', after: 1, new_text: 'x ='});
-  assert.equal(result.ok, true);
-  assert.match(result.text, /^Changed src\/a\.mjs[\s\S]*The file does not parse now:\n.*Expected identifier[\s\S]*2 │ \+ b$/);
-  assert.equal(commands.length, 1);
-  assert.match(commands[0], /'src\/a\.mjs'/);
-  await tools.call('write_file', {path: 'src/note.md', content: 'x'});
+// Stands in for the parser: a file is broken when it holds the word "broken".
+function startWithParser(t) {
+  const started = start(t), path = command => /--check '(.*)'/.exec(command)?.[1];
+  const run = command => {
+    started.commands.push(command);
+    const broken = started.workspace.contents(path(command)).includes('broken');
+    return Promise.resolve({exitCode: broken ? 1 : 0, timedOut: false, output: broken ? 'src/a.mjs:2\nbroken\n^^^^^^\n\nSyntaxError: Unexpected identifier\n\nnode:child_process:955\n    throw err;\n' : '', durationMs: 90});
+  };
+  const job = {id: 'mission-coding-1', expiresAt: '2027-01-02T12:00:00Z'};
+  return {...started, tools: createTools({job, workspace: started.workspace, sandbox: {run}, now: () => Date.UTC(2027, 0, 2, 6)})};
+}
+
+test('does not make an edit after which the file would no longer parse', async t => {
+  const {tools, commands, workspace} = startWithParser(t);
+  const result = await tools.call('insert_lines', {path: 'src/a.mjs', after: 1, new_text: 'broken'});
+  assert.equal(result.ok, false);
+  assert.match(result.text, /^Nothing was changed, because src\/a\.mjs would no longer parse:\nsrc\/a\.mjs:2[\s\S]*SyntaxError: Unexpected identifier\n/);
+  assert.match(result.text, /src\/a\.mjs, lines 1 to 1 of 1\n1\| export const a = 1;/, 'the lines as they are, to choose the place again');
+  assert.doesNotMatch(result.text, /child_process/);
+  assert.match((await tools.call('edit_file', {path: 'src/a.mjs', old_text: 'a = 1', new_text: 'broken'})).text, /^Nothing was changed/);
+  assert.equal(workspace.changes().files.length, 0);
+  assert.equal(commands.length, 4, 'after the edit and after taking it back');
+});
+
+test('keeps an edit of a file that did not parse before, and says what is still wrong', async t => {
+  const {tools, workspace} = startWithParser(t);
+  const made = await tools.call('write_file', {path: 'src/b.mjs', content: 'broken\nbroken\n'});
+  assert.equal(made.ok, true);
+  assert.match(made.text, /^Wrote src\/b\.mjs[\s\S]*The file does not parse now:\n/);
+  const better = await tools.call('replace_lines', {path: 'src/b.mjs', start: 1, end: 1, new_text: 'good'});
+  assert.match(better.text, /^Changed src\/b\.mjs[\s\S]*The file does not parse now:\n/);
+  assert.equal(workspace.contents('src/b.mjs'), 'good\nbroken\n');
+  assert.doesNotMatch((await tools.call('replace_lines', {path: 'src/b.mjs', start: 2, end: 2, new_text: 'good'})).text, /does not parse/);
+});
+
+test('checks nothing after a text file or an edit that did not happen', async t => {
+  const {tools, commands} = startWithParser(t);
+  await tools.call('write_file', {path: 'src/note.md', content: 'broken'});
   await tools.call('edit_file', {path: 'src/a.mjs', old_text: 'nothing like it', new_text: 'y'});
-  assert.equal(commands.length, 1, 'nothing to check after a text file or an edit that did not happen');
+  assert.equal(commands.length, 0);
 });
 
 test('adds the loader that a TypeScript test needs, and says so', async t => {

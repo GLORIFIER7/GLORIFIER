@@ -43,6 +43,13 @@ test('reads numbered lines in bounded parts', t => {
   assert.match(wrong.text, /Did you mean src\/pages\.mjs\?/);
 });
 
+test('shows a long line whole when only a few lines are asked for', t => {
+  const wide = `const wide = '${'x'.repeat(700)}';`, {workspace} = open(t, {'src/wide.mjs': `${'short();\n'.repeat(20)}${wide}\n`});
+  assert.match(workspace.read({path: 'src/wide.mjs'}).text, /x…\n\(A line that ends in … goes on\. Read up to 5 lines to see all of it\.\)\n$/);
+  assert.ok(workspace.read({path: 'src/wide.mjs', start: 19, end: 21}).text.endsWith(`21| ${wide}\n`));
+  assert.doesNotMatch(workspace.read({path: 'src/wide.mjs', end: 10}).text, /goes on/);
+});
+
 test('refuses credentials, git internals, outside paths and links', t => {
   const {root, workspace} = open(t, {'src/key.mjs': `const k = 'ghp_${'a1'.repeat(18)}';\n`});
   const outside = mkdtempSync(join(tmpdir(), 'coding-agent-outside-'));
@@ -111,6 +118,22 @@ test('tidies what a patch leaves behind: context lines, indentation, spaces and 
   assert.equal(text('c.mjs'), 'const c = 1;\n');
   workspace.edit({path: 'b.md', old_text: '- one', new_text: '- one  \n  more'});
   assert.equal(text('b.md'), '- one  \n  more\n', 'two spaces at a line end mean something in Markdown');
+});
+
+test('gives new lines without indentation the place of the lines around them', t => {
+  const code = 'function run() {\n  if (a) {\n    one();\n  }\n}\n', {root, workspace} = open(t, {'a.mjs': code, 'b.md': '- one\n  more\n'});
+  const text = name => readFileSync(join(root, name), 'utf8');
+  workspace.replace({path: 'a.mjs', start: 3, end: 3, new_text: 'two();'});
+  assert.equal(text('a.mjs'), code.replace('one', 'two'));
+  workspace.replace({path: 'a.mjs', start: 2, end: 4, new_text: 'if (b) {\n  one();\n}'});
+  assert.equal(text('a.mjs'), code.replace('(a)', '(b)'), 'a whole block moves as one');
+  workspace.replace({path: 'a.mjs', start: 2, end: 4, new_text: 'if (c) {\n    one();\n  }'});
+  assert.equal(text('a.mjs'), code.replace('(a)', '(c)'), 'only the first line had lost it');
+  workspace.insert({path: 'a.mjs', after: 3, new_text: 'three();'});
+  workspace.insert({path: 'a.mjs', after: 6, new_text: 'run();'});
+  assert.equal(text('a.mjs'), 'function run() {\n  if (c) {\n    one();\n    three();\n  }\n}\nrun();\n');
+  workspace.insert({path: 'b.md', after: 2, new_text: '- two'});
+  assert.equal(text('b.md'), '- one\n  more\n- two\n', 'only in code');
 });
 
 test('changes lines by their number', t => {

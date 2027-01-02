@@ -115,7 +115,8 @@ export function openWorkspace(directory) {
     const lines = linesOf(file.text);
     if (start < 1 || end > lines.length || start > lines.length + 1) return bad(`There is no such line. ${file.path} has ${lines.length} lines.`);
     const removed = lines.slice(start - 1, end).join('\n');
-    const text = tidy(withoutNumbers(`${unix(added)}\n`), file).replace(/\n{1,2}$/, '');
+    const indent = end < start ? indentBetween(lines, start - 1) : indentOf(removed);
+    const text = withIndent(tidy(withoutNumbers(`${unix(added)}\n`), file).replace(/\n{1,2}$/, ''), indent, file.path);
     lines.splice(start - 1, Math.max(0, end - start + 1), ...(added === '' ? [] : text.split('\n')));
     const next = `${lines.join('\n')}\n`;
     return next === file.text ? bad('The new lines are the same as the old ones, so nothing would change.') : save(file, next, start, text, removed);
@@ -171,12 +172,15 @@ export function openWorkspace(directory) {
       const lines = file.text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
       const first = Math.min(Math.max(1, start), lines.length);
       let last = Math.min(lines.length, Math.max(first, end ?? first + READ_LINES - 1), first + READ_LINES - 1);
-      let body = numbered(lines.slice(first - 1, last).map(short), first);
+      // A few lines are shown whole, because a model can't change what it can't see.
+      const shown = last - first < 5 ? line => line : short;
+      let body = numbered(lines.slice(first - 1, last).map(shown), first);
       while (Buffer.byteLength(body) > READ_BYTES && last > first) {
         last = first + Math.floor((last - first) / 2);
-        body = numbered(lines.slice(first - 1, last).map(short), first);
+        body = numbered(lines.slice(first - 1, last).map(shown), first);
       }
-      return good(`${file.path}, lines ${first} to ${last} of ${lines.length}\n${body}\n`);
+      const more = /…$/m.test(body) ? '(A line that ends in … goes on. Read up to 5 lines to see all of it.)\n' : '';
+      return good(`${file.path}, lines ${first} to ${last} of ${lines.length}\n${body}\n${more}`);
     },
 
     edit({path, old_text: before, new_text: after}) {
@@ -240,6 +244,12 @@ export function openWorkspace(directory) {
       if (!regular(clean)) return bad(`${clean} was not changed.`);
       unlinkSync(join(root, clean));
       return good(`Removed the new file ${clean}.`);
+    },
+
+    /** Keeps a file as it is now, and returns what puts it back, or null where there is no file. */
+    remember(path) {
+      const file = regular(path), bytes = file && readFileSync(file.full);
+      return bytes && (() => store(path, bytes, file.entry.mode & 0o777));
     },
 
     /** What differs from the base commit, read from git with an index of its own. */
@@ -312,6 +322,18 @@ const indented = text => text.split('\n').filter(line => line.trim() && !line.tr
 function withUsualIndent(text, file) {
   if (indented(file).some(isOdd) || !indented(text).length || !indented(text).every(isOdd)) return text;
   return text.split('\n').map(line => isOdd(line) && !line.trimStart().startsWith('*') ? line.slice(1) : line).join('\n');
+}
+const indentOf = text => /^\s*/.exec(text.split('\n').find(line => line.trim()) ?? '')[0];
+/** The indentation that new lines need at a place: that of the line before it, or of the one after it when that is smaller and does not just close a block. */
+function indentBetween(lines, at) {
+  const before = lines.slice(0, at).findLast(line => line.trim()) ?? '', after = lines.slice(at).find(line => line.trim()) ?? '';
+  return /^\s*(?:[)\]}]|<\/)/.test(after) || indentOf(before).length < indentOf(after).length ? indentOf(before) : indentOf(after);
+}
+/** New code that starts at the edge of the file moves to the place around it: as a whole, or its first line when only that had lost its spaces. */
+function withIndent(text, indent, path) {
+  if (!indent || /^\s/.test(text) || !/\.(?:[cm]?[jt]sx?|css)$/.test(path)) return text;
+  const [first, ...rest] = text.split('\n'), placed = rest.at(-1)?.startsWith(indent);
+  return [indent + first, ...rest.map(line => placed || !line ? line : indent + line)].join('\n');
 }
 const withoutSpacesAtEnd = (text, path) => /\.mdx?$/.test(path) ? text : text.replace(/[ \t]+(?=\n)/g, '');
 const tidy = (added, {path, text}) => withoutSpacesAtEnd(withUsualIndent(withoutPatchMarks(added, text), text), path);

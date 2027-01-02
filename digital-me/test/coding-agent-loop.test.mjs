@@ -92,7 +92,8 @@ test('asks again when the model server fails once, and stops when it keeps faili
   const {result, journal, requests} = await start(t, [edit, broken, broken, broken, addTest, done]);
   assert.equal(result.status, 'ready', result.reason);
   assert.equal(journal.text().match(/"type":"model\.failed"/g).length, 3);
-  assert.ok(requests[2].temperature > requests[1].temperature, 'the same words again would fail again');
+  assert.deepEqual(requests.slice(0, 5).map(request => request.tool_choice), [undefined, undefined, 'required', undefined, 'required'], 'then the server holds the model to the form of a tool call');
+  assert.ok(requests[3].temperature > requests[1].temperature, 'the same words again would fail again');
   assert.match(requests[3].messages.at(-1).content, /could not be read.*one tool call/);
   const stopped = await start(t, () => broken);
   assert.equal(stopped.result.status, 'stopped');

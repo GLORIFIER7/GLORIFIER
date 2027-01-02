@@ -65,13 +65,26 @@ export function createTools({job, workspace, sandbox, commandLimit = 40, now = D
     const head = result.timedOut ? `Stopped after ${seconds} s, because it ran too long.` : `Exit code ${result.exitCode} after ${seconds} s.`;
     return {ok: result.exitCode === 0 && !result.timedOut, text: `${runnable === script ? '' : `Ran as: ${runnable}\n`}${head}\n${condense(result.output, 3_500)}`.trim()};
   }
-  /** Adds to the answer of a change whether the file still parses, so that the model sees a slip at once. */
+  /** What the parser says against a file, or nothing. */
+  async function problemIn(path, stop) {
+    const check = syntaxCommand(workspace, path), result = check && await sandbox.run(check, {timeoutMs: 30_000, signal: stop});
+    return !result || result.timedOut || result.exitCode === 0 ? '' : condense(result.output.split('\nnode:')[0], 1_000);
+  }
+  /**
+   * Takes an edit back when the file parsed before it and does not parse after it. A model that has to
+   * mend such a file tends to lose its way. A file that was broken already is mended step by step.
+   */
   const parsed = change => async (args, {signal: stop}) => {
-    const answer = change(args), path = workspacePath(args.path);
-    const check = answer.ok && syntaxCommand(workspace, path);
-    if (!check) return answer;
-    const result = await sandbox.run(check, {timeoutMs: 30_000, signal: stop});
-    return result.exitCode === 0 ? answer : {ok: true, text: `${answer.text}\nThe file does not parse now:\n${condense(result.output.split('\nnode:')[0], 1_000)}`};
+    const path = workspacePath(args.path), undo = path && workspace.remember(path), answer = change(args);
+    const problem = answer.ok && await problemIn(path, stop);
+    if (!problem) return answer;
+    const redo = workspace.remember(path);
+    if (undo && undo() && !await problemIn(path, stop)) {
+      const at = args.after ?? args.start, lines = at === undefined ? '' : `\n${workspace.read({path, start: at - 4, end: (args.end ?? at) + 5}).text}`;
+      return {ok: false, text: `Nothing was changed, because ${path} would no longer parse:\n${problem}\nChoose the lines again, and change all that belongs together in one call.${lines}`};
+    }
+    redo();
+    return {ok: true, text: `${answer.text}\nThe file does not parse now:\n${problem}`};
   };
   const handlers = {
     list_files: workspace.list, search: workspace.search, read_file: workspace.read, edit_file: parsed(workspace.edit), insert_lines: parsed(workspace.insert),
