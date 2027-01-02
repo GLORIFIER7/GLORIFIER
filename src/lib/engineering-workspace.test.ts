@@ -6,7 +6,8 @@ import {
   parseGitHubPullRequests,
   parseGitHubMainRevision,
 } from './engineering-workspace.ts';
-import { CODING_KINDS, codingIssueUrl, parseCodingRuns } from './coding-jobs.ts';
+import { readFileSync } from 'node:fs';
+import { CODING_KINDS, CODING_RUN_LISTS, codingIssueUrl, parseCodingRuns } from './coding-jobs.ts';
 
 test('workspace destinations use fixed HTTPS URLs and preserve existing repository ownership', () => {
   assert.equal(ENGINEERING_WORKSPACE_LINKS.repository, 'https://github.com/GLORIFIER7/GLORIFIER');
@@ -79,9 +80,9 @@ test('a coding job opens as a prefilled issue that the coding agent can read', (
   assert.equal(codingIssueUrl({ kind: 'fix', title: 'Long enough title', details: 'ä'.repeat(3_000) }), null, 'a link has a greatest length');
 });
 
-const run = { id: 5, display_title: 'Count the last page', status: 'in_progress', conclusion: null, html_url: 'https://github.com/GLORIFIER7/GLORIFIER/actions/runs/5', created_at: '2027-01-02T05:00:00Z' };
+const run = { id: 5, display_title: 'Coding job: Count the last page', status: 'in_progress', conclusion: null, html_url: 'https://github.com/GLORIFIER7/GLORIFIER/actions/runs/5', created_at: '2027-01-02T05:00:00Z' };
 test('reads the coding jobs from the public list of runs and says where each one stands', () => {
-  const words = (change: object) => parseCodingRuns({ workflow_runs: [{ ...run, ...change }] })?.[0]?.state;
+  const words = (change: object) => parseCodingRuns([{ workflow_runs: [{ ...run, ...change }] }])?.[0]?.state;
   assert.equal(words({}), 'At work');
   assert.equal(words({ status: 'queued' }), 'Waiting for a machine');
   assert.equal(words({ status: 'waiting' }), 'Ready, waits for the reviewer');
@@ -90,10 +91,21 @@ test('reads the coding jobs from the public list of runs and says where each one
   assert.equal(words({ status: 'completed', conclusion: 'something_new' }), 'Ended');
 });
 
-test('leaves out comments that were no command, and never shows a link or a list it cannot trust', () => {
-  assert.deepEqual(parseCodingRuns({ workflow_runs: [{ ...run, status: 'completed', conclusion: 'skipped' }] }), []);
+test('shows only coding jobs, the newest first and each one once', () => {
+  const older = { ...run, id: 4, html_url: run.html_url.replace(/5$/, '4'), created_at: '2027-01-02T04:00:00Z' };
+  const jobs = parseCodingRuns([{ workflow_runs: [older, run] }, { workflow_runs: [run] }, { workflow_runs: [] }]);
+  assert.deepEqual(jobs?.map(({ id, title }) => [id, title]), [[5, 'Count the last page'], [4, 'Count the last page']]);
+  // Every comment on GitHub starts the intake, and a bot's comment leaves a failed start behind.
+  const others = [{ ...run, display_title: 'Some issue', status: 'completed', conclusion: 'success' }, { ...run, display_title: 'GLORIFIER Digital Me — coding intake', status: 'completed', conclusion: 'startup_failure' }];
+  assert.deepEqual(parseCodingRuns([{ workflow_runs: others }]), []);
+  assert.deepEqual(CODING_RUN_LISTS.map(url => new URL(url).searchParams.get('status')), ['queued', 'in_progress', 'waiting', 'success', 'failure']);
+  const intake = readFileSync(new URL('../../.github/workflows/digital-me-coding-intake.yml', import.meta.url), 'utf8');
+  assert.match(intake, /^run-name: >-\n(?: {2}.*\n)* {2}format\('Coding job: \{0\}', github\.event\.issue\.title\)/m, 'the name that the list looks for');
+});
+
+test('never shows a link or a list it cannot trust', () => {
   for (const html_url of ['https://evil.example/actions/runs/5', 'javascript:alert(1)', 'https://github.com/GLORIFIER7/GLORIFIER/actions/runs/6']) {
-    assert.equal(parseCodingRuns({ workflow_runs: [{ ...run, html_url }] }), null, html_url);
+    assert.equal(parseCodingRuns([{ workflow_runs: [{ ...run, html_url }] }]), null, html_url);
   }
-  for (const value of [null, {}, { workflow_runs: [{}] }, { workflow_runs: 'x' }, { message: 'API rate limit exceeded' }]) assert.equal(parseCodingRuns(value), null);
+  for (const value of [null, {}, { workflow_runs: [{}] }, { workflow_runs: 'x' }, { message: 'API rate limit exceeded' }]) assert.equal(parseCodingRuns([{ workflow_runs: [] }, value]), null);
 });

@@ -1,4 +1,9 @@
 name: GLORIFIER Digital Me — coding intake
+# The Workspace screen lists the runs whose name starts with "Coding job".
+run-name: >-
+  ${{ vars.DIGITAL_ME_CODING_AGENT_ENABLED == 'true' && github.actor_id == '32674233' && !github.event.issue.pull_request &&
+  contains(fromJSON('["/glorifier plan","/glorifier explain","/glorifier fix"]'), github.event.comment.body) &&
+  format('Coding job: {0}', github.event.issue.title) || github.event.issue.title }}
 on:
   issue_comment:
     types: [created]
