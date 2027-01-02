@@ -69,6 +69,17 @@ test('the capability box filters by capability, and works together with the sear
   assert.deepEqual(names('openai', 'research'), []);
 });
 
+test('the search box finds an agent by several words, wherever they stand', () => {
+  const claude = { name: 'Claude', provider: 'claude', role: 'Code reviewer', protocol: 'HTTP', capabilities: ['code-review'] };
+  const names = (query: string, capability: string) => filterAgents([...agents, claude], query, capability).map((agent) => agent.name);
+  assert.deepEqual(names('openai', ''), ['OpenAI GPT']);
+  assert.deepEqual(names('Claude reviewer', ''), ['Claude']);
+  assert.deepEqual(names('reviewer Claude', ''), ['Claude']);
+  assert.deepEqual(names('claude rev', ''), ['Claude'], 'a part of a word is enough');
+  assert.deepEqual(names('claude research', ''), [], 'every word has to be there');
+  assert.deepEqual(names('  ', 'review'), ['OpenAI GPT', 'Claude'], 'a box with only spaces is an empty box');
+});
+
 test('a list is called empty only after it was read', () => {
   assert.equal(isKnownEmpty({ loading: false, problem: '', count: 0 }), true);
   assert.equal(isKnownEmpty({ loading: true, problem: '', count: 0 }), false);
