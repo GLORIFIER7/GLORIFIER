@@ -26,13 +26,13 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
-    # The Intel and AMD runners read a long conversation about twice as fast as the Arm ones.
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
       status: ${{ steps.work.outputs.status }}
       candidate: ${{ steps.work.outputs.candidate }}
     env:
+      # For Intel and AMD, which read a long conversation about twice as fast as the Arm runners.
       LLAMA_BUILD: b12939
       LLAMA_SHA256: eebe8be35ecdb31d4c34ee1c80bcc3e8b197c5373874a37818e170d60679cdd6
       # gpt-oss-20b, open weights under Apache 2.0, at a fixed revision.
