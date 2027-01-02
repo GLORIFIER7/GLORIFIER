@@ -20,6 +20,8 @@ test('never reads files that hold credentials', () => {
 
 test('writes ordinary source, tests and documents only', () => {
   for (const path of ['src/lib/pages.ts', 'src/lib/pages.test.ts', 'scripts/report.mjs', 'docs/guide.md', 'src/components/Panel.tsx']) assert.equal(isWritable(path), true, path);
+  for (const path of ['.gitattributes', 'docs/.gitattributes', '.gitmodules']) assert.equal(isWritable(path), false, `${path} changes what a reviewer sees`);
+  for (const path of ['docs/100%.md', 'src/a%2fb.ts']) assert.equal(isWritable(path), false, `${path} can't be sent to GitHub`);
   for (const path of ['.github/workflows/a.yml', 'CLAUDE.md', 'AGENTS.md', 'package.json', 'server.ts', 'src/lib/governance/x.ts', 'src/lib/auth/x.ts',
     'digital-me/src/coding-agent/policy.mjs', 'scripts/ai-fleet-diff-policy.mjs', 'database/migrations/1.sql', 'wrangler.toml', 'services/neural/uv.lock', '.env.example']) {
     assert.equal(isWritable(path), false, path);
@@ -49,6 +51,7 @@ test('reviews a whole change with the limits of the existing diff policy', () =>
   assert.equal(reviewChange({files: [], diffText: ''}).reason, 'empty_diff');
   assert.equal(reviewChange({files: [{...file, path: 'CLAUDE.md'}], diffText: ''}).allowed, false);
   assert.equal(reviewChange({files: [{...file, path: 'services/neural/uv.lock'}], diffText: ''}).reason, 'protected_path_requires_human_change');
+  assert.equal(reviewChange({files: [{...file, path: 'docs/100%.md'}], diffText: ''}).reason, 'protected_path_requires_human_change');
   assert.equal(reviewChange({files: [{...file, additions: 501}], diffText: ''}).reason, 'file_diff_too_large');
   assert.equal(reviewChange({files: [file], diffText: `@@ -1 +1 @@\n-a\n+npm_${'a1'.repeat(18)}\n`}).reason, 'credential_in_change');
 });

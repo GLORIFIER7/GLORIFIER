@@ -4,6 +4,12 @@ export function plainTitle(text) {
   return text.split('\n')[0].replace(/[`*_~<>[\]|\\@]/g, '').replace(/#(?=\d)/g, 'no. ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Change by the coding agent';
 }
 const quoted = text => `\`\`\`\`text\n${text.replace(/`{4,}/g, '```')}\n\`\`\`\``;
+/** A file name or a check as code. Nothing in it can end the span, whatever signs it holds. */
+function code(value) {
+  const runs = value.match(/`+/g) ?? [], frame = '`'.repeat(Math.max(0, ...runs.map(run => run.length)) + 1);
+  return runs.length ? `${frame} ${value} ${frame}` : `\`${value}\``;
+}
+const listed = checks => checks.map(check => `- ${code(check.name)}: ${check.outcome}`).join('\n');
 const LOOK = 'In trials the checks missed some mistakes, mostly in what had to stay as it was. So look at the removed lines first, and at odd input.';
 const box = on => on ? '[x]' : '[ ]';
 
@@ -17,7 +23,7 @@ ${quoted(job.goal)}
 
 ${quoted(result.summary)}
 
-Files: ${candidate.files.map(file => `\`${file.path}\` (${verbs(file)})`).join(', ')}.
+Files: ${candidate.files.map(file => `${code(file.path)} (${verbs(file)})`).join(', ')}.
 
 ## Scope
 
@@ -33,7 +39,7 @@ Files: ${candidate.files.map(file => `\`${file.path}\` (${verbs(file)})`).join('
 
 The harness ran these checks on the finished change, in a sealed box without network:
 
-${result.checks.map(check => `- ${check.name}: ${check.outcome}`).join('\n')}
+${listed(result.checks)}
 
 Nobody has reviewed the change yet, and the full CI has not run on it yet. ${LOOK}
 
@@ -63,7 +69,7 @@ export function describeRun({job, result, change = ''}) {
   const parts = [`## ${states[result.status]}`, quoted(job.goal)];
   if (result.reason) parts.push(quoted(result.reason));
   if (result.title) parts.push(`**${plainTitle(result.title)}**`, quoted(result.summary));
-  if (result.checks.length) parts.push(result.checks.map(check => `- ${check.name}: ${check.outcome}`).join('\n'));
+  if (result.checks.length) parts.push(listed(result.checks));
   if (result.status === 'ready') parts.push(LOOK);
   if (change) parts.push(`<details><summary>${result.status === 'ready' ? 'The change' : 'Unfinished work, not checked'}</summary>\n\n${quoted(change.slice(0, 200_000))}\n\n</details>`);
   parts.push(`${result.model}, ${result.steps} steps, ${Math.round(result.seconds / 60)} minutes, ${result.tokens.written} tokens written, no cost.`);

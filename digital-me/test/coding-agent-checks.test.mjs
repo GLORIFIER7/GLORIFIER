@@ -124,3 +124,30 @@ test('shortens test output to what went wrong', () => {
   assert.equal(condense(output), '✖ fails (2ms)\n  AssertionError: 2 !== 3\nred\nℹ tests 401');
   assert.ok(condense('x'.repeat(90_000), 5_000).length < 5_200);
 });
+
+test('runs every test that the change holds, and of the others at most twelve', async t => {
+  const own = Array.from({length: 14}, (_, at) => `src/own${at + 10}.test.mjs`), related = Object.fromEntries(Array.from({length: 13}, (_, at) => [`src/old${at + 10}.test.mjs`, "import './pages.mjs';\n"]));
+  const {workspace} = start(t, related), ran = [];
+  fix(workspace);
+  for (const path of own) workspace.write({path, content: "import './pages.mjs';\n"});
+  const check = failing => verifyChange({job: {kind: 'fix'}, workspace, sandbox: {run: (command, {replace}) => {
+    ran.push(command);
+    return Promise.resolve({exitCode: replace || command.includes(`--test 'src/${failing}`) ? 1 : 0, output: ''});
+  }}});
+  const verdict = await check('none');
+  assert.equal(verdict.ok, true, verdict.feedback);
+  for (const path of own) assert.ok(ran.some(command => command.includes(path)), path);
+  assert.deepEqual(verdict.checks.find(({outcome}) => outcome === 'not run here')?.name, '2 more related test files', 'src/pages.test.mjs is the fourteenth');
+  assert.match((await check('own23')).feedback, /src\/own23\.test\.mjs fails/);
+});
+
+test('a check that somebody broke off proves nothing', async t => {
+  const {workspace} = start(t);
+  fix(workspace);
+  proveFix(workspace);
+  const stop = new AbortController(), killed = {exitCode: 128, signal: 'SIGKILL', timedOut: false, output: ''};
+  const sandbox = {run: (_, {replace}) => { if (replace) stop.abort(); return Promise.resolve(replace ? killed : {exitCode: 0, output: ''}); }};
+  await assert.rejects(verifyChange({job: {kind: 'fix'}, workspace, sandbox, signal: stop.signal}), /broken off/);
+  const slow = {run: (_, {replace}) => Promise.resolve(replace ? {...killed, timedOut: true} : {exitCode: 0, output: ''})};
+  assert.equal((await verifyChange({job: {kind: 'fix'}, workspace, sandbox: slow})).ok, true, 'but a test that hangs without the change does');
+});

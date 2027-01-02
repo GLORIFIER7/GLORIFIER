@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -233,4 +233,62 @@ test('puts a candidate in whole or not at all', t => {
   }
   clean.apply(candidate);
   assert.equal(clean.candidate().sha256, candidate.sha256);
+});
+
+test('counts pieces that overlap, so that an edit is never a guess', t => {
+  const {root, workspace} = open(t, {'a.mjs': 'export const s = "ababa";\n'});
+  assert.match(workspace.edit({path: 'a.mjs', old_text: 'aba', new_text: 'X'}).text, /in 2 places/);
+  assert.equal(readFileSync(join(root, 'a.mjs'), 'utf8'), 'export const s = "ababa";\n');
+});
+
+test('leaves spaces alone where they are part of a text or stand in the middle of a line', t => {
+  const message = 'export const message = `\nhello\n`;\n', {root, workspace} = open(t, {'a.mjs': message, 'b.md': '```\none\n```\n- two\n', 'c.mjs': 'const a=1;\n'});
+  const text = name => readFileSync(join(root, name), 'utf8');
+  workspace.edit({path: 'a.mjs', old_text: 'hello', new_text: ' world\n   wide'});
+  assert.equal(text('a.mjs'), message.replace('hello', ' world\n   wide'), 'inside a template literal');
+  workspace.insert({path: 'a.mjs', after: 2, new_text: 'plain'});
+  workspace.replace({path: 'a.mjs', start: 4, end: 4, new_text: ' odd;\n      deep'});
+  assert.equal(text('a.mjs'), message.replace('hello', ' world\nplain\n odd;\n      deep'), 'also by line number');
+  workspace.edit({path: 'c.mjs', old_text: '=1;', new_text: ' = 1;\n   run();'});
+  assert.equal(text('c.mjs'), 'const a = 1;\n  run();\n', 'the first line goes on in the middle of an old one, the next one is code');
+  workspace.edit({path: 'c.mjs', old_text: 'run();', new_text: 'run(`\n one\n`);\n   stop();'});
+  assert.equal(text('c.mjs'), 'const a = 1;\n  run(`\n one\n`);\n  stop();\n', 'a template literal in the new text itself');
+  workspace.edit({path: 'b.md', old_text: 'one', new_text: 'one\n three'});
+  assert.equal(text('b.md'), '```\none\n three\n```\n- two\n', 'a fenced block of a document');
+});
+
+test('a file takes the place of a folder that is empty again, and the other way round', t => {
+  const {root, workspace} = open(t, {'lib/only.mjs': 'only\n', 'tool': 'tool\n'});
+  workspace.remove({path: 'lib/only.mjs'});
+  assert.ok(!existsSync(join(root, 'lib')), 'git knows no empty folders');
+  assert.equal(workspace.write({path: 'lib', content: 'now a file\n'}).ok, true);
+  workspace.remove({path: 'tool'});
+  assert.equal(workspace.write({path: 'tool/a.mjs', content: 'a\n'}).ok, true);
+  workspace.write({path: 'new.mjs', content: 'new\n'});
+  const passed = workspace.candidate();
+  workspace.remove({path: 'new.mjs'});
+  workspace.write({path: 'new.mjs/child.txt', content: 'child\n'});
+  workspace.revert({path: 'tool/a.mjs'});
+  workspace.revert({path: 'tool'});
+  workspace.restore(passed);
+  assert.equal(workspace.candidate().sha256, passed.sha256);
+  assert.equal(readFileSync(join(root, 'new.mjs'), 'utf8'), 'new\n');
+});
+
+test('what the reviewer sees is what would be published, byte for byte', t => {
+  const {root, workspace} = open(t);
+  assert.match(workspace.write({path: 'docs/.gitattributes', content: 'a.md ident\n'}).text, /owner/, 'settings that change how git shows a file');
+  // Settings that were there before the job could do the same.
+  writeFileSync(join(root, '.git/info/attributes'), 'a.md ident\n');
+  workspace.write({path: 'a.md', content: '$Id: hidden words $\n'});
+  assert.doesNotMatch(workspace.changes().diff, /hidden words/, 'git leaves the words out of the diff');
+  assert.throws(() => workspace.candidate(), /a\.md.*other bytes/);
+});
+
+test('takes long runs of empty lines and spaces without a stall', t => {
+  const {workspace} = open(t, {'a.md': `${'\n'.repeat(400_000)}end\n`, 'b.mjs': 'b();\n'}), started = performance.now();
+  assert.equal(workspace.edit({path: 'a.md', old_text: 'end', new_text: 'the end'}).ok, true);
+  assert.equal(workspace.write({path: 'c.mjs', content: `${'\n'.repeat(55_000)}c();`}).ok, true);
+  assert.equal(workspace.edit({path: 'b.mjs', old_text: 'b();', new_text: `b('${' '.repeat(200_000)}');`}).ok, true);
+  assert.ok(performance.now() - started < 3_000, `${Math.round(performance.now() - started)} ms`);
 });

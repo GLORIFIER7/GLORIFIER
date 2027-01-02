@@ -14,6 +14,13 @@ import {openWorkspace} from './workspace.mjs';
 const USAGE = 'Usage: node digital-me/src/coding-agent/cli.mjs --job job.json --grant grant.json --repository FOLDER --model http://127.0.0.1:8080 --out NEW_FOLDER [--steps N] [--minutes N]\n';
 const say = event => process.stdout.write(`${JSON.stringify(event)}\n`);
 
+/** The limits that were given, or an error for one that is not a number. A slip must not start a run of five hours. */
+function readLimits(values) {
+  const given = ['steps', 'minutes'].filter(name => values[name] !== undefined);
+  for (const name of given) if (!/^[1-9]\d{0,3}$/.test(values[name])) throw Error(`--${name} has to be a whole number from 1 to 9999`);
+  return Object.fromEntries(given.map(name => [name, Number(values[name])]));
+}
+
 /** What a person who follows the run wants to see of an event, or null. */
 function show(event) {
   if (event.type === 'model.answered') {
@@ -28,10 +35,11 @@ function show(event) {
 }
 
 async function main() {
-  let values = {};
+  let values = {}, limits = {};
   try {
     ({values} = parseArgs({options: {job: {type: 'string'}, grant: {type: 'string'}, repository: {type: 'string'}, model: {type: 'string'}, out: {type: 'string'}, steps: {type: 'string'}, minutes: {type: 'string'}}}));
     if (!values.job || !values.grant || !values.repository || !values.model || !values.out) throw Error('something is missing');
+    limits = readLimits(values);
   } catch (error) {
     process.stderr.write(`${error.message}\n${USAGE}`);
     return 2;
@@ -43,7 +51,6 @@ async function main() {
   const journal = createJournal({path: join(values.out, 'journal.jsonl'), onEvent: event => { const shown = show(event); if (shown) say(shown); }});
   const stop = new AbortController();
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop.abort());
-  const limits = Object.fromEntries(['steps', 'minutes'].filter(name => /^[1-9]\d{0,3}$/.test(values[name] ?? '')).map(name => [name, Number(values[name])]));
   const {candidate, unfinished, ...result} = await runCodingJob({
     job, grant, workspace, sandbox: createSandbox({workspace}), model: createModel({endpoint: values.model}), journal, limits, signal: stop.signal,
   });

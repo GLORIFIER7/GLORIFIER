@@ -6,7 +6,7 @@ import {reviewChange} from './policy.mjs';
 // The gate at the end of a job. The harness runs it, never the model, so "done" means that these
 // checks passed on the files as they are, whatever the model says about them.
 const CODE = /\.(?:[cm]?[jt]sx?)$/, TEST = /\.test\.(?:[cm]?[jt]sx?)$/, SCRIPT = /\.[cm]?js$/, TYPED = /\.[cm]?tsx?$/;
-const MAX_TESTS = 12;
+const MAX_RELATED = 12;
 const REASONS = {
   empty_diff: 'Nothing has changed yet.',
   too_many_files: 'The change may touch at most 20 files.',
@@ -79,14 +79,13 @@ async function tests({workspace, change, sources, ownTests, behaviour, run, pass
   }
   const before = new Map(change.files.map(({path}) => [path, workspace.baseContents(path)]));
   const related = findRelatedTests(workspace, sources).filter(path => !ownTests.includes(path));
-  const all = [...ownTests, ...related];
-  for (const path of all.slice(0, MAX_TESTS)) {
+  for (const path of [...ownTests, ...related.slice(0, MAX_RELATED)]) {
     const own = ownTests.includes(path), result = await run(testCommand(path), 5);
     if (result.exitCode === 0) pass(path, {own});
     else if (!own && (await run(testCommand(path), 5, before)).exitCode !== 0) note(path, 'failed before this change too');
     else return {name: path, feedback: `${path} fails${late(result)}:\n${condense(result.output)}`};
   }
-  if (all.length > MAX_TESTS) note(`${all.length - MAX_TESTS} more related test files`, 'not run here');
+  if (related.length > MAX_RELATED) note(`${related.length - MAX_RELATED} more related test files`, 'not run here');
   return undefined;
 }
 /** The tests as they were say what has to stay as it is. A change of what they expect is held against the model once; after that the reviewer sees it. */
@@ -131,10 +130,16 @@ export async function verifyChange({job, workspace, sandbox, signal, objections 
   const change = workspace.changes();
   const present = change.files.filter(file => file.kind !== 'deleted').map(file => file.path);
   const sources = change.files.map(file => file.path).filter(path => CODE.test(path) && !TEST.test(path));
+  // A command that was broken off fails as well, and must not count as an answer.
+  const goesOn = () => { if (signal?.aborted) throw Error('The checks were broken off.'); };
+  async function run(command, minutes, replace) {
+    const answer = await sandbox.run(command, {timeoutMs: minutes * 60_000, signal, replace});
+    goesOn();
+    return answer;
+  }
   const context = {
-    job, workspace, change, present, sources, objections, note, pass: (name, detail) => note(name, 'passed', detail),
+    job, workspace, run, change, present, sources, objections, note, pass: (name, detail) => note(name, 'passed', detail),
     ownTests: present.filter(path => TEST.test(path)), behaviour: ['fix', 'feature'].includes(job.kind) && sources.length > 0,
-    run: (command, minutes, replace) => sandbox.run(command, {timeoutMs: minutes * 60_000, signal, replace}),
   };
   for (const check of [limits, syntax, types, tests, oldTests, proof, jobChecks, leftovers]) {
     const failure = await check(context);
@@ -143,5 +148,6 @@ export async function verifyChange({job, workspace, sandbox, signal, objections 
       return {ok: false, feedback: failure.feedback, checks};
     }
   }
+  goesOn();
   return {ok: true, feedback: '', checks};
 }

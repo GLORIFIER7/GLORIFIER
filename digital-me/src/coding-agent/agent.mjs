@@ -6,7 +6,7 @@ import {createTools} from './tools.mjs';
 // One job, start to end: the model asks for one tool at a time, the harness answers, and a change
 // leaves only through the checks in checks.mjs. The result is a candidate; publishing it is the
 // work of another part, with permissions that this one never has.
-const DEFAULTS = {steps: 60, commands: 40, finishes: 5, reviews: 1, reviewSteps: 10, minutes: 300, contextTokens: 20_000, answerTokens: 2_000};
+const DEFAULTS = {steps: 60, commands: 40, finishes: 5, reviews: 1, reviewSteps: 10, minutes: 300, closingMinutes: 15, contextTokens: 20_000, answerTokens: 2_000};
 const WRITES = ['edit_file', 'insert_lines', 'replace_lines', 'write_file', 'delete_file', 'revert_file'];
 
 const INSTRUCTIONS = `You are GLORIFIER's coding agent. You do one job in one repository, and you work only through the tools.
@@ -49,8 +49,33 @@ function createWatch(limits) {
   };
 }
 
-export async function runCodingJob({job, grant, workspace, sandbox, model, journal, limits: given = {}, signal, now = Date.now}) {
-  const limits = {...DEFAULTS, ...given}, question = job.kind === 'question', started = now();
+/** One signal for both ends of a piece of work: its time is up, or `cancel` says that somebody stopped it. */
+function createDeadline(minutes, cancel) {
+  const work = new AbortController(), end = () => work.abort(), timer = setTimeout(end, minutes * 60_000);
+  if (cancel?.aborted) end();
+  cancel?.addEventListener('abort', end, {once: true});
+  return {
+    signal: work.signal,
+    /** Why the work has to end now, or null. */
+    over() {
+      if (cancel?.aborted) return 'The job was stopped.';
+      return work.signal.aborted ? `The job did not end within ${minutes} minutes.` : null;
+    },
+    clear() {
+      clearTimeout(timer);
+      cancel?.removeEventListener('abort', end);
+    },
+  };
+}
+
+/** `signal` cancels the job. Its time limit ends it in the same way, but what had passed the checks by then still counts. */
+export async function runCodingJob(options) {
+  const limits = {...DEFAULTS, ...options.limits}, deadline = createDeadline(limits.minutes, options.signal);
+  try { return await work({...options, limits, deadline}); } finally { deadline.clear(); }
+}
+
+async function work({job, grant, workspace, sandbox, model, journal, limits, deadline, signal: cancelled, now = Date.now}) {
+  const question = job.kind === 'question', started = now(), {signal} = deadline;
   const used = {read: 0, cached: 0, written: 0}, watch = createWatch(limits), objections = new Set();
   let steps = 0, served = 'unknown', plan = '', looked = false, reviews = 0, passed = null;
 
@@ -103,15 +128,24 @@ export async function runCodingJob({job, grant, workspace, sandbox, model, journ
     if (watch.refused()) return {end: ['stopped', `The change did not pass the checks after ${watch.finishes()} tries. ${verdict.feedback.split('\n')[0]}`, {checks: verdict.checks}]};
     return {reply: `Not done yet. ${verdict.feedback}`};
   }
+  /** The checks for a change that the model left without a word, with a time of their own. */
+  async function lastChecks() {
+    const closing = createDeadline(limits.closingMinutes, cancelled);
+    try {
+      return await verifyChange({job, workspace, sandbox, signal: closing.signal, objections});
+    } catch (error) {
+      return {ok: false, checks: [], feedback: error.message};
+    } finally { closing.clear(); }
+  }
   /** Ends the job. A change that has passed is not lost when the second look goes wrong, and a tested change that passes now counts even when the model stopped before it said so. */
   async function close(status, reason, rest) {
-    if (passed && status === 'stopped' && !signal?.aborted) {
+    if (passed && status === 'stopped' && !cancelled?.aborted) {
       workspace.restore(passed.candidate);
       const summary = `${passed.words.summary}\n\n(The agent's second look at this change broke off: ${reason.replace(/\.?$/, '.')} This is the version from before it, which passed every check.)`;
       return end('ready', null, {title: passed.words.title, summary, checks: passed.checks, candidate: workspace.candidate()});
     }
-    if (status !== 'stopped' || watch.finishes() > 0 || signal?.aborted || !['fix', 'feature'].includes(job.kind) || workspace.changes().files.length === 0) return end(status, reason, rest);
-    const verdict = await verifyChange({job, workspace, sandbox, signal, objections}).catch(error => ({ok: false, checks: [], feedback: error.message}));
+    if (status !== 'stopped' || watch.finishes() > 0 || cancelled?.aborted || !['fix', 'feature'].includes(job.kind) || workspace.changes().files.length === 0) return end(status, reason, rest);
+    const verdict = await lastChecks();
     journal.add('change.checked', {ok: verdict.ok, checks: verdict.checks, feedback: verdict.feedback});
     if (!verdict.ok) return end(status, reason, rest);
     const words = {title: job.goal.split(/\n|(?<=[.!?])\s/)[0].slice(0, 120), summary: `The change passes the checks, but the model stopped before it described it (${reason}) Look whether it does the whole job.`};
@@ -147,7 +181,7 @@ export async function runCodingJob({job, grant, workspace, sandbox, model, journ
     try {
       return await model.complete({messages: conversation.messages(), tools: definitions, signal, callNow: tries % 2 === 0, temperature: [0.2, 0.2, 0.6, 0.6, 1][tries - 1]});
     } catch (error) {
-      if (signal?.aborted || tries === 5) throw error;
+      if (signal.aborted || tries === 5) throw error;
       journal.add('model.failed', {step: steps, tries, reason: error.message});
       if (tries === 2) conversation.say('user', 'Your last answer could not be read. Think briefly and answer with exactly one tool call.');
       return complete(conversation, tries + 1);
@@ -198,8 +232,7 @@ export async function runCodingJob({job, grant, workspace, sandbox, model, journ
       ],
     });
     while (steps < limits.steps) {
-      if (signal?.aborted) return await close('stopped', 'The job was stopped.');
-      if (now() - started > limits.minutes * 60_000) return await close('stopped', `The job did not end within ${limits.minutes} minutes.`);
+      if (deadline.over()) return await close('stopped', deadline.over());
       if (passed && steps >= passed.step + limits.reviewSteps) return await close('stopped', 'It took too many steps.');
       steps += 1;
       const ended = await step(conversation);
@@ -207,6 +240,6 @@ export async function runCodingJob({job, grant, workspace, sandbox, model, journ
     }
     return await close('stopped', `The job did not end within ${limits.steps} steps.`);
   } catch (error) {
-    return close('stopped', error.message);
+    return close('stopped', deadline.over() ?? error.message);
   }
 }

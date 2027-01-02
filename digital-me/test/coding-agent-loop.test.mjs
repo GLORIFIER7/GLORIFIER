@@ -12,14 +12,14 @@ import {makeRepository} from './fixtures/coding-agent-repository.mjs';
 // reports what it is told. These tests are about the loop itself.
 const NOW = Date.UTC(2027, 0, 2, 6);
 const job = {id: 'mission-coding-1', kind: 'fix', goal: 'pageCount(11, 5) must be 3.'};
-async function start(t, script, {files = {}, run, limits, kind, goal, grant = {}, probe = {ok: true, failures: []}} = {}) {
+async function start(t, script, {files = {}, run, limits, kind, goal, grant = {}, signal, probe = {ok: true, failures: []}} = {}) {
   const workspace = openWorkspace(makeRepository(t, {
     'src/pages.mjs': 'export const pageCount = (total, size) => Math.floor(total / size);\n', 'src/pages.test.mjs': '// tests\n', 'CLAUDE.md': 'rules\n', ...files,
   }));
   const stub = await startModelStub(t, script);
   const sandbox = {probe: () => Promise.resolve(probe), run: run ?? ((_, {replace} = {}) => Promise.resolve({exitCode: replace ? 1 : 0, timedOut: false, output: 'ok\n', durationMs: 10}))};
   const journal = createJournal({now: () => NOW});
-  const result = await runCodingJob({job: {...job, ...(kind ? {kind} : {}), ...(goal ? {goal} : {})}, workspace, sandbox, model: createModel({endpoint: stub.endpoint}), journal, grant: grant && grantFor(job, workspace.base, grant), limits: {reviews: 0, ...limits}, now: () => NOW});
+  const result = await runCodingJob({job: {...job, ...(kind ? {kind} : {}), ...(goal ? {goal} : {})}, workspace, sandbox, model: createModel({endpoint: stub.endpoint}), journal, grant: grant && grantFor(job, workspace.base, grant), limits: {reviews: 0, ...limits}, signal, now: () => NOW});
   return {result, workspace, journal, requests: stub.requests};
 }
 const edit = call('edit_file', {path: 'src/pages.mjs', old_text: 'Math.floor', new_text: 'Math.ceil'});
@@ -194,4 +194,32 @@ test('does not start without a sealed box, and says so when the model fails or g
   assert.match(failed.result.reason, /answered 500/);
   const gaveUp = await start(t, [call('give_up', {reason: 'It needs package.json.'})]);
   assert.deepEqual([gaveUp.result.status, gaveUp.result.reason], ['blocked', 'It needs package.json.']);
+});
+
+test('ends when its time is up, also in the middle of an answer or of a check', async t => {
+  const silent = {text: 'x', hang: true}, limits = {minutes: 0.03};
+  const waiting = await start(t, [silent], {limits});
+  assert.deepEqual([waiting.result.status, waiting.result.reason], ['stopped', 'The job did not end within 0.03 minutes.']);
+  assert.equal(waiting.requests.length, 1, 'no second try after the end');
+  const checked = await start(t, (_, at) => [edit, addTest, done][at] ?? silent, {limits: {...limits, reviews: 1}});
+  assert.equal(checked.result.status, 'ready', 'a change that had passed is not lost');
+  assert.match(checked.result.summary, /did not end within 0\.03 minutes/);
+  const hanging = (_, {signal}) => new Promise(resolve => { signal.addEventListener('abort', () => resolve({exitCode: 128, signal: 'SIGKILL', timedOut: false, output: '', durationMs: 1}), {once: true}); });
+  const stuck = await start(t, [edit, addTest, done], {limits: {...limits, closingMinutes: 0.005}, run: hanging});
+  assert.equal(stuck.result.status, 'stopped');
+  assert.equal(stuck.result.candidate, null);
+});
+
+test('hands nothing over when it is cancelled while the last check runs', async t => {
+  const stop = new AbortController(), killed = {exitCode: 128, signal: 'SIGKILL', timedOut: false, output: '', durationMs: 1};
+  const run = (_, {replace}) => { if (replace) stop.abort(); return Promise.resolve(replace ? killed : {exitCode: 0, timedOut: false, output: '', durationMs: 1}); };
+  const {result} = await start(t, [edit, addTest, done], {run, signal: stop.signal});
+  assert.deepEqual([result.status, result.reason, result.candidate], ['stopped', 'The job was stopped.', null]);
+});
+
+test('works with a model that keeps little in view', async t => {
+  const goal = `pageCount(11, 5) must be 3. ${'The list has to stay as it is. '.repeat(120)}`, files = {'src/big.mjs': 'const value = 1; // some words\n'.repeat(160)};
+  const {result, journal} = await start(t, [call('read_file', {path: 'src/big.mjs', end: 60}), call('read_file', {path: 'src/big.mjs', start: 61, end: 120}), edit, addTest, done], {files, goal, limits: {contextTokens: 6_144}});
+  assert.equal(result.status, 'ready', result.reason);
+  assert.match(journal.text(), /"type":"context.shortened"/);
 });

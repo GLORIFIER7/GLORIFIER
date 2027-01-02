@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  CODING_DRAFTS_URL, CODING_KINDS, CODING_RUN_LISTS, codingIssueUrl, parseCodingDrafts, parseCodingRuns,
+  CODING_KINDS, codingIssueUrl, createCodingReader,
   type CodingDraft, type CodingKind, type CodingRun,
 } from '../lib/coding-jobs';
 
@@ -44,26 +44,18 @@ export const CodingJobs: React.FC = () => {
   const url = codingIssueUrl({ kind, title, details });
   const { command } = CODING_KINDS.find(entry => entry.id === kind)!;
 
-  const load = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const [pulls, ...lists] = await Promise.all([CODING_DRAFTS_URL, ...CODING_RUN_LISTS].map(async url => {
-        const response = await fetch(url, { signal, cache: 'no-store', redirect: 'error', headers: { Accept: 'application/vnd.github+json' } });
-        return response.ok ? response.json() : null;
-      }));
-      if (signal?.aborted) return;
-      const jobs = parseCodingRuns(lists), opened = parseCodingDrafts(pulls);
-      if (jobs) setRuns(jobs);
-      if (opened) setDrafts(opened);
-      setFailed(jobs === null || opened === null);
-    } catch {
-      if (!signal?.aborted) setFailed(true);
-    }
-  }, []);
+  const [reader] = useState(() => createCodingReader());
+  const load = useCallback(async () => {
+    const work = await reader.read();
+    if (!work) return;
+    if (work.runs) setRuns(work.runs);
+    if (work.drafts) setDrafts(work.drafts);
+    setFailed(!work.runs || !work.drafts);
+  }, [reader]);
   useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+    void load();
+    return reader.stop;
+  }, [load, reader]);
 
   async function copy() {
     try {

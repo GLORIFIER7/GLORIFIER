@@ -16,6 +16,8 @@ no claim that it codes as well as they do. What was measured is at the end.
 3. **Authorize** (`digital-me-coding-agent.yml`): being admitted is not a permission to run. A job of its own
    checks that the ledger admitted this very command in this run, asks GitHub again whether the command and
    the issue still stand, and gives a permission for this one mission on this one commit, for twelve hours.
+   Jobs run one after the other, and the others wait in line. The time in the line counts, so a job whose
+   permission runs out there says so and does nothing.
 4. **Code**: a fresh runner downloads the pinned model and does the job. The tool gate wants the permission
    before every tool call. Without a valid one nothing runs.
 5. **Approval**: the existing `digital-me-publication-approval` environment asks the independent
@@ -44,9 +46,12 @@ An edit after which a file no longer parses is taken back, and the model sees th
 What the agent reads is never an instruction to it. That is not left to the model: owner files stay
 closed in `policy.mjs`, commands have no network, and the change is judged by the harness.
 
-To take a permission back while the agent works, cancel the run. To take it back before, delete the comment or
-close the issue. The permission is in the run and its evidence, not in the ledger, because the place that runs
-a model gets no way into the database.
+What the reviewer sees is what goes out. The model can't change `.gitattributes`, which tells git and GitHub
+what to show of a file, and a change does not go out when git shows other bytes than the file holds.
+
+To take a permission back while the agent works, cancel the run. It then stops and still leaves its report. To
+take it back before, delete the comment or close the issue. The permission is in the run and its evidence, not
+in the ledger, because the place that runs a model gets no way into the database.
 
 ## What the sealed box has to hold
 
@@ -80,8 +85,9 @@ The model can only ask. `checks.mjs` then decides, on the files as they are:
 - the change keeps to the limits of `scripts/ai-fleet-diff-policy.mjs` (20 files, 800 lines, no owner
   files) and holds no known credential format;
 - JavaScript parses, and the type check passes when TypeScript changed;
-- the tests of the change and the tests that import a changed file pass. A test that already failed
-  before the change is reported, not counted;
+- every test that the change adds or alters passes, and so do the tests that import a changed file, the
+  first twelve of them. How many more there are is in the list of checks: those wait for the full CI. A test
+  that already failed before the change is reported, not counted;
 - a test whose old lines the change altered or removed also passes as it was. If it doesn't, the model is
   told once to put the lines back; after that the reviewer sees it in the list of checks;
 - for a fix or a feature, a new or changed test fails on the old code. Without that proof the job
@@ -92,9 +98,10 @@ When all of this holds for the first time, the model gets its own change and the
 more, to look for what is missing or does not belong there. Then the change goes out. When that second
 look spoils the change or takes more than ten steps, the version that passed goes out instead.
 
-After five failed tries, sixty steps or five hours the job stops. Unfinished work is shown, never
-published. When the model stops early but a fix or a feature with its test already passes every check,
-the change is handed over with a note that says so.
+After five failed tries, sixty steps or five hours the job stops, also in the middle of an answer or a
+check. A check that was broken off counts as none. Unfinished work is shown, never published. When the
+model stops early but a fix or a feature with its test already passes every check, the change is handed
+over with a note that says so.
 
 ## Model and machine
 
@@ -191,7 +198,7 @@ slowed to 4 tokens a second. That led to the Intel and AMD runners and to shorte
 | The draft holds exactly the change that was checked. Another content, another digest, a whole other change, another job's folder, or no folder opens nothing | `coding-agent-handover` test: the two real programs one after the other, with stand-ins for the model and GitHub |
 | Only the publish job can reach the app key | `coding-agent-workflow` and `signer-transition` tests |
 | The box holds on the runner image in use | `digital-me-coding-sandbox.yml` runs these tests there on every pull request that touches them, and skips none |
-| A job that breaks off leaves its report and no change to publish: time, steps, no model server, unreadable answers, a cancelled run | `coding-agent-handover` test |
+| A job that breaks off leaves its report and no change to publish: time, steps, no model server, unreadable answers, a cancelled run | `coding-agent-handover` test, with the steps of the workflow word for word, cancelled the way GitHub does it |
 
 Not shown: the whole way on GitHub, from a command to a signed draft. It can run on `main` only, after the owner
 has switched it on, and the first job will be that test. The gate and the app key are the ones that the

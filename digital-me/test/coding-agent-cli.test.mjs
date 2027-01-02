@@ -63,3 +63,17 @@ test('explains how to use the command', () => {
   assert.equal(run.status, 2);
   assert.match(run.stderr, /--job .*--grant .*--repository .*--model .*--out/);
 });
+
+test('refuses a limit that it cannot read, before it makes anything', t => {
+  const folder = mkdtempSync(join(tmpdir(), 'coding-agent-cli-'));
+  t.after(() => rmSync(folder, {recursive: true, force: true}));
+  writeFileSync(join(folder, 'job.json'), JSON.stringify(valid));
+  writeFileSync(join(folder, 'grant.json'), '{}');
+  const root = makeRepository(t, {'a.mjs': 'a\n'}), out = join(folder, 'out');
+  for (const limit of ['--steps=0', '--minutes=0', '--steps=ten', '--minutes=-5', '--steps=', '--minutes=10000']) {
+    const run = spawnSync(process.execPath, [cli, '--job', join(folder, 'job.json'), '--grant', join(folder, 'grant.json'), '--repository', root, '--model', 'http://127.0.0.1:9', '--out', out, limit], {encoding: 'utf8'});
+    assert.equal(run.status, 2, limit);
+    assert.match(run.stderr, /--(?:steps|minutes) has to be a whole number from 1 to 9999/, limit);
+    assert.ok(!readdirSync(folder).includes('out'), limit);
+  }
+});

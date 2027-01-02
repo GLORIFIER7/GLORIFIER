@@ -18,8 +18,11 @@ export function createConversation({room, start, state, onShorten}) {
     if (entries.reduce((sum, {message}) => sum + tokens(message), 0) <= room) return;
     for (const entry of entries) if (entry.kind === 'message') entry.pinned = false;
     const note = {role: 'user', content: `${state()}\nRead a file again when you need its text.`};
-    // Down to about half at once, so that the model server seldom has to read everything anew.
-    const {items, archive} = compactContext(entries.map(item), Math.floor(room * 0.55) - tokens(note), ({text}) => Math.ceil(text.length / 3.5));
+    const fit = budget => compactContext(entries.map(item), budget - tokens(note), ({text}) => Math.ceil(text.length / 3.5));
+    let fitted;
+    // Down to about half at once, so that the model server seldom has to read everything anew. What must stay can need more.
+    try { fitted = fit(Math.floor(room * 0.55)); } catch { fitted = fit(room); }
+    const {items, archive} = fitted;
     const known = new Map(entries.map(entry => [entry.id, entry]));
     entries = items.map(kept => known.get(kept.id) ?? {id: kept.id, kind: 'omission', message: {role: 'user', content: kept.text}});
     add('message', note, {pinned: true});

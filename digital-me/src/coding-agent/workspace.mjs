@@ -1,6 +1,6 @@
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync} from 'node:fs';
+import {closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {containsCredential, isReadable, isWritable, workspacePath} from './policy.mjs';
@@ -76,6 +76,13 @@ export function openWorkspace(directory) {
     renameSync(draft, full);
     return true;
   }
+  /** Deletes a file, and the folders that it leaves empty, which git does not know either. */
+  function erase(path) {
+    unlinkSync(join(root, path));
+    for (let folder = dirname(path); folder !== '.'; folder = dirname(folder)) {
+      try { rmdirSync(join(root, folder)); } catch { return; }
+    }
+  }
   function suggestion(path) {
     const stem = name => basename(name).toLowerCase().split('.')[0];
     const wanted = stem(path);
@@ -93,7 +100,7 @@ export function openWorkspace(directory) {
   }
   /** A clean folder path, '' for the top folder, or null. */
   const folderOf = path => ['', '.', './'].includes(path) ? '' : workspacePath(path.endsWith('/') ? path.slice(0, -1) : path);
-  const closed = path => bad(`${path} is for the owner to change, not for the coding agent. Solve the job without it, or say in finish what the owner has to change there.`);
+  const closed = path => bad(path.includes('%') ? `${path} can't be changed here, because its name holds a percent sign.` : `${path} is for the owner to change, not for the coding agent. Solve the job without it, or say in finish what the owner has to change there.`);
 
   /** A file to change, with plain line ends, or the reason why not. */
   function open(path) {
@@ -102,7 +109,7 @@ export function openWorkspace(directory) {
     return isWritable(file.path) ? {...file, text: unix(file.text), crlf: file.text.includes('\r\n')} : {error: closed(file.path)};
   }
   function save(file, changed, line, added, gone = '') {
-    const next = file.text.endsWith('\n\n') ? changed : changed.replace(/\n{2,}$/, '\n');
+    const next = file.text.endsWith('\n\n') || !changed.endsWith('\n\n') ? changed : `${withoutEnd(changed, '\n')}\n`;
     if (Buffer.byteLength(next) > MAX_FILE_BYTES) return bad('The file would become too large.');
     if (containsCredential(added)) return bad('new_text looks like it holds a credential. Read secrets from the environment instead.');
     if (!store(file.path, file.crlf ? next.replace(/\n/g, '\r\n') : next, regular(file.path).entry.mode & 0o777)) return bad(`${file.path} can't be written.`);
@@ -115,8 +122,10 @@ export function openWorkspace(directory) {
     const lines = linesOf(file.text);
     if (start < 1 || end > lines.length || start > lines.length + 1) return bad(`There is no such line. ${file.path} has ${lines.length} lines.`);
     const removed = lines.slice(start - 1, end).join('\n');
+    const before = lines.slice(0, start - 1).map(line => `${line}\n`).join('');
     const indent = end < start ? indentBetween(lines, start - 1) : indentOf(removed);
-    const text = withIndent(withLevelRest(tidy(withoutNumbers(`${unix(added)}\n`), file).replace(/\n{1,2}$/, ''), file.path), indent, file.path);
+    const plain = tidy(withoutNumbers(`${unix(added)}\n`), file, before).replace(/\n{1,2}$/, '');
+    const text = opensText(before) ? plain : withIndent(withLevelRest(plain, file.path), indent, file.path);
     lines.splice(start - 1, Math.max(0, end - start + 1), ...(added === '' ? [] : text.split('\n')));
     const next = `${lines.join('\n')}\n`;
     return next === file.text ? bad('The new lines are the same as the old ones, so nothing would change.') : save(file, next, start, text, removed);
@@ -135,15 +144,17 @@ export function openWorkspace(directory) {
         if ((now && sha256(now)) !== before) throw Error(`${path} is not the file that the change was made from.`);
         if (given === null ? !regular(path) : !direct(path)) throw Error(`${path} can't be written.`);
       }
+      // First what goes, because a new file can stand where a folder was.
+      for (const {path, contents: given} of candidate.files) if (given === null) erase(path);
       for (const {path, contents: given} of candidate.files) {
-        if (given === null) unlinkSync(join(root, path));
-        else store(path, Buffer.from(given, 'base64'), (regular(path)?.entry.mode & 0o777) || undefined);
+        if (given !== null) store(path, Buffer.from(given, 'base64'), (regular(path)?.entry.mode & 0o777) || undefined);
       }
     },
 
     /** Goes back to a candidate that was made here earlier. */
     restore(candidate) {
-      for (const {path} of this.changes().files) this.revert({path});
+      const {files: changed} = this.changes();
+      for (const {path} of [...changed.filter(({kind}) => kind === 'added'), ...changed.filter(({kind}) => kind !== 'added')]) this.revert({path});
       this.apply(candidate);
     },
 
@@ -195,10 +206,11 @@ export function openWorkspace(directory) {
     edit({path, old_text: before, new_text: after}) {
       const file = open(path);
       if (file.error) return file.error;
-      const {text} = file, {wanted, replacement} = fitToFile(file, unix(before), unix(after));
+      const {text} = file, {wanted, given} = fitToFile(text, unix(before), unix(after));
       if (!wanted.trim()) return bad('old_text must hold the text to replace. To add lines, use insert_lines.');
-      if (wanted === replacement) return bad('old_text and new_text are the same, so nothing would change.');
       const places = placesOf(text, wanted), lineAt = at => text.slice(0, at).split('\n').length;
+      const replacement = tidy(given, file, text.slice(0, places[0] ?? 0));
+      if (wanted === replacement) return bad('old_text and new_text are the same, so nothing would change.');
       if (places.length > 1) {
         const where = places.map(lineAt);
         return bad(`old_text is in ${places.length} places, at lines ${where.slice(0, -1).join(', ')} and ${where.at(-1)}. Add the lines around the one you mean, or use replace_lines.`);
@@ -229,7 +241,7 @@ export function openWorkspace(directory) {
       if (git(['check-ignore', '-q', '--', clean], {allow: [0, 1]}).status === 0) return bad(`${clean} is ignored by git, so it would not be part of the change. Choose another place.`);
       if (Buffer.byteLength(content) > MAX_WRITE_BYTES || content.includes('\0')) return bad('Write text of at most 60 kB, or split it into several files.');
       if (containsCredential(content)) return bad('The content looks like it holds a credential. Read secrets from the environment instead.');
-      const text = content === '' ? '' : withoutSpacesAtEnd(`${unix(content)}\n`, clean).replace(/\n+$/, '\n');
+      const text = content === '' ? '' : `${withoutEnd(withoutSpacesAtEnd(`${unix(content)}\n`, clean), '\n')}\n`;
       if (!store(clean, text)) return bad(`${clean} can't be written.`);
       return good(`Wrote ${clean}, ${linesOf(text).length} lines.`);
     },
@@ -238,7 +250,7 @@ export function openWorkspace(directory) {
       const clean = workspacePath(path);
       if (!clean || !isReadable(clean) || !regular(clean)) return bad(`There is no file ${JSON.stringify(path)}.`);
       if (!isWritable(clean)) return closed(clean);
-      unlinkSync(join(root, clean));
+      erase(clean);
       return good(`Deleted ${clean}.`);
     },
 
@@ -251,7 +263,7 @@ export function openWorkspace(directory) {
         return store(clean, first.out, mode) ? good(`${clean} is back to how it was at the start.`) : bad(`${clean} can't be written.`);
       }
       if (!regular(clean)) return bad(`${clean} was not changed.`);
-      unlinkSync(join(root, clean));
+      erase(clean);
       return good(`Removed the new file ${clean}.`);
     },
 
@@ -273,8 +285,8 @@ export function openWorkspace(directory) {
         const raw = git([...compare, '--raw', '--no-abbrev', '-z', base], {env}).out.toString('utf8').split('\0');
         const changed = new Map();
         for (let at = 0; at + 1 < raw.length; at += 2) {
-          const [, mode, , , status] = raw[at].split(' ');
-          changed.set(raw[at + 1], {path: raw[at + 1], kind: kinds[status] ?? 'changed', symlink: raw[at].startsWith(':120000') || mode === '120000'});
+          const [, mode, , blob, status] = raw[at].split(' ');
+          changed.set(raw[at + 1], {path: raw[at + 1], kind: kinds[status] ?? 'changed', blob, symlink: raw[at].startsWith(':120000') || mode === '120000'});
         }
         for (const line of git([...compare, '--numstat', '-z', base], {env}).out.toString('utf8').split('\0').filter(Boolean)) {
           const [additions, deletions, path] = line.split('\t');
@@ -294,8 +306,10 @@ export function openWorkspace(directory) {
     /** Everything a publisher needs to make the same change on the same base, and nothing else. */
     candidate() {
       const change = this.changes();
-      const contentsOf = change.files.map(({path, kind}) => {
+      const contentsOf = change.files.map(({path, kind, blob}) => {
         const before = this.baseContents(path), now = kind === 'deleted' ? null : readFileSync(join(root, path));
+        // The checks and the reviewer saw what git made of the file. A git setting can make that differ from the file itself.
+        if (now && git(['hash-object', '--no-filters', '--', path]).out.toString('utf8').trim() !== blob) throw Error(`${path} can't go out: git shows other bytes than the file holds.`);
         return {path, before: before && sha256(before), after: now && sha256(now), contents: now?.toString('base64') ?? null};
       });
       return {schema: 'glorifier.coding-candidate/v1', base, files: contentsOf, sha256: sha256(JSON.stringify([base, contentsOf.map(({path, before, after}) => [path, before, after])]))};
@@ -325,12 +339,21 @@ function withoutPatchMarks(text, file) {
   if (!fresh.some(line => line.startsWith('+')) || !fresh.every((line, at) => at === 0 || marked(line))) return text;
   return lines.filter(line => known.has(line) || !(line.startsWith('-') && marked(line))).map(line => known.has(line) || !marked(line) ? line : line.slice(1)).join('\n');
 }
+/** True where a text stops inside a template literal or a fenced block of a document: there every space counts. */
+const opensText = text => (text.match(/(?<!\\)`/g)?.length ?? 0) % 2 === 1;
 const isOdd = line => (line.length - line.trimStart().length) % 2 === 1;
 const indented = text => text.split('\n').filter(line => line.trim() && !line.trimStart().startsWith('*'));
 /** Where a whole file is indented by even steps, a new line with one space too many loses it. */
-function withUsualIndent(text, file) {
+function withUsualIndent(text, file, before) {
   if (indented(file).some(isOdd)) return text;
-  return text.split('\n').map(line => isOdd(line) && !line.trimStart().startsWith('*') ? line.slice(1) : line).join('\n');
+  // The first new line can go on in the middle of an old one.
+  let fixed = opensText(before) || before !== '' && !before.endsWith('\n'), literal = opensText(before);
+  return text.split('\n').map(line => {
+    const keep = fixed || !isOdd(line) || line.trimStart().startsWith('*');
+    if (opensText(line)) literal = !literal;
+    fixed = literal;
+    return keep ? line : line.slice(1);
+  }).join('\n');
 }
 const indentOf = text => /^\s*/.exec(text.split('\n').find(line => line.trim()) ?? '')[0];
 /** The indentation that new lines need at a place: that of the line before it, or of the one after it when that is smaller and does not just close a block. */
@@ -351,21 +374,28 @@ function withLevelRest(text, path) {
   const extra = Math.min(...filled.map(widthOf)) - widthOf(first);
   return !CODE.test(path) || !/[;}]\s*$/.test(first) || !filled.length || extra <= 0 ? text : [first, ...rest.map(line => line.slice(Math.min(extra, widthOf(line))))].join('\n');
 }
-const withoutSpacesAtEnd = (text, path) => /\.mdx?$/.test(path) ? text : text.replace(/[ \t]+(?=\n)/g, '');
-const tidy = (added, {path, text}) => withoutSpacesAtEnd(withUsualIndent(withoutPatchMarks(added, text), text), path);
+/** A text without these signs at its end. A regular expression for this takes minutes on a long run of them. */
+function withoutEnd(text, signs) {
+  let end = text.length;
+  while (end > 0 && signs.includes(text[end - 1])) end -= 1;
+  return text.slice(0, end);
+}
+/** Every line but the last, which may go on, loses its spaces at the end. */
+const withoutSpacesAtEnd = (text, path) => /\.mdx?$/.test(path) ? text : text.split('\n').map((line, at, lines) => at === lines.length - 1 ? line : withoutEnd(line, ' \t')).join('\n');
+/** `before` is the text of the file in front of the new text. */
+const tidy = (added, {path, text}, before) => withoutSpacesAtEnd(withUsualIndent(withoutPatchMarks(added, text), text, before), path);
 /** Copied line numbers and lost or added spaces at line ends are the other usual slips of a model. */
-function fitToFile(file, before, after) {
-  const {text} = file;
-  if (text.includes(before)) return {wanted: before, replacement: tidy(after, file)};
+function fitToFile(text, before, after) {
+  if (text.includes(before)) return {wanted: before, given: after};
   const plain = withoutNumbers(before), loose = value => value.split('\n').map(line => line.trimEnd()).join('\n');
   return {
     wanted: !text.includes(plain) && loose(text) === text ? loose(plain) : plain,
-    replacement: tidy(plain === before ? after : withoutNumbers(after), file),
+    given: plain === before ? after : withoutNumbers(after),
   };
 }
 function placesOf(text, wanted) {
   const places = [];
-  for (let at = text.indexOf(wanted); at !== -1 && places.length < 50; at = text.indexOf(wanted, at + wanted.length)) places.push(at);
+  for (let at = text.indexOf(wanted); at !== -1 && places.length < 50; at = text.indexOf(wanted, at + 1)) places.push(at);
   return places;
 }
 

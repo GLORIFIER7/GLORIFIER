@@ -56,9 +56,10 @@ jobs:
       github.event_name == 'issue_comment' && github.actor_id == '32674233' && github.run_attempt == 1 &&
       vars.DIGITAL_ME_CODING_AGENT_ENABLED == 'true'
     concurrency:
-      # One job at a time: the free runners are shared with everybody else.
+      # One job at a time: the free runners are shared with everybody else. The others wait in line.
       group: glorifier-coding-agent
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -116,24 +117,29 @@ jobs:
           mkdir "$RUNNER_TEMP/llama" && tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama"
           curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/model.gguf" "$MODEL_URL"
           echo "$MODEL_SHA256  $RUNNER_TEMP/model.gguf" | sha256sum -c -
-      - name: Do the job
-        id: work
+      - name: Start the model server
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/llama/llama-$LLAMA_BUILD/llama-server" -m "$RUNNER_TEMP/model.gguf" --alias gpt-oss-20b \
             --host 127.0.0.1 --port 8080 -c 24576 -np 1 -t 4 --jinja -fa off -ctk f32 -ctv f32 -cram 0 --no-repack > "$RUNNER_TEMP/server.log" 2>&1 &
           for _ in $(seq 1 180); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
-          set +e
-          node agent/digital-me/src/coding-agent/cli.mjs --job "$RUNNER_TEMP/job.json" --grant "$RUNNER_TEMP/grant.json" --repository work \
+      - name: Do the job
+        id: job
+        # The agent takes the place of the shell, because GitHub tells only the first program of a step to stop.
+        # So a job that is cancelled or runs out of time still leaves its report.
+        run: |
+          exec node agent/digital-me/src/coding-agent/cli.mjs --job "$RUNNER_TEMP/job.json" --grant "$RUNNER_TEMP/grant.json" --repository work \
             --model http://127.0.0.1:8080 --out "$RUNNER_TEMP/coding-job"
-          code=$?
-          set -e
+      - name: Say how the job ended
+        id: work
+        if: always() && steps.job.outcome != 'skipped'
+        run: |
+          set -euo pipefail
           cat "$RUNNER_TEMP/coding-job/report.md" >> "$GITHUB_STEP_SUMMARY"
           {
             echo "status=$(jq -er .status "$RUNNER_TEMP/coding-job/result.json")"
             echo "candidate=$(jq -r '.candidateSha256 // ""' "$RUNNER_TEMP/coding-job/result.json")"
           } >> "$GITHUB_OUTPUT"
-          exit "$code"
       - name: Keep the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -182,8 +188,10 @@ jobs:
       github.actor_id == '32674233' && vars.DIGITAL_ME_CODING_AGENT_ENABLED == 'true' &&
       needs.publication-gate.result == 'success' && needs.code.outputs.status == 'ready'
     concurrency:
-      group: glorifier-digital-me-dispatcher-publication
+      # Not the group of the dispatcher, where a job that waits is dropped when another one comes.
+      group: glorifier-coding-agent-publication
       cancel-in-progress: false
+      queue: max
     environment: digital-me-publish
     permissions:
       actions: read

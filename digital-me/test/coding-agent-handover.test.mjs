@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import {generateKeyPairSync} from 'node:crypto';
-import {cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {openWorkspace} from '../src/coding-agent/workspace.mjs';
@@ -12,11 +12,11 @@ import {grantFor} from './fixtures/coding-agent-grant.mjs';
 import {call, startModelStub} from './fixtures/coding-agent-model-stub.mjs';
 import {makeRepository} from './fixtures/coding-agent-repository.mjs';
 
-// The way of a change through the workflow, with the same programs and arguments as in
-// digital-me-coding-agent.yml: the code job leaves a folder, the publish job gets a copy of it and
-// the digest from the job's output. The model and GitHub are stubs, the key is made for the test.
+// The way of a change through the workflow. The steps of the code job are taken word for word from
+// digital-me-coding-agent.yml. They leave a folder and two outputs; the publish job gets a copy of
+// the folder and the digest from the outputs. The model and GitHub are stubs, the key is made for the test.
 const sealed = spawnSync('bwrap', ['--unshare-all', '--unshare-user', '--ro-bind', '/', '/', 'true']).status === 0;
-const needs = {skip: sealed ? false : 'bubblewrap is not available on this machine'};
+const needs = {skip: sealed ? false : 'bubblewrap is not available on this machine', timeout: 180_000};
 const program = name => fileURLToPath(new URL(`../src/coding-agent/${name}.mjs`, import.meta.url));
 const preload = new URL('./fixtures/coding-agent-github-preload.mjs', import.meta.url).href;
 const key = generateKeyPairSync('rsa', {modulusLength: 2048, privateKeyEncoding: {type: 'pkcs1', format: 'pem'}, publicKeyEncoding: {type: 'spki', format: 'pem'}}).privateKey;
@@ -32,12 +32,24 @@ const answers = [
   call('finish', {title: 'Count a partly filled page', summary: 'pageCount rounds up now.'}),
 ];
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
-function start(args, env = {}) {
-  const child = spawn(process.execPath, args, {env: {PATH: process.env.PATH, TMPDIR: tmpdir(), ...env}});
+function start(program, args, {env = {}, cwd} = {}) {
+  const child = spawn(program, args, {cwd, detached: true, env: {PATH: `${dirname(process.execPath)}:${process.env.PATH}`, TMPDIR: tmpdir(), ...env}});
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', part => { said += part; });
-  return {child, ended: new Promise(resolve => { child.on('close', code => resolve({code, said})); })};
+  return {child, said: () => said, ended: new Promise(resolve => { child.on('close', code => resolve({code, said})); })};
 }
+/** What is left of a program and of everything that it started. */
+function kill({child}, signal = 'SIGKILL') { try { process.kill(-child.pid, signal); } catch { /* it has ended */ } }
+/** GitHub's way to cancel a step: it speaks to the shell only, and after ten seconds it ends everything. */
+async function cancel(run) {
+  const gone = ms => Promise.race([run.ended.then(() => true), new Promise(resolve => { setTimeout(resolve, ms, false).unref(); })]);
+  run.child.kill('SIGINT');
+  if (await gone(7_500)) return;
+  run.child.kill('SIGTERM');
+  if (!await gone(2_500)) kill(run);
+}
+const workflow = readFileSync(new URL('../../.github/workflows/digital-me-coding-agent.yml', import.meta.url), 'utf8');
+const linesOf = step => workflow.split(`- name: ${step}\n`)[1].split('\n        run: |\n')[1].split(/\n {0,8}\S/)[0].replace(/^ {10}/gm, '');
 function place(t) {
   const folder = mkdtempSync(join(tmpdir(), 'coding-agent-handover-'));
   t.after(() => rmSync(folder, {recursive: true, force: true}));
@@ -45,9 +57,27 @@ function place(t) {
   cpSync(root, join(folder, 'clean'), {recursive: true});
   writeFileSync(join(folder, 'job.json'), JSON.stringify(job));
   writeFileSync(join(folder, 'grant.json'), JSON.stringify(grantFor(job, openWorkspace(root).base)));
-  return {folder, root, out: join(folder, 'out')};
+  const cwd = join(folder, 'runner');
+  mkdirSync(cwd);
+  symlinkSync(fileURLToPath(new URL('../..', import.meta.url)), join(cwd, 'agent'));
+  symlinkSync(root, join(cwd, 'work'));
+  const env = {RUNNER_TEMP: folder, GITHUB_STEP_SUMMARY: join(folder, 'summary.md'), GITHUB_OUTPUT: join(folder, 'output')};
+  return {t, folder, root, cwd, env, out: join(folder, 'coding-job')};
 }
-const codeJob = ({folder, root, out}, endpoint, more = []) => start([program('cli'), '--job', join(folder, 'job.json'), '--grant', join(folder, 'grant.json'), '--repository', root, '--model', endpoint, '--out', out, ...more]);
+function step({t, folder, cwd, env}, name, change = lines => lines) {
+  const file = join(folder, 'step.sh');
+  writeFileSync(file, change(linesOf(name)));
+  const run = start('bash', ['-e', file], {cwd, env});
+  t.after(() => kill(run));
+  return run;
+}
+const codeJob = (at, endpoint, more = []) => step(at, 'Do the job', lines => [lines.trimEnd().replace('http://127.0.0.1:8080', endpoint), ...more].join(' '));
+/** What the code job hands to the next ones, from the step after the work. */
+async function outputsOf(at) {
+  const {code, said} = await step(at, 'Say how the job ended').ended;
+  assert.equal(code, 0, said);
+  return Object.fromEntries(readFileSync(at.env.GITHUB_OUTPUT, 'utf8').trimEnd().split('\n').map(line => line.split('=')));
+}
 
 /** The publish step on a copy of the folder. `alter` changes the copy first. */
 async function publishJob({folder, out}, {alter = () => {}, expected = json(join(out, 'result.json')).candidateSha256, changes = {}} = {}) {
@@ -58,8 +88,8 @@ async function publishJob({folder, out}, {alter = () => {}, expected = json(join
   writeFileSync(stub, JSON.stringify({checked, base: checked.base, log, changes}));
   writeFileSync(log, '');
   alter(copy);
-  const {code, said} = await start(['--import', preload, program('publish-entry'), join(folder, 'job.json'), copy, join(at, 'work')],
-    {EXPECTED_CANDIDATE: expected, DIGITAL_ME_APP_PRIVATE_KEY: key, CODING_AGENT_GITHUB_STUB: stub, GITHUB_STEP_SUMMARY: summary}).ended;
+  const {code, said} = await start(process.execPath, ['--import', preload, program('publish-entry'), join(folder, 'job.json'), copy, join(at, 'work')],
+    {env: {EXPECTED_CANDIDATE: expected, DIGITAL_ME_APP_PRIVATE_KEY: key, CODING_AGENT_GITHUB_STUB: stub, GITHUB_STEP_SUMMARY: summary}}).ended;
   assert.ok(!said.includes('PRIVATE KEY'), 'the key is never shown');
   const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   return {code, said, calls, writes: calls.filter(({method, path}) => method === 'POST' && !path.startsWith('/app/')), summary: existsSync(summary) ? readFileSync(summary, 'utf8') : ''};
@@ -70,6 +100,7 @@ test('the change that the code job checked is the one that goes into the signed 
   const coded = await codeJob(at, endpoint).ended;
   assert.equal(coded.code, 0, coded.said);
   const candidate = json(join(at.out, 'candidate.json'));
+  assert.deepEqual(await outputsOf(at), {status: 'ready', candidate: candidate.sha256});
 
   const {code, said, calls, writes, summary} = await publishJob(at);
   assert.equal(code, 0, said);
@@ -132,13 +163,16 @@ test('a job that goes wrong leaves its report and nothing that could be publishe
     'an answer that nobody can read': {script: () => ({body: 'not an answer', status: 200}), reason: /model|answer/i},
     'a model that only talks': {script: () => ({text: 'I would change the file.'}), reason: /no tool call/},
     'too many steps': {script: (_, at) => call('search', {text: `word ${at}`}), more: ['--steps', '3'], reason: /within 3 steps/},
-    'a run that is cancelled': {script: () => ({text: 'x', hang: true}), cancel: true, reason: /stopped/},
+    'a run that is cancelled': {script: () => ({text: 'x', hang: true}), cancelled: true, reason: /stopped/},
   };
-  for (const [name, {endpoint, script, more, cancel, reason}] of Object.entries(ends)) {
+  for (const [name, {endpoint, script, more, cancelled, reason}] of Object.entries(ends)) {
     const at = place(t), run = codeJob(at, endpoint ?? (await startModelStub(t, script)).endpoint, more);
-    if (cancel) {
-      while (!existsSync(join(at.out, 'journal.jsonl')) || !readFileSync(join(at.out, 'journal.jsonl'), 'utf8').includes('box.checked')) await new Promise(resolve => { setTimeout(resolve, 20); });
-      run.child.kill('SIGTERM');
+    if (cancelled) {
+      for (let waited = 0; !run.said().includes('"type":"box"'); waited += 1) {
+        assert.ok(run.child.exitCode === null && waited < 1_500, `the job did not start: ${run.said()}`);
+        await new Promise(resolve => { setTimeout(resolve, 20); });
+      }
+      await cancel(run);
     }
     const {code, said} = await run.ended;
     assert.equal(code, 1, `${name}: ${said}`);
@@ -147,6 +181,7 @@ test('a job that goes wrong leaves its report and nothing that could be publishe
     assert.equal(result.status, 'stopped', name);
     assert.match(result.reason, reason, name);
     assert.equal(result.candidateSha256, null, name);
-    assert.match(readFileSync(join(at.out, 'report.md'), 'utf8'), /^## The job stopped/, name);
+    assert.deepEqual(await outputsOf(at), {status: 'stopped', candidate: ''}, name);
+    assert.match(readFileSync(at.env.GITHUB_STEP_SUMMARY, 'utf8'), /^## The job stopped/, name);
   }
 });

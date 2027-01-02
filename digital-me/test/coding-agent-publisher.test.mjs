@@ -98,7 +98,7 @@ test('words of the model can call nobody and close nothing', () => {
   const text = describeChange({job, result, candidate: {base: 'a'.repeat(40), sha256: 'b'.repeat(64), files: [{path: 'src/pages.mjs', before: 'x', after: 'y'}]}});
   const outside = text.replace(/````text[\s\S]*?````/g, '');
   assert.doesNotMatch(outside, /@someone|fixes #12/);
-  assert.match(text, /src\/pages\.test\.mjs: passed/);
+  assert.match(text, /- `src\/pages\.test\.mjs`: passed/);
   assert.match(text, /gpt-oss-20b/);
   assert.match(text, /## Security and governance/);
   for (const shown of [text, describeRun({job, result: {...result, status: 'ready'}})]) assert.match(shown, /the checks missed some mistakes.*removed lines first/, 'the reviewer knows where to look');
@@ -111,4 +111,14 @@ test('tells the end of a run without letting quoted text out of its frame', () =
   const stopped = describeRun({job, result: {...result, status: 'stopped', reason: 'Too many steps.', title: null, summary: null, checks: []}, change: '+a\n'});
   assert.match(stopped, /Too many steps/);
   assert.match(stopped, /Unfinished work, not checked/);
+});
+
+test('a file name can\'t step out of its frame either', () => {
+  const path = 'src/` @owner ``.test.mjs', shown = {...result, checks: [{name: path, outcome: 'passed'}, {name: 'npm run `x`', outcome: 'passed'}]};
+  for (const text of [describeChange({job, result: shown, candidate: {base: 'a'.repeat(40), sha256: 'b'.repeat(64), files: [{path, before: null, after: 'y'}]}}), describeRun({job, result: {...shown, status: 'ready'}})]) {
+    // A code span ends at the first run of backticks that is as long as the one that opened it.
+    const outside = text.replace(/````text[\s\S]*?\n````/g, '').replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, 'CODE');
+    assert.doesNotMatch(outside, /@owner/);
+    assert.match(outside, /- CODE: passed\n- CODE: passed/);
+  }
 });

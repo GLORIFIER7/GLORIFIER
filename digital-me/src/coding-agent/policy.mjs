@@ -8,6 +8,8 @@ const OWNER_ONLY = [
   /(^|\/)\.claude(?:\/|$)/i,
   /(^|\/)\.opencode(?:\/|$)/i,
   /(^|\/)(?:AGENTS\.md|CLAUDE\.md|GEMINI\.md|AGENT_RUNTIME\.md|opencode\.json)$/i,
+  // These change what git and GitHub show of a file, so they could hide a part of a change from its reviewer.
+  /(^|\/)\.git(?:attributes|modules)$/i,
   /(^|\/)\.env(?:\.[^/]*)?$/i,
   /(^|\/)\.dev\.vars$/i,
   /(^|\/)wrangler\.(?:jsonc?|toml)$/i,
@@ -54,7 +56,8 @@ export function isReadable(path) {
 
 export function isWritable(path) {
   const clean = workspacePath(path);
-  return clean !== null && isReadable(clean) && !OWNER_ONLY.some(pattern => pattern.test(clean)) &&
+  // The way to GitHub refuses a percent sign in an address, so such a file could never be published.
+  return clean !== null && !clean.includes('%') && isReadable(clean) && !OWNER_ONLY.some(pattern => pattern.test(clean)) &&
     validateAiFleetDiff({files: [{path: clean, additions: 1, deletions: 0}]}).allowed;
 }
 
