@@ -1,47 +1,22 @@
 [
-  {
-    "name": "verdict",
-    "kind": "fix",
-    "goal": "On the mission screen, a mission report that is final and not complete end to end, but has no outstanding stages, reads \"Completed. Still open: .\" with nothing after the colon. Fix the words: when there is nothing outstanding, leave out the \"Still open\" part and only say the status, followed by a full stop. Do not call such a mission finished and confirmed."
-  },
-  {
-    "name": "bounded",
-    "kind": "fix",
-    "goal": "boundedInteger in src/lib/api-failure.ts accepts text that only starts with a number. For example ?limit=12abc is read as 12. Text that is not a number as a whole must give the fallback instead. Numbers in text, such as \"7\", \" 12 \" and \"12.7\", must keep working as they do now, and so must everything the existing tests cover."
-  },
-  {
-    "name": "elapsed",
-    "kind": "feature",
-    "goal": "Add a small module src/lib/elapsed-words.ts that exports elapsedWords(seconds: number): string. It says how long something took, in words: 0 gives \"0 seconds\", 1 gives \"1 second\", 45 gives \"45 seconds\", 60 gives \"1 minute\", 150 gives \"2 minutes\" (parts of a minute are dropped), 3600 gives \"1 hour\", 7500 gives \"2 hours 5 minutes\", 86400 gives \"24 hours\". Parts of a second are dropped. A negative number, NaN or Infinity gives \"unknown\". Add tests next to it."
-  },
-  {
-    "name": "question",
-    "kind": "question",
-    "goal": "When the local mission command line tool (scripts/glorifier-cli.mjs) asks the server for the list of missions, how large may the answer be, and why is that limit higher than for the other commands? Name the lines in the file."
-  },
-  {
-    "name": "words",
-    "kind": "fix",
-    "goal": "On the Agent Network screen, a search for two words finds an agent only when the two words stand next to each other in that order. For example \"claude reviewer\" does not find an agent named Claude whose role is Code reviewer. Every word of the search must be found somewhere in the agent, in any order. A search for one word, the capability filter and empty boxes must keep working as they do now."
-  },
-  {
-    "name": "shared",
-    "kind": "refactor",
-    "goal": "The same small function isRecord is written out in src/lib/a2a-message-media.ts, src/lib/engineering-workspace.ts and src/lib/worker-app-state-route.ts. Write it once in a new file src/lib/is-record.ts, export it from there, and import it in these three files instead. Nothing else may change, and no other file needs a change."
-  },
-  {
-    "name": "count",
-    "kind": "feature",
-    "goal": "Show on the Agent Network screen (src/components/AgentNetworkDashboard.tsx) how many agents the search found, above the cards, once the list has been read without a problem. Put the words into a new function agentCountWords(shown: number, total: number): string in src/lib/screen-results.ts and use it on the screen. When all agents are shown it says \"12 agents\", with \"1 agent\" for one. When some are left out it says \"3 of 12 agents\", with \"0 of 1 agent\" when the total is one. Add a test for the words."
-  },
-  {
-    "name": "mobile",
-    "kind": "fix",
-    "goal": "The payout form refuses a GCash number that is typed with the country code. \"+63 917 123 4567\" and \"639171234567\" are the same number as \"09171234567\", so normalizeGcashNumber in src/lib/payout-destination.ts has to turn both into the local form that starts with 09. Numbers that are already in the local form, and text that is no Philippine mobile number, must come out as they do now, and isValidGcashNumber must go on refusing wrong numbers."
-  },
-  {
-    "name": "empty",
-    "kind": "feature",
-    "goal": "On the Agent Network screen (src/components/AgentNetworkDashboard.tsx) the empty message says \"No matching agents discovered yet.\" even when nothing was typed into the two boxes. When both boxes are empty it should say \"No agents are registered yet.\" instead. A box that holds only spaces counts as empty. Put the words into a new function noAgentsMessage(query: string, capability: string): string in src/lib/screen-results.ts, use it on the screen in place of the fixed text, and add a test for the words. When the message appears must not change."
-  }
+ {
+  "name": "count",
+  "kind": "feature",
+  "goal": "Show on the Agent Network screen (src/components/AgentNetworkDashboard.tsx) how many agents the search found, above the cards, once the list has been read without a problem. Put the words into a new function agentCountWords(shown: number, total: number): string in src/lib/screen-results.ts and use it on the screen. When all agents are shown it says \"12 agents\", with \"1 agent\" for one. When some are left out it says \"3 of 12 agents\", with \"0 of 1 agent\" when the total is one. Add a test for the words."
+ },
+ {
+  "name": "mobile",
+  "kind": "fix",
+  "goal": "The payout form refuses a GCash number that is typed with the country code. \"+63 917 123 4567\" and \"639171234567\" are the same number as \"09171234567\", so normalizeGcashNumber in src/lib/payout-destination.ts has to turn both into the local form that starts with 09. Numbers that are already in the local form, and text that is no Philippine mobile number, must come out as they do now, and isValidGcashNumber must go on refusing wrong numbers."
+ },
+ {
+  "name": "isotime",
+  "kind": "fix",
+  "goal": "readOutcomeInput in src/lib/evidence-input.ts says that authorizationAt must be a past ISO-8601 time, but it also takes \"1\", \"2026\", \"Jan 2 2026\" and \"2026-01-02\". It has to take only a full time: date, T, hours, minutes and seconds, with or without parts of a second, and then Z or an offset such as +07:00. Every other text must be refused with the same message as now. Full times must come out as they do now, and a time in the future must still be refused."
+ },
+ {
+  "name": "seen",
+  "kind": "fix",
+  "goal": "A rate can't be fetched before it was observed. getCurrencyRateStatus in src/lib/currency-intelligence.ts accepts a rate whose observedAt is later than its retrievedAt. It has to answer NO_RELIABLE_QUOTE for it. Equal times are fine. A rate that is too old stays STALE, also when its two times are the wrong way round."
+ }
 ]
