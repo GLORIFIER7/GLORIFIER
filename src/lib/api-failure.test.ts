@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import express, { type Response } from 'express';
 import type { AddressInfo } from 'node:net';
-import { answerUnhandledError, apiError, boundedInteger, callerError, defaultApiBody, unexpectedError } from './api-failure';
+import { answerUnhandledError, apiError, boundedInteger, callerError, defaultApiBody, requireObject, unexpectedError } from './api-failure';
 
 type Answer = { status: number; body: Record<string, unknown> };
 
@@ -33,6 +33,8 @@ test('an outage is never answered as the caller\'s fault and keeps its details o
   const outages: unknown[] = [
     refused,
     new AggregateError([refused], ''),
+    new AggregateError([new Error('no address answered'), refused], ''),
+    new AggregateError([new Error('no address answered')], '', { cause: refused }),
     new TypeError('fetch failed', { cause: refused }),
     new Error('Connection terminated unexpectedly'),
     new Error('timeout exceeded when trying to connect'),
@@ -109,6 +111,7 @@ test('no request to the API is answered with a web page', async (t) => {
   app.use(express.json({ limit: '1kb' }));
   app.use('/api', defaultApiBody);
   app.post('/api/echo', (req, res) => { const { role } = req.body; res.json({ ok: true, role: role ?? null }); });
+  app.post('/api/offer', requireObject('offer'), (_req, res) => { res.json({ ok: true }); });
   app.get('/api/broken', () => Promise.reject(new Error('secret host 10.0.0.7')));
   app.get('/api/down', () => Promise.reject(refused));
   app.get('/api/provider', () => Promise.reject(Object.assign(new Error('quota exceeded'), { status: 429 })));
@@ -129,6 +132,10 @@ test('no request to the API is answered with a web page', async (t) => {
 
   assert.deepEqual(await ask('/api/echo', { method: 'POST' }), { status: 200, body: { ok: true, role: null } });
   assert.deepEqual(await ask('/api/echo', post('{"role":"ceo"}')), { status: 200, body: { ok: true, role: 'ceo' } });
+  assert.deepEqual(await ask('/api/offer', post('{"offer":{}}')), { status: 200, body: { ok: true } });
+  for (const body of ['{}', '{"offer":null}', '{"offer":"text"}', '{"offer":[]}', '{"offer":[{}]}']) {
+    assert.deepEqual(await ask('/api/offer', post(body)), { status: 400, body: { ok: false, error: 'offer is required' } }, body);
+  }
   const unreadable = { ok: false, error: 'The request could not be read.' };
   assert.deepEqual(await ask('/api/echo', post('{"role":')), { status: 400, body: unreadable });
   assert.deepEqual(await ask('/api/items/%E0%A4%A'), { status: 400, body: unreadable });

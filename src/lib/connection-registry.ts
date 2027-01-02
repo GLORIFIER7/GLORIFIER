@@ -78,10 +78,28 @@ export function initializeConnectionRegistry(): Promise<void> {
 
 type ConnectionInput = Omit<ConnectionRecord, 'id'> & { id?: string };
 
+const isText = (value: unknown): boolean => ['string', 'number'].includes(typeof value);
+/** An object or a list has no text of its own, so it counts as none. */
+const plainText = (value: unknown): string => (isText(value) ? String(value).trim() : '');
+
 function requiredText(body: Record<string, unknown>, field: string): string {
-  const text = String(body[field] ?? '').trim();
+  const text = plainText(body[field]);
   if (!text) throw new Error(`${field} is required`);
   return text;
+}
+
+function optionalText(body: Record<string, unknown>, field: string): string | null {
+  const value = body[field] ?? '';
+  if (!isText(value)) throw new Error(`${field} must be text`);
+  return plainText(value) || null;
+}
+
+/** Only a field that was not sent at all stands for an empty list: null is an answer, and not a list. */
+function textList(body: Record<string, unknown>, field: string): string[] {
+  const { [field]: list = [] } = body;
+  const texts = Array.isArray(list) ? list.map(plainText) : [''];
+  if (texts.includes('')) throw new Error(`${field} must be a list of names`);
+  return texts;
 }
 
 function oneOf<T extends string>(body: Record<string, unknown>, field: string, allowed: readonly T[], fallback: T): T {
@@ -106,8 +124,8 @@ export function readConnectionRequest(body: Record<string, unknown>): Connection
     authType: oneOf(body, 'authType', CONNECTION_AUTH_TYPES, 'oauth2'),
     status: oneOf(body, 'status', CONNECTION_STATUSES, 'pending_authorization'),
     risk: oneOf(body, 'risk', CONNECTION_RISKS, 'medium'),
-    scopes: Array.isArray(body.scopes) ? body.scopes.map(String) : [],
-    accountRef: body.accountRef ? String(body.accountRef) : null,
+    scopes: textList(body, 'scopes'),
+    accountRef: optionalText(body, 'accountRef'),
     expiresAt: optionalDate(body, 'expiresAt'),
     lastVerifiedAt: null,
     requiresHumanApproval: body.requiresHumanApproval !== false,

@@ -20,12 +20,12 @@ type Failure = { code: string; message: string; name: string };
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 
-/** The error and what caused it, outermost first. */
+/** The error and everything that caused it, outermost first. */
 function chain(error: unknown, depth = 4): Failure[] {
   if (depth === 0 || Object(error) !== error) return [];
   const { code, message, name, cause, errors } = error as Record<string, unknown>;
-  const inner = Array.isArray(errors) ? errors[0] : cause;
-  return [{ code: text(code), message: text(message), name: text(name) }, ...chain(inner, depth - 1)];
+  const inner: unknown[] = [cause, ...(Array.isArray(errors) ? errors : [])];
+  return [{ code: text(code), message: text(message), name: text(name) }, ...inner.flatMap(each => chain(each, depth - 1))];
 }
 
 const isOutage = ({ code, message, name }: Failure): boolean =>
@@ -72,9 +72,11 @@ export function boundedInteger(value: unknown, fallback: number, maximum: number
   return Number.isFinite(parsed) ? Math.min(Math.max(Math.trunc(parsed), 1), maximum) : fallback;
 }
 
-/** Refuses a request that lacks an object its route cannot do without. */
-export const requireObject = (field: string) => (req: Request, res: Response, next: NextFunction) =>
-  req.body?.[field] instanceof Object ? next() : apiError(res, 400, `${field} is required`);
+/** Refuses a request that lacks an object its route cannot do without. A list is not one. */
+export const requireObject = (field: string) => (req: Request, res: Response, next: NextFunction) => {
+  const value: unknown = req.body?.[field];
+  return value instanceof Object && !Array.isArray(value) ? next() : apiError(res, 400, `${field} is required`);
+};
 
 /** Express leaves `req.body` undefined when a request has no body, and the handlers read fields from it. */
 export function defaultApiBody(req: Request, _res: Response, next: NextFunction) {
