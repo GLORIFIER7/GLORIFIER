@@ -134,6 +134,10 @@ test('gives new lines without indentation the place of the lines around them', t
   workspace.insert({path: 'a.mjs', after: 3, new_text: 'three();'});
   workspace.insert({path: 'a.mjs', after: 6, new_text: 'run();'});
   assert.equal(text('a.mjs'), 'function run() {\n  if (c) {\n    one();\n    three();\n  }\n}\nrun();\n');
+  workspace.replace({path: 'a.mjs', start: 7, end: 7, new_text: 'run();\n    if (d) {\n      run();\n    }'});
+  assert.ok(text('a.mjs').endsWith('\n}\nrun();\nif (d) {\n  run();\n}\n'), 'after a finished statement nothing stands deeper');
+  workspace.insert({path: 'a.mjs', after: 10, new_text: 'const e = run()\n  .then(run);'});
+  assert.ok(text('a.mjs').endsWith('const e = run()\n  .then(run);\n'), 'a statement that goes on keeps its step');
   workspace.insert({path: 'b.md', after: 2, new_text: '- two'});
   assert.equal(text('b.md'), '- one\n  more\n- two\n', 'only in code');
 });

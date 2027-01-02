@@ -17,7 +17,7 @@ const short = line => line.length > LINE_WIDTH ? `${line.slice(0, LINE_WIDTH)}â€
 const numbered = (lines, first) => lines.map((line, index) => `${first + index}| ${line}`).join('\n');
 
 const unix = text => text.replace(/\r\n/g, '\n');
-const NUMBERED = /^ *\d+\| ?/;
+const NUMBERED = /^ *\d+\| ?/, CODE = /\.(?:[cm]?[jt]sx?|css)$/;
 
 // Nothing in the checkout or on the machine may make git run another program.
 const GIT_ENV = {PATH: '/usr/bin:/bin', LC_ALL: 'C', HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0'};
@@ -116,7 +116,7 @@ export function openWorkspace(directory) {
     if (start < 1 || end > lines.length || start > lines.length + 1) return bad(`There is no such line. ${file.path} has ${lines.length} lines.`);
     const removed = lines.slice(start - 1, end).join('\n');
     const indent = end < start ? indentBetween(lines, start - 1) : indentOf(removed);
-    const text = withIndent(tidy(withoutNumbers(`${unix(added)}\n`), file).replace(/\n{1,2}$/, ''), indent, file.path);
+    const text = withIndent(withLevelRest(tidy(withoutNumbers(`${unix(added)}\n`), file).replace(/\n{1,2}$/, ''), file.path), indent, file.path);
     lines.splice(start - 1, Math.max(0, end - start + 1), ...(added === '' ? [] : text.split('\n')));
     const next = `${lines.join('\n')}\n`;
     return next === file.text ? bad('The new lines are the same as the old ones, so nothing would change.') : save(file, next, start, text, removed);
@@ -337,9 +337,16 @@ function indentBetween(lines, at) {
 }
 /** New code that starts at the edge of the file moves to the place around it: as a whole, or its first line when only that had lost its spaces. */
 function withIndent(text, indent, path) {
-  if (!indent || /^\s/.test(text) || !/\.(?:[cm]?[jt]sx?|css)$/.test(path)) return text;
+  if (!indent || /^\s/.test(text) || !CODE.test(path)) return text;
   const [first, ...rest] = text.split('\n'), placed = rest.at(-1)?.startsWith(indent);
   return [indent + first, ...rest.map(line => placed || !line ? line : indent + line)].join('\n');
+}
+const widthOf = line => line.length - line.trimStart().length;
+/** After a finished statement the next line stands no deeper. So lines that do move back together. */
+function withLevelRest(text, path) {
+  const [first, ...rest] = text.split('\n'), filled = rest.filter(line => line.trim());
+  const extra = Math.min(...filled.map(widthOf)) - widthOf(first);
+  return !CODE.test(path) || !/[;}]\s*$/.test(first) || !filled.length || extra <= 0 ? text : [first, ...rest.map(line => line.slice(Math.min(extra, widthOf(line))))].join('\n');
 }
 const withoutSpacesAtEnd = (text, path) => /\.mdx?$/.test(path) ? text : text.replace(/[ \t]+(?=\n)/g, '');
 const tidy = (added, {path, text}) => withoutSpacesAtEnd(withUsualIndent(withoutPatchMarks(added, text), text), path);
