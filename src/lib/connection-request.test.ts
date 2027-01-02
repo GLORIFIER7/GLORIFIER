@@ -28,6 +28,7 @@ test('a connection without a name, or in a state that nothing knows, is refused 
     [{ ...named, scopes: ['read', null] }, /^scopes must be a list of names$/],
     [{ ...named, scopes: [{ name: 'read' }] }, /^scopes must be a list of names$/],
     [{ ...named, scopes: 'read' }, /^scopes must be a list of names$/],
+    [{ ...named, scopes: null }, /^scopes must be a list of names$/],
   ];
   for (const [body, message] of refused) assert.throws(() => readConnectionRequest(body), { message }, JSON.stringify(body));
 });

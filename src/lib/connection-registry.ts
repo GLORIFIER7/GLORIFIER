@@ -94,8 +94,9 @@ function optionalText(body: Record<string, unknown>, field: string): string | nu
   return plainText(value) || null;
 }
 
+/** Only a field that was not sent at all stands for an empty list: null is an answer, and not a list. */
 function textList(body: Record<string, unknown>, field: string): string[] {
-  const list = body[field] ?? [];
+  const { [field]: list = [] } = body;
   const texts = Array.isArray(list) ? list.map(plainText) : [''];
   if (texts.includes('')) throw new Error(`${field} must be a list of names`);
   return texts;
