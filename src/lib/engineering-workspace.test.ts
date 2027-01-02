@@ -6,6 +6,7 @@ import {
   parseGitHubPullRequests,
   parseGitHubMainRevision,
 } from './engineering-workspace.ts';
+import { CODING_KINDS, codingIssueUrl, parseCodingRuns } from './coding-jobs.ts';
 
 test('workspace destinations use fixed HTTPS URLs and preserve existing repository ownership', () => {
   assert.equal(ENGINEERING_WORKSPACE_LINKS.repository, 'https://github.com/GLORIFIER7/GLORIFIER');
@@ -66,4 +67,33 @@ test('declines oversized or duplicate first page pull request observations', () 
   assert.equal(parseGitHubPullRequests([{ number: 1 }, { number: 1 }]), null);
   assert.equal(parseGitHubPullRequests(Array.from({ length: 101 }, (_, i) => ({ number: i + 1 }))), null);
   assert.equal(parseGitHubPullRequests(Array.from({ length: 100 }, (_, i) => ({ number: i + 1 }))), 100);
+});
+
+test('a coding job opens as a prefilled issue that the coding agent can read', () => {
+  const url = new URL(codingIssueUrl({ kind: 'feature', title: '  Count   the last page ', details: 'pageCount(11, 5) gives 2.\nIt must give 3 & more.' })!);
+  assert.equal(url.origin + url.pathname, 'https://github.com/GLORIFIER7/GLORIFIER/issues/new');
+  assert.equal(url.searchParams.get('title'), 'Count the last page');
+  assert.equal(url.searchParams.get('body'), 'pageCount(11, 5) gives 2.\nIt must give 3 & more.\n\nKind: feature');
+  assert.deepEqual(CODING_KINDS.map(({ command }) => command), ['/glorifier fix', '/glorifier fix', '/glorifier plan', '/glorifier explain']);
+  assert.equal(codingIssueUrl({ kind: 'fix', title: 'short', details: '' }), null, 'the agent needs at least ten characters');
+  assert.equal(codingIssueUrl({ kind: 'fix', title: 'Long enough title', details: 'ä'.repeat(3_000) }), null, 'a link has a greatest length');
+});
+
+const run = { id: 5, display_title: 'Count the last page', status: 'in_progress', conclusion: null, html_url: 'https://github.com/GLORIFIER7/GLORIFIER/actions/runs/5', created_at: '2027-01-02T05:00:00Z' };
+test('reads the coding jobs from the public list of runs and says where each one stands', () => {
+  const words = (change: object) => parseCodingRuns({ workflow_runs: [{ ...run, ...change }] })?.[0]?.state;
+  assert.equal(words({}), 'At work');
+  assert.equal(words({ status: 'queued' }), 'Waiting for a machine');
+  assert.equal(words({ status: 'waiting' }), 'Ready, waits for the reviewer');
+  assert.equal(words({ status: 'completed', conclusion: 'success' }), 'Finished');
+  assert.equal(words({ status: 'completed', conclusion: 'failure' }), 'Stopped without a finished change');
+  assert.equal(words({ status: 'completed', conclusion: 'something_new' }), 'Ended');
+});
+
+test('leaves out comments that were no command, and never shows a link or a list it cannot trust', () => {
+  assert.deepEqual(parseCodingRuns({ workflow_runs: [{ ...run, status: 'completed', conclusion: 'skipped' }] }), []);
+  for (const html_url of ['https://evil.example/actions/runs/5', 'javascript:alert(1)', 'https://github.com/GLORIFIER7/GLORIFIER/actions/runs/6']) {
+    assert.equal(parseCodingRuns({ workflow_runs: [{ ...run, html_url }] }), null, html_url);
+  }
+  for (const value of [null, {}, { workflow_runs: [{}] }, { workflow_runs: 'x' }, { message: 'API rate limit exceeded' }]) assert.equal(parseCodingRuns(value), null);
 });

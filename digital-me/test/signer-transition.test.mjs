@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 
 const publishingJobs = new Map([
+  ['digital-me-coding-agent.yml','publish'],
   ['digital-me-dispatcher-scheduler.yml','publish'],
   ['digital-me.yml','signer-readback'],
   ['digital-me-publish-frontend-repair.yml','publish'],

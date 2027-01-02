@@ -17,6 +17,7 @@ import { AgentMinerDashboard } from './AgentMinerDashboard';
 import { AiCodeSentinelManagement } from './AiCodeSentinelManagement';
 import { FootprintManager, SampleRecords } from './FootprintManager';
 import { AgentNetworkDashboard } from './AgentNetworkDashboard';
+import { CodingJobs, CodingRunList } from './CodingJobs';
 import { ConnectionAuthorizationDashboard } from './ConnectionAuthorizationDashboard';
 import { IntegrationExternalLink } from './IntegrationExternalLink';
 import { LinuxHostControl } from './LinuxHostControl';
@@ -331,4 +332,23 @@ test('a mission report offers only the decisions its state allows, and is never 
 test('only a key that already belongs to a mission is replaced, so a lost answer never blocks or doubles a request', () => {
   assert.match(String(reusedKeyMessage('IDEMPOTENCY_KEY_REUSED')), /did arrive/);
   for (const code of [undefined, 'BACKEND_ORIGIN_NOT_CONFIGURED']) assert.equal(reusedKeyMessage(code), null);
+});
+
+test('the coding form warns that the text becomes public and gives no link before there is a job', () => {
+  const markup = renderToStaticMarkup(createElement(CodingJobs));
+  assert.match(markup, /everyone can read what you write/);
+  assert.match(markup, /\/glorifier fix/);
+  assert.doesNotMatch(markup, /issues\/new/);
+});
+
+test('the list of coding jobs tells no answer, an empty list and a job apart', () => {
+  const list = (props: Parameters<typeof CodingRunList>[0]) => renderToStaticMarkup(createElement(CodingRunList, props));
+  assert.match(list({ runs: null, failed: true }), /did not give the list/);
+  assert.match(list({ runs: null, failed: false }), /Reading the list/);
+  assert.match(list({ runs: [], failed: false }), /No coding job yet/);
+  const url = 'https://github.com/GLORIFIER7/GLORIFIER/actions/runs/5';
+  const one = list({ runs: [{ id: 5, title: 'Count <b>all</b>', state: 'At work', url, startedAt: '2027-01-02T05:00:00Z' }], failed: false });
+  assert.match(one, /Count &lt;b&gt;all&lt;\/b&gt;/);
+  assert.match(one, /At work/);
+  assert.ok(one.includes(`href="${url}"`));
 });

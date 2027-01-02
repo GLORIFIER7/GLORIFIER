@@ -1,0 +1,175 @@
+name: GLORIFIER Digital Me — coding agent
+
+# Does one coding job that the owner admitted through the coding intake. Three separate places:
+#   code     runs an open model and the agent on a free runner. No secret, read-only token.
+#   approval waits for the independent reviewer, and the gate proves that the approval is real.
+#   publish  holds the app key, treats the change as data and opens one signed draft.
+# Nothing here can approve, merge, deploy or spend. It is off until the owner sets the
+# repository variable DIGITAL_ME_CODING_AGENT_ENABLED to true (see the calling job).
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  code:
+    if: >-
+      github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'issue_comment' && github.actor_id == '32674233' && github.run_attempt == 1 &&
+      vars.DIGITAL_ME_CODING_AGENT_ENABLED == 'true'
+    concurrency:
+      # One job at a time: the free runners are shared with everybody else.
+      group: glorifier-coding-agent
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    outputs:
+      status: ${{ steps.work.outputs.status }}
+      candidate: ${{ steps.work.outputs.candidate }}
+    env:
+      LLAMA_BUILD: b12939
+      LLAMA_SHA256: 5053685e9da677cd272417ce2cc219dbf6667b004b71263a22d54c206bc2a1c8
+      # gpt-oss-20b, open weights under Apache 2.0, at a fixed revision.
+      MODEL_URL: https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/41e8a94d15d62070b36cf4553a0250717ecf46b8/gpt-oss-20b-MXFP4.gguf
+      MODEL_SHA256: 27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901
+    steps:
+      - name: Get the agent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: agent
+      - name: Get the files to work on
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: work
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Read the job
+        run: node agent/digital-me/src/coding-agent/command.mjs "$RUNNER_TEMP/job.json"
+      - name: Install the packages that the tests need
+        working-directory: work
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Prepare the sealed box
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap >/dev/null
+          # Ubuntu closes user namespaces to ordinary programs, and the box is made of them.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          node --test agent/digital-me/test/coding-agent-sandbox.test.mjs
+      - name: Get the model and its server
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llama.tar.gz" "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_BUILD/llama-$LLAMA_BUILD-bin-ubuntu-arm64.tar.gz"
+          echo "$LLAMA_SHA256  $RUNNER_TEMP/llama.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/llama" && tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/model.gguf" "$MODEL_URL"
+          echo "$MODEL_SHA256  $RUNNER_TEMP/model.gguf" | sha256sum -c -
+      - name: Do the job
+        id: work
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/llama/llama-$LLAMA_BUILD/llama-server" -m "$RUNNER_TEMP/model.gguf" --alias gpt-oss-20b \
+            --host 127.0.0.1 --port 8080 -c 24576 -np 1 -t 4 --jinja > "$RUNNER_TEMP/server.log" 2>&1 &
+          for _ in $(seq 1 180); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
+          set +e
+          node agent/digital-me/src/coding-agent/cli.mjs --job "$RUNNER_TEMP/job.json" --repository work \
+            --model http://127.0.0.1:8080 --out "$RUNNER_TEMP/coding-job"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/coding-job/report.md" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "status=$(jq -er .status "$RUNNER_TEMP/coding-job/result.json")"
+            echo "candidate=$(jq -r '.candidateSha256 // ""' "$RUNNER_TEMP/coding-job/result.json")"
+          } >> "$GITHUB_OUTPUT"
+          exit "$code"
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coding-job
+          path: ${{ runner.temp }}/coding-job
+          if-no-files-found: ignore
+          retention-days: 30
+
+  publication-approval:
+    needs: code
+    if: needs.code.result == 'success' && needs.code.outputs.status == 'ready'
+    environment: digital-me-publication-approval
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo 'Publication approved for this run.'
+
+  publication-gate:
+    # Fail closed: GitHub makes a missing environment without protection, so prove the approval.
+    needs: [code, publication-approval]
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify the independent publication approval
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node digital-me/src/publication-gate-entry.mjs
+
+  publish:
+    needs: [code, publication-gate]
+    if: >-
+      github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      github.actor_id == '32674233' && vars.DIGITAL_ME_CODING_AGENT_ENABLED == 'true' &&
+      needs.publication-gate.result == 'success' && needs.code.outputs.status == 'ready'
+    concurrency:
+      group: glorifier-digital-me-dispatcher-publication
+      cancel-in-progress: false
+    environment: digital-me-publish
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: agent
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: work
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coding-job
+          path: ${{ runner.temp }}/coding-job
+      - name: Open the signed draft
+        env:
+          EXPECTED_CANDIDATE: ${{ needs.code.outputs.candidate }}
+          DIGITAL_ME_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          node agent/digital-me/src/coding-agent/command.mjs "$RUNNER_TEMP/job.json"
+          node agent/digital-me/src/coding-agent/publish-entry.mjs "$RUNNER_TEMP/job.json" "$RUNNER_TEMP/coding-job" work

@@ -14,10 +14,10 @@ const cli = fileURLToPath(new URL('../src/coding-agent/cli.mjs', import.meta.url
 const valid = {id: 'mission-coding-1', kind: 'fix', goal: 'pageCount(11, 5) must be 3.', expiresAt: '2099-01-02T12:00:00Z'};
 
 test('accepts only a complete and plain job', () => {
-  assert.deepEqual(readJob(valid), {...valid, checks: [], base: null});
+  assert.deepEqual(readJob(valid), {...valid, checks: [], base: null, issue: null});
   assert.deepEqual(readJob({...valid, checks: ['npm run test:architecture', 'node --test src/a.test.mjs']}).checks.length, 2);
   for (const change of [{id: '../x'}, {kind: 'deploy'}, {goal: 'short'}, {goal: 'x'.repeat(4001)}, {goal: 'with \u0000 inside it'}, {expiresAt: 'soon'}, {checks: ['curl example.com']},
-    {checks: ['npm run test && rm -rf /']}, {checks: Array(4).fill('npm run lint')}, {base: 'main'}, {extra: true}]) {
+    {checks: ['npm run test && rm -rf /']}, {checks: Array(4).fill('npm run lint')}, {base: 'main'}, {issue: '5'}, {extra: true}]) {
     assert.throws(() => readJob({...valid, ...change}), /job/i, JSON.stringify(change));
   }
 });
@@ -45,7 +45,7 @@ test('does a job from the command line and leaves the evidence', {skip: sealed ?
     child.on('close', code => resolve({code, stdout, stderr}));
   });
   assert.equal(run.code, 0, run.stderr);
-  assert.deepEqual(readdirSync(join(folder, 'out')).sort(), ['candidate.json', 'change.diff', 'journal.jsonl', 'result.json']);
+  assert.deepEqual(readdirSync(join(folder, 'out')).sort(), ['candidate.json', 'change.diff', 'journal.jsonl', 'report.md', 'result.json']);
   const result = JSON.parse(readFileSync(join(folder, 'out/result.json'), 'utf8'));
   assert.equal(result.status, 'ready');
   assert.equal(result.candidateSha256, JSON.parse(readFileSync(join(folder, 'out/candidate.json'), 'utf8')).sha256);

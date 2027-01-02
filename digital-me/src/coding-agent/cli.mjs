@@ -5,6 +5,7 @@ import {runCodingJob} from './agent.mjs';
 import {readJob} from './job.mjs';
 import {createJournal} from './journal.mjs';
 import {createModel} from './model.mjs';
+import {describeRun} from './report.mjs';
 import {createSandbox} from './sandbox.mjs';
 import {openWorkspace} from './workspace.mjs';
 
@@ -47,7 +48,9 @@ async function main() {
   const write = (name, text) => writeFileSync(join(values.out, name), text);
   write('result.json', `${JSON.stringify({schema: 'glorifier.coding-result/v1', job, base: workspace.base, ...result, candidateSha256: candidate?.sha256 ?? null, journalSha256: journal.digest()}, null, 2)}\n`);
   if (candidate) write('candidate.json', `${JSON.stringify(candidate)}\n`);
-  if (candidate || unfinished) write('change.diff', workspace.changes().diff);
+  const change = candidate || unfinished ? workspace.changes().diff : '';
+  if (change) write('change.diff', change);
+  write('report.md', describeRun({job, result, change}));
   say({type: 'ended', status: result.status, reason: result.reason, title: result.title, steps: result.steps, seconds: result.seconds, tokens: result.tokens, model: result.model});
   return ['ready', 'answered'].includes(result.status) ? 0 : 1;
 }

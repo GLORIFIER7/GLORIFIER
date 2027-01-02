@@ -1,0 +1,108 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { CODING_KINDS, CODING_RUNS_URL, codingIssueUrl, parseCodingRuns, type CodingKind, type CodingRun } from '../lib/coding-jobs';
+
+const button = 'inline-flex min-h-11 items-center rounded-sm border border-slate-700 px-3 text-xs text-slate-200 hover:bg-slate-900 disabled:opacity-50';
+const field = 'mt-1 block w-full rounded-sm border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100';
+
+/** The jobs so far. `runs` is null until the first answer, and stays null when GitHub gave no readable one. */
+export const CodingRunList: React.FC<{ runs: CodingRun[] | null; failed: boolean }> = ({ runs, failed }) => {
+  if (failed) return <p className="text-xs text-amber-200" role="alert">GitHub did not give the list of jobs just now. Try again in a while.</p>;
+  if (runs === null) return <p className="text-xs text-slate-400">Reading the list from GitHub…</p>;
+  if (runs.length === 0) return <p className="text-xs text-slate-400">No coding job yet.</p>;
+  return (
+    <ul className="divide-y divide-slate-800">
+      {runs.slice(0, 8).map(run => (
+        <li key={run.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+          <a className="min-w-0 break-words text-emerald-300 underline" href={run.url} target="_blank" rel="noopener noreferrer">{run.title}</a>
+          <span className="text-slate-300">{run.state}, {new Date(run.startedAt).toLocaleString()}</span>
+        </li>
+      ))}
+    </ul>
+  );
+};
+
+export const CodingJobs: React.FC = () => {
+  const [kind, setKind] = useState<CodingKind>('fix');
+  const [title, setTitle] = useState('');
+  const [details, setDetails] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [runs, setRuns] = useState<CodingRun[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const url = codingIssueUrl({ kind, title, details });
+  const { command } = CODING_KINDS.find(entry => entry.id === kind)!;
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await fetch(CODING_RUNS_URL, { signal, cache: 'no-store', redirect: 'error', headers: { Accept: 'application/vnd.github+json' } });
+      const list = response.ok ? parseCodingRuns(await response.json()) : null;
+      if (signal?.aborted) return;
+      if (list) setRuns(list);
+      setFailed(list === null);
+    } catch {
+      if (!signal?.aborted) setFailed(true);
+    }
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <section className="space-y-4 rounded-lg border border-slate-800 bg-slate-900/40 p-4" aria-labelledby="coding-jobs-title">
+      <div>
+        <h3 id="coding-jobs-title" className="text-lg font-semibold">Ask for a code change</h3>
+        <p className="mt-1 max-w-3xl text-xs text-slate-300">
+          The coding agent reads this repository, changes it in a sealed copy, runs the tests and brings you a draft.
+          It uses a small open model at no cost, so give it one small job at a time. A job can take an hour or more.
+        </p>
+      </div>
+      <fieldset className="flex flex-wrap gap-x-4 text-xs">
+        <legend className="text-slate-400">What should it do?</legend>
+        {CODING_KINDS.map(entry => (
+          <label key={entry.id} className="inline-flex min-h-11 items-center gap-2">
+            <input type="radio" name="coding-kind" checked={kind === entry.id} onChange={() => { setKind(entry.id); setCopied(false); }} />{entry.label}
+          </label>
+        ))}
+      </fieldset>
+      <label className="block text-xs text-slate-400">In one line
+        <input className={field} value={title} maxLength={200} onChange={event => setTitle(event.target.value)} placeholder="The last page is missing when a list is not full" />
+      </label>
+      <label className="block text-xs text-slate-400">What you see now, and what you want instead
+        <textarea className={field} rows={4} value={details} maxLength={3_500} onChange={event => setDetails(event.target.value)} />
+      </label>
+      <p className="text-xs text-amber-200">The repository is public, so everyone can read what you write here once you open it on GitHub.</p>
+      <ol className="list-decimal space-y-2 pl-5 text-xs text-slate-200">
+        <li>
+          {url
+            ? <a className={button} href={url} target="_blank" rel="noopener noreferrer">Open the job on GitHub</a>
+            : <span className="text-slate-400">Write the line above, at least ten characters, and keep the text short enough for a link.</span>}
+          {url && <span className="ml-2">Then press Create there.</span>}
+        </li>
+        <li>
+          On that page, add the comment <code className="rounded-sm bg-slate-950 px-1 py-0.5">{command}</code>
+          <button type="button" className={`${button} ml-2`} onClick={() => void copy()}>{copied ? 'Copied' : 'Copy'}</button>
+        </li>
+      </ol>
+      <p className="text-xs text-slate-400">
+        Only you can start a job. Zernaeus approves before a draft is opened, and nothing is merged or put live without your word.
+      </p>
+      <div className="border-t border-slate-800 pt-3">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-sm font-semibold">Your coding jobs</h4>
+          <button type="button" className={button} onClick={() => void load()}>Refresh</button>
+        </div>
+        <CodingRunList runs={runs} failed={failed} />
+      </div>
+    </section>
+  );
+};

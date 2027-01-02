@@ -86,6 +86,21 @@ jobs:
           DIGITAL_ME_ADMISSION_ENABLED: ${{ vars.DIGITAL_ME_ADMISSION_ENABLED }}
           DIGITAL_ME_ADMISSION_DATABASE_URL: ${{ secrets.DIGITAL_ME_ADMISSION_DATABASE_URL }}
         run: ./node_modules/.bin/tsx digital-me/src/coding-admission-actions.mjs
+  code:
+    # The coding agent does the admitted job. Off until the owner switches it on.
+    needs: admit
+    if: >-
+      github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' &&
+      github.actor_id == '32674233' && github.event.sender.type == 'User' && github.run_attempt == 1 &&
+      vars.DIGITAL_ME_CODING_AGENT_ENABLED == 'true' && !github.event.issue.pull_request &&
+      contains(fromJSON('["/glorifier plan","/glorifier explain","/glorifier fix"]'), github.event.comment.body)
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/digital-me-coding-agent.yml
+    # GitHub gives an environment secret to a called workflow only when the caller passes secrets on.
+    # The called jobs name one secret, in the publish job alone; a test holds them to that.
+    secrets: inherit
   admit-agent:
     permissions:
       contents: read

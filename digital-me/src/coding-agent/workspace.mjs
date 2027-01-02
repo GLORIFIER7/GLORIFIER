@@ -93,6 +93,19 @@ export function openWorkspace(directory) {
   return {
     root, base, files, contents,
 
+    /** Puts a candidate that was made elsewhere into this clean checkout. Its bytes are only data here. */
+    apply(candidate) {
+      if (candidate.base !== base) throw Error(`The change is for commit ${candidate.base}, but this checkout is at ${base}.`);
+      if (this.changes().files.length > 0) throw Error('The change needs a clean checkout.');
+      for (const {path, before, contents: given} of candidate.files) {
+        if (workspacePath(path) !== path || !isWritable(path)) throw Error(`${JSON.stringify(path)} is for the owner to change.`);
+        const now = this.baseContents(path);
+        if ((now && sha256(now)) !== before) throw Error(`${path} is not the file that the change was made from.`);
+        if (given === null) unlinkSync(join(root, path));
+        else if (!store(path, Buffer.from(given, 'base64'), regular(path)?.entry.mode & 0o777 || undefined)) throw Error(`${path} can't be written.`);
+      }
+    },
+
     list({path = '', name} = {}) {
       const folder = path === '' || path === '.' || path === './' ? '' : workspacePath(path.replace(/\/+$/, ''));
       if (folder === null) return bad('Give a folder inside the repository, such as src/lib.');
