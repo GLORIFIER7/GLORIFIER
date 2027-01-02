@@ -102,7 +102,9 @@ look spoils the change or takes more than ten steps, the version that passed goe
 In this repository a workflow names most of its test files one by one, so GitHub does not run a test in a new
 file by itself. Only the owner changes workflows. So such a file is allowed, but the list of checks says that
 no workflow runs it. And when another test file covers the same code, passes, and runs on GitHub, the model is
-asked in its second look to move the test there (`ci-tests.mjs`).
+asked in its second look to move the test there (`ci-tests.mjs`). The model acts on this, so a file counts as run
+whenever that is in doubt: when a workflow starts a runner that looks for the tests itself, or a pattern or a
+name fits in any folder.
 
 After five failed tries, sixty steps or five hours the job stops, also in the middle of an answer or a
 check. A check that was broken off counts as none. Unfinished work is shown, never published. When the
