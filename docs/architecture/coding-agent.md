@@ -16,8 +16,8 @@ no claim that it codes as well as they do. What was measured is at the end.
 3. **Authorize** (`digital-me-coding-agent.yml`): being admitted is not a permission to run. A job of its own
    checks that the ledger admitted this very command in this run, asks GitHub again whether the command and
    the issue still stand, and gives a permission for this one mission on this one commit, for twelve hours.
-   Jobs run one after the other, and the others wait in line. The time in the line counts, so a job whose
-   permission runs out there says so and does nothing.
+   One job works at a time and one more can wait. When a third one comes, GitHub cancels the one that waits;
+   the Workspace screen shows that, and the owner can add the comment again.
 4. **Code**: a fresh runner downloads the pinned model and does the job. The tool gate wants the permission
    before every tool call. Without a valid one nothing runs.
 5. **Approval**: the existing `digital-me-publication-approval` environment asks the independent

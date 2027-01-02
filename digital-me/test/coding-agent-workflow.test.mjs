@@ -86,13 +86,11 @@ test('the job with the key runs only when everything before it went well, in the
   assert.match(jobOf(workflow, 'publish'), /github\.run_attempt == 1/);
 });
 
-test('a job that waits for another one keeps its place in line', () => {
-  const groups = name => /^ {4}concurrency:\n((?: {6}.*\n)+)/m.exec(jobOf(workflow, name))[1].replace(/ *#.*\n/g, '').trim().split(/\n */);
-  // GitHub keeps one waiting job for a group and drops it when a third one comes, unless the group asks for a queue.
-  assert.deepEqual(groups('code'), ['group: glorifier-coding-agent', 'cancel-in-progress: false', 'queue: max']);
-  assert.deepEqual(groups('publish'), ['group: glorifier-coding-agent-publication', 'cancel-in-progress: false', 'queue: max']);
-  const scheduler = readFileSync(new URL('../../.github/workflows/digital-me-dispatcher-scheduler.yml', import.meta.url), 'utf8');
-  assert.doesNotMatch(scheduler, /group: glorifier-coding-agent/, 'the two can\'t push each other out');
+test('one job works at a time, and an approved change is never dropped for another one', () => {
+  const group = name => /^ {4}concurrency:\n((?: {6}.*\n)+)/m.exec(jobOf(workflow, name))?.[1].replace(/ *#.*\n/g, '').trim().split(/\n */);
+  assert.deepEqual(group('code'), ['group: glorifier-coding-agent', 'cancel-in-progress: false']);
+  // GitHub keeps one waiting job for a group and cancels it when the next one comes.
+  for (const name of ['publication-approval', 'publication-gate', 'publish']) assert.equal(group(name), undefined, name);
 });
 
 test('each job can do only what it needs', () => {

@@ -56,10 +56,10 @@ jobs:
       github.event_name == 'issue_comment' && github.actor_id == '32674233' && github.run_attempt == 1 &&
       vars.DIGITAL_ME_CODING_AGENT_ENABLED == 'true'
     concurrency:
-      # One job at a time: the free runners are shared with everybody else. The others wait in line.
+      # One job at a time: the free runners are shared with everybody else. One more can wait. GitHub
+      # cancels the one that waits when a newer one comes, and the Workspace screen then shows it as cancelled.
       group: glorifier-coding-agent
       cancel-in-progress: false
-      queue: max
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -187,11 +187,8 @@ jobs:
       github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
       github.actor_id == '32674233' && vars.DIGITAL_ME_CODING_AGENT_ENABLED == 'true' &&
       needs.publication-gate.result == 'success' && needs.code.outputs.status == 'ready'
-    concurrency:
-      # Not the group of the dispatcher, where a job that waits is dropped when another one comes.
-      group: glorifier-coding-agent-publication
-      cancel-in-progress: false
-      queue: max
+    # No concurrency group: an approved change that waited in one could be dropped for another. Every
+    # job publishes to a branch of its own, so two at once don't meet.
     environment: digital-me-publish
     permissions:
       actions: read

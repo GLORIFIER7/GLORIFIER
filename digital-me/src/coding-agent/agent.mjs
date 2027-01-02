@@ -51,15 +51,15 @@ function createWatch(limits) {
 
 /** One signal for both ends of a piece of work: its time is up, or `cancel` says that somebody stopped it. */
 function createDeadline(minutes, cancel) {
-  const work = new AbortController(), end = () => work.abort(), timer = setTimeout(end, minutes * 60_000);
+  const controller = new AbortController(), end = () => controller.abort(), timer = setTimeout(end, minutes * 60_000);
   if (cancel?.aborted) end();
   cancel?.addEventListener('abort', end, {once: true});
   return {
-    signal: work.signal,
+    signal: controller.signal,
     /** Why the work has to end now, or null. */
     over() {
       if (cancel?.aborted) return 'The job was stopped.';
-      return work.signal.aborted ? `The job did not end within ${minutes} minutes.` : null;
+      return controller.signal.aborted ? `The job did not end within ${minutes} minutes.` : null;
     },
     clear() {
       clearTimeout(timer);

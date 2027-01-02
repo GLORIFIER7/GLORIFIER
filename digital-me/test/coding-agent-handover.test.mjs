@@ -32,8 +32,8 @@ const answers = [
   call('finish', {title: 'Count a partly filled page', summary: 'pageCount rounds up now.'}),
 ];
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
-function start(program, args, {env = {}, cwd} = {}) {
-  const child = spawn(program, args, {cwd, detached: true, env: {PATH: `${dirname(process.execPath)}:${process.env.PATH}`, TMPDIR: tmpdir(), ...env}});
+function start(command, args, {env = {}, cwd} = {}) {
+  const child = spawn(command, args, {cwd, detached: true, env: {PATH: `${dirname(process.execPath)}:${process.env.PATH}`, TMPDIR: tmpdir(), ...env}});
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', part => { said += part; });
   return {child, said: () => said, ended: new Promise(resolve => { child.on('close', code => resolve({code, said})); })};
@@ -49,7 +49,7 @@ async function cancel(run) {
   if (!await gone(2_500)) kill(run);
 }
 const workflow = readFileSync(new URL('../../.github/workflows/digital-me-coding-agent.yml', import.meta.url), 'utf8');
-const linesOf = step => workflow.split(`- name: ${step}\n`)[1].split('\n        run: |\n')[1].split(/\n {0,8}\S/)[0].replace(/^ {10}/gm, '');
+const linesOf = name => workflow.split(`- name: ${name}\n`)[1].split('\n        run: |\n')[1].split(/\n {0,8}\S/)[0].replace(/^ {10}/gm, '');
 function place(t) {
   const folder = mkdtempSync(join(tmpdir(), 'coding-agent-handover-'));
   t.after(() => rmSync(folder, {recursive: true, force: true}));
@@ -127,9 +127,9 @@ test('the change that the code job checked is the one that goes into the signed 
         cpSync(join(at.folder, 'clean'), work, {recursive: true});
         const other = openWorkspace(work);
         writeFileSync(join(work, 'src/pages.mjs'), swapped);
-        const candidate = other.candidate();
-        writeFileSync(join(copy, 'candidate.json'), JSON.stringify(candidate));
-        edit('result.json', value => { value.candidateSha256 = candidate.sha256; })(copy);
+        const whole = other.candidate();
+        writeFileSync(join(copy, 'candidate.json'), JSON.stringify(whole));
+        edit('result.json', value => { value.candidateSha256 = whole.sha256; })(copy);
       }},
       'the folder of another job': {alter: edit('result.json', value => { value.job.id = 'mission-coding-2'; })},
       'a job that did not end well': {alter: edit('result.json', value => { value.status = 'stopped'; })},
