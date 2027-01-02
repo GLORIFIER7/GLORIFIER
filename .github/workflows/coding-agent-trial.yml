@@ -59,8 +59,9 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          gh api repos/ggml-org/llama.cpp/releases/latest > "$RUNNER_TEMP/release.json"
-          jq -r '.tag_name, (.assets[] | select(.name | test("ubuntu")) | "\(.name) \(.size) \(.digest)")' "$RUNNER_TEMP/release.json"
+          # Prebuilt binaries ship with the numbered build releases, not with the one marked latest.
+          gh api repos/ggml-org/llama.cpp/releases/tags/b12939 > "$RUNNER_TEMP/release.json"
+          jq -r '.tag_name, (.assets[] | select(.name | test("-bin-ubuntu-(x64|arm64)")) | "\(.name) \(.size) \(.digest)")' "$RUNNER_TEMP/release.json"
           URL="$(jq -r --arg a "$ARCH" '[.assets[] | select(.name | test("-bin-ubuntu-" + $a + "\\.tar\\.gz$"))][0].browser_download_url' "$RUNNER_TEMP/release.json")"
           DIGEST="$(jq -r --arg a "$ARCH" '[.assets[] | select(.name | test("-bin-ubuntu-" + $a + "\\.tar\\.gz$"))][0].digest' "$RUNNER_TEMP/release.json")"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/llama.tar.gz" "$URL"
