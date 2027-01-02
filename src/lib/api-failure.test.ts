@@ -34,6 +34,7 @@ test('an outage is never answered as the caller\'s fault and keeps its details o
     refused,
     new AggregateError([refused], ''),
     new AggregateError([new Error('no address answered'), refused], ''),
+    new AggregateError([new Error('no address answered')], '', { cause: refused }),
     new TypeError('fetch failed', { cause: refused }),
     new Error('Connection terminated unexpectedly'),
     new Error('timeout exceeded when trying to connect'),

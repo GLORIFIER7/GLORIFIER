@@ -24,7 +24,7 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
 function chain(error: unknown, depth = 4): Failure[] {
   if (depth === 0 || Object(error) !== error) return [];
   const { code, message, name, cause, errors } = error as Record<string, unknown>;
-  const inner: unknown[] = Array.isArray(errors) ? errors : [cause];
+  const inner: unknown[] = [cause, ...(Array.isArray(errors) ? errors : [])];
   return [{ code: text(code), message: text(message), name: text(name) }, ...inner.flatMap(each => chain(each, depth - 1))];
 }
 
