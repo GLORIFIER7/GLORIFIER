@@ -37,6 +37,15 @@ test('accepts a fix whose new test fails without the fix', needs, async t => {
   ]);
 });
 
+test('runs each kind of test the way Node can read it', async t => {
+  const {workspace} = start(t, {'src/a.ts': 'export const a = 1;\n', "src/it's.test.ts": "import { a } from './a';\n"}), commands = [];
+  workspace.edit({path: 'src/a.ts', old_text: '1', new_text: '2'});
+  workspace.write({path: 'src/a.test.mts', content: "import './a';\n"});
+  const sandbox = {run: (command, {replace}) => { commands.push(command); return Promise.resolve({exitCode: replace ? 1 : 0, output: ''}); }};
+  assert.equal((await verifyChange({job: {kind: 'fix'}, workspace, sandbox})).ok, true);
+  assert.deepEqual([...new Set(commands)], ["node --import tsx/esm --test 'src/a.test.mts'", "node --import tsx/esm --test 'src/it'\\''s.test.ts'"]);
+});
+
 test('sends back a change without a test, and a test that proves nothing', needs, async t => {
   const job = start(t);
   fix(job.workspace);

@@ -26,7 +26,7 @@ test('searches tracked and new files and cuts long answers', t => {
   workspace.write({path: 'src/new.mjs', content: 'const fresh = 1;\n'});
   assert.match(workspace.search({text: 'fresh ='}).text, /^src\/new\.mjs:1: const fresh = 1;$/m);
   const many = workspace.search({text: 'needle', path: 'src/many.mjs'});
-  assert.match(many.text, /200 matches, the first 40 are shown/);
+  assert.match(many.text, /200 matches, the first 25 are shown/);
   assert.ok(workspace.search({text: 'needle', path: 'src/wide.mjs'}).text.length < 400);
   assert.match(workspace.search({text: 'page.ount\\(', regex: true}).text, /src\/pages\.mjs:1:/);
   assert.match(workspace.search({text: 'page.ount('}).text, /No match/);

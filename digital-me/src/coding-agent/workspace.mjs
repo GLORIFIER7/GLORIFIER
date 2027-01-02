@@ -8,7 +8,7 @@ import {containsCredential, isReadable, isWritable, workspacePath} from './polic
 // The files a coding job works on: one clean git checkout, changed only through the methods
 // below. Every method answers {ok, text}: `text` is what the model reads, so a mistake comes
 // back as help instead of an exception.
-const READ_LINES = 160, READ_BYTES = 14_000, SEARCH_LINES = 40, LINE_WIDTH = 220, LIST_ENTRIES = 80;
+const READ_LINES = 160, READ_BYTES = 10_000, SEARCH_LINES = 25, LINE_WIDTH = 200, LIST_ENTRIES = 60;
 const MAX_FILE_BYTES = 2_000_000, MAX_WRITE_BYTES = 60_000;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const good = text => ({ok: true, text});

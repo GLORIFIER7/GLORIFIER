@@ -11,14 +11,14 @@ import {makeRepository} from './fixtures/coding-agent-repository.mjs';
 // reports what it is told. These tests are about the loop itself.
 const NOW = Date.UTC(2027, 0, 2, 6);
 const job = {id: 'mission-coding-1', kind: 'fix', goal: 'pageCount(11, 5) must be 3.', expiresAt: '2027-01-02T12:00:00Z'};
-async function start(t, script, {files = {}, run, limits, kind, probe = {ok: true, failures: []}} = {}) {
+async function start(t, script, {files = {}, run, limits, kind, goal, probe = {ok: true, failures: []}} = {}) {
   const workspace = openWorkspace(makeRepository(t, {
     'src/pages.mjs': 'export const pageCount = (total, size) => Math.floor(total / size);\n', 'src/pages.test.mjs': '// tests\n', 'CLAUDE.md': 'rules\n', ...files,
   }));
   const stub = await startModelStub(t, script);
   const sandbox = {probe: async () => probe, run: run ?? (async (_, {replace} = {}) => ({exitCode: replace ? 1 : 0, timedOut: false, output: 'ok\n', durationMs: 10}))};
   const journal = createJournal({now: () => NOW});
-  const result = await runCodingJob({job: {...job, ...(kind ? {kind} : {})}, workspace, sandbox, model: createModel({endpoint: stub.endpoint}), journal, limits, now: () => NOW});
+  const result = await runCodingJob({job: {...job, ...(kind ? {kind} : {}), ...(goal ? {goal} : {})}, workspace, sandbox, model: createModel({endpoint: stub.endpoint}), journal, limits, now: () => NOW});
   return {result, workspace, journal, requests: stub.requests};
 }
 const edit = call('edit_file', {path: 'src/pages.mjs', old_text: 'Math.floor', new_text: 'Math.ceil'});
@@ -39,6 +39,17 @@ test('reads, edits, tests and hands over a checked change', async t => {
   assert.equal(last[0].role, 'system');
   assert.match(last[1].content, /pageCount\(11, 5\) must be 3/);
   assert.match(last.find(message => message.role === 'tool').content, /Math\.floor/);
+});
+
+test('shows at the start how tests look here, so that the model need not search for it', async t => {
+  const example = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { a } from './a';\ntest('a', () => { assert.equal(a, 1); });\n";
+  const files = {'src/lib/a.ts': 'export const a = 1;\n', 'src/lib/a.test.ts': example, 'src/lib/long.test.ts': `${example}${'// more\n'.repeat(50)}`};
+  const first = async options => (await start(t, [call('give_up', {reason: 'enough seen'})], {files, ...options})).requests[0].messages[1].content;
+  const text = await first({goal: 'a in src/lib/a.ts has to be 2.'});
+  assert.match(text, /node --import tsx\/esm --test src\/lib\/a\.test\.ts\n/);
+  assert.match(text, /import \{ a \} from '\.\/a';/);
+  assert.match(await first({goal: 'Add something new to this.'}), /--test src\/(?:lib\/a|pages)\.test\./, 'any short test will do when the job names no file');
+  assert.doesNotMatch(await first({goal: 'What is a in src/lib/a.ts?', kind: 'question'}), /--test/);
 });
 
 test('sends a failed check back and goes on', async t => {

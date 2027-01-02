@@ -20,7 +20,7 @@ const REASONS = {
 
 const quote = path => `'${path.replace(/'/g, "'\\''")}'`;
 /** Leaves passing lines, colours and inner stack lines out, then keeps the start and the end. */
-export function condense(output, limit = 6_000) {
+export function condense(output, limit = 4_000) {
   const text = stripVTControlCharacters(output).split('\n')
     .filter(line => !/^\s*(?:✔ |ok \d+|# Subtest|at (?:.*\()?node:|ℹ (?:duration_ms|suites|cancelled|skipped|todo) )/.test(line))
     .join('\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -37,7 +37,16 @@ export function findRelatedTests(workspace, changed) {
   return workspace.files().filter(path => TEST.test(path) && mentions(workspace.contents(path) ?? ''));
 }
 
-const testCommand = path => `node ${TYPED.test(path) ? '--import tsx/esm ' : ''}--test ${quote(path)}`;
+const testCommand = (path, written = quote(path)) => `node ${TYPED.test(path) ? '--import tsx/esm ' : ''}--test ${written}`;
+/** The start of a short test of this repository, next to a file that the job names where there is one. */
+export function showTest(workspace, goal) {
+  const tests = workspace.files().filter(path => TEST.test(path)).map(path => ({path, text: workspace.contents(path) ?? ''})).sort((a, b) => a.text.length - b.text.length);
+  const named = tests.find(({path}) => goal.includes(path.replace(TEST, '.')));
+  const example = named ?? tests.find(({text}) => text.includes('node:test')) ?? tests[0];
+  if (!example) return '';
+  return `\n\nTests here look like this one. Run it with: ${testCommand(example.path, example.path)}\n${example.text.split('\n').slice(0, 10).map(line => line.slice(0, 160)).join('\n')}`;
+}
+
 const late = result => result.timedOut ? ' (it did not finish in time)' : '';
 
 // Each check looks at the change and returns nothing when it is fine, or {name, feedback} for the model.

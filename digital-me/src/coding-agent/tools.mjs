@@ -60,7 +60,7 @@ export function createTools({job, workspace, sandbox, commandLimit = 40, now = D
     const result = await sandbox.run(line, {timeoutMs: 110_000, signal: stop});
     const seconds = Math.round(result.durationMs / 1000);
     const head = result.timedOut ? `Stopped after ${seconds} s, because it ran too long.` : `Exit code ${result.exitCode} after ${seconds} s.`;
-    return {ok: result.exitCode === 0 && !result.timedOut, text: `${line === script ? '' : `Ran as: ${line}\n`}${head}\n${condense(result.output, 5_000)}`.trim()};
+    return {ok: result.exitCode === 0 && !result.timedOut, text: `${line === script ? '' : `Ran as: ${line}\n`}${head}\n${condense(result.output, 3_500)}`.trim()};
   }
   const handlers = {
     list_files: workspace.list, search: workspace.search, read_file: workspace.read, edit_file: workspace.edit,
