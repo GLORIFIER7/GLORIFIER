@@ -37,7 +37,7 @@ function collect(answer, event) {
   if (timings) answer.speed = {read: timings.prompt_per_second, write: timings.predicted_per_second};
 }
 
-export function createModel({endpoint, temperature = 0.2, maxTokens = 2_000, silenceMs = 1_800_000}) {
+export function createModel({endpoint, maxTokens = 2_000, silenceMs = 1_800_000}) {
   const origin = localAddress(endpoint);
 
   // node:http, because fetch gives up after five minutes without headers, and a small machine can
@@ -75,7 +75,7 @@ export function createModel({endpoint, temperature = 0.2, maxTokens = 2_000, sil
       return {model: String(entry.id ?? 'unknown'), contextTokens: Number(entry.meta?.n_ctx ?? entry.meta?.n_ctx_train) || null};
     },
 
-    async complete({messages, tools, signal}) {
+    async complete({messages, tools, signal, temperature = 0.2}) {
       const answer = {text: '', reasoning: '', calls: [], finish: null, model: 'unknown', usage: null, speed: null};
       let rest = '', done = false, failure = null;
       await send('/v1/chat/completions', {

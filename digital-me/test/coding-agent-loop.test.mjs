@@ -89,13 +89,15 @@ test('asks for a tool call when the model only talks, and stops when that does n
 
 test('asks again when the model server fails once, and stops when it keeps failing', async t => {
   const broken = {status: 500, body: JSON.stringify({error: {message: 'The model produced output that does not match the expected format'}})};
-  const {result, journal} = await start(t, [edit, broken, broken, addTest, done]);
+  const {result, journal, requests} = await start(t, [edit, broken, broken, broken, addTest, done]);
   assert.equal(result.status, 'ready', result.reason);
-  assert.equal(journal.text().match(/"type":"model\.failed"/g).length, 2);
+  assert.equal(journal.text().match(/"type":"model\.failed"/g).length, 3);
+  assert.ok(requests[2].temperature > requests[1].temperature, 'the same words again would fail again');
+  assert.match(requests[3].messages.at(-1).content, /could not be read.*one tool call/);
   const stopped = await start(t, () => broken);
   assert.equal(stopped.result.status, 'stopped');
   assert.match(stopped.result.reason, /does not match the expected format/);
-  assert.equal(stopped.requests.length, 3);
+  assert.equal(stopped.requests.length, 5);
 });
 
 test('hands over a change that passes the checks when the model stops before it calls finish', async t => {
@@ -103,6 +105,8 @@ test('hands over a change that passes the checks when the model stops before it 
   const script = [edit, addTest], whole = await start(t, (_, at) => script[at] ?? broken);
   assert.equal(whole.result.status, 'ready', whole.result.reason);
   assert.equal(whole.result.title, 'pageCount(11, 5) must be 3.');
+  const long = await start(t, (_, at) => script[at] ?? broken, {goal: 'The last page is missing when a list is not full. "pageCount(11, 5)" has to give 3, and so on.'});
+  assert.equal(long.result.title, 'The last page is missing when a list is not full.');
   assert.match(whole.result.summary, /stopped before.*answered 500.*whole job/s);
   assert.equal(whole.result.candidate.files.length, 2);
   const half = await start(t, (_, at) => [edit][at] ?? broken);

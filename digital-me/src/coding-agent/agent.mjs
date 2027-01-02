@@ -95,7 +95,7 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
     if (verdict.ok) {
       described = words;
       if ((reviews += 1) > limits.reviews) return {end: ['ready', null, {...words, checks: verdict.checks, candidate: workspace.candidate()}]};
-      return {reply: `The checks pass. Before the change goes out, compare it once with the job.\nThe job:\n${job.goal}\n\nYour change:\n${workspace.changes().diff.slice(0, 7_000)}\nIs every sentence of the job done? Is there anything in the change that does not belong there, such as a placeholder or a line that you did not mean to touch? If all is well, call finish again. If not, fix it first.`};
+      return {reply: `The checks pass. Before the change goes out, compare it once with the job.\nThe job:\n${job.goal}\n\nYour change:\n${workspace.changes().diff.slice(0, 7_000)}\nIs every sentence of the job done? What must stay as it is: does it still come out the same, also for odd input, and does a test show that? Is there anything in the change that does not belong there, such as a placeholder or a line that you did not mean to touch? If all is well, call finish again. If not, fix it first.`};
     }
     if (watch.refused()) return {end: ['stopped', `The change did not pass the checks after ${watch.finishes()} tries. ${verdict.feedback.split('\n')[0]}`, {checks: verdict.checks}]};
     return {reply: `Not done yet. ${verdict.feedback}`};
@@ -106,7 +106,7 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
     const verdict = await verifyChange({job, workspace, sandbox, signal}).catch(error => ({ok: false, checks: [], feedback: error.message}));
     journal.add('change.checked', {ok: verdict.ok, checks: verdict.checks, feedback: verdict.feedback});
     if (!verdict.ok) return end(status, reason, rest);
-    const words = described ?? {title: job.goal.split('\n')[0].slice(0, 120), summary: `The change passes the checks, but the model stopped before it described it (${reason}) Look whether it does the whole job.`};
+    const words = described ?? {title: job.goal.split(/\n|(?<=[.!?])\s/)[0].slice(0, 120), summary: `The change passes the checks, but the model stopped before it described it (${reason}) Look whether it does the whole job.`};
     return end('ready', null, {...words, checks: verdict.checks, candidate: workspace.candidate()});
   }
   async function useTool(name, args) {
@@ -134,16 +134,17 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
     return Object.hasOwn(own, asked.name) ? own[asked.name](args) : useTool(asked.name, args);
   }
 
-  /** A server on a small machine can fail once, for example on an answer that it can't read. So ask again. */
-  async function complete(messages, tries = 1) {
-    try { return await model.complete({messages, tools: definitions, signal}); } catch (error) {
-      if (signal?.aborted || tries === 3) throw error;
+  /** The server can't read every answer of the model. So ask again, with more freedom in the words, and say so after the second time. */
+  async function complete(conversation, tries = 1) {
+    try { return await model.complete({messages: conversation.messages(), tools: definitions, signal, temperature: [0.2, 0.6, 0.2, 0.6, 1][tries - 1]}); } catch (error) {
+      if (signal?.aborted || tries === 5) throw error;
       journal.add('model.failed', {step: steps, tries, reason: error.message});
-      return complete(messages, tries + 1);
+      if (tries === 2) conversation.say('user', 'Your last answer could not be read. Think briefly and answer with exactly one tool call.');
+      return complete(conversation, tries + 1);
     }
   }
   async function ask(conversation) {
-    const answer = await complete(conversation.messages());
+    const answer = await complete(conversation);
     served = answer.model;
     used.read += answer.usage?.prompt ?? 0;
     used.cached += answer.usage?.cached ?? 0;
