@@ -18,7 +18,7 @@ async function start(t, script, {files = {}, run, limits, kind, goal, probe = {o
   const stub = await startModelStub(t, script);
   const sandbox = {probe: () => Promise.resolve(probe), run: run ?? ((_, {replace} = {}) => Promise.resolve({exitCode: replace ? 1 : 0, timedOut: false, output: 'ok\n', durationMs: 10}))};
   const journal = createJournal({now: () => NOW});
-  const result = await runCodingJob({job: {...job, ...(kind ? {kind} : {}), ...(goal ? {goal} : {})}, workspace, sandbox, model: createModel({endpoint: stub.endpoint}), journal, limits, now: () => NOW});
+  const result = await runCodingJob({job: {...job, ...(kind ? {kind} : {}), ...(goal ? {goal} : {})}, workspace, sandbox, model: createModel({endpoint: stub.endpoint}), journal, limits: {reviews: 0, ...limits}, now: () => NOW});
   return {result, workspace, journal, requests: stub.requests};
 }
 const edit = call('edit_file', {path: 'src/pages.mjs', old_text: 'Math.floor', new_text: 'Math.ceil'});
@@ -50,6 +50,17 @@ test('shows at the start how tests look here, so that the model need not search 
   assert.match(text, /import \{ a \} from '\.\/a';/);
   assert.match(await first({goal: 'Add something new to this.'}), /--test src\/(?:lib\/a|pages)\.test\./, 'any short test will do when the job names no file');
   assert.doesNotMatch(await first({goal: 'What is a in src/lib/a.ts?', kind: 'question'}), /--test/);
+});
+
+test('lets the model compare its change with the job once before it hands the change over', async t => {
+  const {result, requests} = await start(t, [edit, addTest, done, call('edit_file', {path: 'src/pages.test.mjs', old_text: 'is 3', new_text: 'gives 3'}), done], {limits: {reviews: 1}});
+  assert.equal(result.status, 'ready', result.reason);
+  assert.equal(requests.length, 5);
+  const shown = requests[3].messages.at(-1).content;
+  assert.match(shown, /\+export const pageCount = \(total, size\) => Math\.ceil/);
+  assert.match(shown, /pageCount\(11, 5\) must be 3\./, 'the job stands beside the change');
+  assert.match(shown, /call finish again/);
+  assert.match(Buffer.from(result.candidate.files[1].contents, 'base64').toString(), /gives 3/);
 });
 
 test('sends a failed check back and goes on', async t => {

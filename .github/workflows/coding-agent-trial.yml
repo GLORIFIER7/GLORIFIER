@@ -12,7 +12,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: glorifier-coding-agent-exam-3
+  group: glorifier-coding-agent-exam-4
   cancel-in-progress: true
 
 env:
@@ -32,8 +32,10 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - { job: shared, runner: ubuntu-24.04, arch: x64 }
-          - { job: verdict, runner: ubuntu-24.04, arch: x64 }
+          - { job: mobile, runner: ubuntu-24.04, arch: x64 }
+          - { job: empty, runner: ubuntu-24.04, arch: x64 }
+          - { job: count, runner: ubuntu-24.04, arch: x64 }
+          - { job: words, runner: ubuntu-24.04, arch: x64 }
     name: ${{ matrix.job }} on ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 200

@@ -96,6 +96,23 @@ test('takes the marks of a patch out of new text', t => {
   assert.equal(readFileSync(join(root, 'a.mjs'), 'utf8'), 'one();\ntwo();\nthree();\n', 'also when the marks are in the file already');
 });
 
+test('tidies what a patch leaves behind: context lines, indentation, spaces and empty lines at the end', t => {
+  const code = 'function run() {\n  const a = 1;\n  return a;\n}\n', {root, workspace} = open(t, {'a.mjs': code, 'b.md': '- one\n'});
+  const text = name => readFileSync(join(root, name), 'utf8');
+  workspace.replace({path: 'a.mjs', start: 3, end: 4, new_text: '   return a;\n }\n+\n+run();  '});
+  assert.equal(text('a.mjs'), `${code}\nrun();\n`, 'context lines are known from the whole file');
+  workspace.edit({path: 'a.mjs', old_text: '  const a = 1;\n', new_text: '   const a = 1;\n   const b = [\n     2,\n   ];\n'});
+  assert.match(text('a.mjs'), /\{\n {2}const a = 1;\n {2}const b = \[\n {4}2,\n {2}\];\n {2}return/, 'one space too many on every line');
+  workspace.insert({path: 'a.mjs', after: 0, new_text: '/**\n * Words.\n */'});
+  assert.match(text('a.mjs'), /^\/\*\*\n \* Words\.\n \*\/\nfunction/, 'a comment keeps its odd spaces');
+  workspace.edit({path: 'a.mjs', old_text: 'run();\n', new_text: 'run();\n\n\n'});
+  assert.ok(text('a.mjs').endsWith('run();\n') && !text('a.mjs').endsWith('\n\n'));
+  workspace.write({path: 'c.mjs', content: 'const c = 1; \n\n'});
+  assert.equal(text('c.mjs'), 'const c = 1;\n');
+  workspace.edit({path: 'b.md', old_text: '- one', new_text: '- one  \n  more'});
+  assert.equal(text('b.md'), '- one  \n  more\n', 'two spaces at a line end mean something in Markdown');
+});
+
 test('changes lines by their number', t => {
   const {root, workspace} = open(t, {'a.mjs': 'one();\ntwo();\nthree();\n', 'CLAUDE.md': 'rules\n'});
   const text = () => readFileSync(join(root, 'a.mjs'), 'utf8');

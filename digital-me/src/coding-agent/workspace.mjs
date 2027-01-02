@@ -101,7 +101,8 @@ export function openWorkspace(directory) {
     if (file.error) return file;
     return isWritable(file.path) ? {...file, text: unix(file.text), crlf: file.text.includes('\r\n')} : {error: closed(file.path)};
   }
-  function save(file, next, line, added, gone = '') {
+  function save(file, changed, line, added, gone = '') {
+    const next = file.text.endsWith('\n\n') ? changed : changed.replace(/\n{2,}$/, '\n');
     if (Buffer.byteLength(next) > MAX_FILE_BYTES) return bad('The file would become too large.');
     if (containsCredential(added)) return bad('new_text looks like it holds a credential. Read secrets from the environment instead.');
     if (!store(file.path, file.crlf ? next.replace(/\n/g, '\r\n') : next, regular(file.path).entry.mode & 0o777)) return bad(`${file.path} can't be written.`);
@@ -114,7 +115,7 @@ export function openWorkspace(directory) {
     const lines = linesOf(file.text);
     if (start < 1 || end > lines.length || start > lines.length + 1) return bad(`There is no such line. ${file.path} has ${lines.length} lines.`);
     const removed = lines.slice(start - 1, end).join('\n');
-    const text = withoutPatchMarks(withoutNumbers(unix(added)), removed).replace(/\n$/, '');
+    const text = tidy(withoutNumbers(`${unix(added)}\n`), file).replace(/\n{1,2}$/, '');
     lines.splice(start - 1, Math.max(0, end - start + 1), ...(added === '' ? [] : text.split('\n')));
     const next = `${lines.join('\n')}\n`;
     return next === file.text ? bad('The new lines are the same as the old ones, so nothing would change.') : save(file, next, start, text, removed);
@@ -181,7 +182,7 @@ export function openWorkspace(directory) {
     edit({path, old_text: before, new_text: after}) {
       const file = open(path);
       if (file.error) return file.error;
-      const {text} = file, {wanted, replacement} = fitToFile(text, unix(before), unix(after));
+      const {text} = file, {wanted, replacement} = fitToFile(file, unix(before), unix(after));
       if (!wanted.trim()) return bad('old_text must hold the text to replace. To add lines, use insert_lines.');
       if (wanted === replacement) return bad('old_text and new_text are the same, so nothing would change.');
       const places = placesOf(text, wanted), lineAt = at => text.slice(0, at).split('\n').length;
@@ -215,8 +216,9 @@ export function openWorkspace(directory) {
       if (git(['check-ignore', '-q', '--', clean], {allow: [0, 1]}).status === 0) return bad(`${clean} is ignored by git, so it would not be part of the change. Choose another place.`);
       if (Buffer.byteLength(content) > MAX_WRITE_BYTES || content.includes('\0')) return bad('Write text of at most 60 kB, or split it into several files.');
       if (containsCredential(content)) return bad('The content looks like it holds a credential. Read secrets from the environment instead.');
-      if (!store(clean, content.endsWith('\n') || content === '' ? content : `${content}\n`)) return bad(`${clean} can't be written.`);
-      return good(`Wrote ${clean}, ${content.replace(/\n$/, '').split('\n').length} lines.`);
+      const text = content === '' ? '' : withoutSpacesAtEnd(`${unix(content)}\n`, clean).replace(/\n+$/, '\n');
+      if (!store(clean, text)) return bad(`${clean} can't be written.`);
+      return good(`Wrote ${clean}, ${linesOf(text).length} lines.`);
     },
 
     remove({path}) {
@@ -295,23 +297,32 @@ function entriesOf(folder, inside) {
 
 const linesOf = text => text.replace(/\n$/, '').split('\n');
 const withoutNumbers = text => linesOf(text).every(line => NUMBERED.test(line)) ? text.split('\n').map(line => line.replace(NUMBERED, '')).join('\n') : text;
-/** A model at times writes new text as a patch, with a plus in front of the added lines. */
-function withoutPatchMarks(text, old) {
-  const known = new Set(old.split('\n').filter(line => !line.startsWith('+'))), lines = text.split('\n');
+/** A model at times writes new text as a patch: a plus in front of added lines, a space in front of the others. */
+function withoutPatchMarks(text, file) {
+  const known = new Set(file.split('\n').filter(line => !line.startsWith('+'))), lines = text.split('\n');
   const marked = line => line.startsWith('+') || /^[- ]/.test(line) && known.has(line.slice(1));
   const fresh = lines.filter(line => line && !known.has(line));
   // The first line often goes without its mark, because it stands right after the quote.
   if (!fresh.some(line => line.startsWith('+')) || !fresh.every((line, at) => at === 0 || marked(line))) return text;
   return lines.filter(line => known.has(line) || !(line.startsWith('-') && marked(line))).map(line => known.has(line) || !marked(line) ? line : line.slice(1)).join('\n');
 }
+const isOdd = line => (line.length - line.trimStart().length) % 2 === 1;
+const indented = text => text.split('\n').filter(line => line.trim() && !line.trimStart().startsWith('*'));
+/** Where a whole file is indented by even steps, new text with one space too many on every line loses it. */
+function withUsualIndent(text, file) {
+  if (indented(file).some(isOdd) || !indented(text).length || !indented(text).every(isOdd)) return text;
+  return text.split('\n').map(line => isOdd(line) && !line.trimStart().startsWith('*') ? line.slice(1) : line).join('\n');
+}
+const withoutSpacesAtEnd = (text, path) => /\.mdx?$/.test(path) ? text : text.replace(/[ \t]+(?=\n)/g, '');
+const tidy = (added, {path, text}) => withoutSpacesAtEnd(withUsualIndent(withoutPatchMarks(added, text), text), path);
 /** Copied line numbers and lost or added spaces at line ends are the other usual slips of a model. */
-function fitToFile(text, before, after) {
-  const replacement = withoutPatchMarks(after, before);
-  if (text.includes(before)) return {wanted: before, replacement};
+function fitToFile(file, before, after) {
+  const {text} = file;
+  if (text.includes(before)) return {wanted: before, replacement: tidy(after, file)};
   const plain = withoutNumbers(before), loose = value => value.split('\n').map(line => line.trimEnd()).join('\n');
   return {
     wanted: !text.includes(plain) && loose(text) === text ? loose(plain) : plain,
-    replacement: plain === before ? replacement : withoutNumbers(after),
+    replacement: tidy(plain === before ? after : withoutNumbers(after), file),
   };
 }
 function placesOf(text, wanted) {

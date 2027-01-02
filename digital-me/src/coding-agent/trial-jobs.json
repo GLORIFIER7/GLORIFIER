@@ -33,5 +33,15 @@
     "name": "count",
     "kind": "feature",
     "goal": "Show on the Agent Network screen (src/components/AgentNetworkDashboard.tsx) how many agents the search found, above the cards, once the list has been read without a problem. Put the words into a new function agentCountWords(shown: number, total: number): string in src/lib/screen-results.ts and use it on the screen. When all agents are shown it says \"12 agents\", with \"1 agent\" for one. When some are left out it says \"3 of 12 agents\", with \"0 of 1 agent\" when the total is one. Add a test for the words."
+  },
+  {
+    "name": "mobile",
+    "kind": "fix",
+    "goal": "The payout form refuses a GCash number that is typed with the country code. \"+63 917 123 4567\" and \"639171234567\" are the same number as \"09171234567\", so normalizeGcashNumber in src/lib/payout-destination.ts has to turn both into the local form that starts with 09. Numbers that are already in the local form, and text that is no Philippine mobile number, must come out as they do now, and isValidGcashNumber must go on refusing wrong numbers."
+  },
+  {
+    "name": "empty",
+    "kind": "feature",
+    "goal": "On the Agent Network screen (src/components/AgentNetworkDashboard.tsx) the empty message says \"No matching agents discovered yet.\" even when nothing was typed into the two boxes. When both boxes are empty it should say \"No agents are registered yet.\" instead. A box that holds only spaces counts as empty. Put the words into a new function noAgentsMessage(query: string, capability: string): string in src/lib/screen-results.ts, use it on the screen in place of the fixed text, and add a test for the words. When the message appears must not change."
   }
 ]
