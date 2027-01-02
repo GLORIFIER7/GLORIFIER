@@ -123,7 +123,7 @@ async function work({job, grant, workspace, sandbox, model, journal, limits, dea
     if (verdict.ok) {
       passed ??= {step: steps, words, checks: verdict.checks, candidate: workspace.candidate()};
       if ((reviews += 1) > limits.reviews) return {end: ['ready', null, {...words, checks: verdict.checks, candidate: workspace.candidate()}]};
-      return {reply: `The checks pass. Before the change goes out, compare it once with the job.\nThe job:\n${job.goal}\n\nYour change:\n${workspace.changes().diff.slice(0, 7_000)}\nIs every sentence of the job done? What must stay as it is: does it still come out the same, also for odd input, and does a test show that? Is there anything in the change that does not belong there, such as a placeholder or a line that you did not mean to touch? If all is well, call finish again. If not, fix it first.`};
+      return {reply: `The checks pass. Before the change goes out, compare it once with the job.\nThe job:\n${job.goal}\n\nYour change:\n${workspace.changes().diff.slice(0, 7_000)}\nIs every sentence of the job done? What must stay as it is: does it still come out the same, also for odd input, and does a test show that? Is there anything in the change that does not belong there, such as a placeholder or a line that you did not mean to touch?${verdict.hint ? `\n${verdict.hint}\n` : ' '}If all is well, call finish again. If not, fix it first.`};
     }
     if (watch.refused()) return {end: ['stopped', `The change did not pass the checks after ${watch.finishes()} tries. ${verdict.feedback.split('\n')[0]}`, {checks: verdict.checks}]};
     return {reply: `Not done yet. ${verdict.feedback}`};

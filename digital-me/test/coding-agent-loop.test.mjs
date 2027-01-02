@@ -64,6 +64,17 @@ test('lets the model compare its change with the job once before it hands the ch
   assert.match(Buffer.from(result.candidate.files[1].contents, 'base64').toString(), /gives 3/);
 });
 
+test('asks the model in the second look to move a test that GitHub would not run', async t => {
+  const files = {'.github/workflows/ci.yml': 'run: node --test src/screens.test.mjs\n', 'src/screens.test.mjs': "import {pageCount} from './pages.mjs';\n// here\n"};
+  const text = "import {pageCount} from './pages.mjs';\npageCount(11, 5);\n", write = call('write_file', {path: 'src/new.test.mjs', content: text});
+  const move = [call('edit_file', {path: 'src/screens.test.mjs', old_text: '// here', new_text: 'pageCount(11, 5);'}), call('delete_file', {path: 'src/new.test.mjs'})];
+  const {result, requests} = await start(t, [edit, write, done, ...move, done], {files, limits: {reviews: 1}});
+  assert.equal(result.status, 'ready', result.reason);
+  assert.match(requests[3].messages.at(-1).content, /Move your test into src\/screens\.test\.mjs[\s\S]*call finish again/);
+  assert.deepEqual(result.candidate.files.map(file => file.path), ['src/pages.mjs', 'src/screens.test.mjs']);
+  assert.ok(!result.checks.some(({name}) => name.endsWith('on GitHub')));
+});
+
 test('keeps the change that passed when the second look spoils it or does not end', async t => {
   const spoil = call('revert_file', {path: 'src/pages.test.mjs'}), limits = {reviews: 1, reviewSteps: 3};
   const spoiled = await start(t, (_, at) => [edit, addTest, done, spoil][at] ?? {status: 500, body: ''}, {limits});
