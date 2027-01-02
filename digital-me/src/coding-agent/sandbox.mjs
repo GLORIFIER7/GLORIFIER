@@ -79,7 +79,7 @@ function collector() {
 }
 
 /** `modules` is the folder of installed packages. They stay readable and can't be changed. */
-export function createSandbox({workspace, bwrap = 'bwrap', modules = join(workspace.root, 'node_modules')}) {
+export function createSandbox({workspace, bwrap = 'bwrap', modules: installed = join(workspace.root, 'node_modules')}) {
   const {root, base, gitPlaces} = workspace;
   const present = path => existsSync(path) ? path : null;
 
@@ -110,7 +110,7 @@ export function createSandbox({workspace, bwrap = 'bwrap', modules = join(worksp
   }
 
   async function execute(command, {timeoutMs, signal, replace = new Map()}) {
-    const mounts = {modules: present(modules), objects: present(gitPlaces.objects)};
+    const mounts = {modules: present(installed), objects: present(gitPlaces.objects)};
     const copy = copyFiles(replace, mounts);
     const started = Date.now();
     try {

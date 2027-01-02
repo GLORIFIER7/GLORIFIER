@@ -3,7 +3,7 @@ import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import test from 'node:test';
-import {makeRepository} from './fixtures/coding-agent-repository.mjs';
+import {makeRepository, withOtherGit} from './fixtures/coding-agent-repository.mjs';
 
 // These tests drive the extension with a stand-in for the editor and for the coding agent. They
 // show that the extension works as written. Nobody has tried it in a real VS Code yet.
@@ -63,8 +63,11 @@ test('runs the agent, shows its steps and the change, and applies it only on the
   assert.deepEqual(seen.opened, [join(root, 'change.patch')]);
   assert.deepEqual(seen.messages[0], ['Count the last page', 'Put it into my files']);
   assert.equal(readFileSync(join(root, 'src/pages.mjs'), 'utf8'), 'floor\n');
-  const yes = editor(root, {button: 'Put it into my files'});
+  const yes = editor(root, {button: 'Put it into my files'}), {path, ran} = withOtherGit(t), before = process.env.PATH;
+  t.after(() => { process.env.PATH = before; });
+  process.env.PATH = path;
   await createCommands(yes.vscode)['glorifier.askForChange']();
+  assert.ok(!ran(), 'a program called git that stands in front of the real one');
   assert.equal(readFileSync(join(root, 'src/pages.mjs'), 'utf8'), 'ceil\n');
 });
 

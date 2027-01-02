@@ -55,7 +55,7 @@ export async function runLocal(args, {cwd = process.cwd(), output = console.log,
   const event = value => { if (json) output(JSON.stringify(value)); };
   const fail = reason => { if (json) event({type: 'ended', status: 'stopped', reason}); else error(reason); return 1; };
 
-  const git = (folder, ...rest) => spawnSync('git', ['-C', folder, ...rest], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024});
+  const git = (folder, ...rest) => spawnSync('/usr/bin/git', ['-C', folder, ...rest], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024});
   const top = git(cwd, 'rev-parse', '--show-toplevel');
   if (top.status !== 0) return fail('Start this inside a git repository with at least one commit.');
   const root = top.stdout.trim(), folder = mkdtempSync(join(tmpdir(), 'glorifier-code-')), copy = join(folder, 'work');

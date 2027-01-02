@@ -54,7 +54,7 @@ exports.createCommands = vscode => {
 
     log(`${choice.label}: ${goal}`);
     const {event, trouble} = await vscode.window.withProgress({location: vscode.ProgressLocation.Notification, title: 'GLORIFIER is at work', cancellable: true}, (progress, token) => runAgent({
-      node: settings.get('nodePath'), cli, cwd: folder, args: ['code', choice.kind, goal, '--model', settings.get('modelEndpoint'), '--json'],
+      node: settings.get('nodePath') || 'node', cli, cwd: folder, args: ['code', choice.kind, goal, '--model', settings.get('modelEndpoint'), '--json'],
       onStep: text => { progress.report({message: text}); log(text); }, onCancel: stop => token.onCancellationRequested(stop),
     }));
     if (!event) return vscode.window.showErrorMessage(`The coding agent ended without an answer. ${trouble.split('\n')[0]}`.trim());
@@ -64,7 +64,7 @@ exports.createCommands = vscode => {
     log(event.summary);
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(event.patch)));
     if (await vscode.window.showInformationMessage(event.title, APPLY) !== APPLY) return undefined;
-    const problem = await new Promise(resolve => execFile('git', ['-C', folder, 'apply', '--whitespace=nowarn', event.patch], (error, _, text) => resolve(error ? text || error.message : null)));
+    const problem = await new Promise(resolve => execFile('/usr/bin/git', ['-C', folder, 'apply', '--whitespace=nowarn', event.patch], (error, _, text) => resolve(error ? text || error.message : null)));
     return problem
       ? vscode.window.showErrorMessage(`The change does not fit your files as they are now, so nothing was changed. ${problem.split('\n')[0]}`)
       : vscode.window.showInformationMessage('The change is in your files. Nothing was committed.');

@@ -4,10 +4,11 @@ import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirS
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {runCli} from '../../scripts/glorifier-cli.mjs';
 import {readLocalCommand, runLocal} from '../src/coding-agent/local.mjs';
 import {call, startModelStub} from './fixtures/coding-agent-model-stub.mjs';
-import {makeRepository} from './fixtures/coding-agent-repository.mjs';
+import {makeRepository, withOtherGit} from './fixtures/coding-agent-repository.mjs';
 
 const sealed = spawnSync('bwrap', ['--unshare-all', '--unshare-user', '--ro-bind', '/', '/', 'true']).status === 0;
 const needs = {skip: sealed ? false : 'bubblewrap is not available on this machine'};
@@ -102,6 +103,14 @@ test('is a command of the glorifier tool, and says what is missing', async t => 
   assert.match(silent.join('\n'), sealed ? /model server/i : /sealed box/);
   assert.equal(worktrees(root), 1);
   assert.ok(!readdirSync(root).includes('.glorifier'));
+});
+
+test('never runs a program called git that stands in front of the real one', needs, t => {
+  const root = project(t), {path, ran} = withOtherGit(t);
+  const {status, stderr} = spawnSync(process.execPath, [fileURLToPath(new URL('../../scripts/glorifier-cli.mjs', import.meta.url)), 'code', 'fix', 'pageCount(11, 5) must be 3', '--model', 'http://127.0.0.1:9'], {cwd: root, encoding: 'utf8', env: {...process.env, PATH: path}});
+  assert.equal(status, 1);
+  assert.match(stderr, /model server/i);
+  assert.ok(!ran());
 });
 
 test('says that the npm package does not hold the agent', t => {

@@ -11,6 +11,11 @@ import {jobFromCommand} from './command.mjs';
 export const PRINCIPAL = 'agent:glorifier-coder';
 const HOURS = 12; // A job can wait for the one before it, and then work for five hours.
 
+const grantFor = (job, {grantId, now}) => ({
+  grantId, principal: PRINCIPAL, missionId: job.id, base: job.base,
+  expiresAt: `${new Date(now() + HOURS * 3_600_000).toISOString().slice(0, 19)}Z`, revoked: false, evidence: 'VERIFIED', zeroCost: true,
+});
+
 export async function issueGrant({env, event, mission, token, now = Date.now, fetcher}) {
   const job = jobFromCommand({env, event});
   if (mission !== job.id) throw Error('The mission ledger has not admitted this command in this run.');
@@ -18,11 +23,6 @@ export async function issueGrant({env, event, mission, token, now = Date.now, fe
   if (target.status !== 'TARGET_VERIFIED' || target.sourceSnapshotSha !== job.base) throw Error('GitHub does not show this command any more.');
   return grantFor(job, {grantId: target.id, now});
 }
-
-const grantFor = (job, {grantId, now}) => ({
-  grantId, principal: PRINCIPAL, missionId: job.id, base: job.base,
-  expiresAt: `${new Date(now() + HOURS * 3_600_000).toISOString().slice(0, 19)}Z`, revoked: false, evidence: 'VERIFIED', zeroCost: true,
-});
 
 /** The permission of a person who starts the agent in a terminal on their own machine: it is for that one job in a second checkout, and Ctrl+C takes it back. */
 export const grantLocally = (job, now = Date.now) => grantFor(job, {grantId: `terminal:${job.id}`, now});
