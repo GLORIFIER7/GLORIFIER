@@ -121,8 +121,16 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
     return Object.hasOwn(own, asked.name) ? own[asked.name](args) : useTool(asked.name, args);
   }
 
+  /** A server on a small machine can fail once, for example on an answer that it can't read. So ask again. */
+  async function complete(messages, tries = 1) {
+    try { return await model.complete({messages, tools: definitions, signal}); } catch (error) {
+      if (signal?.aborted || tries === 3) throw error;
+      journal.add('model.failed', {step: steps, tries, reason: error.message});
+      return complete(messages, tries + 1);
+    }
+  }
   async function ask(conversation) {
-    const answer = await model.complete({messages: conversation.messages(), tools: definitions, signal});
+    const answer = await complete(conversation.messages());
     served = answer.model;
     used.read += answer.usage?.prompt ?? 0;
     used.cached += answer.usage?.cached ?? 0;

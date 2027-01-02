@@ -22,6 +22,8 @@ function show(event) {
   }
   if (event.type === 'change.checked') return {type: 'checked', ok: event.ok, checks: event.checks, feedback: event.feedback.slice(0, 1_500)};
   if (event.type === 'box.checked') return {type: 'box', ok: event.ok, failures: event.failures};
+  if (event.type === 'model.failed') return {type: 'again', step: event.step, reason: event.reason};
+  if (event.type === 'context.shortened') return {type: 'shortened', kept: event.kept};
   return null;
 }
 

@@ -76,6 +76,17 @@ test('asks for a tool call when the model only talks, and stops when that does n
   assert.equal(stopped.requests.length, 3);
 });
 
+test('asks again when the model server fails once, and stops when it keeps failing', async t => {
+  const broken = {status: 500, body: JSON.stringify({error: {message: 'The model produced output that does not match the expected format'}})};
+  const {result, journal} = await start(t, [edit, broken, broken, addTest, done]);
+  assert.equal(result.status, 'ready', result.reason);
+  assert.equal(journal.text().match(/"type":"model\.failed"/g).length, 2);
+  const stopped = await start(t, () => broken);
+  assert.equal(stopped.result.status, 'stopped');
+  assert.match(stopped.result.reason, /does not match the expected format/);
+  assert.equal(stopped.requests.length, 3);
+});
+
 test('stops a model that goes round in circles', async t => {
   const {result, requests} = await start(t, () => call('search', {text: 'nothing like this'}));
   assert.equal(result.status, 'stopped');

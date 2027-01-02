@@ -87,8 +87,13 @@ test('takes the marks of a patch out of new text', t => {
   assert.equal(readFileSync(join(root, 'a.mjs'), 'utf8'), 'one();\ntwo();\n  more();\n\nthree();\n');
   workspace.edit({path: 'a.mjs', old_text: 'one();\ntwo();', new_text: '-one();\n+first();\n two();'});
   assert.equal(readFileSync(join(root, 'a.mjs'), 'utf8'), 'first();\ntwo();\n  more();\n\nthree();\n');
-  workspace.edit({path: 'a.mjs', old_text: 'three();', new_text: 'three();\nconst sum = 1\n+ 2;'});
-  assert.match(readFileSync(join(root, 'a.mjs'), 'utf8'), /const sum = 1\n\+ 2;/, 'a plus that is code stays');
+  workspace.edit({path: 'a.mjs', old_text: 'three();', new_text: 'const sum = 1\n  + 2;'});
+  assert.match(readFileSync(join(root, 'a.mjs'), 'utf8'), /const sum = 1\n {2}\+ 2;/, 'a plus that is code stays');
+  workspace.edit({path: 'a.mjs', old_text: 'const sum = 1\n  + 2;', new_text: 'const sum = ready\n+  ? 1\n+  : 2;'});
+  assert.match(readFileSync(join(root, 'a.mjs'), 'utf8'), /const sum = ready\n {2}\? 1\n {2}: 2;/, 'also when only the first line has no mark');
+  writeFileSync(join(root, 'a.mjs'), 'one();\n+two();\n+three();\n');
+  workspace.replace({path: 'a.mjs', start: 2, end: 3, new_text: '+two();\n+three();'});
+  assert.equal(readFileSync(join(root, 'a.mjs'), 'utf8'), 'one();\ntwo();\nthree();\n', 'also when the marks are in the file already');
 });
 
 test('changes lines by their number', t => {

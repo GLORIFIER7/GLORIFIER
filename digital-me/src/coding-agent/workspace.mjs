@@ -296,10 +296,12 @@ const linesOf = text => text.replace(/\n$/, '').split('\n');
 const withoutNumbers = text => linesOf(text).every(line => NUMBERED.test(line)) ? text.split('\n').map(line => line.replace(NUMBERED, '')).join('\n') : text;
 /** A model at times writes new text as a patch, with a plus in front of the added lines. */
 function withoutPatchMarks(text, old) {
-  const known = new Set(old.split('\n')), fresh = text.split('\n').filter(line => line && !known.has(line));
+  const known = new Set(old.split('\n').filter(line => !line.startsWith('+'))), lines = text.split('\n');
   const marked = line => line.startsWith('+') || /^[- ]/.test(line) && known.has(line.slice(1));
-  if (!fresh.some(line => line.startsWith('+')) || !fresh.every(marked)) return text;
-  return text.split('\n').filter(line => known.has(line) || !line.startsWith('-')).map(line => known.has(line) ? line : line.slice(1)).join('\n');
+  const fresh = lines.filter(line => line && !known.has(line));
+  // The first line often goes without its mark, because it stands right after the quote.
+  if (!fresh.some(line => line.startsWith('+')) || !fresh.every((line, at) => at === 0 || marked(line))) return text;
+  return lines.filter(line => known.has(line) || !(line.startsWith('-') && marked(line))).map(line => known.has(line) || !marked(line) ? line : line.slice(1)).join('\n');
 }
 /** Copied line numbers and lost or added spaces at line ends are the other usual slips of a model. */
 function fitToFile(text, before, after) {
