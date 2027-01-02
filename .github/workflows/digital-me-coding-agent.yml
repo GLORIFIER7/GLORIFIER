@@ -26,14 +26,15 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
-    runs-on: ubuntu-24.04-arm
+    # The Intel and AMD runners read a long conversation about twice as fast as the Arm ones.
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
       status: ${{ steps.work.outputs.status }}
       candidate: ${{ steps.work.outputs.candidate }}
     env:
       LLAMA_BUILD: b12939
-      LLAMA_SHA256: 5053685e9da677cd272417ce2cc219dbf6667b004b71263a22d54c206bc2a1c8
+      LLAMA_SHA256: eebe8be35ecdb31d4c34ee1c80bcc3e8b197c5373874a37818e170d60679cdd6
       # gpt-oss-20b, open weights under Apache 2.0, at a fixed revision.
       MODEL_URL: https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/41e8a94d15d62070b36cf4553a0250717ecf46b8/gpt-oss-20b-MXFP4.gguf
       MODEL_SHA256: 27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901
@@ -70,7 +71,7 @@ jobs:
       - name: Get the model and its server
         run: |
           set -euo pipefail
-          curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/llama.tar.gz" "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_BUILD/llama-$LLAMA_BUILD-bin-ubuntu-arm64.tar.gz"
+          curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/llama.tar.gz" "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_BUILD/llama-$LLAMA_BUILD-bin-ubuntu-x64.tar.gz"
           echo "$LLAMA_SHA256  $RUNNER_TEMP/llama.tar.gz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/llama" && tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama"
           curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/model.gguf" "$MODEL_URL"
@@ -80,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/llama/llama-$LLAMA_BUILD/llama-server" -m "$RUNNER_TEMP/model.gguf" --alias gpt-oss-20b \
-            --host 127.0.0.1 --port 8080 -c 24576 -np 1 -t 4 --jinja > "$RUNNER_TEMP/server.log" 2>&1 &
+            --host 127.0.0.1 --port 8080 -c 24576 -np 1 -t 4 --jinja -fa off -ctk f32 -ctv f32 -cram 0 > "$RUNNER_TEMP/server.log" 2>&1 &
           for _ in $(seq 1 180); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
           set +e
           node agent/digital-me/src/coding-agent/cli.mjs --job "$RUNNER_TEMP/job.json" --repository work \

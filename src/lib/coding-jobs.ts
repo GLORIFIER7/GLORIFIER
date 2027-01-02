@@ -7,6 +7,7 @@ const REPOSITORY = 'https://github.com/GLORIFIER7/GLORIFIER';
 /** One list for each state, because every comment on GitHub leaves a run behind and would push the jobs out of a single list. */
 export const CODING_RUN_LISTS = ['queued', 'in_progress', 'waiting', 'success', 'failure'].map(status =>
   `https://api.github.com/repos/GLORIFIER7/GLORIFIER/actions/workflows/digital-me-coding-intake.yml/runs?event=issue_comment&per_page=20&status=${status}`);
+export const CODING_DRAFTS_URL = 'https://api.github.com/repos/GLORIFIER7/GLORIFIER/pulls?state=all&per_page=50';
 /** The workflow puts this in front of the name of a run that does a coding job. */
 const JOB_NAME = 'Coding job: ';
 
@@ -56,4 +57,27 @@ export function parseCodingRuns(lists: unknown[]): CodingRun[] | null {
     }
   }
   return [...jobs.values()].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+}
+
+export type CodingDraft = { number: number; title: string; state: string; url: string };
+
+function draftState({ state, draft, merged_at: mergedAt }: Record<string, unknown>): string {
+  if (mergedAt) return 'Merged';
+  if (state !== 'open') return 'Closed without merging';
+  return draft === true ? 'Draft, waits for your go-ahead' : 'In review';
+}
+
+/** The pull requests that the coding agent opened, or null when GitHub gave no readable list. */
+export function parseCodingDrafts(value: unknown): CodingDraft[] | null {
+  if (!Array.isArray(value)) return null;
+  const drafts: CodingDraft[] = [];
+  for (const entry of value) {
+    const pull = (entry ?? {}) as Record<string, unknown>;
+    const author = (pull.user as { login?: unknown } | null)?.login, branch = (pull.head as { ref?: unknown } | null)?.ref;
+    if (author !== 'glorifier-digital-me[bot]' || typeof branch !== 'string' || !branch.startsWith('digital-me/code-')) continue;
+    const { number, title, html_url: url } = pull;
+    if (typeof number !== 'number' || typeof title !== 'string' || url !== `${REPOSITORY}/pull/${number}`) return null;
+    drafts.push({ number, title, state: draftState(pull), url });
+  }
+  return drafts;
 }

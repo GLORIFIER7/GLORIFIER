@@ -343,12 +343,14 @@ test('the coding form warns that the text becomes public and gives no link befor
 
 test('the list of coding jobs tells no answer, an empty list and a job apart', () => {
   const list = (props: Parameters<typeof CodingRunList>[0]) => renderToStaticMarkup(createElement(CodingRunList, props));
-  assert.match(list({ runs: null, failed: true }), /did not give the list/);
-  assert.match(list({ runs: null, failed: false }), /Reading the list/);
-  assert.match(list({ runs: [], failed: false }), /No coding job yet/);
+  assert.match(list({ runs: null, drafts: null, failed: true }), /did not give the list/);
+  assert.match(list({ runs: null, drafts: null, failed: false }), /Reading the list/);
+  assert.match(list({ runs: [], drafts: [], failed: false }), /No coding job yet/);
   const url = 'https://github.com/GLORIFIER7/GLORIFIER/actions/runs/5';
-  const one = list({ runs: [{ id: 5, title: 'Count <b>all</b>', state: 'At work', url, startedAt: '2027-01-02T05:00:00Z' }], failed: false });
+  const one = list({ runs: [{ id: 5, title: 'Count <b>all</b>', state: 'At work', url, startedAt: '2027-01-02T05:00:00Z' }], drafts: [{ number: 1701, title: 'Count <i>it</i>', state: 'In review', url: 'https://github.com/GLORIFIER7/GLORIFIER/pull/1701' }], failed: false });
   assert.match(one, /Count &lt;b&gt;all&lt;\/b&gt;/);
   assert.match(one, /At work/);
   assert.ok(one.includes(`href="${url}"`));
+  assert.ok(one.indexOf('pull/1701') > 0 && one.indexOf('pull/1701') < one.indexOf(url), 'a draft to look at comes before the runs');
+  assert.match(one, /Count &lt;i&gt;it&lt;\/i&gt;<\/a>.*In review/);
 });

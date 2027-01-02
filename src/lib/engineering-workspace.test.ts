@@ -7,7 +7,7 @@ import {
   parseGitHubMainRevision,
 } from './engineering-workspace.ts';
 import { readFileSync } from 'node:fs';
-import { CODING_KINDS, CODING_RUN_LISTS, codingIssueUrl, parseCodingRuns } from './coding-jobs.ts';
+import { CODING_KINDS, CODING_RUN_LISTS, codingIssueUrl, parseCodingDrafts, parseCodingRuns } from './coding-jobs.ts';
 
 test('workspace destinations use fixed HTTPS URLs and preserve existing repository ownership', () => {
   assert.equal(ENGINEERING_WORKSPACE_LINKS.repository, 'https://github.com/GLORIFIER7/GLORIFIER');
@@ -108,4 +108,16 @@ test('never shows a link or a list it cannot trust', () => {
     assert.equal(parseCodingRuns([{ workflow_runs: [{ ...run, html_url }] }]), null, html_url);
   }
   for (const value of [null, {}, { workflow_runs: [{}] }, { workflow_runs: 'x' }, { message: 'API rate limit exceeded' }]) assert.equal(parseCodingRuns([{ workflow_runs: [] }, value]), null);
+});
+
+const draft = { number: 1701, title: 'Count a partly filled page', state: 'open', draft: true, merged_at: null, html_url: 'https://github.com/GLORIFIER7/GLORIFIER/pull/1701', user: { login: 'glorifier-digital-me[bot]' }, head: { ref: 'digital-me/code-0123456789abcdef0123' } };
+test('shows the drafts that the coding agent opened, and nobody else\'s', () => {
+  const words = (change: object) => parseCodingDrafts([{ ...draft, ...change }])?.map(({ number, title, state }) => `${number} ${title}: ${state}`);
+  assert.deepEqual(words({}), ['1701 Count a partly filled page: Draft, waits for your go-ahead']);
+  assert.deepEqual(words({ draft: false }), ['1701 Count a partly filled page: In review']);
+  assert.deepEqual(words({ state: 'closed', merged_at: '2027-01-02T07:00:00Z' }), ['1701 Count a partly filled page: Merged']);
+  assert.deepEqual(words({ state: 'closed' }), ['1701 Count a partly filled page: Closed without merging']);
+  for (const other of [{ user: { login: 'someone' } }, { user: null }, { head: { ref: 'digital-me/repair-1' } }, { head: null }]) assert.deepEqual(words(other), []);
+  for (const html_url of ['https://evil.example/pull/1701', 'https://github.com/GLORIFIER7/GLORIFIER/pull/1']) assert.equal(words({ html_url }), undefined);
+  assert.equal(parseCodingDrafts({ message: 'API rate limit exceeded' }), null);
 });

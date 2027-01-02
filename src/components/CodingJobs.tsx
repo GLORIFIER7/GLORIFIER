@@ -1,22 +1,28 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CODING_KINDS, CODING_RUN_LISTS, codingIssueUrl, parseCodingRuns, type CodingKind, type CodingRun } from '../lib/coding-jobs';
+import {
+  CODING_DRAFTS_URL, CODING_KINDS, CODING_RUN_LISTS, codingIssueUrl, parseCodingDrafts, parseCodingRuns,
+  type CodingDraft, type CodingKind, type CodingRun,
+} from '../lib/coding-jobs';
 
 const button = 'inline-flex min-h-11 items-center rounded-sm border border-slate-700 px-3 text-xs text-slate-200 hover:bg-slate-900 disabled:opacity-50';
 const field = 'mt-1 block w-full rounded-sm border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100';
 
-/** The jobs so far. `runs` is null until the first answer, and stays null when GitHub gave no readable one. */
-export const CodingRunList: React.FC<{ runs: CodingRun[] | null; failed: boolean }> = ({ runs, failed }) => {
+const Row: React.FC<{ title: string; url: string; note: string }> = ({ title, url, note }) => (
+  <li className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+    <a className="min-w-0 break-words text-emerald-300 underline" href={url} target="_blank" rel="noopener noreferrer">{title}</a>
+    <span className="text-slate-300">{note}</span>
+  </li>
+);
+
+/** The jobs so far and the drafts they led to. Both are null until the first answer, and stay null when GitHub gave no readable one. */
+export const CodingRunList: React.FC<{ runs: CodingRun[] | null; drafts: CodingDraft[] | null; failed: boolean }> = ({ runs, drafts, failed }) => {
   if (failed) return <p className="text-xs text-amber-200" role="alert">GitHub did not give the list of jobs just now. Try again in a while.</p>;
-  if (runs === null) return <p className="text-xs text-slate-400">Reading the list from GitHub…</p>;
-  if (runs.length === 0) return <p className="text-xs text-slate-400">No coding job yet.</p>;
+  if (runs === null || drafts === null) return <p className="text-xs text-slate-400">Reading the list from GitHub…</p>;
+  if (runs.length + drafts.length === 0) return <p className="text-xs text-slate-400">No coding job yet.</p>;
   return (
     <ul className="divide-y divide-slate-800">
-      {runs.slice(0, 8).map(run => (
-        <li key={run.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
-          <a className="min-w-0 break-words text-emerald-300 underline" href={run.url} target="_blank" rel="noopener noreferrer">{run.title}</a>
-          <span className="text-slate-300">{run.state}, {new Date(run.startedAt).toLocaleString()}</span>
-        </li>
-      ))}
+      {drafts.slice(0, 5).map(draft => <Row key={draft.url} title={`Draft ${draft.number}: ${draft.title}`} url={draft.url} note={draft.state} />)}
+      {runs.slice(0, 8).map(run => <Row key={run.url} title={run.title} url={run.url} note={`${run.state}, ${new Date(run.startedAt).toLocaleString()}`} />)}
     </ul>
   );
 };
@@ -27,19 +33,22 @@ export const CodingJobs: React.FC = () => {
   const [details, setDetails] = useState('');
   const [copied, setCopied] = useState(false);
   const [runs, setRuns] = useState<CodingRun[] | null>(null);
+  const [drafts, setDrafts] = useState<CodingDraft[] | null>(null);
   const [failed, setFailed] = useState(false);
   const url = codingIssueUrl({ kind, title, details });
   const { command } = CODING_KINDS.find(entry => entry.id === kind)!;
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const list = parseCodingRuns(await Promise.all(CODING_RUN_LISTS.map(async url => {
+      const [pulls, ...lists] = await Promise.all([CODING_DRAFTS_URL, ...CODING_RUN_LISTS].map(async url => {
         const response = await fetch(url, { signal, cache: 'no-store', redirect: 'error', headers: { Accept: 'application/vnd.github+json' } });
         return response.ok ? response.json() : null;
-      })));
+      }));
       if (signal?.aborted) return;
-      if (list) setRuns(list);
-      setFailed(list === null);
+      const jobs = parseCodingRuns(lists), opened = parseCodingDrafts(pulls);
+      if (jobs) setRuns(jobs);
+      if (opened) setDrafts(opened);
+      setFailed(jobs === null || opened === null);
     } catch {
       if (!signal?.aborted) setFailed(true);
     }
@@ -103,7 +112,7 @@ export const CodingJobs: React.FC = () => {
           <h4 className="text-sm font-semibold">Your coding jobs</h4>
           <button type="button" className={button} onClick={() => void load()}>Refresh</button>
         </div>
-        <CodingRunList runs={runs} failed={failed} />
+        <CodingRunList runs={runs} drafts={drafts} failed={failed} />
       </div>
     </section>
   );
