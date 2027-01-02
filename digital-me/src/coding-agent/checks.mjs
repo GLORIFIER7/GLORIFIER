@@ -56,7 +56,7 @@ async function syntax({present, run, pass}) {
 }
 async function types({present, workspace, run, pass}) {
   if (!present.some(path => TYPED.test(path)) || !existsSync(join(workspace.root, 'tsconfig.json'))) return undefined;
-  const result = await run('npx --no-install tsc --noEmit --pretty false', 10);
+  const result = await run('node_modules/.bin/tsc --noEmit --pretty false', 10);
   return result.exitCode === 0 ? pass('types') : {name: 'types', feedback: `The type check fails${late(result)}:\n${condense(result.output, 3_000)}`};
 }
 async function tests({job, workspace, change, sources, ownTests, behaviour, run, pass, note}) {
