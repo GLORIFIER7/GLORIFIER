@@ -55,10 +55,12 @@ export function createTools({job, workspace, sandbox, commandLimit = 40, now = D
   async function command({command: script}, {signal: stop}) {
     if (commands >= commandLimit) return {ok: false, text: 'No more commands are left for this job. Finish with what you know.'};
     commands += 1;
-    const result = await sandbox.run(script, {timeoutMs: 110_000, signal: stop});
+    // Node can't load a .ts or .tsx test by itself, and a model forgets that often.
+    const line = /^node --test \S+\.tsx?$/.test(script) ? script.replace('--test', '--import tsx/esm --test') : script;
+    const result = await sandbox.run(line, {timeoutMs: 110_000, signal: stop});
     const seconds = Math.round(result.durationMs / 1000);
     const head = result.timedOut ? `Stopped after ${seconds} s, because it ran too long.` : `Exit code ${result.exitCode} after ${seconds} s.`;
-    return {ok: result.exitCode === 0 && !result.timedOut, text: `${head}\n${condense(result.output, 5_000)}`.trim()};
+    return {ok: result.exitCode === 0 && !result.timedOut, text: `${line === script ? '' : `Ran as: ${line}\n`}${head}\n${condense(result.output, 5_000)}`.trim()};
   }
   const handlers = {
     list_files: workspace.list, search: workspace.search, read_file: workspace.read, edit_file: workspace.edit,

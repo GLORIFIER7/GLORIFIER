@@ -51,6 +51,15 @@ test('reports a command with its result and stops at the limit', async t => {
   assert.equal(commands.length, 2);
 });
 
+test('adds the loader that a TypeScript test needs, and says so', async t => {
+  const {tools, commands} = start(t);
+  const result = await tools.call('run_command', {command: 'node --test src/a.test.ts'});
+  assert.deepEqual(commands, ['node --import tsx/esm --test src/a.test.ts']);
+  assert.match(result.text, /^Ran as: node --import tsx\/esm --test src\/a\.test\.ts\n/);
+  await tools.call('run_command', {command: 'node --test src/a.test.mjs'});
+  assert.equal(commands[1], 'node --test src/a.test.mjs');
+});
+
 test('does nothing after the permission for the job has run out', async t => {
   const {workspace} = start(t);
   const tools = createTools({job: {id: 'mission-coding-1', expiresAt: '2027-01-02T05:00:00Z'}, workspace, sandbox: {}, now: () => Date.UTC(2027, 0, 2, 6)});
