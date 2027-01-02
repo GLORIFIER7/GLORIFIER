@@ -33,6 +33,8 @@ Merging and deploying are separate decisions of people. Nothing in the agent can
 Every tool call goes through the [governed tool gate](geas-copilot-sdk-pattern-gap-matrix.md) with the
 admitted job as its grant, and leaves a receipt. The journal of a run is a chain of digests.
 
+An edit after which a file no longer parses is taken back, and the model sees the lines as they are.
+
 What the agent reads is never an instruction to it. That is not left to the model: owner files stay
 closed in `policy.mjs`, commands have no network, and the change is judged by the harness.
 
@@ -45,9 +47,15 @@ The model can only ask. `checks.mjs` then decides, on the files as they are:
 - JavaScript parses, and the type check passes when TypeScript changed;
 - the tests of the change and the tests that import a changed file pass. A test that already failed
   before the change is reported, not counted;
+- a test whose old lines the change altered or removed also passes as it was. If it doesn't, the model is
+  told once to put the lines back; after that the reviewer sees it in the list of checks;
 - for a fix or a feature, a new or changed test fails on the old code. Without that proof the job
   goes back to the model;
 - the commands that the owner named in the job pass.
+
+When all of this holds for the first time, the model gets its own change and the job side by side once
+more, to look for what is missing or does not belong there. Then the change goes out. When that second
+look spoils the change or takes more than ten steps, the version that passed goes out instead.
 
 After five failed tries, sixty steps or five hours the job stops. Unfinished work is shown, never
 published. When the model stops early but a fix or a feature with its test already passes every check,
@@ -83,13 +91,62 @@ environments stay as they are. Remove the variable to switch it off.
 
 ## Limits
 
-- It is made for small jobs with a clear goal. The model reads about 10 to 20 tokens a second and writes about 5, so a small job takes 15 to 40 minutes.
+- It is made for small jobs with a clear goal. The model reads about 10 to 20 tokens a second and writes about 5, so a small job takes 10 to 60 minutes.
 - It works on JavaScript and TypeScript best. Other languages have no automatic test run in the checks.
 - It can't install packages, go online, look at a page, or change owner files such as workflows,
   `package.json`, `server.ts` and migrations.
 - The mission in the ledger stays admitted and blocked. The outcome is in the run, its evidence file
   and the pull request, not yet in the ledger.
+- It works like a beginner who tests diligently. Its changes can pass every check and still get a detail
+  wrong, mostly something that had to stay as it was, and its new lines can be laid out untidily. So an
+  attentive review is part of the design, not a formality.
 - It doesn't answer review comments on its own draft yet. Give it a new job instead.
 
 ## What was measured
 
+On January 2, 2027, on free GitHub runners, with the real model and the real tests of this
+repository at `81d83a02`. For each job a hidden test was written before the first run and never shown
+to the agent. "Right" means that the hidden test passes on the agent's change and that Claude, which built
+the agent, found no mistake when it read the change. No person has reviewed these changes. Nothing was
+published: they stayed in the logs of the runs.
+
+| Job | Run, agent commit | Outcome | Steps, minutes |
+| --- | --- | --- | --- |
+| Question about a limit in the command line tool | 53252408146, `f6ae06f9` | right (by reading) | 4, 6 |
+| Fault: an empty list of open stages on the mission screen | 53252408146, `f6ae06f9` | right | 13, 13 |
+| the same, twice, after a change of settings | 53256156588, `dd9006ef` | both got stuck in a broken edit, ended by hand | 24 and 22, 30 |
+| the same, with the new editing tools | 53259936410, `2aafbec2` | right change, but cut off by an error of the model server | 12, 9 |
+| the same, asking again after such an error | 53262038963, `c62ca0ca` | right | 14, 12 |
+| Fault: `12abc` read as the number 12 | 53258145248, `df578c75` | right, twice | 20 and 14, 23 and 27 |
+| the same | 53259936410, `2aafbec2` | right | 9, 15 |
+| New module with tests: a duration in words | 53256156588 and 53258145248 | right, three times | 10 to 12, 19 to 24 |
+| **First sight:** two search words that don't stand together | 53259936410, `2aafbec2` | right | 16, 31 |
+| **First sight:** one shared function for three files | 53259936410, `2aafbec2` | cut off by an error of the model server, not finished | 15, 16 |
+| the same, asking again after such an error | 53262038963, `c62ca0ca` | right, four files | 11, 24 |
+| **First sight:** the number of found agents on a screen | 53259936410, `2aafbec2` | not right: shows the number too early, and left a placeholder line | 38, 54 |
+| the same, with a second look at its own change | 53265890628, `2ccb00d5` | not finished: got lost in a broken edit | 26, 39 |
+| **First sight:** numbers with the country code | 53265890628, `2ccb00d5` | not right: does what was asked, but also changes some wrong numbers | 18, 27 |
+| **First sight:** another message when both search boxes are empty | 53265890628, `2ccb00d5` | right | 25, 42 |
+| two search words, again | 53265890628, `2ccb00d5` | not right: passes the hidden test, but reading it showed that it narrows the other filter | 28, 61 |
+| numbers with the country code, again | 53270501866, `3eb7cebf` | not right: passes the hidden test, but reading it showed that 63 and any ten digits now count as a mobile number | 32, 42 |
+| the number of found agents, again | 53270501866, `3eb7cebf` | right | 24, 57 |
+| **First sight:** only full ISO times as the time of an approval | 53270501866, `3eb7cebf` | not finished: every check had passed after 33 minutes, then the second look broke the test and went in circles. Ended by hand | 25, 90 |
+| **First sight:** a rate that was fetched before it was observed | 53270501866, `3eb7cebf` | right, with untidy indentation | 30, 63 |
+| two search words, a third time | 53279947110, `b7d84acd` | right | 19, 22 |
+| the fetched rate, again | 53279947110, `b7d84acd` | not right: it changed what an old test expects to fit its code | 12, 11 |
+| only full ISO times, again | 53279947110, `b7d84acd` | right, with untidy indentation | 21, 39 |
+| **First sight:** sizes of a picture that are out of range | 53281553352, `7440a905` | right | 12, 11 |
+| the fetched rate, a third time | 53281553352, `7440a905` | right | 27, 39 |
+| numbers with the country code, a third time | 53281553352, `7440a905` | not right: changes every text that starts with 63 | 26, 52 |
+
+Of the eight jobs at first sight, four came out right. On the last two versions, four of six did. The
+faults in between led to most of the rules above, so the later rows are the better guide. After the last
+measured version only small things changed: a finish that the model writes down instead of calling counts
+as one, and new lines are laid out more neatly. Tests cover both, runs with the model do not.
+
+The first tries of two jobs on an Arm runner were ended by hand after 40 minutes, because reading had
+slowed to 4 tokens a second. That led to the Intel and AMD runners and to shorter output of the tools.
+
+What this does not show: the approval, the app key and the signed draft have only been tested against
+a stand-in for GitHub, because that part runs on `main` only. The agent was not compared side by side
+with Claude Code or Codex, and its model is far smaller than theirs.
