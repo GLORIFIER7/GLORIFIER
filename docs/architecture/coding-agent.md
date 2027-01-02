@@ -19,7 +19,8 @@ no claim that it codes as well as they do. What was measured is at the end.
    One job works at a time and one more can wait. When a third one comes, GitHub cancels the one that waits;
    the Workspace screen shows that, and the owner can add the comment again.
 4. **Code**: a fresh runner downloads the pinned model and does the job. The tool gate wants the permission
-   before every tool call. Without a valid one nothing runs.
+   before every tool call. Without a valid one nothing runs. The page of the run and its log both show the
+   finished change, so it can be read before anybody approves it.
 5. **Approval**: the existing `digital-me-publication-approval` environment asks the independent
    reviewer. The existing gate then proves that the approval is real, by a reviewer that the environment
    names, and not the owner's own.
@@ -97,6 +98,13 @@ The model can only ask. `checks.mjs` then decides, on the files as they are:
 When all of this holds for the first time, the model gets its own change and the job side by side once
 more, to look for what is missing or does not belong there. Then the change goes out. When that second
 look spoils the change or takes more than ten steps, the version that passed goes out instead.
+
+In this repository a workflow names most of its test files one by one, so GitHub does not run a test in a new
+file by itself. Only the owner changes workflows. So such a file is allowed, but the list of checks says that
+no workflow runs it. And when another test file covers the same code, passes, and runs on GitHub, the model is
+asked in its second look to move the test there (`ci-tests.mjs`). The model acts on this, so a file counts as run
+whenever that is in doubt: when a workflow starts a runner that looks for the tests itself, or a pattern or a
+name fits in any folder.
 
 After five failed tries, sixty steps or five hours the job stops, also in the middle of an answer or a
 check. A check that was broken off counts as none. Unfinished work is shown, never published. When the
@@ -205,6 +213,17 @@ faults in between led to most of the rules above, so the later rows are the bett
 measured version only small things changed: a finish that the model writes down instead of calling counts
 as one, and new lines are laid out more neatly. Tests cover both, runs with the model do not.
 
+### The first real job
+
+On January 2, 2027, the owner gave the first job on `main` (issue 1701, run 53302294221): the two search words that
+don't stand together. It took 14 steps and 18 minutes. The independent reviewer approved it, and the publish
+job opened the signed draft 1702. The change is right, by the hidden test and by reading it. After Claude had
+moved its test, it was reviewed and merged as `3dc89b2f`.
+
+Two things were not good. The agent had put its test into a new file that no workflow runs, and the change
+could not be read without a sign-in before it was approved. Both led to the rules above. They are covered by
+tests and were tried on the files of that first change, not in a new run with the model.
+
 The first tries of two jobs on an Arm runner were ended by hand after 40 minutes, because reading had
 slowed to 4 tokens a second. That led to the Intel and AMD runners and to shorter output of the tools.
 
@@ -219,8 +238,7 @@ slowed to 4 tokens a second. That led to the Intel and AMD runners and to shorte
 | The box holds on the runner image in use | `digital-me-coding-sandbox.yml` runs these tests there on every pull request that touches them, and skips none |
 | A job that breaks off leaves its report and no change to publish: time, steps, no model server, unreadable answers, a cancelled run | `coding-agent-handover` test, with the steps of the workflow word for word, cancelled the way GitHub does it |
 
-Not shown: the whole way on GitHub, from a command to a signed draft. It can run on `main` only, after the owner
-has switched it on, and the first job will be that test. The gate and the app key are the ones that the
-mission scheduler uses, and there they did so once for real (run 52990589607, December 31, 2026).
+The whole way on GitHub, from the owner's comment to a signed draft, was shown once, by the first real job.
+What happens there when something fails on the way is shown by the tests above only.
 
 The agent was not compared side by side with Claude Code or Codex, and its model is far smaller than theirs.

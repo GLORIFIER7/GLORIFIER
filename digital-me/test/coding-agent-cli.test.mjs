@@ -56,6 +56,9 @@ test('does a job from the command line and leaves the evidence', {skip: sealed ?
   const events = run.stdout.trim().split('\n').map(JSON.parse);
   assert.deepEqual(events.filter(({type}) => type === 'step').map(({tool}) => tool), ['read_file', 'edit_file', 'edit_file', 'run_command', 'finish']);
   assert.equal(events.at(-1).type, 'ended');
+  const shown = events.filter(({type}) => type === 'change');
+  assert.deepEqual(shown, [{type: 'change', sha256: result.candidateSha256, diff: readFileSync(join(folder, 'out/change.diff'), 'utf8')}], 'who reads the log sees the change before it is approved');
+  assert.ok(run.stdout.trim().split('\n').every(line => line.startsWith('{')), 'no line of the change stands at the start of a line, where GitHub would read it as a command');
 });
 
 test('explains how to use the command', () => {

@@ -1,11 +1,12 @@
 import {existsSync} from 'node:fs';
 import {basename, join} from 'node:path';
 import {stripVTControlCharacters} from 'node:util';
+import {TEST, homeFor, testsOnGitHub} from './ci-tests.mjs';
 import {reviewChange} from './policy.mjs';
 
 // The gate at the end of a job. The harness runs it, never the model, so "done" means that these
 // checks passed on the files as they are, whatever the model says about them.
-const CODE = /\.(?:[cm]?[jt]sx?)$/, TEST = /\.test\.(?:[cm]?[jt]sx?)$/, SCRIPT = /\.[cm]?js$/, TYPED = /\.[cm]?tsx?$/;
+const CODE = /\.(?:[cm]?[jt]sx?)$/, SCRIPT = /\.[cm]?js$/, TYPED = /\.[cm]?tsx?$/;
 const MAX_RELATED = 12;
 const REASONS = {
   empty_diff: 'Nothing has changed yet.',
@@ -119,12 +120,25 @@ async function jobChecks({job, run, pass}) {
   }
   return undefined;
 }
+/** A new test that GitHub never runs is no fault of the change, so it only leaves a note, and a hint where the test would run. */
+function onGitHub({workspace, change, sources, checks, note}) {
+  const added = change.files.filter(({path, kind}) => kind === 'added' && TEST.test(path)).map(({path}) => path);
+  const run = added.length ? testsOnGitHub(workspace) : new Set();
+  if (run.size === 0) return '';
+  const passed = path => checks.some(({name, outcome}) => name === path && outcome === 'passed');
+  const homes = findRelatedTests(workspace, sources).filter(path => run.has(path) && !added.includes(path) && passed(path));
+  return added.filter(path => !run.has(path)).map(path => {
+    note(`${path} on GitHub`, 'no workflow runs this file, so after a merge it guards nothing');
+    const home = homeFor(workspace, path, homes);
+    return home && `No check on GitHub runs ${path}, so after a merge it would guard nothing. Move your test into ${home}, which GitHub runs and which already tests the same code: add it there, run that file, and delete ${path}.`;
+  }).filter(Boolean).join('\n');
+}
 function leftovers({present, note}) {
   const unknown = present.filter(path => !CODE.test(path) && !/\.(?:md|txt|css|html|svg|json)$/i.test(path));
   if (unknown.length) note(unknown.join(', '), 'no automatic check for this kind of file');
 }
 
-/** `objections` remembers between the tries of one job which old tests were already spoken of. */
+/** `objections` remembers between the tries of one job which old tests were already spoken of. A `hint` is for a change that passes and could still be better. */
 export async function verifyChange({job, workspace, sandbox, signal, objections = new Set()}) {
   const checks = [], note = (name, outcome, detail = {}) => { checks.push({name, outcome, ...detail}); };
   const change = workspace.changes();
@@ -138,7 +152,7 @@ export async function verifyChange({job, workspace, sandbox, signal, objections 
     return answer;
   }
   const context = {
-    job, workspace, run, change, present, sources, objections, note, pass: (name, detail) => note(name, 'passed', detail),
+    job, workspace, run, change, present, sources, objections, checks, note, pass: (name, detail) => note(name, 'passed', detail),
     ownTests: present.filter(path => TEST.test(path)), behaviour: ['fix', 'feature'].includes(job.kind) && sources.length > 0,
   };
   for (const check of [limits, syntax, types, tests, oldTests, proof, jobChecks, leftovers]) {
@@ -149,5 +163,5 @@ export async function verifyChange({job, workspace, sandbox, signal, objections 
     }
   }
   goesOn();
-  return {ok: true, feedback: '', checks};
+  return {ok: true, feedback: '', hint: onGitHub(context), checks};
 }
