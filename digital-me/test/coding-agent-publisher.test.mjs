@@ -118,6 +118,7 @@ test('words of the model can call nobody and close nothing', () => {
   assert.match(text, /src\/pages\.test\.mjs: passed/);
   assert.match(text, /gpt-oss-20b/);
   assert.match(text, /## Security and governance/);
+  for (const shown of [text, describeRun({job, result: {...result, status: 'ready'}})]) assert.match(shown, /the checks missed some mistakes.*removed lines first/, 'the reviewer knows where to look');
 });
 
 test('tells the end of a run without letting quoted text out of its frame', () => {

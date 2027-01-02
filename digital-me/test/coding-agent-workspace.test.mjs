@@ -110,6 +110,8 @@ test('tidies what a patch leaves behind: context lines, indentation, spaces and 
   assert.equal(text('a.mjs'), `${code}\nrun();\n`, 'context lines are known from the whole file');
   workspace.edit({path: 'a.mjs', old_text: '  const a = 1;\n', new_text: '   const a = 1;\n   const b = [\n     2,\n   ];\n'});
   assert.match(text('a.mjs'), /\{\n {2}const a = 1;\n {2}const b = \[\n {4}2,\n {2}\];\n {2}return/, 'one space too many on every line');
+  workspace.edit({path: 'a.mjs', old_text: '  const a = 1;\n', new_text: '  const a = 1;\n   if (!a) {\n     run();\n   }\n'});
+  assert.match(text('a.mjs'), /\{\n {2}const a = 1;\n {2}if \(!a\) \{\n {4}run\(\);\n {2}\}\n {2}const b/, 'or on some of them');
   workspace.insert({path: 'a.mjs', after: 0, new_text: '/**\n * Words.\n */'});
   assert.match(text('a.mjs'), /^\/\*\*\n \* Words\.\n \*\/\nfunction/, 'a comment keeps its odd spaces');
   workspace.edit({path: 'a.mjs', old_text: 'run();\n', new_text: 'run();\n\n\n'});

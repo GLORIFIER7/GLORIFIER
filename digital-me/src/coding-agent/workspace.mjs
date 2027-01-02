@@ -318,9 +318,9 @@ function withoutPatchMarks(text, file) {
 }
 const isOdd = line => (line.length - line.trimStart().length) % 2 === 1;
 const indented = text => text.split('\n').filter(line => line.trim() && !line.trimStart().startsWith('*'));
-/** Where a whole file is indented by even steps, new text with one space too many on every line loses it. */
+/** Where a whole file is indented by even steps, a new line with one space too many loses it. */
 function withUsualIndent(text, file) {
-  if (indented(file).some(isOdd) || !indented(text).length || !indented(text).every(isOdd)) return text;
+  if (indented(file).some(isOdd)) return text;
   return text.split('\n').map(line => isOdd(line) && !line.trimStart().startsWith('*') ? line.slice(1) : line).join('\n');
 }
 const indentOf = text => /^\s*/.exec(text.split('\n').find(line => line.trim()) ?? '')[0];

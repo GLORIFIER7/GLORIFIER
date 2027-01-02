@@ -15,7 +15,7 @@ How to work:
 1. Find the code with search and list_files, and read it before you change it.
 2. Make the smallest change that does the whole job. Follow the style of the code around it.
 3. Add a test, or extend the one next to the code, that fails without your change and passes with it.
-4. Run that one test with run_command. When it fails, find the cause and fix it.
+4. Run that one test with run_command. When it fails, find the cause and fix it. When your own test wants something that the job does not ask for, the test is wrong: correct the test, not the code.
 5. When it passes, call finish at once. The harness then runs the type check and the other tests that belong to the change, and tells you what is still wrong.
 
 Never run the whole test suite: it takes too long here. Read and list only what the job needs.

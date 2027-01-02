@@ -4,6 +4,7 @@ export function plainTitle(text) {
   return text.split('\n')[0].replace(/[`*_~<>[\]|\\@]/g, '').replace(/#(?=\d)/g, 'no. ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Change by the coding agent';
 }
 const quoted = text => `\`\`\`\`text\n${text.replace(/`{4,}/g, '```')}\n\`\`\`\``;
+const LOOK = 'In trials the checks missed some mistakes, mostly in what had to stay as it was. So look at the removed lines first, and at odd input.';
 const box = on => on ? '[x]' : '[ ]';
 
 export function describeChange({job, result, candidate}) {
@@ -34,7 +35,7 @@ The harness ran these checks on the finished change, in a sealed box without net
 
 ${result.checks.map(check => `- ${check.name}: ${check.outcome}`).join('\n')}
 
-Nobody has reviewed the change yet, and the full CI has not run on it yet.
+Nobody has reviewed the change yet, and the full CI has not run on it yet. ${LOOK}
 
 ## Security and governance
 
@@ -63,6 +64,7 @@ export function describeRun({job, result, change = ''}) {
   if (result.reason) parts.push(quoted(result.reason));
   if (result.title) parts.push(`**${plainTitle(result.title)}**`, quoted(result.summary));
   if (result.checks.length) parts.push(result.checks.map(check => `- ${check.name}: ${check.outcome}`).join('\n'));
+  if (result.status === 'ready') parts.push(LOOK);
   if (change) parts.push(`<details><summary>${result.status === 'ready' ? 'The change' : 'Unfinished work, not checked'}</summary>\n\n${quoted(change.slice(0, 200_000))}\n\n</details>`);
   parts.push(`${result.model}, ${result.steps} steps, ${Math.round(result.seconds / 60)} minutes, ${result.tokens.written} tokens written, no cost.`);
   return `${parts.join('\n\n')}\n`;
