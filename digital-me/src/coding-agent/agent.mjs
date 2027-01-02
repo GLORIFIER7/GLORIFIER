@@ -15,7 +15,7 @@ How to work:
 1. Find the code with search and list_files, and read it before you change it.
 2. Make the smallest change that does the whole job. Follow the style of the code around it.
 3. Add a test, or extend the one next to the code, that fails without your change and passes with it.
-4. Run that one test with run_command. When it fails, find the cause and fix it. When your own test wants something that the job does not ask for, the test is wrong: correct the test, not the code.
+4. Run that one test with run_command. When it fails, find the cause and fix it. The tests that are already there say what has to stay as it is: change what they expect only when the job asks for it. When only your own new test wants something that the job does not ask for, correct that test.
 5. When it passes, call finish at once. The harness then runs the type check and the other tests that belong to the change, and tells you what is still wrong.
 
 Never run the whole test suite: it takes too long here. Read and list only what the job needs.
@@ -51,7 +51,7 @@ function createWatch(limits) {
 
 export async function runCodingJob({job, workspace, sandbox, model, journal, limits: given = {}, signal, now = Date.now}) {
   const limits = {...DEFAULTS, ...given}, question = job.kind === 'question', started = now();
-  const used = {read: 0, cached: 0, written: 0}, watch = createWatch(limits);
+  const used = {read: 0, cached: 0, written: 0}, watch = createWatch(limits), objections = new Set();
   let steps = 0, served = 'unknown', plan = '', looked = false, reviews = 0, passed = null;
 
   function end(status, reason, rest = {}) {
@@ -90,7 +90,7 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
   async function finish(args) {
     const words = {title: args.title.replace(/\s+/g, ' ').trim().slice(0, 120), summary: args.summary.trim().slice(0, 6_000)};
     if (question) return {end: ['answered', null, words]};
-    const verdict = await verifyChange({job, workspace, sandbox, signal});
+    const verdict = await verifyChange({job, workspace, sandbox, signal, objections});
     journal.add('change.checked', {ok: verdict.ok, checks: verdict.checks, feedback: verdict.feedback});
     if (verdict.ok) {
       passed ??= {step: steps, words, checks: verdict.checks, candidate: workspace.candidate()};
@@ -108,7 +108,7 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
       return end('ready', null, {title: passed.words.title, summary, checks: passed.checks, candidate: workspace.candidate()});
     }
     if (status !== 'stopped' || watch.finishes() > 0 || signal?.aborted || !['fix', 'feature'].includes(job.kind) || workspace.changes().files.length === 0) return end(status, reason, rest);
-    const verdict = await verifyChange({job, workspace, sandbox, signal}).catch(error => ({ok: false, checks: [], feedback: error.message}));
+    const verdict = await verifyChange({job, workspace, sandbox, signal, objections}).catch(error => ({ok: false, checks: [], feedback: error.message}));
     journal.add('change.checked', {ok: verdict.ok, checks: verdict.checks, feedback: verdict.feedback});
     if (!verdict.ok) return end(status, reason, rest);
     const words = {title: job.goal.split(/\n|(?<=[.!?])\s/)[0].slice(0, 120), summary: `The change passes the checks, but the model stopped before it described it (${reason}) Look whether it does the whole job.`};

@@ -22,7 +22,7 @@ async function start(t, script, {files = {}, run, limits, kind, goal, probe = {o
   return {result, workspace, journal, requests: stub.requests};
 }
 const edit = call('edit_file', {path: 'src/pages.mjs', old_text: 'Math.floor', new_text: 'Math.ceil'});
-const addTest = call('edit_file', {path: 'src/pages.test.mjs', old_text: '// tests', new_text: '// 11 of 5 is 3'});
+const addTest = call('edit_file', {path: 'src/pages.test.mjs', old_text: '// tests', new_text: '// tests\n// 11 of 5 is 3'});
 const done = call('finish', {title: 'Count a partly filled page', summary: 'pageCount rounds up now.'});
 
 test('reads, edits, tests and hands over a checked change', async t => {

@@ -89,6 +89,22 @@ async function tests({workspace, change, sources, ownTests, behaviour, run, pass
   if (all.length > MAX_TESTS) note(`${all.length - MAX_TESTS} more related test files`, 'not run here');
   return undefined;
 }
+/** The tests as they were say what has to stay as it is. A change of what they expect is held against the model once; after that the reviewer sees it. */
+async function oldTests({workspace, change, objections, run, pass, note}) {
+  const before = new Map(change.files.map(({path}) => [path, workspace.baseContents(path)]));
+  for (const {path, kind} of change.files.filter(file => TEST.test(file.path) && file.kind !== 'added' && file.deletions > 0)) {
+    const name = `${path} as it was before`, old = new Map([[path, workspace.baseContents(path)]]);
+    const result = await run(testCommand(path), 5, old);
+    if (result.exitCode === 0) pass(name);
+    else if ((await run(testCommand(path), 5, before)).exitCode !== 0) note(name, 'failed before this change too');
+    else if (objections.has(path)) note(name, 'fails, because the change alters what it expected: look whether the job asks for it');
+    else {
+      objections.add(path);
+      return {name, feedback: `You ${kind === 'deleted' ? 'removed' : 'changed lines of'} ${path}${kind === 'deleted' ? '' : ' that were there before'}, and as it was it fails${late(result)}:\n${condense(result.output, 2_500)}\nIt says what has to stay as it is. Put its lines back and correct the code, unless the job asks for exactly this difference.`};
+    }
+  }
+  return undefined;
+}
 async function proof({workspace, change, ownTests, behaviour, run, pass}) {
   if (!behaviour) return undefined;
   const name = 'new tests fail without the change';
@@ -109,17 +125,18 @@ function leftovers({present, note}) {
   if (unknown.length) note(unknown.join(', '), 'no automatic check for this kind of file');
 }
 
-export async function verifyChange({job, workspace, sandbox, signal}) {
+/** `objections` remembers between the tries of one job which old tests were already spoken of. */
+export async function verifyChange({job, workspace, sandbox, signal, objections = new Set()}) {
   const checks = [], note = (name, outcome, detail = {}) => { checks.push({name, outcome, ...detail}); };
   const change = workspace.changes();
   const present = change.files.filter(file => file.kind !== 'deleted').map(file => file.path);
   const sources = change.files.map(file => file.path).filter(path => CODE.test(path) && !TEST.test(path));
   const context = {
-    job, workspace, change, present, sources, note, pass: (name, detail) => note(name, 'passed', detail),
+    job, workspace, change, present, sources, objections, note, pass: (name, detail) => note(name, 'passed', detail),
     ownTests: present.filter(path => TEST.test(path)), behaviour: ['fix', 'feature'].includes(job.kind) && sources.length > 0,
     run: (command, minutes, replace) => sandbox.run(command, {timeoutMs: minutes * 60_000, signal, replace}),
   };
-  for (const check of [limits, syntax, types, tests, proof, jobChecks, leftovers]) {
+  for (const check of [limits, syntax, types, tests, oldTests, proof, jobChecks, leftovers]) {
     const failure = await check(context);
     if (failure) {
       note(failure.name, 'failed');

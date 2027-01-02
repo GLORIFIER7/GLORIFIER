@@ -58,6 +58,34 @@ test('sends back a change without a test, and a test that proves nothing', needs
   assert.match(hollow.feedback, /also pass without your change/);
 });
 
+test('holds a change against the tests as they were, says so once, and then shows it to the reviewer', needs, async t => {
+  const job = start(t), objections = new Set(), check = () => verifyChange({job: {kind: 'fix'}, ...job, objections});
+  job.workspace.edit({path: 'src/pages.mjs', old_text: 'Math.floor(total / size)', new_text: 'Math.floor(total / size) + 1'});
+  job.workspace.edit({path: 'src/pages.test.mjs', old_text: 'pageCount(10, 5), 2', new_text: 'pageCount(10, 5), 3'});
+  const first = await check();
+  assert.equal(first.ok, false);
+  assert.match(first.feedback, /^You changed lines of src\/pages\.test\.mjs that were there before[\s\S]*3 !== 2[\s\S]*Put its lines back and correct the code, unless the job asks/);
+  const second = await check();
+  assert.equal(second.ok, true, second.feedback);
+  assert.ok(second.checks.some(({name, outcome}) => name === 'src/pages.test.mjs as it was before' && /^fails.*look whether the job asks for it/.test(outcome)));
+  const kept = start(t);
+  fix(kept.workspace);
+  proveFix(kept.workspace);
+  kept.workspace.edit({path: 'src/pages.test.mjs', old_text: "'counts full pages'", new_text: "'counts whole pages'"});
+  const harmless = await verifyChange({job: {kind: 'fix'}, ...kept});
+  assert.equal(harmless.ok, true, harmless.feedback);
+  assert.ok(harmless.checks.some(({name, outcome}) => name === 'src/pages.test.mjs as it was before' && outcome === 'passed'));
+  const mended = start(t, {'src/broken.test.mjs': "throw Error('old');\n"});
+  mended.workspace.edit({path: 'src/broken.test.mjs', old_text: "throw Error('old');", new_text: "import './pages.mjs';"});
+  const repaired = await verifyChange({job: {kind: 'test'}, ...mended});
+  assert.equal(repaired.ok, true, repaired.feedback);
+  assert.ok(repaired.checks.some(({outcome}) => outcome === 'failed before this change too'));
+  const gone = start(t);
+  gone.workspace.edit({path: 'src/pages.mjs', old_text: 'Math.floor(total / size)', new_text: 'total'});
+  gone.workspace.remove({path: 'src/pages.test.mjs'});
+  assert.match((await verifyChange({job: {kind: 'refactor'}, ...gone})).feedback, /^You removed src\/pages\.test\.mjs/);
+});
+
 test('sends back failing tests with what they said, but not failures that were there before', needs, async t => {
   const broken = "import './pages.mjs';\nimport test from 'node:test';\ntest('was broken', () => { throw Error('needs a database'); });\n";
   const job = start(t, {'src/broken.test.mjs': broken});
