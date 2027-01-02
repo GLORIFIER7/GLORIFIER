@@ -23,7 +23,7 @@ const GIT_SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'
 export function openWorkspace(directory) {
   const root = realpathSync(directory);
   function git(args, {env = {}, allow = [0]} = {}) {
-    const run = spawnSync('git', ['-C', root, ...GIT_SAFE, ...args], {
+    const run = spawnSync('/usr/bin/git', ['-C', root, ...GIT_SAFE, ...args], {
       env: {...GIT_ENV, ...env}, maxBuffer: 64 * 1024 * 1024, timeout: 30_000,
     });
     if (run.error || !allow.includes(run.status)) throw Error(`git ${args[0]} failed: ${String(run.stderr ?? run.error).trim().slice(0, 300)}`);
@@ -113,17 +113,7 @@ export function openWorkspace(directory) {
       if (folder === null) return bad('Give a folder inside the repository, such as src/lib.');
       const inside = files().filter(file => folder === '' || file.startsWith(`${folder}/`));
       if (inside.length === 0) return bad(`There is no folder ${folder}.${suggestion(folder)}`);
-      let entries;
-      if (name) entries = inside.filter(file => basename(file).toLowerCase().includes(name.toLowerCase()));
-      else {
-        const counts = new Map();
-        for (const file of inside) {
-          const rest = folder === '' ? file : file.slice(folder.length + 1), at = rest.indexOf('/');
-          const entry = at === -1 ? file : `${folder && `${folder}/`}${rest.slice(0, at)}/`;
-          counts.set(entry, (counts.get(entry) ?? 0) + 1);
-        }
-        entries = [...counts].map(([entry, count]) => entry.endsWith('/') ? `${entry} (${count} files)` : entry);
-      }
+      const entries = name ? inside.filter(file => basename(file).toLowerCase().includes(name.toLowerCase())) : entriesOf(folder, inside);
       if (entries.length === 0) return good(`No file name in ${folder || 'the repository'} contains "${name}".`);
       const more = entries.length > LIST_ENTRIES ? `\n(${entries.length} entries, the first ${LIST_ENTRIES} are shown. Give a folder or a name.)` : '';
       return good(entries.slice(0, LIST_ENTRIES).join('\n') + more);
@@ -228,17 +218,17 @@ export function openWorkspace(directory) {
         const compare = ['diff', '--cached', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color'];
         const kinds = {A: 'added', D: 'deleted', M: 'changed', T: 'changed'};
         const raw = git([...compare, '--raw', '--no-abbrev', '-z', base], {env}).out.toString('utf8').split('\0');
-        const files = new Map();
+        const changed = new Map();
         for (let at = 0; at + 1 < raw.length; at += 2) {
           const [, mode, , , status] = raw[at].split(' ');
-          files.set(raw[at + 1], {path: raw[at + 1], kind: kinds[status] ?? 'changed', symlink: raw[at].startsWith(':120000') || mode === '120000'});
+          changed.set(raw[at + 1], {path: raw[at + 1], kind: kinds[status] ?? 'changed', symlink: raw[at].startsWith(':120000') || mode === '120000'});
         }
         for (const line of git([...compare, '--numstat', '-z', base], {env}).out.toString('utf8').split('\0').filter(Boolean)) {
           const [additions, deletions, path] = line.split('\t');
-          Object.assign(files.get(path), additions === '-' ? {binary: true, additions: 0, deletions: 0} : {binary: false, additions: Number(additions), deletions: Number(deletions)});
+          Object.assign(changed.get(path), additions === '-' ? {binary: true, additions: 0, deletions: 0} : {binary: false, additions: Number(additions), deletions: Number(deletions)});
         }
         const problems = git([...compare, '--check', base], {env, allow: [0, 2]}).out.toString('utf8').trim();
-        return {files: [...files.values()], diff: git([...compare, base], {env}).out.toString('utf8'), whitespace: problems};
+        return {files: [...changed.values()], diff: git([...compare, base], {env}).out.toString('utf8'), whitespace: problems};
       } finally { rmSync(own, {recursive: true, force: true}); }
     },
 
@@ -251,13 +241,24 @@ export function openWorkspace(directory) {
     /** Everything a publisher needs to make the same change on the same base, and nothing else. */
     candidate() {
       const change = this.changes();
-      const files = change.files.map(({path, kind}) => {
+      const contentsOf = change.files.map(({path, kind}) => {
         const before = this.baseContents(path), now = kind === 'deleted' ? null : readFileSync(join(root, path));
         return {path, before: before && sha256(before), after: now && sha256(now), contents: now?.toString('base64') ?? null};
       });
-      return {schema: 'glorifier.coding-candidate/v1', base, files, sha256: sha256(JSON.stringify([base, files.map(({path, before, after}) => [path, before, after])]))};
+      return {schema: 'glorifier.coding-candidate/v1', base, files: contentsOf, sha256: sha256(JSON.stringify([base, contentsOf.map(({path, before, after}) => [path, before, after])]))};
     },
   };
+}
+
+/** The files of a folder and its subfolders with the number of files in each. */
+function entriesOf(folder, inside) {
+  const counts = new Map();
+  for (const file of inside) {
+    const rest = folder === '' ? file : file.slice(folder.length + 1), at = rest.indexOf('/');
+    const entry = at === -1 ? file : `${folder && `${folder}/`}${rest.slice(0, at)}/`;
+    counts.set(entry, (counts.get(entry) ?? 0) + 1);
+  }
+  return [...counts].map(([entry, count]) => entry.endsWith('/') ? `${entry} (${count} files)` : entry);
 }
 
 const unix = text => text.replace(/\r\n/g, '\n');

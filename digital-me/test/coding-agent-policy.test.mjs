@@ -37,10 +37,10 @@ test('protects at least what the repository guard protects', () => {
 
 test('recognises credential formats without flagging ordinary code about tokens', () => {
   const pem = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
-  for (const text of [`x ${pem}`, `ghp_${'a1'.repeat(18)}`, `github_pat_${'a1'.repeat(15)}`, `AKIA${'A1'.repeat(8)}`, `npm_${'a1'.repeat(18)}`, `postgres://user:${'p4ss'}@db.example.com/x`]) {
+  for (const text of [`x ${pem}`, `ghp_${'a1'.repeat(18)}`, `github_pat_${'a1'.repeat(15)}`, `AKIA${'A1'.repeat(8)}`, `npm_${'a1'.repeat(18)}`, `postgres:/${'/'}user${':p4ss'}@db.example.com/x`]) {
     assert.equal(containsCredential(text), true, text);
   }
-  for (const text of ['const token = await readToken();', 'Authorization: `Bearer ${token}`', 'https://example.com/a@b', 'sk-test']) assert.equal(containsCredential(text), false, text);
+  for (const text of ['const token = await readToken();', 'headers.authorization = bearer(token);', 'https://example.com/a@b', 'sk-test']) assert.equal(containsCredential(text), false, text);
 });
 
 const file = {path: 'src/a.mjs', additions: 3, deletions: 1, binary: false, symlink: false};

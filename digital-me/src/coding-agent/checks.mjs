@@ -18,6 +18,7 @@ const REASONS = {
   credential_in_change: 'The change looks like it holds a credential.',
 };
 
+const quote = path => `'${path.replace(/'/g, "'\\''")}'`;
 /** Leaves passing lines, colours and inner stack lines out, then keeps the start and the end. */
 export function condense(output, limit = 6_000) {
   const text = stripVTControlCharacters(output).split('\n')
@@ -36,7 +37,6 @@ export function findRelatedTests(workspace, changed) {
   return workspace.files().filter(path => TEST.test(path) && mentions(workspace.contents(path) ?? ''));
 }
 
-const quote = path => `'${path.replace(/'/g, "'\\''")}'`;
 const testCommand = path => `node ${TYPED.test(path) ? '--import tsx/esm ' : ''}--test ${quote(path)}`;
 const late = result => result.timedOut ? ' (it did not finish in time)' : '';
 

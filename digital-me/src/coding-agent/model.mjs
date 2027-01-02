@@ -77,8 +77,7 @@ export function createModel({endpoint, temperature = 0.2, maxTokens = 2_000, sil
 
     async complete({messages, tools, signal}) {
       const answer = {text: '', reasoning: '', calls: [], finish: null, model: 'unknown', usage: null, speed: null};
-      let rest = '', done = false;
-      let failure = null;
+      let rest = '', done = false, failure = null;
       await send('/v1/chat/completions', {
         messages, ...(tools ? {tools, parallel_tool_calls: false} : {}), temperature, max_tokens: maxTokens, stream: true, stream_options: {include_usage: true}, cache_prompt: true,
       }, {signal, onData(part) {

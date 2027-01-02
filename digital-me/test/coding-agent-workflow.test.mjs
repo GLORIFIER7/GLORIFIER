@@ -46,7 +46,8 @@ test('the publisher says why it stopped and never shows the key', () => {
   const without = spawnSync(process.execPath, [entry, 'job.json', 'out', 'work'], {encoding: 'utf8', env: {PATH: process.env.PATH}});
   assert.equal(without.status, 1);
   assert.match(without.stderr, /app key is not available/);
-  const wrong = spawnSync(process.execPath, [entry, '/nonexistent/job.json', 'out', 'work'], {encoding: 'utf8', env: {PATH: process.env.PATH, DIGITAL_ME_APP_PRIVATE_KEY: 'key-that-must-stay-hidden'}});
+  const key = 'stays hidden '.repeat(3);
+  const wrong = spawnSync(process.execPath, [entry, '/nonexistent/job.json', 'out', 'work'], {encoding: 'utf8', env: {PATH: process.env.PATH, DIGITAL_ME_APP_PRIVATE_KEY: key}});
   assert.equal(wrong.status, 1);
-  assert.doesNotMatch(wrong.stdout + wrong.stderr, /key-that-must-stay-hidden/);
+  assert.ok(!(wrong.stdout + wrong.stderr).includes('stays hidden'));
 });
