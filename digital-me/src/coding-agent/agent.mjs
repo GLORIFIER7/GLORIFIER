@@ -96,6 +96,15 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
     if (watch.refused()) return {end: ['stopped', `The change did not pass the checks after ${watch.finishes()} tries. ${verdict.feedback.split('\n')[0]}`, {checks: verdict.checks}]};
     return {reply: `Not done yet. ${verdict.feedback}`};
   }
+  /** Ends the job. A tested change that passes every check is handed over, even when the model stopped before it said so. */
+  async function close(status, reason, rest) {
+    if (status !== 'stopped' || watch.finishes() > 0 || signal?.aborted || !['fix', 'feature'].includes(job.kind) || workspace.changes().files.length === 0) return end(status, reason, rest);
+    const verdict = await verifyChange({job, workspace, sandbox, signal}).catch(error => ({ok: false, checks: [], feedback: error.message}));
+    journal.add('change.checked', {ok: verdict.ok, checks: verdict.checks, feedback: verdict.feedback});
+    if (!verdict.ok) return end(status, reason, rest);
+    const summary = `The change passes the checks, but the model stopped before it described it (${reason}) Look whether it does the whole job.`;
+    return end('ready', null, {title: job.goal.split('\n')[0].slice(0, 120), summary, checks: verdict.checks, candidate: workspace.candidate()});
+  }
   async function useTool(name, args) {
     const outcome = await tools.call(name, args);
     looked = true;
@@ -173,14 +182,14 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
       ],
     });
     while (steps < limits.steps) {
-      if (signal?.aborted) return end('stopped', 'The job was stopped.');
-      if (now() - started > limits.minutes * 60_000) return end('stopped', `The job did not end within ${limits.minutes} minutes.`);
+      if (signal?.aborted) return await close('stopped', 'The job was stopped.');
+      if (now() - started > limits.minutes * 60_000) return await close('stopped', `The job did not end within ${limits.minutes} minutes.`);
       steps += 1;
       const ended = await step(conversation);
-      if (ended) return end(...ended);
+      if (ended) return await close(...ended);
     }
-    return end('stopped', `The job did not end within ${limits.steps} steps.`);
+    return await close('stopped', `The job did not end within ${limits.steps} steps.`);
   } catch (error) {
-    return end('stopped', error.message);
+    return close('stopped', error.message);
   }
 }

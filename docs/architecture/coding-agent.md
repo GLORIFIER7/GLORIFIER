@@ -49,7 +49,9 @@ The model can only ask. `checks.mjs` then decides, on the files as they are:
   goes back to the model;
 - the commands that the owner named in the job pass.
 
-After five failed tries, sixty steps or five hours the job stops. Unfinished work is shown, never published.
+After five failed tries, sixty steps or five hours the job stops. Unfinished work is shown, never
+published. When the model stops early but a fix or a feature with its test already passes every check,
+the change is handed over with a note that says so.
 
 ## Model and machine
 

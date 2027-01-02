@@ -87,6 +87,20 @@ test('asks again when the model server fails once, and stops when it keeps faili
   assert.equal(stopped.requests.length, 3);
 });
 
+test('hands over a change that passes the checks when the model stops before it calls finish', async t => {
+  const broken = {status: 500, body: ''};
+  const script = [edit, addTest], whole = await start(t, (_, at) => script[at] ?? broken);
+  assert.equal(whole.result.status, 'ready', whole.result.reason);
+  assert.equal(whole.result.title, 'pageCount(11, 5) must be 3.');
+  assert.match(whole.result.summary, /stopped before.*answered 500.*whole job/s);
+  assert.equal(whole.result.candidate.files.length, 2);
+  const half = await start(t, (_, at) => [edit][at] ?? broken);
+  assert.equal(half.result.status, 'stopped', 'without a test nobody can tell that it works');
+  assert.equal(half.result.candidate, null);
+  const moved = await start(t, (_, at) => [edit][at] ?? broken, {kind: 'refactor'});
+  assert.equal(moved.result.status, 'stopped', 'a part of a refactoring can pass every check');
+});
+
 test('stops a model that goes round in circles', async t => {
   const {result, requests} = await start(t, () => call('search', {text: 'nothing like this'}));
   assert.equal(result.status, 'stopped');
