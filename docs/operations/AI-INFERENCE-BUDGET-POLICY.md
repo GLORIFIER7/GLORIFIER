@@ -1,8 +1,8 @@
 # GLORIFIER AI inference budget policy
 
-**Policy status:** Adopted in PR #895; runtime source merged in PR #896; response-parsing and inference-opt-in follow-up tests are in Draft PR #897. Production inference remains disabled, except for the two standing jobs of control 11 while the owner has them switched on.  
+**Policy status:** Adopted in PR #895; runtime source merged in PR #896; response-parsing and inference-opt-in follow-up tests are in Draft PR #897. Production inference remains disabled, except for the two standing jobs of control 11 and the coding agent of control 12 while the owner has them switched on.  
 **Monthly paid-inference budget:** USD 0.00  
-**Permitted mode:** Cloudflare Workers AI only, on a verified Workers Free plan, with fail-closed behavior; the one exception is control 11  
+**Permitted mode:** Cloudflare Workers AI only, on a verified Workers Free plan, with fail-closed behavior; the exceptions are controls 11 and 12  
 **Authority:** Human owner retains approval for any budget increase, paid-provider use, or external data-egress expansion.
 
 ## Non-negotiable controls
@@ -19,6 +19,7 @@
 10. Never log credentials, prompt contents, or sensitive business payloads for budget accounting. Record provider/model, usage units, timestamp, quota decision, and outcome only where safe.
 
 11. One exception to control 5, off by default: the two standing jobs of the orchestrator may use the Gemini API on its Free tier after the owner has confirmed the tier of the key. The server's key must end in the same four characters. The code can't see a later change of the tier, so the owner switches this off before setting up billing for the key's project; after 30 days without a new confirmation it stops by itself. The model is pinned. Only fixed public texts and GLORIFIER's public list of failed checks are sent, and the app reads that list without a key, so that it can't hold anything private. 12 requests a day are the ceiling, and no other provider is asked. The conditions and the switch are in [the self-improvement loop](SELF-RUNNING-LOOP.md#free-gemini-for-the-two-standing-jobs). This control allows no other use of Gemini.
+12. The coding agent may run an open-weight model on a free GitHub-hosted runner, off by default (repository variable DIGITAL_ME_CODING_AGENT_ENABLED). The model and its server are pinned by digest and run on the runner itself, so no provider is asked, no key exists and nothing can be billed. Only the owner's command starts a job, one job runs at a time, and only on this repository. See [the coding agent](../architecture/coding-agent.md).
 
 ## Runtime implementation status
 

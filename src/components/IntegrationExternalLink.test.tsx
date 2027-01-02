@@ -17,6 +17,7 @@ import { AgentMinerDashboard } from './AgentMinerDashboard';
 import { AiCodeSentinelManagement } from './AiCodeSentinelManagement';
 import { FootprintManager, SampleRecords } from './FootprintManager';
 import { AgentNetworkDashboard } from './AgentNetworkDashboard';
+import { CodingJobs, CodingRunList, CopyResult } from './CodingJobs';
 import { ConnectionAuthorizationDashboard } from './ConnectionAuthorizationDashboard';
 import { IntegrationExternalLink } from './IntegrationExternalLink';
 import { LinuxHostControl } from './LinuxHostControl';
@@ -331,4 +332,38 @@ test('a mission report offers only the decisions its state allows, and is never 
 test('only a key that already belongs to a mission is replaced, so a lost answer never blocks or doubles a request', () => {
   assert.match(String(reusedKeyMessage('IDEMPOTENCY_KEY_REUSED')), /did arrive/);
   for (const code of [undefined, 'BACKEND_ORIGIN_NOT_CONFIGURED']) assert.equal(reusedKeyMessage(code), null);
+});
+
+test('the coding form warns that the text becomes public and gives no link before there is a job', () => {
+  const markup = renderToStaticMarkup(createElement(CodingJobs));
+  assert.match(markup, /everyone can read what you write/);
+  assert.match(markup, /\/glorifier fix/);
+  assert.doesNotMatch(markup, /issues\/new/);
+});
+
+test('the coding form tells a screen reader what is needed and what happens', () => {
+  const markup = renderToStaticMarkup(createElement(CodingJobs));
+  const input = /<input[^>]*maxLength="200"[^>]*>/i.exec(markup)?.[0] ?? '';
+  assert.match(input, /required=""/);
+  const hint = /aria-describedby="([^"]+)"/.exec(input)?.[1];
+  assert.match(markup, new RegExp(`<span id="${hint}"[^>]*>Write the line above`));
+  assert.match(markup, /<p[^>]*role="status"[^>]*>Reading the list/);
+  const said = (state: 'copied' | 'blocked' | null) => renderToStaticMarkup(createElement(CopyResult, { state }));
+  assert.match(said(null), /^<span[^>]*role="status"[^>]*><\/span>$/, 'the place is there before there is something to say');
+  assert.match(said('copied'), /Copied\./);
+  assert.match(said('blocked'), /Copying is blocked here\. Select the command by hand\./);
+});
+
+test('the list of coding jobs tells no answer, an empty list and a job apart', () => {
+  const list = (props: Parameters<typeof CodingRunList>[0]) => renderToStaticMarkup(createElement(CodingRunList, props));
+  assert.match(list({ runs: null, drafts: null, failed: true }), /did not give the list/);
+  assert.match(list({ runs: null, drafts: null, failed: false }), /Reading the list/);
+  assert.match(list({ runs: [], drafts: [], failed: false }), /No coding job yet/);
+  const url = 'https://github.com/GLORIFIER7/GLORIFIER/actions/runs/5';
+  const one = list({ runs: [{ id: 5, title: 'Count <b>all</b>', state: 'At work', url, startedAt: '2027-01-02T05:00:00Z' }], drafts: [{ number: 1701, title: 'Count <i>it</i>', state: 'In review', url: 'https://github.com/GLORIFIER7/GLORIFIER/pull/1701' }], failed: false });
+  assert.match(one, /Count &lt;b&gt;all&lt;\/b&gt;/);
+  assert.match(one, /At work/);
+  assert.ok(one.includes(`href="${url}"`));
+  assert.ok(one.indexOf('pull/1701') > 0 && one.indexOf('pull/1701') < one.indexOf(url), 'a draft to look at comes before the runs');
+  assert.match(one, /Count &lt;i&gt;it&lt;\/i&gt;<\/a>.*In review/);
 });

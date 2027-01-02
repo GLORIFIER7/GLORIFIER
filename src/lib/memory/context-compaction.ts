@@ -1,4 +1,7 @@
-import { sha256 } from './memory-record-v2.ts';
+import { createHash } from 'node:crypto';
+
+// Hashed here, so that plain Node can load this file without the rest of the memory code.
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 /**
  * Makes a conversation fit a budget by leaving out whole earlier items. No model

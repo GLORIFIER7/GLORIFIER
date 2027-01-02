@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 
 const publishingJobs = new Map([
+  ['digital-me-coding-agent.yml','publish'],
   ['digital-me-dispatcher-scheduler.yml','publish'],
   ['digital-me.yml','signer-readback'],
   ['digital-me-publish-frontend-repair.yml','publish'],
@@ -13,6 +14,10 @@ const publishingJobs = new Map([
   ['gcef-reviewed-repair.yml','reviewed-gcef'],
 ]);
 const base = new URL('../../.github/workflows/',import.meta.url);
+// A called workflow gets an environment secret only when its caller names the secret. This caller
+// runs nothing itself and passes the one name to the reviewed publication workflow.
+const callers = new Map([['digital-me-coding-intake.yml',{job:'code',calls:'digital-me-coding-agent.yml'}]]);
+const handOver = '    secrets:\n(?:      #[^\n]*\n)*      DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY: \\$\\{\\{ secrets\\.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY \\}\\}';
 const workflow = f=>readFileSync(new URL(f,base),'utf8');
 const readJob = (source,job) => {
   const lines=source.split('\n'), start=lines.indexOf('  '+job+':');
@@ -27,6 +32,14 @@ test('only reviewed publication jobs reference the distinct environment secret; 
     assert.doesNotMatch(source,/secrets(?:\s*\.\s*DIGITAL_ME_APP_PRIVATE_KEY\b|\[['"]DIGITAL_ME_APP_PRIVATE_KEY['"]\])/i,f);
     const refs=source.match(/secrets\.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY\b/g)??[];
     if(!refs.length)continue;
+    if(callers.has(f)) {
+      const {job,calls}=callers.get(f), text=readJob(source,job);
+      assert.equal(refs.length,1,f);
+      assert.match(text,new RegExp('^    uses: \\./\\.github/workflows/'+calls.replace('.','\\.')+'\n'+handOver,'m'),f);
+      assert.doesNotMatch(text,/^    (?:steps|runs-on|environment):/m,f);
+      assert.ok(publishingJobs.has(calls),f);
+      continue;
+    }
     holders.push(f);
     assert.equal(refs.length,1,f);
     assert.ok(publishingJobs.has(f),'unexpected signer workflow '+f);

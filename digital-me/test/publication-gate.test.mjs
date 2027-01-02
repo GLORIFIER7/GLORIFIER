@@ -57,3 +57,12 @@ test('this run needs an approval for the gate from someone other than its trigge
   code(()=>assertIndependentApproval({approvals:null,triggeringActorId:1}),'GATE_APPROVAL_UNREADABLE');
   for(const t of [undefined,0,'32674233'])code(()=>assertIndependentApproval({approvals:approvals(),triggeringActorId:t}),'GATE_TRIGGERING_ACTOR_UNKNOWN');
 });
+
+test('only a reviewer that the environment names can approve',()=>{
+  const by=user=>[{state:'approved',user,environments:[{name:'digital-me-publication-approval'}]}];
+  code(()=>assertPublicationGate(ok({approvals:by({id:8,login:'stranger'})})),'GATE_APPROVER_NOT_A_REVIEWER');
+  code(()=>assertPublicationGate(ok({approvals:[...approvals(),...by({id:8,login:'stranger'})]})),'GATE_APPROVER_NOT_A_REVIEWER');
+  // Who belongs to a team can't be read with the token of a run, so a team proves nothing here.
+  const team=environment();team.protection_rules[0].reviewers=[{type:'Team',reviewer:{id:7,slug:'reviewers'}}];
+  code(()=>assertPublicationGate(ok({environment:team})),'GATE_APPROVER_NOT_A_REVIEWER');
+});

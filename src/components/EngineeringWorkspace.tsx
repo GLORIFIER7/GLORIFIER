@@ -8,6 +8,7 @@ import {
   type GitHubMainRevision,
   type GitHubRepositoryObservation,
 } from '../lib/engineering-workspace';
+import { CodingJobs } from './CodingJobs';
 
 type Observation = {
   repository: GitHubRepositoryObservation | null;
@@ -112,6 +113,8 @@ export const EngineeringWorkspace: React.FC<WorkspaceProps> = ({ onNavigateToTab
           {loading ? 'Checking public data…' : 'Refresh public data'}
         </button>
       </div>
+
+      <CodingJobs />
 
       <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-4" role="status" aria-live="polite">
         <div className="flex items-center gap-2 text-sm font-semibold">

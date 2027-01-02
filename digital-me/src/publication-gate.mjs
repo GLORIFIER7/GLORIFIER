@@ -20,7 +20,9 @@ export function assertPublicationGateConfigured({environment,branchPolicies}){
   if(!policy||policy.protected_branches!==false||policy.custom_branch_policies!==true)fail('GATE_BRANCH_POLICY_NOT_MAIN_ONLY');
   const list=Array.isArray(branchPolicies?.branch_policies)?branchPolicies.branch_policies:fail('GATE_BRANCH_POLICY_NOT_MAIN_ONLY');
   if(list.length!==1||list[0]?.name!=='main'||(list[0].type!==undefined&&list[0].type!=='branch'))fail('GATE_BRANCH_POLICY_NOT_MAIN_ONLY');
-  return {reviewerCount:rule.reviewers.length};
+  // Who belongs to a team can't be read with the run's token, so only users count.
+  const reviewerIds=rule.reviewers.filter(r=>r?.type==='User').map(r=>r.reviewer?.id);
+  return {reviewerCount:rule.reviewers.length,reviewerIds};
 }
 
 export function assertIndependentApproval({approvals,triggeringActorId}){
@@ -36,9 +38,12 @@ export function assertIndependentApproval({approvals,triggeringActorId}){
     if(!id(a.user?.id)||typeof a.user.login!=='string'||!a.user.login)fail('GATE_APPROVER_UNKNOWN');
     if(a.user.id===triggeringActorId)fail('GATE_SELF_APPROVED');
   }
-  return {approvers:approved.map(a=>a.user.login)};
+  return {approvers:approved.map(a=>a.user.login),approverIds:approved.map(a=>a.user.id)};
 }
 
 export function assertPublicationGate({environment,branchPolicies,approvals,triggeringActorId}){
-  return {...assertPublicationGateConfigured({environment,branchPolicies}),...assertIndependentApproval({approvals,triggeringActorId})};
+  const {reviewerCount,reviewerIds}=assertPublicationGateConfigured({environment,branchPolicies});
+  const {approvers,approverIds}=assertIndependentApproval({approvals,triggeringActorId});
+  if(!approverIds.every(a=>reviewerIds.includes(a)))fail('GATE_APPROVER_NOT_A_REVIEWER');
+  return {reviewerCount,approvers};
 }
