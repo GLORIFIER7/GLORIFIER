@@ -177,7 +177,7 @@
     "express-rate-limit": "^8.7.6",
     "firebase": "13.5.1",
     "firebase-admin": "^14.7.0",
-    "lucide-react": "^1.96.0",
+    "lucide-react": "^1.97.0",
     "mongodb": "^7.10.0",
     "motion": "15.0.3",
     "openai": "^7.82.1",
