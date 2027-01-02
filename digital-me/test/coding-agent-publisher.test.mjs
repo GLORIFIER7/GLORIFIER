@@ -49,7 +49,7 @@ function github({candidate, base}, changes = {}) {
     }
     throw Error(`unexpected ${method} ${path}`);
   }
-  const api = (path, method = 'GET', body = undefined) => new Promise(resolve => { resolve(answer(path, method, body)); });
+  const api = (path, method = 'GET', body = undefined) => Promise.resolve().then(() => answer(path, method, body));
   return {api, calls};
 }
 const publish = (prepared, api, rest = {}) => publishCandidate({api, job, result, candidate: prepared.candidate, expected: prepared.candidate.sha256, workspace: prepared.workspace, ...rest});
