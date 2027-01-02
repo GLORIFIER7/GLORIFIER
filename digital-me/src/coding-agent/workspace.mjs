@@ -101,12 +101,13 @@ export function openWorkspace(directory) {
     if (file.error) return file;
     return isWritable(file.path) ? {...file, text: unix(file.text), crlf: file.text.includes('\r\n')} : {error: closed(file.path)};
   }
-  function save(file, next, line, added) {
+  function save(file, next, line, added, gone = '') {
     if (Buffer.byteLength(next) > MAX_FILE_BYTES) return bad('The file would become too large.');
     if (containsCredential(added)) return bad('new_text looks like it holds a credential. Read secrets from the environment instead.');
     if (!store(file.path, file.crlf ? next.replace(/\n/g, '\r\n') : next, regular(file.path).entry.mode & 0o777)) return bad(`${file.path} can't be written.`);
     const first = Math.max(1, line - 2), lines = next.split('\n'), last = Math.min(lines.length, line + added.split('\n').length + 1, first + 40);
-    return good(`Changed ${file.path}. It now reads:\n${numbered(lines.slice(first - 1, last).map(short), first)}`);
+    const taken = gone && ` These lines are gone:\n${gone.split('\n').slice(0, 20).map(short).join('\n')}\n`;
+    return good(`Changed ${file.path}.${taken || ' '}It now reads:\n${numbered(lines.slice(first - 1, last).map(short), first)}`);
   }
   /** Puts text in the place of the lines start to end, or in front of start when end is smaller. */
   function splice(file, start, end, added) {
@@ -116,7 +117,7 @@ export function openWorkspace(directory) {
     const text = withoutPatchMarks(withoutNumbers(unix(added)), removed).replace(/\n$/, '');
     lines.splice(start - 1, Math.max(0, end - start + 1), ...(added === '' ? [] : text.split('\n')));
     const next = `${lines.join('\n')}\n`;
-    return next === file.text ? bad('The new lines are the same as the old ones, so nothing would change.') : save(file, next, start, text);
+    return next === file.text ? bad('The new lines are the same as the old ones, so nothing would change.') : save(file, next, start, text, removed);
   }
 
   return {

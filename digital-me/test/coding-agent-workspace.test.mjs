@@ -105,7 +105,8 @@ test('changes lines by their number', t => {
   workspace.insert({path: 'a.mjs', after: 0, new_text: '// top'});
   workspace.insert({path: 'a.mjs', after: 6, new_text: '// end\n'});
   assert.equal(text(), '// top\none();\ntwo();\n// note\nhalf();\nthree();\n// end\n');
-  assert.equal(workspace.replace({path: 'a.mjs', start: 4, end: 5, new_text: '+middle();'}).ok, true);
+  const replaced = workspace.replace({path: 'a.mjs', start: 4, end: 5, new_text: '+middle();'});
+  assert.match(replaced.text, /^Changed a\.mjs\. These lines are gone:\n\/\/ note\nhalf\(\);\nIt now reads:\n2\| one/, 'a wrong line number shows at once');
   assert.equal(text(), '// top\none();\ntwo();\nmiddle();\nthree();\n// end\n');
   workspace.replace({path: 'a.mjs', start: 6, end: 6, new_text: ''});
   assert.equal(text(), '// top\none();\ntwo();\nmiddle();\nthree();\n');
