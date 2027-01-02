@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
-import {execFileSync, spawnSync} from 'node:child_process';
+import {execFileSync, spawn, spawnSync} from 'node:child_process';
+import {once} from 'node:events';
 import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
+import {setTimeout} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {runCli} from '../../scripts/glorifier-cli.mjs';
 import {readLocalCommand, runLocal} from '../src/coding-agent/local.mjs';
 import {call, startModelStub} from './fixtures/coding-agent-model-stub.mjs';
 import {makeRepository, withOtherGit} from './fixtures/coding-agent-repository.mjs';
 
+const cli = fileURLToPath(new URL('../../scripts/glorifier-cli.mjs', import.meta.url));
 const sealed = spawnSync('bwrap', ['--unshare-all', '--unshare-user', '--ro-bind', '/', '/', 'true']).status === 0;
 const needs = {skip: sealed ? false : 'bubblewrap is not available on this machine'};
 const files = {
@@ -79,6 +82,39 @@ test('changes nothing when the change no longer fits the files', needs, async t 
   assert.match(readFileSync(join(root, 'src/pages.test.mjs'), 'utf8'), /pageCount\(10, 5\)/, 'not half of it either');
 });
 
+test('takes the second checkout away when it is stopped or its terminal is closed', needs, async t => {
+  await Promise.all(['SIGINT', 'SIGTERM', 'SIGHUP'].map(async signal => {
+    const root = project(t), {endpoint} = await startModelStub(t, [call('read_file', {path: 'README.md'}), {hang: true}]);
+    const child = spawn(process.execPath, [cli, 'code', 'fix', 'pageCount(11, 5) must be 3', '--model', endpoint], {cwd: root, stdio: ['ignore', 'pipe', 'inherit']});
+    child.stdout.on('data', part => { if (String(part).includes('read_file')) child.kill(signal); });
+    const [code] = await once(child, 'exit');
+    assert.equal(code, 1, signal);
+    assert.equal(worktrees(root), 1, signal);
+  }));
+});
+
+test('asks on a real terminal, and takes only a yes for a yes', {skip: needs.skip || (spawnSync('script', ['--version']).status === 0 ? false : 'script is not available on this machine')}, async t => {
+  const answers = {'y\n': true, 'n\n': false, '\n': false, 'Ctrl+C': false, 'Ctrl+D': false, 'the window is closed': false};
+  await Promise.all(Object.entries(answers).map(async ([answer, applied]) => {
+    const root = project(t), {endpoint} = await startModelStub(t, script);
+    const command = `"${process.execPath}" "${cli}" code fix "pageCount(11, 5) must be 3" --model ${endpoint}`;
+    const terminal = spawn('script', ['-qec', command, '/dev/null'], {cwd: root, stdio: ['pipe', 'pipe', 'inherit']});
+    let text = '', asked = false;
+    terminal.stdout.on('data', part => {
+      text += part;
+      if (asked || !text.includes('[y/N]')) return;
+      asked = true;
+      if (answer === 'the window is closed') terminal.kill('SIGKILL');
+      else terminal.stdin.write({'Ctrl+C': '\x03', 'Ctrl+D': '\x04'}[answer] ?? answer);
+    });
+    await once(terminal, 'close');
+    for (let wait = 0; worktrees(root) > 1 && wait < 50; wait++) await setTimeout(100);
+    assert.equal(worktrees(root), 1, `${answer}: the second checkout is gone`);
+    assert.match(readFileSync(join(root, 'src/pages.mjs'), 'utf8'), applied ? /Math\.ceil/ : /Math\.floor/, answer);
+    if (answer !== 'the window is closed') assert.match(text, applied ? /The change is in your files/ : /Your files are as they were\. The change is kept in /, answer);
+  }));
+});
+
 test('speaks JSON lines to an editor and never asks there', needs, async t => {
   const root = project(t);
   const {code, asked, text} = await start(t, root, {args: ['--json']});
@@ -107,7 +143,7 @@ test('is a command of the glorifier tool, and says what is missing', async t => 
 
 test('never runs a program called git that stands in front of the real one', needs, t => {
   const root = project(t), {path, ran} = withOtherGit(t);
-  const {status, stderr} = spawnSync(process.execPath, [fileURLToPath(new URL('../../scripts/glorifier-cli.mjs', import.meta.url)), 'code', 'fix', 'pageCount(11, 5) must be 3', '--model', 'http://127.0.0.1:9'], {cwd: root, encoding: 'utf8', env: {...process.env, PATH: path}});
+  const {status, stderr} = spawnSync(process.execPath, [cli, 'code', 'fix', 'pageCount(11, 5) must be 3', '--model', 'http://127.0.0.1:9'], {cwd: root, encoding: 'utf8', env: {...process.env, PATH: path}});
   assert.equal(status, 1);
   assert.match(stderr, /model server/i);
   assert.ok(!ran());

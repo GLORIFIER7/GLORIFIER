@@ -1,4 +1,5 @@
 import {spawnSync} from 'node:child_process';
+import {once} from 'node:events';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -20,6 +21,9 @@ It needs Linux with bubblewrap, Node 24, git, and a model server on this machine
 OpenAI chat form with tools, for example: llama-server -m gpt-oss-20b-MXFP4.gguf --jinja -c 24576
 --apply puts a checked change into your files without asking. --json writes events for an editor.`;
 
+// Ctrl+C, a request to stop, and a closed terminal. Each ends the job and takes the second checkout away.
+const STOPS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
 export function readLocalCommand(args) {
   try {
     const {values, positionals} = parseArgs({args, allowPositionals: true, options: {
@@ -31,10 +35,14 @@ export function readLocalCommand(args) {
   } catch (error) { throw Error(`${error.message}\n\n${USAGE}`); }
 }
 
-async function askOnTerminal(question) {
+/** What the person typed. Ctrl+C, Ctrl+D and a terminal that is closed meanwhile count as no. */
+async function askOnTerminal(question, signal) {
   if (!process.stdin.isTTY) return 'n';
-  const terminal = createInterface({input: process.stdin, output: process.stdout});
-  try { return await terminal.question(question); } finally { terminal.close(); }
+  // Line by line: key by key, Node throws from inside when the terminal is gone.
+  const terminal = createInterface({input: process.stdin, output: process.stdout, terminal: false});
+  try {
+    return await Promise.race([terminal.question(question, {signal}), once(terminal, 'close').then(() => 'n')]);
+  } catch { return 'n'; } finally { terminal.close(); }
 }
 
 /** One line for a person about an event of the journal, or null. */
@@ -60,7 +68,7 @@ export async function runLocal(args, {cwd = process.cwd(), output = console.log,
   if (top.status !== 0) return fail('Start this inside a git repository with at least one commit.');
   const root = top.stdout.trim(), folder = mkdtempSync(join(tmpdir(), 'glorifier-code-')), copy = join(folder, 'work');
   const stop = new AbortController(), interrupt = () => stop.abort();
-  process.once('SIGINT', interrupt);
+  for (const signal of STOPS) process.once(signal, interrupt);
   try {
     const added = git(root, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--detach', '--quiet', copy, 'HEAD');
     if (added.status !== 0) return fail(`A second checkout could not be made: ${added.stderr.trim().slice(0, 300)}`);
@@ -89,7 +97,7 @@ export async function runLocal(args, {cwd = process.cwd(), output = console.log,
     const {files, diff} = workspace.changes(), patch = join(folder, 'change.patch');
     writeFileSync(patch, diff);
     tell(`\n${result.title}\n\n${result.summary}\n\n${result.checks.map(check => `${check.name}: ${check.outcome}`).join('\n')}\n\n${diff}`);
-    const apply = command.apply || !json && /^y(?:es)?$/i.test((await ask('Put this change into your files? [y/N] ')).trim());
+    const apply = command.apply || !json && /^y(?:es)?$/i.test((await ask('Put this change into your files? [y/N] ', stop.signal)).trim());
     if (apply) {
       // All of it or nothing: git checks every file before it writes the first one.
       const applied = git(root, 'apply', '--whitespace=nowarn', patch);
@@ -101,7 +109,7 @@ export async function runLocal(args, {cwd = process.cwd(), output = console.log,
   } catch (failure) {
     return fail(failure.message);
   } finally {
-    process.off('SIGINT', interrupt);
+    for (const signal of STOPS) process.off(signal, interrupt);
     git(root, 'worktree', 'remove', '--force', copy);
     rmSync(copy, {recursive: true, force: true});
   }
