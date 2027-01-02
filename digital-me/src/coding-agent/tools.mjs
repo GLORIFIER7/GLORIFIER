@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {createGovernedToolGate} from '../../../src/lib/ai/agent-harness-tool-gate.ts';
-import {condense} from './checks.mjs';
+import {condense, syntaxCommand} from './checks.mjs';
+import {workspacePath} from './policy.mjs';
 
 // What the model can ask for. Every call that touches a file or runs a command goes through the
 // governed tool gate under the permission of one admitted job: these tools, this workspace, no
@@ -13,6 +14,8 @@ const SPECIFICATIONS = {
   search: ['Find the lines that contain a text, in the whole repository or in one folder or file.', {text: text('The exact text to find.'), path: text('Folder or file to search in.'), regex: {type: 'boolean', description: 'True if text is a regular expression.'}}, ['text'], 'low'],
   read_file: ['Read a file with line numbers, at most 160 lines at a time.', {path: PATH, start: line('First line.'), end: line('Last line.')}, ['path'], 'low'],
   edit_file: ['Replace one piece of text in an existing file. old_text must be in the file exactly once.', {path: PATH, old_text: text('The exact text to replace, without line numbers.'), new_text: text('The text to put in its place.')}, ['path', 'old_text', 'new_text'], 'medium'],
+  insert_lines: ['Put new lines into an existing file, after a line given by its number.', {path: PATH, after: line('The number of the line after which the new lines go. 0 puts them at the top.'), new_text: text('The new lines.')}, ['path', 'after', 'new_text'], 'medium'],
+  replace_lines: ['Replace whole lines of an existing file, given by their numbers as read_file shows them now.', {path: PATH, start: line('First line to replace.'), end: line('Last line to replace.'), new_text: text('The lines to put there. Empty to delete the lines.')}, ['path', 'start', 'end', 'new_text'], 'medium'],
   write_file: ['Create a new file with the given content.', {path: PATH, content: text('The whole content of the file.')}, ['path', 'content'], 'medium'],
   delete_file: ['Delete a file that is no longer needed.', {path: PATH}, ['path'], 'medium'],
   revert_file: ['Put a file back to how it was at the start of the job.', {path: PATH}, ['path'], 'medium'],
@@ -56,15 +59,23 @@ export function createTools({job, workspace, sandbox, commandLimit = 40, now = D
     if (commands >= commandLimit) return {ok: false, text: 'No more commands are left for this job. Finish with what you know.'};
     commands += 1;
     // Node can't load a .ts or .tsx test by itself, and a model forgets that often.
-    const runnable = /^node --test \S+\.tsx?$/.test(script) ? script.replace('--test', '--import tsx/esm --test') : script;
+    const runnable = script.replace(/^node --test (?=\S+\.tsx?(?:\s|$))/, 'node --import tsx/esm --test ');
     const result = await sandbox.run(runnable, {timeoutMs: 110_000, signal: stop});
     const seconds = Math.round(result.durationMs / 1000);
     const head = result.timedOut ? `Stopped after ${seconds} s, because it ran too long.` : `Exit code ${result.exitCode} after ${seconds} s.`;
     return {ok: result.exitCode === 0 && !result.timedOut, text: `${runnable === script ? '' : `Ran as: ${runnable}\n`}${head}\n${condense(result.output, 3_500)}`.trim()};
   }
+  /** Adds to the answer of a change whether the file still parses, so that the model sees a slip at once. */
+  const parsed = change => async (args, {signal: stop}) => {
+    const answer = change(args), path = workspacePath(args.path);
+    const check = answer.ok && syntaxCommand(workspace, path);
+    if (!check) return answer;
+    const result = await sandbox.run(check, {timeoutMs: 30_000, signal: stop});
+    return result.exitCode === 0 ? answer : {ok: true, text: `${answer.text}\nThe file does not parse now:\n${condense(result.output.split('\nnode:')[0], 1_000)}`};
+  };
   const handlers = {
-    list_files: workspace.list, search: workspace.search, read_file: workspace.read, edit_file: workspace.edit,
-    write_file: workspace.write, delete_file: workspace.remove, revert_file: workspace.revert, run_command: command,
+    list_files: workspace.list, search: workspace.search, read_file: workspace.read, edit_file: parsed(workspace.edit), insert_lines: parsed(workspace.insert),
+    replace_lines: parsed(workspace.replace), write_file: parsed(workspace.write), delete_file: workspace.remove, revert_file: workspace.revert, run_command: command,
   };
   const targetOf = (name, args) => {
     if (name === 'run_command') return 'sandbox:command';

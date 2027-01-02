@@ -7,7 +7,7 @@ import {createTools} from './tools.mjs';
 // leaves only through the checks in checks.mjs. The result is a candidate; publishing it is the
 // work of another part, with permissions that this one never has.
 const DEFAULTS = {steps: 60, commands: 40, finishes: 5, minutes: 300, contextTokens: 20_000, answerTokens: 2_000};
-const WRITES = ['edit_file', 'write_file', 'delete_file', 'revert_file'];
+const WRITES = ['edit_file', 'insert_lines', 'replace_lines', 'write_file', 'delete_file', 'revert_file'];
 
 const INSTRUCTIONS = `You are GLORIFIER's coding agent. You do one job in one repository, and you work only through the tools.
 

@@ -15,7 +15,7 @@ function start(t, {outcome = {exitCode: 0, timedOut: false, output: 'fine\n', du
 test('describes every tool to the model and calls nothing else', async t => {
   const {tools} = start(t);
   assert.deepEqual(tools.definitions.map(({function: {name}}) => name),
-    ['list_files', 'search', 'read_file', 'edit_file', 'write_file', 'delete_file', 'revert_file', 'run_command', 'update_plan', 'finish', 'give_up']);
+    ['list_files', 'search', 'read_file', 'edit_file', 'insert_lines', 'replace_lines', 'write_file', 'delete_file', 'revert_file', 'run_command', 'update_plan', 'finish', 'give_up']);
   for (const {function: {description, parameters}} of tools.definitions) assert.ok(description.length > 20 && parameters.type === 'object');
   assert.match((await tools.call('merge_pull_request', {})).text, /There is no tool merge_pull_request/);
 });
@@ -51,13 +51,29 @@ test('reports a command with its result and stops at the limit', async t => {
   assert.equal(commands.length, 2);
 });
 
+test('tells at once when an edit leaves a file that does not parse', async t => {
+  const broken = {exitCode: 1, timedOut: false, output: '✘ [ERROR] Expected identifier but found "+"\n\n    src/a.mjs:2:0:\n      2 │ + b\n\nnode:child_process:955\n    throw err;\n', durationMs: 90};
+  const {tools, commands} = start(t, {outcome: broken});
+  const result = await tools.call('insert_lines', {path: 'src/a.mjs', after: 1, new_text: 'x ='});
+  assert.equal(result.ok, true);
+  assert.match(result.text, /^Changed src\/a\.mjs[\s\S]*The file does not parse now:\n.*Expected identifier[\s\S]*2 │ \+ b$/);
+  assert.equal(commands.length, 1);
+  assert.match(commands[0], /'src\/a\.mjs'/);
+  await tools.call('write_file', {path: 'src/note.md', content: 'x'});
+  await tools.call('edit_file', {path: 'src/a.mjs', old_text: 'nothing like it', new_text: 'y'});
+  assert.equal(commands.length, 1, 'nothing to check after a text file or an edit that did not happen');
+});
+
 test('adds the loader that a TypeScript test needs, and says so', async t => {
   const {tools, commands} = start(t);
   const result = await tools.call('run_command', {command: 'node --test src/a.test.ts'});
   assert.deepEqual(commands, ['node --import tsx/esm --test src/a.test.ts']);
   assert.match(result.text, /^Ran as: node --import tsx\/esm --test src\/a\.test\.ts\n/);
-  await tools.call('run_command', {command: 'node --test src/a.test.mjs'});
-  assert.equal(commands[1], 'node --test src/a.test.mjs');
+  await tools.call('run_command', {command: 'node --test src/a.test.tsx 2>&1 | tail -5'});
+  assert.equal(commands[1], 'node --import tsx/esm --test src/a.test.tsx 2>&1 | tail -5');
+  const other = start(t);
+  await other.tools.call('run_command', {command: 'node --test src/a.test.mjs'});
+  assert.equal(other.commands[0], 'node --test src/a.test.mjs');
 });
 
 test('does nothing after the permission for the job has run out', async t => {

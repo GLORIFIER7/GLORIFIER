@@ -168,7 +168,7 @@ export function createSandbox({workspace, bwrap = 'bwrap'}) {
     async run(command, {timeoutMs = 110_000, signal, replace} = {}) {
       const {ok, failures} = await prove();
       if (!ok) throw Error(`No sealed box, so no command runs (${failures.join('; ')}).`);
-      return execute(['/bin/bash', '-c', command], {timeoutMs, signal, replace});
+      return execute(['/bin/bash', '-o', 'pipefail', '-c', command], {timeoutMs, signal, replace});
     },
   };
 }

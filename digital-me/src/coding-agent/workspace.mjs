@@ -95,6 +95,30 @@ export function openWorkspace(directory) {
   const folderOf = path => ['', '.', './'].includes(path) ? '' : workspacePath(path.endsWith('/') ? path.slice(0, -1) : path);
   const closed = path => bad(`${path} is for the owner to change, not for the coding agent. Solve the job without it, or say in finish what the owner has to change there.`);
 
+  /** A file to change, with plain line ends, or the reason why not. */
+  function open(path) {
+    const file = load(path);
+    if (file.error) return file;
+    return isWritable(file.path) ? {...file, text: unix(file.text), crlf: file.text.includes('\r\n')} : {error: closed(file.path)};
+  }
+  function save(file, next, line, added) {
+    if (Buffer.byteLength(next) > MAX_FILE_BYTES) return bad('The file would become too large.');
+    if (containsCredential(added)) return bad('new_text looks like it holds a credential. Read secrets from the environment instead.');
+    if (!store(file.path, file.crlf ? next.replace(/\n/g, '\r\n') : next, regular(file.path).entry.mode & 0o777)) return bad(`${file.path} can't be written.`);
+    const first = Math.max(1, line - 2), lines = next.split('\n'), last = Math.min(lines.length, line + added.split('\n').length + 1, first + 40);
+    return good(`Changed ${file.path}. It now reads:\n${numbered(lines.slice(first - 1, last).map(short), first)}`);
+  }
+  /** Puts text in the place of the lines start to end, or in front of start when end is smaller. */
+  function splice(file, start, end, added) {
+    const lines = linesOf(file.text);
+    if (start < 1 || end > lines.length || start > lines.length + 1) return bad(`There is no such line. ${file.path} has ${lines.length} lines.`);
+    const removed = lines.slice(start - 1, end).join('\n');
+    const text = withoutPatchMarks(withoutNumbers(unix(added)), removed).replace(/\n$/, '');
+    lines.splice(start - 1, Math.max(0, end - start + 1), ...(added === '' ? [] : text.split('\n')));
+    const next = `${lines.join('\n')}\n`;
+    return next === file.text ? bad('The new lines are the same as the old ones, so nothing would change.') : save(file, next, start, text);
+  }
+
   return {
     root, base, files, contents,
 
@@ -154,27 +178,31 @@ export function openWorkspace(directory) {
     },
 
     edit({path, old_text: before, new_text: after}) {
-      const file = load(path);
+      const file = open(path);
       if (file.error) return file.error;
-      if (!isWritable(file.path)) return closed(file.path);
-      const crlf = file.text.includes('\r\n');
-      const text = unix(file.text);
-      const {wanted, replacement} = fitToFile(text, unix(before), unix(after));
-      if (!wanted.trim()) return bad('old_text must hold the text to replace. To add lines, take an existing line as old_text and repeat it in new_text.');
+      const {text} = file, {wanted, replacement} = fitToFile(text, unix(before), unix(after));
+      if (!wanted.trim()) return bad('old_text must hold the text to replace. To add lines, use insert_lines.');
       if (wanted === replacement) return bad('old_text and new_text are the same, so nothing would change.');
       const places = placesOf(text, wanted), lineAt = at => text.slice(0, at).split('\n').length;
       if (places.length > 1) {
         const where = places.map(lineAt);
-        return bad(`old_text is in ${places.length} places, at lines ${where.slice(0, -1).join(', ')} and ${where.at(-1)}. Add the lines around the one you mean.`);
+        return bad(`old_text is in ${places.length} places, at lines ${where.slice(0, -1).join(', ')} and ${where.at(-1)}. Add the lines around the one you mean, or use replace_lines.`);
       }
-      if (places.length === 0) return bad(`old_text is not in ${file.path}.${closest(text, wanted)}`);
-      const next = text.slice(0, places[0]) + replacement + text.slice(places[0] + wanted.length);
-      if (Buffer.byteLength(next) > MAX_FILE_BYTES) return bad('The file would become too large.');
-      if (containsCredential(replacement)) return bad('new_text looks like it holds a credential. Read secrets from the environment instead.');
-      if (!store(file.path, crlf ? next.replace(/\n/g, '\r\n') : next, regular(file.path).entry.mode & 0o777)) return bad(`${file.path} can't be written.`);
-      const first = Math.max(1, lineAt(places[0]) - 2), lines = next.split('\n');
-      const last = Math.min(lines.length, lineAt(places[0]) + replacement.split('\n').length + 1, first + 40);
-      return good(`Changed ${file.path}. It now reads:\n${numbered(lines.slice(first - 1, last).map(short), first)}`);
+      if (places.length === 0) return bad(`old_text is not in ${file.path}.${closest(text, wanted)}\nYou can also use replace_lines.`);
+      return save(file, text.slice(0, places[0]) + replacement + text.slice(places[0] + wanted.length), lineAt(places[0]), replacement);
+    },
+
+    insert({path, after, new_text: added}) {
+      const file = open(path);
+      if (file.error) return file.error;
+      return splice(file, after + 1, after, added);
+    },
+
+    replace({path, start, end, new_text: added}) {
+      const file = open(path);
+      if (file.error) return file.error;
+      if (end < start || end < 1) return bad(`Give the first and the last line to replace. ${file.path} has ${linesOf(file.text).length} lines.`);
+      return splice(file, start, end, added);
     },
 
     write({path, content}) {
@@ -264,15 +292,23 @@ function entriesOf(folder, inside) {
   return [...counts].map(([entry, count]) => entry.endsWith('/') ? `${entry} (${count} files)` : entry);
 }
 
-/** Copied line numbers and lost or added spaces at line ends are the usual slips of a model. */
-function fitToFile(text, wanted, replacement) {
-  if (text.includes(wanted)) return {wanted, replacement};
-  const unnumbered = value => value.split('\n').every(line => NUMBERED.test(line)) ? value.split('\n').map(line => line.replace(NUMBERED, '')).join('\n') : value;
-  const loose = value => value.split('\n').map(line => line.trimEnd()).join('\n');
-  const plain = unnumbered(wanted), copied = plain !== wanted;
+const linesOf = text => text.replace(/\n$/, '').split('\n');
+const withoutNumbers = text => linesOf(text).every(line => NUMBERED.test(line)) ? text.split('\n').map(line => line.replace(NUMBERED, '')).join('\n') : text;
+/** A model at times writes new text as a patch, with a plus in front of the added lines. */
+function withoutPatchMarks(text, old) {
+  const known = new Set(old.split('\n')), fresh = text.split('\n').filter(line => line && !known.has(line));
+  const marked = line => line.startsWith('+') || /^[- ]/.test(line) && known.has(line.slice(1));
+  if (!fresh.some(line => line.startsWith('+')) || !fresh.every(marked)) return text;
+  return text.split('\n').filter(line => known.has(line) || !line.startsWith('-')).map(line => known.has(line) ? line : line.slice(1)).join('\n');
+}
+/** Copied line numbers and lost or added spaces at line ends are the other usual slips of a model. */
+function fitToFile(text, before, after) {
+  const replacement = withoutPatchMarks(after, before);
+  if (text.includes(before)) return {wanted: before, replacement};
+  const plain = withoutNumbers(before), loose = value => value.split('\n').map(line => line.trimEnd()).join('\n');
   return {
     wanted: !text.includes(plain) && loose(text) === text ? loose(plain) : plain,
-    replacement: copied ? unnumbered(replacement) : replacement,
+    replacement: plain === before ? replacement : withoutNumbers(after),
   };
 }
 function placesOf(text, wanted) {

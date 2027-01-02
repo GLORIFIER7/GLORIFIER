@@ -12,7 +12,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: glorifier-coding-agent-settings-2
+  group: glorifier-coding-agent-exam-2
   cancel-in-progress: true
 
 env:
@@ -32,11 +32,12 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - { job: elapsed, runner: ubuntu-24.04, arch: x64, repack: '--repack' }
-          - { job: elapsed, runner: ubuntu-24.04, arch: x64, repack: '--no-repack' }
-          - { job: bounded, runner: ubuntu-24.04, arch: x64, repack: '--repack' }
-          - { job: bounded, runner: ubuntu-24.04, arch: x64, repack: '--no-repack' }
-    name: ${{ matrix.job }} ${{ matrix.repack }}
+          - { job: words, runner: ubuntu-24.04, arch: x64 }
+          - { job: shared, runner: ubuntu-24.04, arch: x64 }
+          - { job: count, runner: ubuntu-24.04, arch: x64 }
+          - { job: verdict, runner: ubuntu-24.04, arch: x64 }
+          - { job: bounded, runner: ubuntu-24.04, arch: x64 }
+    name: ${{ matrix.job }} on ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 200
     steps:
@@ -81,11 +82,10 @@ jobs:
       - name: Do the job
         env:
           JOB: ${{ matrix.job }}
-          REPACK: ${{ matrix.repack }}
         run: |
           set -euo pipefail
           lscpu | grep 'Model name'
-          "$RUNNER_TEMP/llama/llama-$LLAMA_BUILD/llama-server" -m "$RUNNER_TEMP/model.gguf" --alias gpt-oss-20b --host 127.0.0.1 --port 8080 -c 24576 -np 1 -t 4 --jinja -fa off -ctk f32 -ctv f32 -cram 0 "$REPACK" > "$RUNNER_TEMP/server.log" 2>&1 &
+          "$RUNNER_TEMP/llama/llama-$LLAMA_BUILD/llama-server" -m "$RUNNER_TEMP/model.gguf" --alias gpt-oss-20b --host 127.0.0.1 --port 8080 -c 24576 -np 1 -t 4 --jinja -fa off -ctk f32 -ctv f32 -cram 0 --no-repack > "$RUNNER_TEMP/server.log" 2>&1 &
           for _ in $(seq 1 180); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
           free -m
           jq --arg name "$JOB" --arg until "$(date -u -d '+4 hours' +%Y-%m-%dT%H:%M:%SZ)" \
@@ -98,6 +98,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: trial-${{ matrix.job }}-${{ strategy.job-index }}
+          name: trial-${{ matrix.job }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/out
           retention-days: 14

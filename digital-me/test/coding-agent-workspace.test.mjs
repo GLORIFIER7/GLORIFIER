@@ -81,6 +81,34 @@ test('helps a model whose text does not match exactly', t => {
   assert.equal(workspace.edit({path: 'src/pages.mjs', old_text: 'total', new_text: 'total'}).ok, false);
 });
 
+test('takes the marks of a patch out of new text', t => {
+  const {root, workspace} = open(t, {'a.mjs': 'one();\ntwo();\nthree();\n'});
+  assert.equal(workspace.edit({path: 'a.mjs', old_text: 'two();', new_text: 'two();\n+  more();\n+'}).ok, true);
+  assert.equal(readFileSync(join(root, 'a.mjs'), 'utf8'), 'one();\ntwo();\n  more();\n\nthree();\n');
+  workspace.edit({path: 'a.mjs', old_text: 'one();\ntwo();', new_text: '-one();\n+first();\n two();'});
+  assert.equal(readFileSync(join(root, 'a.mjs'), 'utf8'), 'first();\ntwo();\n  more();\n\nthree();\n');
+  workspace.edit({path: 'a.mjs', old_text: 'three();', new_text: 'three();\nconst sum = 1\n+ 2;'});
+  assert.match(readFileSync(join(root, 'a.mjs'), 'utf8'), /const sum = 1\n\+ 2;/, 'a plus that is code stays');
+});
+
+test('changes lines by their number', t => {
+  const {root, workspace} = open(t, {'a.mjs': 'one();\ntwo();\nthree();\n', 'CLAUDE.md': 'rules\n'});
+  const text = () => readFileSync(join(root, 'a.mjs'), 'utf8');
+  const added = workspace.insert({path: 'a.mjs', after: 2, new_text: '3| // note\n4| half();'});
+  assert.match(added.text, /2\| two\(\);\n3\| \/\/ note\n4\| half\(\);\n5\| three/);
+  assert.equal(text(), 'one();\ntwo();\n// note\nhalf();\nthree();\n');
+  workspace.insert({path: 'a.mjs', after: 0, new_text: '// top'});
+  workspace.insert({path: 'a.mjs', after: 6, new_text: '// end\n'});
+  assert.equal(text(), '// top\none();\ntwo();\n// note\nhalf();\nthree();\n// end\n');
+  assert.equal(workspace.replace({path: 'a.mjs', start: 4, end: 5, new_text: '+middle();'}).ok, true);
+  assert.equal(text(), '// top\none();\ntwo();\nmiddle();\nthree();\n// end\n');
+  workspace.replace({path: 'a.mjs', start: 6, end: 6, new_text: ''});
+  assert.equal(text(), '// top\none();\ntwo();\nmiddle();\nthree();\n');
+  for (const range of [{start: 0, end: 1}, {start: 3, end: 2}, {start: 5, end: 6}]) assert.match(workspace.replace({path: 'a.mjs', ...range, new_text: 'x'}).text, /has 5 lines/);
+  assert.match(workspace.insert({path: 'a.mjs', after: 6, new_text: 'x'}).text, /has 5 lines/);
+  assert.match(workspace.insert({path: 'CLAUDE.md', after: 1, new_text: 'x'}).text, /for the owner to change/);
+});
+
 test('creates new files, never overwrites an existing one and keeps owner files closed', t => {
   const {root, workspace} = open(t, {'.gitignore': 'dist\n', 'package.json': '{}\n'});
   assert.equal(workspace.write({path: 'src/more/new.mjs', content: 'export const a = 1;'}).ok, true);

@@ -38,6 +38,11 @@ export function findRelatedTests(workspace, changed) {
 }
 
 const testCommand = (path, written = quote(path)) => `node ${TYPED.test(path) ? '--import tsx/esm ' : ''}--test ${written}`;
+/** The command that parses one file, or null when there is none for its kind here. */
+export function syntaxCommand(workspace, path) {
+  if (SCRIPT.test(path)) return `node --check ${quote(path)}`;
+  return CODE.test(path) && existsSync(join(workspace.root, 'node_modules/.bin/esbuild')) ? `node_modules/.bin/esbuild ${quote(path)} --log-level=error > /dev/null` : null;
+}
 /** The start of a short test of this repository, next to a file that the job names where there is one. */
 export function showTest(workspace, goal) {
   const tests = workspace.files().filter(path => TEST.test(path)).map(file => ({path: file, text: workspace.contents(file) ?? ''})).sort((a, b) => a.text.length - b.text.length);

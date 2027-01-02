@@ -32,6 +32,7 @@ test('runs a command on a copy, so the workspace never changes', needs, async t 
   const {root, sandbox} = box(t);
   const result = await sandbox.run('cat a.txt; echo two > a.txt; cat a.txt; echo err >&2; exit 3');
   assert.equal(result.exitCode, 3);
+  assert.equal((await sandbox.run('false | tail -1')).exitCode, 1, 'a pipe does not hide a failure');
   assert.equal(result.timedOut, false);
   assert.match(result.output, /^one\ntwo\nerr\n$/);
   assert.equal(readFileSync(join(root, 'a.txt'), 'utf8'), 'one\n');

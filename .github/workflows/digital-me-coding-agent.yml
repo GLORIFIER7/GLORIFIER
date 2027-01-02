@@ -81,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/llama/llama-$LLAMA_BUILD/llama-server" -m "$RUNNER_TEMP/model.gguf" --alias gpt-oss-20b \
-            --host 127.0.0.1 --port 8080 -c 24576 -np 1 -t 4 --jinja -fa off -ctk f32 -ctv f32 -cram 0 > "$RUNNER_TEMP/server.log" 2>&1 &
+            --host 127.0.0.1 --port 8080 -c 24576 -np 1 -t 4 --jinja -fa off -ctk f32 -ctv f32 -cram 0 --no-repack > "$RUNNER_TEMP/server.log" 2>&1 &
           for _ in $(seq 1 180); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
           set +e
           node agent/digital-me/src/coding-agent/cli.mjs --job "$RUNNER_TEMP/job.json" --repository work \
