@@ -18,8 +18,13 @@ export function filterAgents<T extends SearchableAgent>(agents: T[], query: stri
   const wanted = capability.trim().toLowerCase();
   return agents.filter((agent) => {
     const capabilities = (agent.capabilities || []).map((item) => item.toLowerCase());
-    return (!wanted || capabilities.some((item) => item.includes(wanted)))
-      && [agent.name, agent.provider, agent.role, agent.protocol, ...capabilities].join(' ').toLowerCase().includes(words);
+    const textParts = [agent.name, agent.provider, agent.role, agent.protocol, ...capabilities];
+    const text = textParts.join(' ').toLowerCase();
+    const capabilityMatch = !wanted || capabilities.some((item) => item.includes(wanted));
+    if (!words) return capabilityMatch;
+    const wordList = words.split(/\s+/);
+    const allWordsMatch = wordList.every((word) => text.includes(word));
+    return capabilityMatch && allWordsMatch;
   });
 }
 
