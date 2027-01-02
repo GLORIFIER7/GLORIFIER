@@ -169,7 +169,7 @@ test('a job that goes wrong leaves its report and nothing that could be publishe
     const at = place(t), run = codeJob(at, endpoint ?? (await startModelStub(t, script)).endpoint, more);
     if (cancelled) {
       for (let waited = 0; !run.said().includes('"type":"box"'); waited += 1) {
-        assert.ok(run.child.exitCode === null && waited < 1_500, `the job did not start: ${run.said()}`);
+        assert.ok(run.child.exitCode === null && run.child.signalCode === null && waited < 1_500, `the job did not start: ${run.said()}`);
         await new Promise(resolve => { setTimeout(resolve, 20); });
       }
       await cancel(run);

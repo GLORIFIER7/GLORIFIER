@@ -257,6 +257,20 @@ test('leaves spaces alone where they are part of a text or stand in the middle o
   assert.equal(text('b.md'), '```\none\n three\n```\n- two\n', 'a fenced block of a document');
 });
 
+test('a backtick in a remark does not hide where a text begins', t => {
+  const message = '// `\nexport const message = `\nhello\n`;\n', late = 'const a = 1; // `\nexport const message = `\nhello\n`;\n';
+  const {root, workspace} = open(t, {'a.mjs': message, 'b.mjs': late, 'c.mjs': '// `\nfunction f() {\n  return 1;\n}\n'});
+  const text = name => readFileSync(join(root, name), 'utf8');
+  for (const [name, old] of [['a.mjs', message], ['b.mjs', late]]) {
+    workspace.edit({path: name, old_text: 'hello', new_text: ' world'});
+    assert.equal(text(name), old.replace('hello', ' world'), name);
+    workspace.insert({path: name, after: 3, new_text: 'plain;\n      deep'});
+    assert.equal(text(name), old.replace('hello', ' world\nplain;\n      deep'), `${name} by line number`);
+  }
+  workspace.edit({path: 'c.mjs', old_text: '  return 1;', new_text: '  run();\n   return 1;'});
+  assert.equal(text('c.mjs'), '// `\nfunction f() {\n  run();\n  return 1;\n}\n', 'code after such a remark is still code');
+});
+
 test('a file takes the place of a folder that is empty again, and the other way round', t => {
   const {root, workspace} = open(t, {'lib/only.mjs': 'only\n', 'tool': 'tool\n'});
   workspace.remove({path: 'lib/only.mjs'});

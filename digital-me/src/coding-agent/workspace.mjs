@@ -125,7 +125,7 @@ export function openWorkspace(directory) {
     const before = lines.slice(0, start - 1).map(line => `${line}\n`).join('');
     const indent = end < start ? indentBetween(lines, start - 1) : indentOf(removed);
     const plain = tidy(withoutNumbers(`${unix(added)}\n`), file, before).replace(/\n{1,2}$/, '');
-    const text = opensText(before) ? plain : withIndent(withLevelRest(plain, file.path), indent, file.path);
+    const text = isInText(file.text, before) ? plain : withIndent(withLevelRest(plain, file.path), indent, file.path);
     lines.splice(start - 1, Math.max(0, end - start + 1), ...(added === '' ? [] : text.split('\n')));
     const next = `${lines.join('\n')}\n`;
     return next === file.text ? bad('The new lines are the same as the old ones, so nothing would change.') : save(file, next, start, text, removed);
@@ -339,13 +339,15 @@ function withoutPatchMarks(text, file) {
   if (!fresh.some(line => line.startsWith('+')) || !fresh.every((line, at) => at === 0 || marked(line))) return text;
   return lines.filter(line => known.has(line) || !(line.startsWith('-') && marked(line))).map(line => known.has(line) || !marked(line) ? line : line.slice(1)).join('\n');
 }
-/** True where a text stops inside a template literal or a fenced block of a document: there every space counts. */
-const opensText = text => (text.match(/(?<!\\)`/g)?.length ?? 0) % 2 === 1;
+/** True where a text stops inside a template literal or a fenced block of a document: there every space counts. A backtick in a line that is only a remark opens nothing. */
+const opensText = text => (text.replace(/^[ \t]*(?:\/\/|\/?\*|#).*/gm, '').match(/(?<!\\)`/g)?.length ?? 0) % 2 === 1;
+/** A file with an odd number of them doesn't show where its texts begin, so no place in it counts as code. */
+const isInText = (file, before) => opensText(before) || opensText(file);
 const isOdd = line => (line.length - line.trimStart().length) % 2 === 1;
 const indented = text => text.split('\n').filter(line => line.trim() && !line.trimStart().startsWith('*'));
 /** Where a whole file is indented by even steps, a new line with one space too many loses it. */
 function withUsualIndent(text, file, before) {
-  if (indented(file).some(isOdd)) return text;
+  if (opensText(file) || indented(file).some(isOdd)) return text;
   // The first new line can go on in the middle of an old one.
   let fixed = opensText(before) || before !== '' && !before.endsWith('\n'), literal = opensText(before);
   return text.split('\n').map(line => {
