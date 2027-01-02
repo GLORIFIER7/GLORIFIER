@@ -37,10 +37,11 @@ test('follows the test script of every package manager', t => {
 
 test('a runner that looks for the tests itself runs them all', t => {
   const all = Object.keys(repository).sort().join(' ');
-  for (const command of ['bun test', 'bun --silent test', 'node --test', 'node --import tsx --test', 'node --test && echo done', 'node --test --test-reporter tap', 'node --test "$FILES"']) assert.equal(runs(t, command), all, command);
+  for (const command of ['bun test', 'bun --silent test', 'node --test', 'node --import tsx --test', 'node --test && echo done', 'node --test --test-reporter tap', 'node --test "$FILES"', 'npx vitest run', 'npx --no-install jest --ci', 'node_modules/.bin/mocha', 'ava']) assert.equal(runs(t, command), all, command);
   assert.equal(runs(t, '|\n          node --test \\\n            src/a.test.mjs'), 'src/a.test.mjs', 'the files stand on the next line');
   assert.equal(runs(t, 'node --test --test-reporter spec src/a.test.mjs'), 'src/a.test.mjs');
   assert.equal(runs(t, 'npm test', {'package.json': scripts({test: 'bun test'})}), all, 'through a script');
+  assert.equal(runs(t, 'node --test src/a.test.mjs # not with jest-like tools'), 'src/a.test.mjs', 'only the runner itself counts');
 });
 
 test('reads patterns as the shell and Node do', t => {
