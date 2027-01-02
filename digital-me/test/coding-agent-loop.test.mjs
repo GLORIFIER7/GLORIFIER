@@ -16,7 +16,7 @@ async function start(t, script, {files = {}, run, limits, kind, goal, probe = {o
     'src/pages.mjs': 'export const pageCount = (total, size) => Math.floor(total / size);\n', 'src/pages.test.mjs': '// tests\n', 'CLAUDE.md': 'rules\n', ...files,
   }));
   const stub = await startModelStub(t, script);
-  const sandbox = {probe: async () => probe, run: run ?? (async (_, {replace} = {}) => ({exitCode: replace ? 1 : 0, timedOut: false, output: 'ok\n', durationMs: 10}))};
+  const sandbox = {probe: () => Promise.resolve(probe), run: run ?? ((_, {replace} = {}) => Promise.resolve({exitCode: replace ? 1 : 0, timedOut: false, output: 'ok\n', durationMs: 10}))};
   const journal = createJournal({now: () => NOW});
   const result = await runCodingJob({job: {...job, ...(kind ? {kind} : {}), ...(goal ? {goal} : {})}, workspace, sandbox, model: createModel({endpoint: stub.endpoint}), journal, limits, now: () => NOW});
   return {result, workspace, journal, requests: stub.requests};
@@ -97,7 +97,7 @@ test('ends at its limits and never hands over an unchecked change', async t => {
 });
 
 test('keeps the job in view when the conversation outgrows the model', async t => {
-  const big = Array.from({length: 150}, (_, i) => `const value${i} = ${i}; // ${'x'.repeat(40)}`).join('\n') + '\n';
+  const big = Array.from({length: 150}, (_, i) => `const value${i} = ${i}; // ${'x'.repeat(40)}\n`).join('');
   const files = Object.fromEntries(Array.from({length: 12}, (_, i) => [`src/big${i}.mjs`, big]));
   const script = [call('update_plan', {plan: '1. read\n2. fix'}), ...Object.keys(files).map(path => call('read_file', {path})), edit, addTest, done];
   const {result, requests, journal} = await start(t, script, {files, limits: {contextTokens: 16_000}});

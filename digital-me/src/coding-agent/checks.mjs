@@ -40,7 +40,7 @@ export function findRelatedTests(workspace, changed) {
 const testCommand = (path, written = quote(path)) => `node ${TYPED.test(path) ? '--import tsx/esm ' : ''}--test ${written}`;
 /** The start of a short test of this repository, next to a file that the job names where there is one. */
 export function showTest(workspace, goal) {
-  const tests = workspace.files().filter(path => TEST.test(path)).map(path => ({path, text: workspace.contents(path) ?? ''})).sort((a, b) => a.text.length - b.text.length);
+  const tests = workspace.files().filter(path => TEST.test(path)).map(file => ({path: file, text: workspace.contents(file) ?? ''})).sort((a, b) => a.text.length - b.text.length);
   const named = tests.find(({path}) => goal.includes(path.replace(TEST, '.')));
   const example = named ?? tests.find(({text}) => text.includes('node:test')) ?? tests[0];
   if (!example) return '';
@@ -68,7 +68,7 @@ async function types({present, workspace, run, pass}) {
   const result = await run('node_modules/.bin/tsc --noEmit --pretty false', 10);
   return result.exitCode === 0 ? pass('types') : {name: 'types', feedback: `The type check fails${late(result)}:\n${condense(result.output, 3_000)}`};
 }
-async function tests({job, workspace, change, sources, ownTests, behaviour, run, pass, note}) {
+async function tests({workspace, change, sources, ownTests, behaviour, run, pass, note}) {
   if (behaviour && ownTests.length === 0) {
     return {name: 'new tests', feedback: `Add a test that shows the new behaviour, in the style of the tests next to ${sources[0]}. Without it nobody can tell that the change works.`};
   }

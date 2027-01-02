@@ -31,7 +31,7 @@ function github({candidate, base}, changes = {}) {
   const calls = [], branches = new Map(changes.branches ?? []), pulls = [...(changes.pulls ?? [])];
   const commit = () => ({sha: HEAD, author: {login: BOT}, parents: [{sha: base}], commit: {verification: {verified: true, reason: 'valid'}},
     files: candidate.files.map(({path, before, after}) => ({filename: path, status: after === null ? 'removed' : before === null ? 'added' : 'modified'})), ...changes.commit});
-  const api = async (path, method = 'GET', body) => {
+  function answer(path, method, body) {
     calls.push({path, method, body});
     if (path.startsWith(`${ROOT}/pulls?`)) return pulls;
     if (path.startsWith(`${ROOT}/git/matching-refs/heads/`)) return [...branches].map(([ref, sha]) => ({ref, object: {sha}}));
@@ -48,7 +48,8 @@ function github({candidate, base}, changes = {}) {
       return pull;
     }
     throw Error(`unexpected ${method} ${path}`);
-  };
+  }
+  const api = (path, method = 'GET', body = undefined) => new Promise(resolve => { resolve(answer(path, method, body)); });
   return {api, calls};
 }
 const publish = (prepared, api, rest = {}) => publishCandidate({api, job, result, candidate: prepared.candidate, expected: prepared.candidate.sha256, workspace: prepared.workspace, ...rest});

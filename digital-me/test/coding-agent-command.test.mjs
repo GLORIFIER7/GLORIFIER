@@ -20,10 +20,10 @@ test('makes a job from an issue of the owner and the command of the owner', () =
 });
 
 test('carries the same mission number as the admission into the ledger', async () => {
-  let stored;
+  let stored = null;
   const evidence = {schemaVersion: 1, status: 'TARGET_VERIFIED', id: 'github-comment-77', repository: REPO, requestedBy: owner.id, sourceSnapshotSha: SHA, intent: 'fix', target: {kind: 'issue', number: 1700, headSha: null}, targetHeadVerified: false,
     executionAuthorized: false, paidInferenceAuthorized: false, mergeAuthorized: false, deploymentAuthorized: false, fullyVerified: false};
-  await admitCodingMission({env, event: event()}, {verifyTarget: async () => evidence, now: () => '2027-01-02T06:00:00.000Z', store: {create: async mission => (stored = mission)}});
+  await admitCodingMission({env, event: event()}, {verifyTarget: () => Promise.resolve(evidence), now: () => '2027-01-02T06:00:00.000Z', store: {create: mission => { stored = mission; return Promise.resolve(mission); }}});
   assert.equal(jobFromCommand({env, event: event(), now}).id, stored.id);
 });
 

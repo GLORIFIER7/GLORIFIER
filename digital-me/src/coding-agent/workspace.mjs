@@ -16,6 +16,9 @@ const bad = text => ({ok: false, text});
 const short = line => line.length > LINE_WIDTH ? `${line.slice(0, LINE_WIDTH)}…` : line;
 const numbered = (lines, first) => lines.map((line, index) => `${first + index}| ${line}`).join('\n');
 
+const unix = text => text.replace(/\r\n/g, '\n');
+const NUMBERED = /^ *\d+\| ?/;
+
 // Nothing in the checkout or on the machine may make git run another program.
 const GIT_ENV = {PATH: '/usr/bin:/bin', LC_ALL: 'C', HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0'};
 const GIT_SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', '-c', 'core.autocrlf=false', '-c', 'safe.directory=*'];
@@ -261,8 +264,6 @@ function entriesOf(folder, inside) {
   return [...counts].map(([entry, count]) => entry.endsWith('/') ? `${entry} (${count} files)` : entry);
 }
 
-const unix = text => text.replace(/\r\n/g, '\n');
-const NUMBERED = /^ *\d+\| ?/;
 /** Copied line numbers and lost or added spaces at line ends are the usual slips of a model. */
 function fitToFile(text, wanted, replacement) {
   if (text.includes(wanted)) return {wanted, replacement};

@@ -4,10 +4,10 @@ import {createTools} from '../src/coding-agent/tools.mjs';
 import {openWorkspace} from '../src/coding-agent/workspace.mjs';
 import {makeRepository} from './fixtures/coding-agent-repository.mjs';
 
-function start(t, {run = async () => ({exitCode: 0, timedOut: false, output: 'fine\n', durationMs: 1200})} = {}) {
+function start(t, {outcome = {exitCode: 0, timedOut: false, output: 'fine\n', durationMs: 1200}} = {}) {
   const workspace = openWorkspace(makeRepository(t, {'src/a.mjs': 'export const a = 1;\n', 'src/[id].mjs': 'x\n'}));
   const events = [], commands = [];
-  const sandbox = {run: async (command, options) => { commands.push(command); return run(command, options); }};
+  const sandbox = {run: command => { commands.push(command); return Promise.resolve(outcome); }};
   const job = {id: 'mission-coding-1', expiresAt: '2027-01-02T12:00:00Z'};
   return {workspace, events, commands, tools: createTools({job, workspace, sandbox, commandLimit: 2, now: () => Date.UTC(2027, 0, 2, 6), onReceipt: receipt => events.push(receipt)})};
 }
@@ -43,7 +43,7 @@ test('explains wrong arguments instead of guessing', async t => {
 });
 
 test('reports a command with its result and stops at the limit', async t => {
-  const {tools, commands} = start(t, {run: async () => ({exitCode: 1, timedOut: false, output: '✔ good (1ms)\n✖ wrong\n', durationMs: 2100})});
+  const {tools, commands} = start(t, {outcome: {exitCode: 1, timedOut: false, output: '✔ good (1ms)\n✖ wrong\n', durationMs: 2100}});
   const result = await tools.call('run_command', {command: 'node --test'});
   assert.deepEqual(result, {ok: false, text: 'Exit code 1 after 2 s.\n✖ wrong'});
   await tools.call('run_command', {command: 'node --test'});

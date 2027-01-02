@@ -26,7 +26,7 @@ function show(event) {
 }
 
 async function main() {
-  let values;
+  let values = {};
   try {
     ({values} = parseArgs({options: {job: {type: 'string'}, repository: {type: 'string'}, model: {type: 'string'}, out: {type: 'string'}, steps: {type: 'string'}, minutes: {type: 'string'}}}));
     if (!values.job || !values.repository || !values.model || !values.out) throw Error('something is missing');
