@@ -12,7 +12,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: glorifier-coding-agent-settings
+  group: glorifier-coding-agent-depth
   cancel-in-progress: true
 
 env:
@@ -23,46 +23,25 @@ env:
   MODEL_SHA256: 27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901
 
 jobs:
-  work:
+  speed:
     if: github.repository == 'GLORIFIER7/GLORIFIER' && github.actor_id == '32674233'
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 5
       matrix:
         include:
-          - { job: verdict, runner: ubuntu-24.04, arch: x64, settings: '-cram 0' }
-          - { job: verdict, runner: ubuntu-24.04, arch: x64, settings: '-cram 0 --no-repack' }
-          - { job: elapsed, runner: ubuntu-24.04, arch: x64, settings: '-cram 0' }
-    name: ${{ matrix.job }} with ${{ matrix.settings }}
+          - { runner: ubuntu-24.04, arch: x64, flags: '-fa on' }
+          - { runner: ubuntu-24.04, arch: x64, flags: '-fa off' }
+          - { runner: ubuntu-24.04, arch: x64, flags: '-fa off -ctk f32 -ctv f32' }
+          - { runner: ubuntu-24.04, arch: x64, flags: '-fa on -ctk q8_0 -ctv q8_0' }
+          - { runner: ubuntu-24.04, arch: x64, flags: '-fa off -ctk q8_0' }
+          - { runner: ubuntu-24.04-arm, arch: arm64, flags: '-fa on' }
+          - { runner: ubuntu-24.04-arm, arch: arm64, flags: '-fa off' }
+    name: ${{ matrix.arch }} ${{ matrix.flags }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 200
+    timeout-minutes: 45
     steps:
-      - name: Get the agent
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          path: agent
-      - name: Get the repository to work on
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          ref: 81d83a021cfc32541f4a02040fa67c2ea4a14335
-          path: work
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - name: Install the packages that its tests need
-        working-directory: work
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Prepare the sealed box
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq bubblewrap >/dev/null
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Get the model server
         env:
           ARCH: ${{ matrix.arch }}
@@ -77,26 +56,11 @@ jobs:
           set -euo pipefail
           curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/model.gguf" "$MODEL_URL"
           echo "$MODEL_SHA256  $RUNNER_TEMP/model.gguf" | sha256sum -c -
-      - name: Do the job
+      - name: Measure reading and writing with a long conversation behind it
         env:
-          JOB: ${{ matrix.job }}
-          SETTINGS: ${{ matrix.settings }}
+          FLAGS: ${{ matrix.flags }}
         run: |
           set -euo pipefail
           lscpu | grep 'Model name'
-          "$RUNNER_TEMP/llama/llama-$LLAMA_BUILD/llama-server" -m "$RUNNER_TEMP/model.gguf" --alias gpt-oss-20b --host 127.0.0.1 --port 8080 -c 24576 -np 1 -t 4 --jinja $SETTINGS > "$RUNNER_TEMP/server.log" 2>&1 &
-          for _ in $(seq 1 180); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
+          "$RUNNER_TEMP/llama/llama-$LLAMA_BUILD/llama-bench" -m "$RUNNER_TEMP/model.gguf" -t 4 -r 1 --no-warmup -p 256 -n 16 -d 0,6144 $FLAGS
           free -m
-          jq --arg name "$JOB" --arg until "$(date -u -d '+4 hours' +%Y-%m-%dT%H:%M:%SZ)" \
-            '.[] | select(.name == $name) | {id: ("trial-" + .name), kind, goal, expiresAt: $until}' agent/digital-me/src/coding-agent/trial-jobs.json > "$RUNNER_TEMP/job.json"
-          node agent/digital-me/src/coding-agent/cli.mjs --job "$RUNNER_TEMP/job.json" --repository work --model http://127.0.0.1:8080 --out "$RUNNER_TEMP/out" --minutes 170 || echo "The job ended without a finished change."
-          free -m
-          jq . "$RUNNER_TEMP/out/result.json"
-          if [ -f "$RUNNER_TEMP/out/change.diff" ]; then cat "$RUNNER_TEMP/out/change.diff"; fi
-      - name: Keep the evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: trial-${{ matrix.job }}-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/out
-          retention-days: 14
