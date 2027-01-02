@@ -258,10 +258,10 @@ test('leaves spaces alone where they are part of a text or stand in the middle o
 });
 
 test('a backtick in a remark does not hide where a text begins', t => {
-  const message = '// `\nexport const message = `\nhello\n`;\n', late = 'const a = 1; // `\nexport const message = `\nhello\n`;\n';
-  const {root, workspace} = open(t, {'a.mjs': message, 'b.mjs': late, 'c.mjs': '// `\nfunction f() {\n  return 1;\n}\n'});
+  const message = '// `\nexport const message = `\nhello\n`;\n', late = `const a = 1; ${message}`, twice = `${late}const b = 2; // \`\n`;
+  const {root, workspace} = open(t, {'a.mjs': message, 'b.mjs': late, 'd.mjs': twice, 'c.mjs': '// `\nfunction f() {\n  return 1;\n}\n'});
   const text = name => readFileSync(join(root, name), 'utf8');
-  for (const [name, old] of [['a.mjs', message], ['b.mjs', late]]) {
+  for (const [name, old] of [['a.mjs', message], ['b.mjs', late], ['d.mjs', twice]]) {
     workspace.edit({path: name, old_text: 'hello', new_text: ' world'});
     assert.equal(text(name), old.replace('hello', ' world'), name);
     workspace.insert({path: name, after: 3, new_text: 'plain;\n      deep'});

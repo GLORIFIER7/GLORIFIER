@@ -38,6 +38,9 @@ export function openWorkspace(directory) {
   const base = git(['rev-parse', '--verify', 'HEAD^{commit}']).out.toString('utf8').trim();
   if (git(['status', '--porcelain', '-z']).out.length > 0) throw Error('The coding agent needs a clean checkout to start from.');
 
+  // Absolute places inside the git folder, which a second worktree shares with the first.
+  const place = name => git(['rev-parse', '--path-format=absolute', '--git-path', name]).out.toString('utf8').trim();
+
   const files = () => list(['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--deduplicate'])
     .filter(path => isReadable(path) && existsSync(join(root, path))).sort();
   const original = path => git(['cat-file', 'blob', `${base}:${path}`], {allow: [0, 128]});
@@ -132,7 +135,7 @@ export function openWorkspace(directory) {
   }
 
   return {
-    root, base, files, contents,
+    root, base, files, contents, gitPlaces: {objects: place('objects'), index: place('index'), shallow: place('shallow')},
 
     /** Puts a candidate that was made elsewhere into this clean checkout, whole or not at all. Its bytes are only data here. */
     apply(candidate) {
@@ -339,8 +342,8 @@ function withoutPatchMarks(text, file) {
   if (!fresh.some(line => line.startsWith('+')) || !fresh.every((line, at) => at === 0 || marked(line))) return text;
   return lines.filter(line => known.has(line) || !(line.startsWith('-') && marked(line))).map(line => known.has(line) || !marked(line) ? line : line.slice(1)).join('\n');
 }
-/** True where a text stops inside a template literal or a fenced block of a document: there every space counts. A backtick in a line that is only a remark opens nothing. */
-const opensText = text => (text.replace(/^[ \t]*(?:\/\/|\/?\*|#).*/gm, '').match(/(?<!\\)`/g)?.length ?? 0) % 2 === 1;
+/** True where a text stops inside a template literal or a fenced block of a document: there every space counts. A backtick in a remark opens nothing. */
+const opensText = text => (text.replace(/(?:^[ \t]*(?:\/?\*|#)|(?:^|[ \t])\/\/).*/gm, '').match(/(?<!\\)`/g)?.length ?? 0) % 2 === 1;
 /** A file with an odd number of them doesn't show where its texts begin, so no place in it counts as code. */
 const isInText = (file, before) => opensText(before) || opensText(file);
 const isOdd = line => (line.length - line.trimStart().length) % 2 === 1;

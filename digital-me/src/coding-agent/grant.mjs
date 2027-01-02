@@ -16,11 +16,16 @@ export async function issueGrant({env, event, mission, token, now = Date.now, fe
   if (mission !== job.id) throw Error('The mission ledger has not admitted this command in this run.');
   const target = await verifyCodingTarget({env, event, token, fetcher});
   if (target.status !== 'TARGET_VERIFIED' || target.sourceSnapshotSha !== job.base) throw Error('GitHub does not show this command any more.');
-  return {
-    grantId: target.id, principal: PRINCIPAL, missionId: job.id, base: job.base,
-    expiresAt: `${new Date(now() + HOURS * 3_600_000).toISOString().slice(0, 19)}Z`, revoked: false, evidence: 'VERIFIED', zeroCost: true,
-  };
+  return grantFor(job, {grantId: target.id, now});
 }
+
+const grantFor = (job, {grantId, now}) => ({
+  grantId, principal: PRINCIPAL, missionId: job.id, base: job.base,
+  expiresAt: `${new Date(now() + HOURS * 3_600_000).toISOString().slice(0, 19)}Z`, revoked: false, evidence: 'VERIFIED', zeroCost: true,
+});
+
+/** The permission of a person who starts the agent in a terminal on their own machine: it is for that one job in a second checkout, and Ctrl+C takes it back. */
+export const grantLocally = (job, now = Date.now) => grantFor(job, {grantId: `terminal:${job.id}`, now});
 
 /** The permission in the form that the gate checks, for one call on one commit, or null. */
 export function grantForCall(grant, {tool, target, base}) {

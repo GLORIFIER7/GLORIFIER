@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 
-const HELP = 'GLORIFIER governed mission CLI\n\nUsage:\n  glorifier status\n  glorifier missions\n  glorifier report <mission-id>\n  glorifier plan <idempotency-key> <objective>\n  glorifier cancel <mission-id> <reason>\n\nPlan admits an objective only. It does not start coding, approve execution,\ninvoke a provider, or publish changes. The existing server enforces authority.\nSet GLORIFIER_CLI_ORIGIN to the trusted local http://127.0.0.1:<port> server\nand GLORIFIER_CLI_TOKEN to a currently authorized owner bearer token.\nNo remote origins, implicit login, credential discovery, or automatic retries.\n';
+const HELP = 'GLORIFIER governed mission CLI\n\nUsage:\n  glorifier status\n  glorifier missions\n  glorifier report <mission-id>\n  glorifier plan <idempotency-key> <objective>\n  glorifier cancel <mission-id> <reason>\n  glorifier code <fix|feature|refactor|test|docs|question> <what to do>\n\nCode works on the git repository you are in, with a model on this machine. It shows\nthe change and asks before it touches a file. It never commits, pushes or publishes.\n\nPlan admits an objective only. It does not start coding, approve execution,\ninvoke a provider, or publish changes. The existing server enforces authority.\nSet GLORIFIER_CLI_ORIGIN to the trusted local http://127.0.0.1:<port> server\nand GLORIFIER_CLI_TOKEN to a currently authorized owner bearer token.\nNo remote origins, implicit login, credential discovery, or automatic retries.\n';
 const PREFIX = '/api/autopilot';
 const LIMIT = 1024 * 1024;
 // The server lists up to 50 missions and stores up to 256,000 characters of each,
@@ -119,6 +119,12 @@ function send({ port, token }, { path, body, admission, missionId, limit }) {
 
 export async function runCli(args, env, output = console.log, error = console.error) {
   if (args.length === 0 || (args.length === 1 && ['help', '--help', '-h'].includes(args[0]))) { output(HELP); return 0; }
+  if (args[0] === 'code') {
+    const agent = new URL('../digital-me/src/coding-agent/local.mjs', import.meta.url);
+    if (!existsSync(agent)) { error('glorifier code works from a checkout of the GLORIFIER repository. The npm package does not hold the coding agent.'); return 1; }
+    const { runLocal } = await import(agent.href);
+    return runLocal(args.slice(1), { output, error });
+  }
   try {
     const action = command(args);
     output(await send(connection(env), action));

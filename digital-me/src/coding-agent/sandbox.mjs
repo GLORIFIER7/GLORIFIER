@@ -78,9 +78,9 @@ function collector() {
   };
 }
 
-export function createSandbox({workspace, bwrap = 'bwrap'}) {
-  const {root, base} = workspace;
-  const git = join(root, '.git');
+/** `modules` is the folder of installed packages. They stay readable and can't be changed. */
+export function createSandbox({workspace, bwrap = 'bwrap', modules = join(workspace.root, 'node_modules')}) {
+  const {root, base, gitPlaces} = workspace;
   const present = path => existsSync(path) ? path : null;
 
   function copyFiles(replace, {modules, objects}) {
@@ -104,13 +104,13 @@ export function createSandbox({workspace, bwrap = 'bwrap'}) {
       for (const folder of ['objects', 'refs/heads']) mkdirSync(join(copy, '.git', folder), {recursive: true});
       writeFileSync(join(copy, '.git/HEAD'), `${base}\n`);
       writeFileSync(join(copy, '.git/config'), '[core]\n\trepositoryformatversion = 0\n\tbare = false\n');
-      for (const name of ['index', 'shallow']) if (existsSync(join(git, name))) copyFileSync(join(git, name), join(copy, '.git', name));
+      for (const name of ['index', 'shallow']) if (existsSync(gitPlaces[name])) copyFileSync(gitPlaces[name], join(copy, '.git', name));
     }
     return copy;
   }
 
   async function execute(command, {timeoutMs, signal, replace = new Map()}) {
-    const mounts = {modules: present(join(root, 'node_modules')), objects: present(join(git, 'objects'))};
+    const mounts = {modules: present(modules), objects: present(gitPlaces.objects)};
     const copy = copyFiles(replace, mounts);
     const started = Date.now();
     try {

@@ -114,6 +114,25 @@ repository that uses it, and forbid a serverless service or a load out of propor
 this design works on this repository only, starts on the owner's command, and does one job at a time.
 It must not be offered to other people or for other repositories from these runners.
 
+## On your own machine
+
+The same agent runs in any git repository on a Linux machine with bubblewrap, Node 24 and a model
+server of your own:
+
+```bash
+llama-server -m gpt-oss-20b-MXFP4.gguf --jinja -c 24576
+glorifier code fix "The last page is missing when a list is not full"
+```
+
+It works in a second checkout, shows the change, and asks before it touches a file. It never commits
+or pushes. Its permission is for that one job, and Ctrl+C takes it back. The command works from a
+checkout of this repository, because the npm package does not hold the agent.
+
+The VS Code extension in `integrations/vscode` starts the same command: **GLORIFIER: Ask for a
+change**. It shows the change first and has one button to put it into the files. The extension is not
+published. Its tests run against a stand-in for the editor, not in VS Code itself, and the tests of
+the command use a stand-in for the model.
+
 ## Exception from the Rust-first policy
 
 | Field | Content |
