@@ -122,6 +122,27 @@ repository that uses it, and forbid a serverless service or a load out of propor
 this design works on this repository only, starts on the owner's command, and does one job at a time.
 It must not be offered to other people or for other repositories from these runners.
 
+## On your own machine
+
+The same agent runs in any git repository on a Linux machine with bubblewrap, Node 24 and a model
+server of your own:
+
+```bash
+llama-server -m gpt-oss-20b-MXFP4.gguf --jinja -c 24576
+glorifier code fix "The last page is missing when a list is not full"
+```
+
+It works in a second checkout, shows the change, and asks before it touches a file. It never commits
+or pushes. Its permission is for that one job. Ctrl+C or closing the terminal takes it back, and the second
+checkout goes away with it. Only a yes counts as a yes at the question, and after any other answer the
+command says where the change is kept. The command works from a checkout of this repository, because the npm
+package does not hold the agent.
+
+The VS Code extension in `integrations/vscode` starts the same command: **GLORIFIER: Ask for a
+change**. It shows the change first and has one button to put it into the files. The extension is not
+published. Its tests run against a stand-in for the editor, not in VS Code itself. The tests of the
+command use a stand-in for the model. What it did with the real one stands further down.
+
 ## Exception from the Rust-first policy
 
 | Field | Content |
@@ -192,7 +213,7 @@ published: they stayed in the logs of the runs.
 Of the eight jobs at first sight, four came out right. On the last two versions, four of six did. The
 faults in between led to most of the rules above, so the later rows are the better guide. After the last
 measured version only small things changed: a finish that the model writes down instead of calling counts
-as one, and new lines are laid out more neatly. Tests cover both, runs with the model do not.
+as one, and new lines are laid out more neatly. Tests cover both.
 
 ### The first real job
 
@@ -202,8 +223,24 @@ job opened the signed draft 1702. The change is right, by the hidden test and by
 moved its test, it was reviewed and merged as `3dc89b2f`.
 
 Two things were not good. The agent had put its test into a new file that no workflow runs, and the change
-could not be read without a sign-in before it was approved. Both led to the rules above. They are covered by
-tests and were tried on the files of that first change, not in a new run with the model.
+could not be read without a sign-in before it was approved. Both led to the rules above. In the run below the
+model followed the first one.
+
+### The command on a terminal
+
+On January 2, 2027, the owner had `glorifier code` tried once with the real model (run 53315299296, commit
+`9517c794`), on a free runner that was used like the machine of a person: one checkout, with a line in it that was
+not committed. The model and its settings were those of the agent on GitHub.
+
+| Use | Outcome | Steps, minutes |
+| --- | --- | --- |
+| Ctrl+C at the second step of a question | the job stopped, and the second checkout was gone | 2, 3 |
+| **First sight:** a fix for a heartbeat time that can't be read, answered with yes | right, by the hidden test and by reading. The change was in the files, nothing was committed, and the own line of the person was untouched | 13, 23 |
+| A question about this command, in the form that the editor uses | right, with the right lines | 5, 8 |
+
+The model first wrote its test into a new file, was told that GitHub doesn't run it, and moved it into the file that
+GitHub does run. Two of its new lines stood too far to the right. They are laid out properly since then, which a test
+covers. One run on one repository shows that the command works, not how often its changes are right.
 
 The first tries of two jobs on an Arm runner were ended by hand after 40 minutes, because reading had
 slowed to 4 tokens a second. That led to the Intel and AMD runners and to shorter output of the tools.

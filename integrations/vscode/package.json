@@ -1,0 +1,39 @@
+{
+  "name": "glorifier-code",
+  "displayName": "GLORIFIER coding agent",
+  "description": "Ask GLORIFIER's own coding agent for a change, with a model on your machine. You see the change before it touches a file.",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "GLORIFIER7",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "repository": { "type": "git", "url": "https://github.com/GLORIFIER7/GLORIFIER", "directory": "integrations/vscode" },
+  "engines": { "vscode": "^1.100.0" },
+  "categories": ["AI", "Programming Languages"],
+  "main": "./extension.cjs",
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false, "description": "The coding agent runs programs of the folder that you open." },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      { "command": "glorifier.askForChange", "title": "Ask for a change", "category": "GLORIFIER" }
+    ],
+    "configuration": {
+      "title": "GLORIFIER",
+      "properties": {
+        "glorifier.modelEndpoint": {
+          "type": "string", "default": "http://127.0.0.1:8080", "scope": "machine",
+          "description": "The model server on this machine. Other addresses are refused, so your files stay here."
+        },
+        "glorifier.nodePath": {
+          "type": "string", "default": "node", "scope": "machine",
+          "description": "Node 24.12 or newer."
+        },
+        "glorifier.cliPath": {
+          "type": "string", "default": "", "scope": "machine",
+          "description": "Where glorifier-cli.mjs is. Leave it empty while you work in the GLORIFIER repository itself."
+        }
+      }
+    }
+  }
+}

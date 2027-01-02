@@ -9,6 +9,7 @@ const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 /** What starts a workflow, such as a change of a test file. That runs nothing yet. */
 const TRIGGERS = /^(?:on|'on'|"on"):.*\r?\n(?:(?:[ \t#-].*)?\r?\n)*/m;
 const MANAGERS = ['npm', 'pnpm', 'yarn', 'bun', 'run'];
+const SEARCHING = ['vitest', 'jest', 'mocha', 'ava'];
 
 /** One word of a command without the signs of the shell around it. The brackets of a pattern stay. */
 function bare(word) {
@@ -23,10 +24,10 @@ function scriptsOf(words, scripts) {
   if (!words.some(word => MANAGERS.includes(word))) return [];
   return words.map(word => word === 't' ? 'test' : word).filter(word => Object.hasOwn(scripts, word));
 }
-/** True for a runner that looks for the test files itself: Bun's own, and Node's when no file follows. */
+/** True for a runner that looks for the test files itself: Bun's own, Node's when no file follows, and the common packages. */
 function runsAll(words) {
   const node = words.indexOf('--test'), bun = words.indexOf('bun');
-  return (node >= 0 && !words.slice(node + 1).some(word => /[/.]/.test(word))) ||
+  return words.some(word => SEARCHING.includes(posix.basename(word))) || (node >= 0 && !words.slice(node + 1).some(word => /[/.]/.test(word))) ||
     (bun >= 0 && words.slice(bun + 1).find(word => !word.startsWith('-')) === 'test');
 }
 

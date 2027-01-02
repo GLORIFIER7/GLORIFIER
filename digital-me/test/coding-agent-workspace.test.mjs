@@ -90,10 +90,10 @@ test('helps a model whose text does not match exactly', t => {
 
 test('takes the marks of a patch out of new text', t => {
   const {root, workspace} = open(t, {'a.mjs': 'one();\ntwo();\nthree();\n'});
-  assert.equal(workspace.edit({path: 'a.mjs', old_text: 'two();', new_text: 'two();\n+  more();\n+'}).ok, true);
-  assert.equal(readFileSync(join(root, 'a.mjs'), 'utf8'), 'one();\ntwo();\n  more();\n\nthree();\n');
+  assert.equal(workspace.edit({path: 'a.mjs', old_text: 'two();', new_text: 'two();\n+more();\n+'}).ok, true);
+  assert.equal(readFileSync(join(root, 'a.mjs'), 'utf8'), 'one();\ntwo();\nmore();\n\nthree();\n');
   workspace.edit({path: 'a.mjs', old_text: 'one();\ntwo();', new_text: '-one();\n+first();\n two();'});
-  assert.equal(readFileSync(join(root, 'a.mjs'), 'utf8'), 'first();\ntwo();\n  more();\n\nthree();\n');
+  assert.equal(readFileSync(join(root, 'a.mjs'), 'utf8'), 'first();\ntwo();\nmore();\n\nthree();\n');
   workspace.edit({path: 'a.mjs', old_text: 'three();', new_text: 'const sum = 1\n  + 2;'});
   assert.match(readFileSync(join(root, 'a.mjs'), 'utf8'), /const sum = 1\n {2}\+ 2;/, 'a plus that is code stays');
   workspace.edit({path: 'a.mjs', old_text: 'const sum = 1\n  + 2;', new_text: 'const sum = ready\n+  ? 1\n+  : 2;'});
@@ -140,6 +140,33 @@ test('gives new lines without indentation the place of the lines around them', t
   assert.ok(text('a.mjs').endsWith('const e = run()\n  .then(run);\n'), 'a statement that goes on keeps its step');
   workspace.insert({path: 'b.md', after: 2, new_text: '- two'});
   assert.equal(text('b.md'), '- one\n  more\n- two\n', 'only in code');
+});
+
+test('puts lines after a finished statement beside it, also in a change by its text', t => {
+  const code = 'function run() {\n  if (!a) return;\n  return `${a} b`;\n}\n', {root, workspace} = open(t, {'a.mjs': code, 'b.md': '- one;\n'});
+  const text = name => readFileSync(join(root, name), 'utf8');
+  // The shape that the real model gave its change on January 2, with and without the spaces in front of the quoted line.
+  for (const step of ['  ', '']) {
+    workspace.edit({path: 'a.mjs', old_text: `${step}return \`\${a} b\`;`, new_text: `${step}const c = run;\n    if (c) {\n      run();\n    }\n    return \`\${a} b\`;`});
+    assert.equal(text('a.mjs'), 'function run() {\n  if (!a) return;\n  const c = run;\n  if (c) {\n    run();\n  }\n  return `${a} b`;\n}\n');
+    workspace.edit({path: 'a.mjs', old_text: '  const c = run;\n  if (c) {\n    run();\n  }\n', new_text: ''});
+    assert.equal(text('a.mjs'), code);
+  }
+  workspace.edit({path: 'a.mjs', old_text: 'if (!a) return;', new_text: 'const c = run()\n    .then(run);'});
+  assert.match(text('a.mjs'), /\n {2}const c = run\(\)\n {4}\.then\(run\);\n/, 'a statement that goes on keeps its step');
+  workspace.edit({path: 'a.mjs', old_text: '()\n    .then(run);', new_text: '();\n    run();'});
+  assert.match(text('a.mjs'), /\n {2}const c = run\(\);\n {2}run\(\);\n/, 'also from the middle of a line');
+  workspace.edit({path: 'b.md', old_text: '- one;', new_text: '- one;\n  more'});
+  assert.equal(text('b.md'), '- one;\n  more\n', 'only in code');
+  workspace.write({path: 'c.mjs', content: 'switch (a) {\n  case 1:\n}\n'});
+  workspace.edit({path: 'c.mjs', old_text: '  case 1:', new_text: '  case 1: run();\n    break;'});
+  workspace.insert({path: 'c.mjs', after: 3, new_text: '  default: run();\n    stop();'});
+  assert.equal(text('c.mjs'), 'switch (a) {\n  case 1: run();\n    break;\n  default: run();\n    stop();\n}\n', 'what belongs to a case stands deeper');
+  const words = 'run();\n    const words = `\n      two\n    `;';
+  workspace.edit({path: 'a.mjs', old_text: '  run();\n', new_text: `  ${words}\n`});
+  assert.ok(text('a.mjs').includes(words), 'a text over several lines keeps every space');
+  workspace.replace({path: 'a.mjs', start: 1, end: 1, new_text: `${words}\nfunction run() {`});
+  assert.ok(text('a.mjs').startsWith(words), 'also in a change by lines');
 });
 
 test('changes lines by their number', t => {
@@ -249,19 +276,19 @@ test('leaves spaces alone where they are part of a text or stand in the middle o
   workspace.insert({path: 'a.mjs', after: 2, new_text: 'plain'});
   workspace.replace({path: 'a.mjs', start: 4, end: 4, new_text: ' odd;\n      deep'});
   assert.equal(text('a.mjs'), message.replace('hello', ' world\nplain\n odd;\n      deep'), 'also by line number');
-  workspace.edit({path: 'c.mjs', old_text: '=1;', new_text: ' = 1;\n   run();'});
-  assert.equal(text('c.mjs'), 'const a = 1;\n  run();\n', 'the first line goes on in the middle of an old one, the next one is code');
+  workspace.edit({path: 'c.mjs', old_text: '=1;', new_text: ' = 1 +\n   run();'});
+  assert.equal(text('c.mjs'), 'const a = 1 +\n  run();\n', 'the first line goes on in the middle of an old one, the next one is code');
   workspace.edit({path: 'c.mjs', old_text: 'run();', new_text: 'run(`\n one\n`);\n   stop();'});
-  assert.equal(text('c.mjs'), 'const a = 1;\n  run(`\n one\n`);\n  stop();\n', 'a template literal in the new text itself');
+  assert.equal(text('c.mjs'), 'const a = 1 +\n  run(`\n one\n`);\n  stop();\n', 'a template literal in the new text itself');
   workspace.edit({path: 'b.md', old_text: 'one', new_text: 'one\n three'});
   assert.equal(text('b.md'), '```\none\n three\n```\n- two\n', 'a fenced block of a document');
 });
 
 test('a backtick in a remark does not hide where a text begins', t => {
-  const message = '// `\nexport const message = `\nhello\n`;\n', late = 'const a = 1; // `\nexport const message = `\nhello\n`;\n';
-  const {root, workspace} = open(t, {'a.mjs': message, 'b.mjs': late, 'c.mjs': '// `\nfunction f() {\n  return 1;\n}\n'});
+  const message = '// `\nexport const message = `\nhello\n`;\n', late = `const a = 1; ${message}`, twice = `${late}const b = 2; // \`\n`;
+  const {root, workspace} = open(t, {'a.mjs': message, 'b.mjs': late, 'd.mjs': twice, 'c.mjs': '// `\nfunction f() {\n  return 1;\n}\n'});
   const text = name => readFileSync(join(root, name), 'utf8');
-  for (const [name, old] of [['a.mjs', message], ['b.mjs', late]]) {
+  for (const [name, old] of [['a.mjs', message], ['b.mjs', late], ['d.mjs', twice]]) {
     workspace.edit({path: name, old_text: 'hello', new_text: ' world'});
     assert.equal(text(name), old.replace('hello', ' world'), name);
     workspace.insert({path: name, after: 3, new_text: 'plain;\n      deep'});

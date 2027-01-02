@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 
@@ -17,4 +17,12 @@ export function makeRepository(t, files) {
   git('add', '-A');
   git('commit', '-q', '-m', 'first');
   return root;
+}
+
+/** A search path that begins with another program called git, and a way to see whether that one ran. */
+export function withOtherGit(t) {
+  const folder = mkdtempSync(join(tmpdir(), 'coding-agent-other-git-')), mark = join(folder, 'ran');
+  t.after(() => rmSync(folder, {recursive: true, force: true}));
+  writeFileSync(join(folder, 'git'), `#!/bin/sh\necho ran > '${mark}'\nexec /usr/bin/git "$@"\n`, {mode: 0o755});
+  return {path: `${folder}:${process.env.PATH}`, ran: () => existsSync(mark)};
 }

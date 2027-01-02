@@ -64,7 +64,9 @@ export function createModel({endpoint, maxTokens = 2_000, silenceMs = 1_800_000}
         });
       });
       call.setTimeout(silenceMs, () => call.destroy(Error('The model server was silent for too long.')));
-      call.once('error', error => reject(error.name === 'AbortError' ? Error('The model call was stopped.') : error));
+      call.once('error', error => reject(
+        error.name === 'AbortError' ? Error('The model call was stopped.')
+          : error.code === 'ECONNREFUSED' ? Error(`No model server answers at ${origin}. Start one on this machine first.`) : error));
       call.end(payload);
     });
   }
