@@ -6,7 +6,7 @@ import {createTools} from './tools.mjs';
 // One job, start to end: the model asks for one tool at a time, the harness answers, and a change
 // leaves only through the checks in checks.mjs. The result is a candidate; publishing it is the
 // work of another part, with permissions that this one never has.
-const DEFAULTS = {steps: 60, commands: 40, finishes: 5, reviews: 1, minutes: 300, contextTokens: 20_000, answerTokens: 2_000};
+const DEFAULTS = {steps: 60, commands: 40, finishes: 5, reviews: 1, reviewSteps: 10, minutes: 300, contextTokens: 20_000, answerTokens: 2_000};
 const WRITES = ['edit_file', 'insert_lines', 'replace_lines', 'write_file', 'delete_file', 'revert_file'];
 
 const INSTRUCTIONS = `You are GLORIFIER's coding agent. You do one job in one repository, and you work only through the tools.
@@ -52,7 +52,7 @@ function createWatch(limits) {
 export async function runCodingJob({job, workspace, sandbox, model, journal, limits: given = {}, signal, now = Date.now}) {
   const limits = {...DEFAULTS, ...given}, question = job.kind === 'question', started = now();
   const used = {read: 0, cached: 0, written: 0}, watch = createWatch(limits);
-  let steps = 0, served = 'unknown', plan = '', looked = false, reviews = 0, described = null;
+  let steps = 0, served = 'unknown', plan = '', looked = false, reviews = 0, passed = null;
 
   function end(status, reason, rest = {}) {
     const change = workspace.changes();
@@ -93,20 +93,25 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
     const verdict = await verifyChange({job, workspace, sandbox, signal});
     journal.add('change.checked', {ok: verdict.ok, checks: verdict.checks, feedback: verdict.feedback});
     if (verdict.ok) {
-      described = words;
+      passed ??= {step: steps, words, checks: verdict.checks, candidate: workspace.candidate()};
       if ((reviews += 1) > limits.reviews) return {end: ['ready', null, {...words, checks: verdict.checks, candidate: workspace.candidate()}]};
       return {reply: `The checks pass. Before the change goes out, compare it once with the job.\nThe job:\n${job.goal}\n\nYour change:\n${workspace.changes().diff.slice(0, 7_000)}\nIs every sentence of the job done? What must stay as it is: does it still come out the same, also for odd input, and does a test show that? Is there anything in the change that does not belong there, such as a placeholder or a line that you did not mean to touch? If all is well, call finish again. If not, fix it first.`};
     }
     if (watch.refused()) return {end: ['stopped', `The change did not pass the checks after ${watch.finishes()} tries. ${verdict.feedback.split('\n')[0]}`, {checks: verdict.checks}]};
     return {reply: `Not done yet. ${verdict.feedback}`};
   }
-  /** Ends the job. A tested change that passes every check is handed over, even when the model stopped before it said so. */
+  /** Ends the job. A change that has passed is not lost when the second look goes wrong, and a tested change that passes now counts even when the model stopped before it said so. */
   async function close(status, reason, rest) {
+    if (passed && status === 'stopped' && !signal?.aborted) {
+      workspace.restore(passed.candidate);
+      const summary = `${passed.words.summary}\n\n(The agent's second look at this change broke off: ${reason.replace(/\.?$/, '.')} This is the version from before it, which passed every check.)`;
+      return end('ready', null, {title: passed.words.title, summary, checks: passed.checks, candidate: workspace.candidate()});
+    }
     if (status !== 'stopped' || watch.finishes() > 0 || signal?.aborted || !['fix', 'feature'].includes(job.kind) || workspace.changes().files.length === 0) return end(status, reason, rest);
     const verdict = await verifyChange({job, workspace, sandbox, signal}).catch(error => ({ok: false, checks: [], feedback: error.message}));
     journal.add('change.checked', {ok: verdict.ok, checks: verdict.checks, feedback: verdict.feedback});
     if (!verdict.ok) return end(status, reason, rest);
-    const words = described ?? {title: job.goal.split(/\n|(?<=[.!?])\s/)[0].slice(0, 120), summary: `The change passes the checks, but the model stopped before it described it (${reason}) Look whether it does the whole job.`};
+    const words = {title: job.goal.split(/\n|(?<=[.!?])\s/)[0].slice(0, 120), summary: `The change passes the checks, but the model stopped before it described it (${reason}) Look whether it does the whole job.`};
     return end('ready', null, {...words, checks: verdict.checks, candidate: workspace.candidate()});
   }
   async function useTool(name, args) {
@@ -163,18 +168,19 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
     const text = answer.text.trim();
     if (question && looked && answer.finish === 'stop' && text.length >= 60) return ['answered', null, {title: 'Answer', summary: text.slice(0, 6_000)}];
     if (watch.talked()) return ['stopped', 'The model made no tool call three times in a row.'];
-    conversation.say('assistant', text.slice(0, 2_000) || '(nothing)');
-    conversation.say('user', 'Answer with one tool call. Call finish when the job is done.');
+    // Not as an answer of the assistant: after a closing answer the server would read the whole conversation anew.
+    conversation.say('user', `You called no tool${text ? `, but wrote:\n${text.slice(0, 600)}\n\n` : '. '}Answer with one tool call. Call finish when the job is done.`);
     return null;
   }
   async function step(conversation) {
     const {answer, asked} = await ask(conversation);
     if (!asked) return talk(conversation, answer);
     watch.called();
-    const callId = `call${steps}`, left = limits.steps - steps;
+    const callId = `call${steps}`;
     conversation.call(callId, asked.name, asked.args ?? {}, answer);
     const outcome = await handle(asked);
     if (outcome.end) return outcome.end;
+    const left = Math.min(limits.steps, passed ? passed.step + limits.reviewSteps : Infinity) - steps;
     const hint = left > 0 && left <= 8 ? `\n(${left === 1 ? '1 step is' : `${left} steps are`} left. Finish soon.)` : '';
     conversation.answer(callId, outcome.reply + hint);
     return null;
@@ -191,6 +197,7 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
     while (steps < limits.steps) {
       if (signal?.aborted) return await close('stopped', 'The job was stopped.');
       if (now() - started > limits.minutes * 60_000) return await close('stopped', `The job did not end within ${limits.minutes} minutes.`);
+      if (passed && steps >= passed.step + limits.reviewSteps) return await close('stopped', 'It took too many steps.');
       steps += 1;
       const ended = await step(conversation);
       if (ended) return await close(...ended);

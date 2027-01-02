@@ -63,6 +63,20 @@ test('lets the model compare its change with the job once before it hands the ch
   assert.match(Buffer.from(result.candidate.files[1].contents, 'base64').toString(), /gives 3/);
 });
 
+test('keeps the change that passed when the second look spoils it or does not end', async t => {
+  const spoil = call('revert_file', {path: 'src/pages.test.mjs'}), limits = {reviews: 1, reviewSteps: 3};
+  const spoiled = await start(t, (_, at) => [edit, addTest, done, spoil][at] ?? {status: 500, body: ''}, {limits});
+  assert.equal(spoiled.result.status, 'ready', spoiled.result.reason);
+  assert.equal(spoiled.result.title, 'Count a partly filled page');
+  assert.match(spoiled.result.summary, /^pageCount rounds up now\.\n\n.*second look.*answered 500.*before it/s);
+  assert.match(Buffer.from(spoiled.result.candidate.files[1].contents, 'base64').toString(), /11 of 5 is 3/);
+  assert.equal(spoiled.workspace.changes().files.length, 2, 'the files are those of the change again');
+  const endless = await start(t, (_, at) => [edit, addTest, done][at] ?? call('search', {text: `word ${at}`}), {limits});
+  assert.equal(endless.result.status, 'ready', endless.result.reason);
+  assert.equal(endless.requests.length, 6);
+  assert.match(endless.requests.at(-1).messages.at(-1).content, /1 step is left/);
+});
+
 test('sends a failed check back and goes on', async t => {
   const {result, requests} = await start(t, [edit, done, addTest, done]);
   assert.equal(result.status, 'ready', result.reason);
@@ -79,7 +93,8 @@ test('keeps owner files closed, whatever a file or the model says', async t => {
 test('asks for a tool call when the model only talks, and stops when that does not help', async t => {
   const talk = {text: 'I would change the file.'};
   const {result, requests} = await start(t, [talk, edit, addTest, done]);
-  assert.match(requests[1].messages.at(-1).content, /one tool call/);
+  assert.match(requests[1].messages.at(-1).content, /I would change the file\.[\s\S]*one tool call/);
+  assert.ok(!requests[1].messages.some(message => message.role === 'assistant'), 'a closing answer in the conversation makes the server read all of it anew');
   assert.equal(result.status, 'ready');
   const stopped = await start(t, () => talk);
   assert.equal(stopped.result.status, 'stopped');

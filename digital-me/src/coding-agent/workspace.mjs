@@ -138,6 +138,12 @@ export function openWorkspace(directory) {
       }
     },
 
+    /** Goes back to a candidate that was made here earlier. */
+    restore(candidate) {
+      for (const {path} of this.changes().files) this.revert({path});
+      this.apply(candidate);
+    },
+
     list({path = '', name} = {}) {
       const folder = folderOf(path);
       if (folder === null) return bad('Give a folder inside the repository, such as src/lib.');
