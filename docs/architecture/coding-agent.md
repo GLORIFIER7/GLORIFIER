@@ -25,7 +25,7 @@ Merging and deploying are separate decisions of people. Nothing in the agent can
 
 | Place | Holds | Can't |
 | --- | --- | --- |
-| The model | the conversation, and eleven tools | reach files or commands except through the tools |
+| The model | the conversation, and thirteen tools | reach files or commands except through the tools |
 | The sealed box | a throwaway copy of the files, installed packages (read-only) | use a network, see settings or other processes, gain privileges, change the real files |
 | The code job | a read-only token that only the checkout step gets | see a secret, push, open a pull request |
 | The publish job | the app key | run any part of the change, approve, merge |
@@ -70,7 +70,7 @@ It must not be offered to other people or for other repositories from these runn
 | Language | JavaScript on Node 24, without packages |
 | Reason | It extends the existing Digital Me intake, tool gate, diff policy and publisher, which are JavaScript and TypeScript. The containment itself is done by bubblewrap and the kernel, not by this code. |
 | Alternative | A Rust worker under `native/`. It would need a second copy of the gate, the policy and the publisher, or a bridge to them. |
-| Metrics | The model takes more than 95% of the time of a job. The harness needs about a quarter of a second per command. |
+| Metrics | The model takes nearly all the time of a job: a full check of a change took 6 seconds here, a step of the model 30 to 90 seconds. |
 | Risk | The launcher could build a weaker box than it says. So it proves the walls (network, outside files, settings, privileges, processes) before the first command and refuses to run without them. |
 | Rollback | Leave `DIGITAL_ME_CODING_AGENT_ENABLED` unset, or revert the change. |
 
@@ -81,7 +81,7 @@ environments stay as they are. Remove the variable to switch it off.
 
 ## Limits
 
-- It is made for small jobs with a clear goal. It reads about 15 to 20 tokens a second and writes about 10.
+- It is made for small jobs with a clear goal. The model reads about 10 to 20 tokens a second and writes about 5, so a small job takes 15 to 40 minutes.
 - It works on JavaScript and TypeScript best. Other languages have no automatic test run in the checks.
 - It can't install packages, go online, look at a page, or change owner files such as workflows,
   `package.json`, `server.ts` and migrations.
