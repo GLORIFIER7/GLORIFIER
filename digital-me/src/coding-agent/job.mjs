@@ -11,7 +11,6 @@ const RULES = {
   kind: [value => JOB_KINDS.includes(value), `kind has to be one of ${JOB_KINDS.join(', ')}`],
   goal: [value => typeof value === 'string' && value.trim().length >= 10 && value.length <= 4_000 && printable(value), 'goal has to be plain text of 10 to 4000 characters'],
   checks: [value => Array.isArray(value) && value.length <= 3 && value.every(matches(CHECK)), 'checks may hold up to three test commands', []],
-  expiresAt: [value => matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/)(value) && !Number.isNaN(Date.parse(value)), 'expiresAt has to be a time such as 2027-01-02T12:00:00Z'],
   base: [value => value === null || matches(/^[0-9a-f]{40}$/)(value), 'base has to be a full commit id', null],
   issue: [value => value === null || Number.isSafeInteger(value) && value > 0, 'issue has to be a number', null],
 };

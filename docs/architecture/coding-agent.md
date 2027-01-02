@@ -13,10 +13,15 @@ no claim that it codes as well as they do. What was measured is at the end.
 2. The owner adds the comment `/glorifier fix`, `/glorifier plan` or `/glorifier explain`. The
    existing [coding intake](../../digital-me/docs/coding-agent.md) checks who, what and where, and
    admits the command into the mission ledger.
-3. **Code** (`digital-me-coding-agent.yml`): a fresh runner downloads the pinned model and does the job.
-4. **Approval**: the existing `digital-me-publication-approval` environment asks the independent
-   reviewer. The existing gate then proves that the approval is real and not the owner's own.
-5. **Publish**: a third job puts the change on a clean checkout, checks it again and opens a
+3. **Authorize** (`digital-me-coding-agent.yml`): being admitted is not a permission to run. A job of its own
+   checks that the ledger admitted this very command in this run, asks GitHub again whether the command and
+   the issue still stand, and gives a permission for this one mission on this one commit, for twelve hours.
+4. **Code**: a fresh runner downloads the pinned model and does the job. The tool gate wants the permission
+   before every tool call. Without a valid one nothing runs.
+5. **Approval**: the existing `digital-me-publication-approval` environment asks the independent
+   reviewer. The existing gate then proves that the approval is real, by a reviewer that the environment
+   names, and not the owner's own.
+6. **Publish**: a third job puts the change on a clean checkout, checks it again and opens a
    signed draft through the Digital Me app. CI and review follow as for every pull request.
 
 Merging and deploying are separate decisions of people. Nothing in the agent can do either.
@@ -27,16 +32,46 @@ Merging and deploying are separate decisions of people. Nothing in the agent can
 | --- | --- | --- |
 | The model | the conversation, and thirteen tools | reach files or commands except through the tools |
 | The sealed box | a throwaway copy of the files, installed packages (read-only) | use a network, see settings or other processes, gain privileges, change the real files |
+| The authorize job | a read-only token | see a secret, run a model, change anything |
 | The code job | a read-only token that only the checkout step gets | see a secret, push, open a pull request |
 | The publish job | the app key | run any part of the change, approve, merge |
 
 Every tool call goes through the [governed tool gate](geas-copilot-sdk-pattern-gap-matrix.md) with the
-admitted job as its grant, and leaves a receipt. The journal of a run is a chain of digests.
+permission of step 3 as its grant, and leaves a receipt. The journal of a run is a chain of digests.
 
 An edit after which a file no longer parses is taken back, and the model sees the lines as they are.
 
 What the agent reads is never an instruction to it. That is not left to the model: owner files stay
 closed in `policy.mjs`, commands have no network, and the change is judged by the harness.
+
+To take a permission back while the agent works, cancel the run. To take it back before, delete the comment or
+close the issue. The permission is in the run and its evidence, not in the ledger, because the place that runs
+a model gets no way into the database.
+
+## What the sealed box has to hold
+
+The code in the box is written by a model that reads text from a public repository. So it counts as hostile.
+
+| It could try to | What stops it |
+| --- | --- |
+| read keys, settings or files of the runner | an empty environment, and a file system that holds only `/usr`, a few files of `/etc`, Node and the copy |
+| read a credential that stands in a file of the repository | such files stay closed by name, and known credential formats are taken out of everything that a command prints |
+| send something out, or ask the cloud for an identity | no network at all: not the internet, not the runner's own services, not the model server |
+| change the real files, git's objects or the installed packages | it works on a copy that is thrown away; the other two are read-only |
+| become root, or open a box of its own | no capabilities, no new privileges, no further user namespaces |
+| see or stop other processes, or stay after the end | a process namespace of its own, which ends with the command |
+| use up the runner | limits on time, output and file size; when memory runs out, the command ends first |
+
+To make the box, the code job allows user namespaces to ordinary programs on its runner
+(`kernel.apparmor_restrict_unprivileged_userns=0`). That widens what a program outside the box could try
+against the kernel of that runner. It is a machine for one job that holds no secret and is deleted afterwards.
+A hole in the Linux kernel itself is not covered: whoever gets out of the box that way is on that machine, with
+the internet and the evidence folder in reach. The reviewer's approval, the checks of the publish job and
+the draft stand behind it.
+
+Output is filtered by known formats. A command that changes the form of a credential before it prints it is
+not stopped by that. It matters little here: the repository is public, its files are what everybody can read,
+and nothing can leave the box except what the model reads on the same machine.
 
 ## When a change counts as done
 
@@ -147,6 +182,19 @@ as one, and new lines are laid out more neatly. Tests cover both, runs with the 
 The first tries of two jobs on an Arm runner were ended by hand after 40 minutes, because reading had
 slowed to 4 tokens a second. That led to the Intel and AMD runners and to shorter output of the tools.
 
-What this does not show: the approval, the app key and the signed draft have only been tested against
-a stand-in for GitHub, because that part runs on `main` only. The agent was not compared side by side
-with Claude Code or Codex, and its model is far smaller than theirs.
+## What is shown, and what is not
+
+| Claim | Shown by |
+| --- | --- |
+| Without a valid permission no tool runs: missing, for another job or commit, expired, taken back | `coding-agent-grant`, `-tools` and `-loop` tests |
+| Publication stops when the environment is missing, when nobody, the owner or somebody else approved, when a job before it failed, in a second try of the run, and while the switch is off | `publication-gate` tests, and the conditions of the workflow itself, played through in the `coding-agent-workflow` test |
+| The draft holds exactly the change that was checked. Another content, another digest, a whole other change, another job's folder, or no folder opens nothing | `coding-agent-handover` test: the two real programs one after the other, with stand-ins for the model and GitHub |
+| Only the publish job can reach the app key | `coding-agent-workflow` and `signer-transition` tests |
+| The box holds on the runner image in use | `digital-me-coding-sandbox.yml` runs these tests there on every pull request that touches them, and skips none |
+| A job that breaks off leaves its report and no change to publish: time, steps, no model server, unreadable answers, a cancelled run | `coding-agent-handover` test |
+
+Not shown: the whole way on GitHub, from a command to a signed draft. It can run on `main` only, after the owner
+has switched it on, and the first job will be that test. The gate and the app key are the ones that the
+mission scheduler uses, and there they did so once for real (run 52990589607, December 31, 2026).
+
+The agent was not compared side by side with Claude Code or Codex, and its model is far smaller than theirs.

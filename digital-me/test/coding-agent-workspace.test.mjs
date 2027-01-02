@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -209,4 +209,28 @@ test('refuses to start on a checkout that already holds changes', t => {
   const {root} = open(t);
   writeFileSync(join(root, 'README.md'), 'changed\n');
   assert.throws(() => openWorkspace(root), /clean checkout/);
+});
+
+test('puts a candidate in whole or not at all', t => {
+  const {root} = open(t, {'src/old.mjs': 'old\n'}), other = mkdtempSync(join(tmpdir(), 'coding-agent-apply-'));
+  t.after(() => rmSync(other, {recursive: true, force: true}));
+  symlinkSync(tmpdir(), join(root, 'linked'));
+  execFileSync('git', ['-C', root, 'add', 'linked']);
+  execFileSync('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'link']);
+  cpSync(root, other, {recursive: true});
+  const made = openWorkspace(root), clean = openWorkspace(other);
+  made.edit({path: 'src/pages.mjs', old_text: 'floor', new_text: 'ceil'});
+  made.remove({path: 'src/old.mjs'});
+  const candidate = made.candidate();
+  const last = [
+    [{path: 'CLAUDE.md', before: null, contents: ''}, /for the owner/],
+    [{path: 'src/gone.mjs', before: 'a'.repeat(64), contents: ''}, /not the file that the change was made from/],
+    [{path: 'linked/new.mjs', before: null, contents: ''}, /can't be written/],
+  ];
+  for (const [file, message] of last) {
+    assert.throws(() => clean.apply({...candidate, files: [...candidate.files, file]}), message);
+    assert.deepEqual(clean.changes().files, [], file.path);
+  }
+  clean.apply(candidate);
+  assert.equal(clean.candidate().sha256, candidate.sha256);
 });

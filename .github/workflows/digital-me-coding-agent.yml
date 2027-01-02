@@ -1,6 +1,7 @@
 name: GLORIFIER Digital Me — coding agent
 
-# Does one coding job that the owner admitted through the coding intake. Three separate places:
+# Does one coding job that the owner admitted through the coding intake. Four separate places:
+#   authorize checks the ledger's admission and the owner's command again, and gives the permission.
 #   code     runs an open model and the agent on a free runner. No secret, read-only token.
 #   approval waits for the independent reviewer, and the gate proves that the approval is real.
 #   publish  holds the app key, treats the change as data and opens one signed draft.
@@ -8,6 +9,11 @@ name: GLORIFIER Digital Me — coding agent
 # repository variable DIGITAL_ME_CODING_AGENT_ENABLED to true (see the calling job).
 on:
   workflow_call:
+    inputs:
+      mission:
+        description: The mission that the ledger admitted in this run. Empty when it admitted none.
+        required: true
+        type: string
     secrets:
       DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY:
         required: false
@@ -15,7 +21,36 @@ on:
 permissions: {}
 
 jobs:
+  authorize:
+    if: >-
+      github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'issue_comment' && github.actor_id == '32674233' && github.run_attempt == 1 &&
+      vars.DIGITAL_ME_CODING_AGENT_ENABLED == 'true'
+    permissions:
+      contents: read
+      issues: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      grant: ${{ steps.grant.outputs.grant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Give the permission for this one job, or fail
+        id: grant
+        env:
+          ADMITTED_MISSION: ${{ inputs.mission }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node digital-me/src/coding-agent/grant.mjs
+
   code:
+    needs: authorize
     if: >-
       github.repository == 'GLORIFIER7/GLORIFIER' && github.ref == 'refs/heads/main' &&
       github.event_name == 'issue_comment' && github.actor_id == '32674233' && github.run_attempt == 1 &&
@@ -55,8 +90,13 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Read the job
-        run: node agent/digital-me/src/coding-agent/command.mjs "$RUNNER_TEMP/job.json"
+      - name: Read the job and its permission
+        env:
+          GRANT: ${{ needs.authorize.outputs.grant }}
+        run: |
+          set -euo pipefail
+          node agent/digital-me/src/coding-agent/command.mjs "$RUNNER_TEMP/job.json"
+          printf '%s\n' "$GRANT" > "$RUNNER_TEMP/grant.json"
       - name: Install the packages that the tests need
         working-directory: work
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -84,7 +124,7 @@ jobs:
             --host 127.0.0.1 --port 8080 -c 24576 -np 1 -t 4 --jinja -fa off -ctk f32 -ctv f32 -cram 0 --no-repack > "$RUNNER_TEMP/server.log" 2>&1 &
           for _ in $(seq 1 180); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
           set +e
-          node agent/digital-me/src/coding-agent/cli.mjs --job "$RUNNER_TEMP/job.json" --repository work \
+          node agent/digital-me/src/coding-agent/cli.mjs --job "$RUNNER_TEMP/job.json" --grant "$RUNNER_TEMP/grant.json" --repository work \
             --model http://127.0.0.1:8080 --out "$RUNNER_TEMP/coding-job"
           code=$?
           set -e

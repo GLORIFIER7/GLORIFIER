@@ -62,6 +62,14 @@ export function containsCredential(text) {
   return CREDENTIALS.some(pattern => pattern.test(text));
 }
 
+const HIDDEN = '(left out: looks like a credential)';
+/** The same text without credentials, for what a command prints. A key may have lost its start or its end. */
+export function withoutCredentials(text) {
+  const open = text.replace(/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g, HIDDEN)
+    .replace(/^[\s\S]*-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/, HIDDEN);
+  return CREDENTIALS.reduce((rest, pattern) => rest.replace(new RegExp(pattern, `${pattern.flags}g`), HIDDEN), open);
+}
+
 /** Judges the finished change as a whole. The caller computes `files` and `diffText` from git. */
 export function reviewChange({files, diffText}) {
   const verdict = validateAiFleetDiff({files, diffText});

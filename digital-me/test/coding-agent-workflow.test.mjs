@@ -15,7 +15,19 @@ test('the coding agent starts only from an admitted command and only when the ow
   for (const guard of ['needs: admit', "github.actor_id == '32674233'", "vars.DIGITAL_ME_CODING_AGENT_ENABLED == 'true'", '!github.event.issue.pull_request', 'github.run_attempt == 1']) assert.ok(caller.includes(guard), guard);
   assert.deepEqual(caller.match(/secrets\.\w+|secrets: inherit/g), ['secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY'], 'one secret is named, and no other is passed on');
   assert.doesNotMatch(caller, /: write|steps:|run:/);
-  assert.match(jobOf(workflow, 'code'), /vars\.DIGITAL_ME_CODING_AGENT_ENABLED == 'true'/);
+  for (const name of ['authorize', 'code']) assert.match(jobOf(workflow, name), /vars\.DIGITAL_ME_CODING_AGENT_ENABLED == 'true'/);
+});
+
+test('the permission to run comes from the ledger through the job that checks the command again', () => {
+  const admit = jobOf(intake, 'admit');
+  assert.match(admit, /outputs:\n {6}mission: \$\{\{ steps\.admission\.outputs\.mission \}\}/);
+  assert.match(admit, /id: admission\n[\s\S]*set -euo pipefail\n[\s\S]*select\(\.status == "ADMITTED_BLOCKED"\)/);
+  assert.match(jobOf(intake, 'code'), /mission: \$\{\{ needs\.admit\.outputs\.mission \}\}/);
+  const authorize = jobOf(workflow, 'authorize'), code = jobOf(workflow, 'code');
+  assert.match(authorize, /ADMITTED_MISSION: \$\{\{ inputs\.mission \}\}/);
+  assert.match(authorize, /run: node digital-me\/src\/coding-agent\/grant\.mjs\n/);
+  assert.match(code, /needs: authorize\n/);
+  assert.match(code, /GRANT: \$\{\{ needs\.authorize\.outputs\.grant \}\}[\s\S]*--grant "\$RUNNER_TEMP\/grant\.json"/);
 });
 
 test('the place that runs the model holds no secret and can write nothing', () => {
@@ -39,6 +51,68 @@ test('a change leaves only after an independent approval, and only the last job 
   assert.doesNotMatch(publish, /npm |bwrap|llama/, 'nothing of the change is installed or run beside the key');
   assert.doesNotMatch(workflow, /: write\b|gh pr merge|pulls\/.*\/merge/);
   for (const [, pin] of workflow.matchAll(/uses: (?!\.\/)(\S+)/g)) assert.match(pin, /@[0-9a-f]{40}$/);
+});
+
+/** Which jobs of the workflow run, by GitHub's rules: every needed job succeeded and the condition holds. */
+function jobsThatRun(context, outcomes = {}) {
+  const needs = {}, condition = text => text.replace(/\s+/g, ' ').trim().split(' && ').every(term => {
+    const [, name, wanted] = /^([\w.-]+) == '?([^']*?)'?$/.exec(term) ?? assert.fail(`this test can't read ${term}`);
+    const value = name.startsWith('needs.') ? name.slice(6).split('.').reduce((at, part) => at?.[part], needs) : context[name];
+    return String(value ?? '') === wanted;
+  });
+  for (const name of ['authorize', 'code', 'publication-approval', 'publication-gate', 'publish']) {
+    const text = jobOf(workflow, name);
+    const needed = (/^ {4}needs: \[?([^\]\n]+)/m.exec(text)?.[1] ?? '').split(', ').filter(Boolean);
+    const rule = /^ {4}if: (?:>-\n((?: {6}.*\n)+)|(.*)\n)/m.exec(text);
+    const runs = needed.every(other => needs[other].result === 'success') && (!rule || condition(rule[1] ?? rule[2]));
+    needs[name] = {result: runs ? outcomes[name] ?? 'success' : 'skipped', outputs: {status: 'ready', ...(name === 'code' ? outcomes.outputs : {})}};
+  }
+  return Object.entries(needs).filter(([, {result}]) => result !== 'skipped').map(([name]) => name);
+}
+const admitted = {'github.repository': 'GLORIFIER7/GLORIFIER', 'github.ref': 'refs/heads/main', 'github.event_name': 'issue_comment', 'github.actor_id': 32674233, 'github.run_attempt': 1, 'vars.DIGITAL_ME_CODING_AGENT_ENABLED': 'true'};
+
+test('the job with the key runs only when everything before it went well, in the first try of an admitted run', () => {
+  assert.deepEqual(jobsThatRun(admitted), ['authorize', 'code', 'publication-approval', 'publication-gate', 'publish']);
+  const stops = {
+    'there was no permission': [{}, {authorize: 'failure'}], 'the code job failed': [{}, {code: 'failure'}], 'the code job ran out of time': [{}, {code: 'cancelled'}],
+    'the job ended without a change': [{}, {outputs: {status: 'stopped'}}], 'the code job said nothing': [{}, {outputs: {status: ''}}],
+    'the reviewer refused, or nobody answered': [{}, {'publication-approval': 'failure'}], 'the run was cancelled while it waited': [{}, {'publication-approval': 'cancelled'}],
+    'the gate refused the approval': [{}, {'publication-gate': 'failure'}],
+    'a second try of the run': [{'github.run_attempt': 2}], 'another person': [{'github.actor_id': 7}], 'another branch': [{'github.ref': 'refs/heads/other'}],
+    'a fork': [{'github.repository': 'someone/GLORIFIER'}], 'another event': [{'github.event_name': 'pull_request'}], 'the switch is off': [{'vars.DIGITAL_ME_CODING_AGENT_ENABLED': ''}],
+  };
+  for (const [name, [change, outcomes]] of Object.entries(stops)) assert.ok(!jobsThatRun({...admitted, ...change}, outcomes).includes('publish'), name);
+  // GitHub can run only the failed jobs again and keeps the results of the others. The key job asks for the first try itself.
+  assert.match(jobOf(workflow, 'publish'), /github\.run_attempt == 1/);
+});
+
+test('each job can do only what it needs', () => {
+  const rights = {
+    authorize: {token: true, secret: false, permissions: ['contents: read', 'issues: read'], environment: null},
+    code: {token: false, secret: false, permissions: ['contents: read'], environment: null},
+    'publication-approval': {token: false, secret: false, permissions: [], environment: 'digital-me-publication-approval'},
+    'publication-gate': {token: true, secret: false, permissions: ['actions: read', 'contents: read'], environment: null},
+    publish: {token: false, secret: true, permissions: ['actions: read', 'contents: read'], environment: 'digital-me-publish'},
+  };
+  assert.match(workflow, /^permissions: \{\}$/m);
+  assert.deepEqual(workflow.split('\njobs:\n')[1].match(/^ {2}[a-z][\w-]*(?=:$)/gm).map(name => name.trim()), Object.keys(rights), 'a new job needs a line here');
+  for (const [name, {token, secret, permissions, environment}] of Object.entries(rights)) {
+    const text = jobOf(workflow, name);
+    assert.equal(/github\.token|GITHUB_TOKEN|GH_TOKEN/.test(text), token, name);
+    assert.equal(/\bsecrets\b/.test(text), secret, name);
+    assert.deepEqual(/^ {4}permissions:(?: \{\}\n|\n((?: {6}.*\n)+))/m.exec(text)[1]?.trim().split(/\n\s*/) ?? [], permissions, name);
+    assert.equal(/^ {4}environment: (.*)$/m.exec(text)?.[1] ?? null, environment, name);
+  }
+});
+
+test('the sealed box is tested on the machine and in the way that the agent uses it', () => {
+  const boxed = readFileSync(new URL('../../.github/workflows/digital-me-coding-sandbox.yml', import.meta.url), 'utf8');
+  const code = jobOf(workflow, 'code'), same = jobOf(boxed, 'sealed-box');
+  for (const line of ['runs-on: ubuntu-24.04', 'sudo apt-get install -y -qq bubblewrap >/dev/null', 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0']) {
+    assert.ok(code.includes(line) && same.includes(line), line);
+  }
+  assert.doesNotMatch(boxed, /secrets\.|github\.token|: write|environment:|pull_request_target|continue-on-error/);
+  for (const [, pin] of boxed.matchAll(/uses: (\S+)/g)) assert.match(pin, /@[0-9a-f]{40}$/);
 });
 
 test('the publisher says why it stopped and never shows the key', () => {

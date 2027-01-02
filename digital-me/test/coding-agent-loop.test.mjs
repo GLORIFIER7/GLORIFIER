@@ -4,21 +4,22 @@ import {runCodingJob} from '../src/coding-agent/agent.mjs';
 import {createJournal, verifyJournal} from '../src/coding-agent/journal.mjs';
 import {createModel} from '../src/coding-agent/model.mjs';
 import {openWorkspace} from '../src/coding-agent/workspace.mjs';
+import {grantFor} from './fixtures/coding-agent-grant.mjs';
 import {call, startModelStub} from './fixtures/coding-agent-model-stub.mjs';
 import {makeRepository} from './fixtures/coding-agent-repository.mjs';
 
 // The model here is a labelled stub that follows a script, and the box is a stand-in that only
 // reports what it is told. These tests are about the loop itself.
 const NOW = Date.UTC(2027, 0, 2, 6);
-const job = {id: 'mission-coding-1', kind: 'fix', goal: 'pageCount(11, 5) must be 3.', expiresAt: '2027-01-02T12:00:00Z'};
-async function start(t, script, {files = {}, run, limits, kind, goal, probe = {ok: true, failures: []}} = {}) {
+const job = {id: 'mission-coding-1', kind: 'fix', goal: 'pageCount(11, 5) must be 3.'};
+async function start(t, script, {files = {}, run, limits, kind, goal, grant = {}, probe = {ok: true, failures: []}} = {}) {
   const workspace = openWorkspace(makeRepository(t, {
     'src/pages.mjs': 'export const pageCount = (total, size) => Math.floor(total / size);\n', 'src/pages.test.mjs': '// tests\n', 'CLAUDE.md': 'rules\n', ...files,
   }));
   const stub = await startModelStub(t, script);
   const sandbox = {probe: () => Promise.resolve(probe), run: run ?? ((_, {replace} = {}) => Promise.resolve({exitCode: replace ? 1 : 0, timedOut: false, output: 'ok\n', durationMs: 10}))};
   const journal = createJournal({now: () => NOW});
-  const result = await runCodingJob({job: {...job, ...(kind ? {kind} : {}), ...(goal ? {goal} : {})}, workspace, sandbox, model: createModel({endpoint: stub.endpoint}), journal, limits: {reviews: 0, ...limits}, now: () => NOW});
+  const result = await runCodingJob({job: {...job, ...(kind ? {kind} : {}), ...(goal ? {goal} : {})}, workspace, sandbox, model: createModel({endpoint: stub.endpoint}), journal, grant: grant && grantFor(job, workspace.base, grant), limits: {reviews: 0, ...limits}, now: () => NOW});
   return {result, workspace, journal, requests: stub.requests};
 }
 const edit = call('edit_file', {path: 'src/pages.mjs', old_text: 'Math.floor', new_text: 'Math.ceil'});

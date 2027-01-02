@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createTools} from '../src/coding-agent/tools.mjs';
 import {openWorkspace} from '../src/coding-agent/workspace.mjs';
+import {grantFor} from './fixtures/coding-agent-grant.mjs';
 import {makeRepository} from './fixtures/coding-agent-repository.mjs';
 
 function start(t, {outcome = {exitCode: 0, timedOut: false, output: 'fine\n', durationMs: 1200}} = {}) {
   const workspace = openWorkspace(makeRepository(t, {'src/a.mjs': 'export const a = 1;\n', 'src/[id].mjs': 'x\n'}));
   const events = [], commands = [];
   const sandbox = {run: command => { commands.push(command); return Promise.resolve(outcome); }};
-  const job = {id: 'mission-coding-1', expiresAt: '2027-01-02T12:00:00Z'};
-  return {workspace, events, commands, tools: createTools({job, workspace, sandbox, commandLimit: 2, now: () => Date.UTC(2027, 0, 2, 6), onReceipt: receipt => events.push(receipt)})};
+  const job = {id: 'mission-coding-1'}, grant = grantFor(job, workspace.base);
+  return {workspace, events, commands, tools: createTools({job, grant, workspace, sandbox, commandLimit: 2, now: () => Date.UTC(2027, 0, 2, 6), onReceipt: receipt => events.push(receipt)})};
 }
 
 test('describes every tool to the model and calls nothing else', async t => {
@@ -59,8 +60,8 @@ function startWithParser(t) {
     const broken = started.workspace.contents(path(command)).includes('broken');
     return Promise.resolve({exitCode: broken ? 1 : 0, timedOut: false, output: broken ? 'src/a.mjs:2\nbroken\n^^^^^^\n\nSyntaxError: Unexpected identifier\n\nnode:child_process:955\n    throw err;\n' : '', durationMs: 90});
   };
-  const job = {id: 'mission-coding-1', expiresAt: '2027-01-02T12:00:00Z'};
-  return {...started, tools: createTools({job, workspace: started.workspace, sandbox: {run}, now: () => Date.UTC(2027, 0, 2, 6)})};
+  const job = {id: 'mission-coding-1'}, grant = grantFor(job, started.workspace.base);
+  return {...started, tools: createTools({job, grant, workspace: started.workspace, sandbox: {run}, now: () => Date.UTC(2027, 0, 2, 6)})};
 }
 
 test('does not make an edit after which the file would no longer parse', async t => {
@@ -105,11 +106,22 @@ test('adds the loader that a TypeScript test needs, and says so', async t => {
   assert.equal(other.commands[0], 'node --test src/a.test.mjs');
 });
 
-test('does nothing after the permission for the job has run out', async t => {
-  const {workspace} = start(t);
-  const tools = createTools({job: {id: 'mission-coding-1', expiresAt: '2027-01-02T05:00:00Z'}, workspace, sandbox: {}, now: () => Date.UTC(2027, 0, 2, 6)});
-  const result = await tools.call('write_file', {path: 'src/b.mjs', content: 'x\n'});
-  assert.equal(result.ok, false);
-  assert.match(result.text, /permission/);
+test('does nothing without a valid permission for this job on this commit', async t => {
+  const {workspace} = start(t), job = {id: 'mission-coding-1'}, denied = [];
+  const grants = {
+    'no-authority': [null, undefined, {base: 'b'.repeat(40)}], 'grant-scope-mismatch': [{missionId: 'mission-coding-2'}, {principal: 'agent:other'}],
+    'grant-revoked': [{revoked: true}, {revoked: undefined}], 'grant-unverified': [{evidence: 'NOT VERIFIED'}, {zeroCost: false}], 'grant-expired': [{expiresAt: '2027-01-02T05:00:00Z'}, {expiresAt: 'never'}],
+  };
+  for (const [reason, changes] of Object.entries(grants)) {
+    for (const change of changes) {
+      const grant = change && grantFor(job, workspace.base, change);
+      const tools = createTools({job, grant, workspace, sandbox: {}, now: () => Date.UTC(2027, 0, 2, 6), onReceipt: receipt => denied.push(receipt.reason)});
+      for (const [name, args] of [['write_file', {path: 'src/b.mjs', content: 'x\n'}], ['run_command', {command: 'ls'}], ['read_file', {path: 'src/a.mjs'}]]) {
+        const result = await tools.call(name, args);
+        assert.deepEqual([result.ok, result.over, denied.at(-1)], [false, true, reason], JSON.stringify(change));
+        assert.match(result.text, /permission/);
+      }
+    }
+  }
   assert.equal(workspace.changes().files.length, 0);
 });

@@ -6,17 +6,19 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {readJob} from '../src/coding-agent/job.mjs';
+import {openWorkspace} from '../src/coding-agent/workspace.mjs';
+import {grantFor} from './fixtures/coding-agent-grant.mjs';
 import {call, startModelStub} from './fixtures/coding-agent-model-stub.mjs';
 import {makeRepository} from './fixtures/coding-agent-repository.mjs';
 
 const sealed = spawnSync('bwrap', ['--unshare-all', '--unshare-user', '--ro-bind', '/', '/', 'true']).status === 0;
 const cli = fileURLToPath(new URL('../src/coding-agent/cli.mjs', import.meta.url));
-const valid = {id: 'mission-coding-1', kind: 'fix', goal: 'pageCount(11, 5) must be 3.', expiresAt: '2099-01-02T12:00:00Z'};
+const valid = {id: 'mission-coding-1', kind: 'fix', goal: 'pageCount(11, 5) must be 3.'};
 
 test('accepts only a complete and plain job', () => {
   assert.deepEqual(readJob(valid), {...valid, checks: [], base: null, issue: null});
   assert.deepEqual(readJob({...valid, checks: ['npm run test:architecture', 'node --test src/a.test.mjs']}).checks.length, 2);
-  for (const change of [{id: '../x'}, {kind: 'deploy'}, {goal: 'short'}, {goal: 'x'.repeat(4001)}, {goal: 'with \u0000 inside it'}, {expiresAt: 'soon'}, {checks: ['curl example.com']},
+  for (const change of [{id: '../x'}, {kind: 'deploy'}, {goal: 'short'}, {goal: 'x'.repeat(4001)}, {goal: 'with \u0000 inside it'}, {checks: ['curl example.com']},
     {checks: ['npm run test && rm -rf /']}, {checks: Array(4).fill('npm run lint')}, {base: 'main'}, {issue: '5'}, {extra: true}]) {
     assert.throws(() => readJob({...valid, ...change}), /job/i, JSON.stringify(change));
   }
@@ -37,8 +39,9 @@ test('does a job from the command line and leaves the evidence', {skip: sealed ?
   const folder = mkdtempSync(join(tmpdir(), 'coding-agent-cli-'));
   t.after(() => rmSync(folder, {recursive: true, force: true}));
   writeFileSync(join(folder, 'job.json'), JSON.stringify(valid));
+  writeFileSync(join(folder, 'grant.json'), JSON.stringify(grantFor(valid, openWorkspace(root).base)));
   const run = await new Promise(resolve => {
-    const child = spawn(process.execPath, [cli, '--job', join(folder, 'job.json'), '--repository', root, '--model', endpoint, '--out', join(folder, 'out')]);
+    const child = spawn(process.execPath, [cli, '--job', join(folder, 'job.json'), '--grant', join(folder, 'grant.json'), '--repository', root, '--model', endpoint, '--out', join(folder, 'out')]);
     let stdout = '', stderr = '';
     child.stdout.on('data', part => { stdout += part; });
     child.stderr.on('data', part => { stderr += part; });
@@ -58,5 +61,5 @@ test('does a job from the command line and leaves the evidence', {skip: sealed ?
 test('explains how to use the command', () => {
   const run = spawnSync(process.execPath, [cli, '--nonsense'], {encoding: 'utf8'});
   assert.equal(run.status, 2);
-  assert.match(run.stderr, /--job .*--repository .*--model .*--out/);
+  assert.match(run.stderr, /--job .*--grant .*--repository .*--model .*--out/);
 });

@@ -17,7 +17,7 @@ const Row: React.FC<{ title: string; url: string; note: string }> = ({ title, ur
 /** The jobs so far and the drafts they led to. Both are null until the first answer, and stay null when GitHub gave no readable one. */
 export const CodingRunList: React.FC<{ runs: CodingRun[] | null; drafts: CodingDraft[] | null; failed: boolean }> = ({ runs, drafts, failed }) => {
   if (failed) return <p className="text-xs text-amber-200" role="alert">GitHub did not give the list of jobs just now. Try again in a while.</p>;
-  if (runs === null || drafts === null) return <p className="text-xs text-slate-400">Reading the list from GitHub…</p>;
+  if (runs === null || drafts === null) return <p className="text-xs text-slate-400" role="status">Reading the list from GitHub…</p>;
   if (runs.length + drafts.length === 0) return <p className="text-xs text-slate-400">No coding job yet.</p>;
   return (
     <ul className="divide-y divide-slate-800">
@@ -27,11 +27,17 @@ export const CodingRunList: React.FC<{ runs: CodingRun[] | null; drafts: CodingD
   );
 };
 
+const COPY_WORDS = { copied: 'Copied.', blocked: 'Copying is blocked here. Select the command by hand.' };
+/** What became of a press on Copy. It stays on the page while empty, so that a screen reader notices the words. */
+export const CopyResult: React.FC<{ state: keyof typeof COPY_WORDS | null }> = ({ state }) => (
+  <span className="ml-2 text-slate-300" role="status">{state && COPY_WORDS[state]}</span>
+);
+
 export const CodingJobs: React.FC = () => {
   const [kind, setKind] = useState<CodingKind>('fix');
   const [title, setTitle] = useState('');
   const [details, setDetails] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<keyof typeof COPY_WORDS | null>(null);
   const [runs, setRuns] = useState<CodingRun[] | null>(null);
   const [drafts, setDrafts] = useState<CodingDraft[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -62,9 +68,9 @@ export const CodingJobs: React.FC = () => {
   async function copy() {
     try {
       await navigator.clipboard.writeText(command);
-      setCopied(true);
+      setCopied('copied');
     } catch {
-      setCopied(false);
+      setCopied('blocked');
     }
   }
 
@@ -81,12 +87,12 @@ export const CodingJobs: React.FC = () => {
         <legend className="text-slate-400">What should it do?</legend>
         {CODING_KINDS.map(entry => (
           <label key={entry.id} className="inline-flex min-h-11 items-center gap-2">
-            <input type="radio" name="coding-kind" checked={kind === entry.id} onChange={() => { setKind(entry.id); setCopied(false); }} />{entry.label}
+            <input type="radio" name="coding-kind" checked={kind === entry.id} onChange={() => { setKind(entry.id); setCopied(null); }} />{entry.label}
           </label>
         ))}
       </fieldset>
       <label className="block text-xs text-slate-400">In one line
-        <input className={field} value={title} maxLength={200} onChange={event => setTitle(event.target.value)} placeholder="The last page is missing when a list is not full" />
+        <input className={field} value={title} maxLength={200} required aria-describedby={url ? undefined : 'coding-job-hint'} onChange={event => setTitle(event.target.value)} placeholder="The last page is missing when a list is not full" />
       </label>
       <label className="block text-xs text-slate-400">What you see now, and what you want instead
         <textarea className={field} rows={4} value={details} maxLength={3_500} onChange={event => setDetails(event.target.value)} />
@@ -96,12 +102,13 @@ export const CodingJobs: React.FC = () => {
         <li>
           {url
             ? <a className={button} href={url} target="_blank" rel="noopener noreferrer">Open the job on GitHub</a>
-            : <span className="text-slate-400">Write the line above, at least ten characters, and keep the text short enough for a link.</span>}
+            : <span id="coding-job-hint" className="text-slate-400">Write the line above, at least ten characters, and keep the text short enough for a link.</span>}
           {url && <span className="ml-2">Then press Create there.</span>}
         </li>
         <li>
           On that page, add the comment <code className="rounded-sm bg-slate-950 px-1 py-0.5">{command}</code>
-          <button type="button" className={`${button} ml-2`} onClick={() => void copy()}>{copied ? 'Copied' : 'Copy'}</button>
+          <button type="button" className={`${button} ml-2`} onClick={() => void copy()}>Copy</button>
+          <CopyResult state={copied} />
         </li>
       </ol>
       <p className="text-xs text-slate-400">

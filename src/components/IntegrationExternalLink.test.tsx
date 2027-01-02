@@ -17,7 +17,7 @@ import { AgentMinerDashboard } from './AgentMinerDashboard';
 import { AiCodeSentinelManagement } from './AiCodeSentinelManagement';
 import { FootprintManager, SampleRecords } from './FootprintManager';
 import { AgentNetworkDashboard } from './AgentNetworkDashboard';
-import { CodingJobs, CodingRunList } from './CodingJobs';
+import { CodingJobs, CodingRunList, CopyResult } from './CodingJobs';
 import { ConnectionAuthorizationDashboard } from './ConnectionAuthorizationDashboard';
 import { IntegrationExternalLink } from './IntegrationExternalLink';
 import { LinuxHostControl } from './LinuxHostControl';
@@ -339,6 +339,19 @@ test('the coding form warns that the text becomes public and gives no link befor
   assert.match(markup, /everyone can read what you write/);
   assert.match(markup, /\/glorifier fix/);
   assert.doesNotMatch(markup, /issues\/new/);
+});
+
+test('the coding form tells a screen reader what is needed and what happens', () => {
+  const markup = renderToStaticMarkup(createElement(CodingJobs));
+  const input = /<input[^>]*maxLength="200"[^>]*>/i.exec(markup)?.[0] ?? '';
+  assert.match(input, /required=""/);
+  const hint = /aria-describedby="([^"]+)"/.exec(input)?.[1];
+  assert.match(markup, new RegExp(`<span id="${hint}"[^>]*>Write the line above`));
+  assert.match(markup, /<p[^>]*role="status"[^>]*>Reading the list/);
+  const said = (state: 'copied' | 'blocked' | null) => renderToStaticMarkup(createElement(CopyResult, { state }));
+  assert.match(said(null), /^<span[^>]*role="status"[^>]*><\/span>$/, 'the place is there before there is something to say');
+  assert.match(said('copied'), /Copied\./);
+  assert.match(said('blocked'), /Copying is blocked here\. Select the command by hand\./);
 });
 
 test('the list of coding jobs tells no answer, an empty list and a job apart', () => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {containsCredential, isReadable, isWritable, reviewChange, workspacePath} from '../src/coding-agent/policy.mjs';
+import {containsCredential, isReadable, isWritable, reviewChange, withoutCredentials, workspacePath} from '../src/coding-agent/policy.mjs';
 
 test('accepts ordinary repository paths and refuses every way out of the repository', () => {
   assert.equal(workspacePath('src/lib/pages.ts'), 'src/lib/pages.ts');
@@ -51,4 +51,16 @@ test('reviews a whole change with the limits of the existing diff policy', () =>
   assert.equal(reviewChange({files: [{...file, path: 'services/neural/uv.lock'}], diffText: ''}).reason, 'protected_path_requires_human_change');
   assert.equal(reviewChange({files: [{...file, additions: 501}], diffText: ''}).reason, 'file_diff_too_large');
   assert.equal(reviewChange({files: [file], diffText: `@@ -1 +1 @@\n-a\n+npm_${'a1'.repeat(18)}\n`}).reason, 'credential_in_change');
+});
+
+test('takes credentials out of a text and leaves the rest as it is', () => {
+  const token = `ghp_${'a1'.repeat(18)}`, pem = `-----BEGIN PRIVATE KEY-----\n${'QUJD'.repeat(16)}\n-----END PRIVATE KEY-----`;
+  const shown = withoutCredentials(`first\nconst a = '${token}', b = '${token}';\n${pem}\npostgres://user:hunter2@db/app\nlast`);
+  assert.match(shown, /^first\nconst a = '\(.*credential.*\)', b = '\(.*\)';\n[\s\S]*db\/app\nlast$/);
+  for (const secret of ['a1a1', 'QUJD', 'hunter2']) assert.ok(!shown.includes(secret), secret);
+  // Long output is cut in the middle, and a key can be cut with it.
+  assert.ok(!withoutCredentials(pem.slice(0, 60)).includes('QUJD'), 'the end of the key is missing');
+  assert.ok(!withoutCredentials(pem.slice(40)).includes('QUJD'), 'the start of the key is missing');
+  const plain = "const token = process.env.TOKEN;\nexpected 'sk-test' to equal undefined\n";
+  assert.equal(withoutCredentials(plain), plain);
 });

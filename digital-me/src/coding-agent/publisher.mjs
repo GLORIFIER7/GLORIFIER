@@ -9,6 +9,8 @@ const REPOSITORY = 'GLORIFIER7/GLORIFIER', ROOT = `/repos/${REPOSITORY}`, BOT = 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const isCommit = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const statusOf = (before, after) => after === null ? 'removed' : before === null ? 'added' : 'modified';
+/** GitHub shows a moved file as one entry. Here it is what it is made of: one file gone and one new. */
+const filesOf = commit => (commit.files ?? []).flatMap(({filename, previous_filename: from, status}) => status === 'renamed' ? [{filename: from, status: 'removed'}, {filename, status: 'added'}] : [{filename, status}]);
 function need(condition, message) { if (!condition) throw Error(message); }
 
 export async function publishCandidate({api, job, result, candidate, expected, workspace}) {
@@ -23,10 +25,10 @@ export async function publishCandidate({api, job, result, candidate, expected, w
   const title = plainTitle(result.title);
   const exactCommit = async head => {
     need(isCommit(head) && head !== base, 'GitHub did not return a new commit.');
-    const commit = await api(`${ROOT}/commits/${head}`);
+    const commit = await api(`${ROOT}/commits/${head}`), files = filesOf(commit ?? {});
     need(commit?.sha === head && commit.commit?.verification?.verified === true && commit.commit.verification.reason === 'valid' && commit.author?.login === BOT &&
-      commit.parents?.length === 1 && commit.parents[0].sha === base && commit.files?.length === candidate.files.length &&
-      candidate.files.every(({path, before, after}) => commit.files.some(file => file.filename === path && file.status === statusOf(before, after))),
+      commit.parents?.length === 1 && commit.parents[0].sha === base && files.length === candidate.files.length &&
+      candidate.files.every(({path, before, after}) => files.some(file => file.filename === path && file.status === statusOf(before, after))),
     'The commit on GitHub is not the checked change, signed by the app.');
     for (const {path, after} of candidate.files.filter(file => file.after !== null)) {
       const file = await api(`${ROOT}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${head}`);

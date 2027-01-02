@@ -1,11 +1,13 @@
 import {createHash} from 'node:crypto';
 import {createGovernedToolGate} from '../../../src/lib/ai/agent-harness-tool-gate.ts';
 import {condense, syntaxCommand} from './checks.mjs';
+import {grantForCall, PRINCIPAL} from './grant.mjs';
 import {workspacePath} from './policy.mjs';
 
 // What the model can ask for. Every call that touches a file or runs a command goes through the
-// governed tool gate under the permission of one admitted job: these tools, this workspace, no
-// cost, until the job expires. There is no tool to publish, merge, deploy, spend or go online.
+// governed tool gate, which wants a valid permission for this job each time: these tools, this
+// workspace, this commit, no cost, until it expires (see grant.mjs). There is no tool to publish,
+// merge, deploy, spend or go online.
 const text = description => ({type: 'string', description});
 const line = description => ({type: 'integer', description});
 const PATH = text('Path in the repository, such as src/lib/example.ts.');
@@ -50,8 +52,8 @@ function readArguments(name, given) {
   return missing.length ? {error: `${name} needs ${missing.join(' and ')}.`} : {args};
 }
 
-export function createTools({job, workspace, sandbox, commandLimit = 40, now = Date.now, onReceipt, signal}) {
-  const principal = 'agent:glorifier-coder', sessionId = `${job.id}:session`;
+export function createTools({job, grant, workspace, sandbox, commandLimit = 40, now = Date.now, onReceipt, signal}) {
+  const principal = PRINCIPAL, sessionId = `${job.id}:session`;
   let calls = 0, commands = 0;
   const claimed = new Set();
 
@@ -106,11 +108,7 @@ export function createTools({job, workspace, sandbox, commandLimit = 40, now = D
       handler,
     })),
     resolveSessionPrincipal: id => Promise.resolve(id === sessionId ? principal : null),
-    // The admitted job is the grant: any of the tools above, for its own workspace, until it expires.
-    resolveGrant: call => Promise.resolve({
-      grantId: `${job.id}:grant`, principal, missionId: job.id, tool: call.tool, target: call.target,
-      expiresAt: job.expiresAt, revoked: false, evidence: 'VERIFIED', zeroCost: true, humanApproved: false,
-    }),
+    resolveGrant: call => Promise.resolve(grantForCall(grant, {tool: call.tool, target: call.target, base: workspace.base})),
     claimCall: id => Promise.resolve(!claimed.has(id) && Boolean(claimed.add(id))),
     consumeQuota: () => Promise.resolve(true),
   });
@@ -127,6 +125,7 @@ export function createTools({job, workspace, sandbox, commandLimit = 40, now = D
       onReceipt?.(outcome.receipt);
       if (outcome.status === 'completed' && outcome.result) return outcome.result;
       if (outcome.reason === 'grant-expired') return {ok: false, text: 'The permission for this job has run out.', over: true};
+      if (outcome.status === 'denied' && /^(?:no-authority|grant-.*)$/.test(outcome.reason)) return {ok: false, text: `There is no valid permission for this job (${outcome.reason}).`, over: true};
       return {ok: false, text: `The call did not go through (${outcome.reason}).`};
     },
   };

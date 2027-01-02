@@ -11,7 +11,7 @@ import {openWorkspace} from './workspace.mjs';
 
 // Runs one job without a person beside it. It prints one JSON line per step and leaves the
 // evidence in a new folder. It has no way to push, publish or merge.
-const USAGE = 'Usage: node digital-me/src/coding-agent/cli.mjs --job job.json --repository FOLDER --model http://127.0.0.1:8080 --out NEW_FOLDER [--steps N] [--minutes N]\n';
+const USAGE = 'Usage: node digital-me/src/coding-agent/cli.mjs --job job.json --grant grant.json --repository FOLDER --model http://127.0.0.1:8080 --out NEW_FOLDER [--steps N] [--minutes N]\n';
 const say = event => process.stdout.write(`${JSON.stringify(event)}\n`);
 
 /** What a person who follows the run wants to see of an event, or null. */
@@ -30,14 +30,14 @@ function show(event) {
 async function main() {
   let values = {};
   try {
-    ({values} = parseArgs({options: {job: {type: 'string'}, repository: {type: 'string'}, model: {type: 'string'}, out: {type: 'string'}, steps: {type: 'string'}, minutes: {type: 'string'}}}));
-    if (!values.job || !values.repository || !values.model || !values.out) throw Error('something is missing');
+    ({values} = parseArgs({options: {job: {type: 'string'}, grant: {type: 'string'}, repository: {type: 'string'}, model: {type: 'string'}, out: {type: 'string'}, steps: {type: 'string'}, minutes: {type: 'string'}}}));
+    if (!values.job || !values.grant || !values.repository || !values.model || !values.out) throw Error('something is missing');
   } catch (error) {
     process.stderr.write(`${error.message}\n${USAGE}`);
     return 2;
   }
   const job = readJob(JSON.parse(readFileSync(values.job, 'utf8')));
-  const workspace = openWorkspace(values.repository);
+  const grant = JSON.parse(readFileSync(values.grant, 'utf8')), workspace = openWorkspace(values.repository);
   if (job.base && job.base !== workspace.base) throw Error(`The job is for commit ${job.base}, but the checkout is at ${workspace.base}.`);
   mkdirSync(values.out);
   const journal = createJournal({path: join(values.out, 'journal.jsonl'), onEvent: event => { const shown = show(event); if (shown) say(shown); }});
@@ -45,7 +45,7 @@ async function main() {
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop.abort());
   const limits = Object.fromEntries(['steps', 'minutes'].filter(name => /^[1-9]\d{0,3}$/.test(values[name] ?? '')).map(name => [name, Number(values[name])]));
   const {candidate, unfinished, ...result} = await runCodingJob({
-    job, workspace, sandbox: createSandbox({workspace}), model: createModel({endpoint: values.model}), journal, limits, signal: stop.signal,
+    job, grant, workspace, sandbox: createSandbox({workspace}), model: createModel({endpoint: values.model}), journal, limits, signal: stop.signal,
   });
   const write = (name, text) => writeFileSync(join(values.out, name), text);
   write('result.json', `${JSON.stringify({schema: 'glorifier.coding-result/v1', job, base: workspace.base, ...result, candidateSha256: candidate?.sha256 ?? null, journalSha256: journal.digest()}, null, 2)}\n`);

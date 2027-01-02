@@ -49,7 +49,7 @@ function createWatch(limits) {
   };
 }
 
-export async function runCodingJob({job, workspace, sandbox, model, journal, limits: given = {}, signal, now = Date.now}) {
+export async function runCodingJob({job, grant, workspace, sandbox, model, journal, limits: given = {}, signal, now = Date.now}) {
   const limits = {...DEFAULTS, ...given}, question = job.kind === 'question', started = now();
   const used = {read: 0, cached: 0, written: 0}, watch = createWatch(limits), objections = new Set();
   let steps = 0, served = 'unknown', plan = '', looked = false, reviews = 0, passed = null;
@@ -66,16 +66,19 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
   }
 
   journal.add('job.started', {job: job.id, kind: job.kind, goal: job.goal, base: workspace.base, limits});
+  const tools = createTools({job, grant, workspace, sandbox, commandLimit: limits.commands, now, signal, onReceipt: receipt => journal.add('tool.receipt', {receipt})});
+  // The first call goes through the gate before anything runs, so a job without a permission ends here.
+  const folders = await tools.call('list_files', {});
+  if (folders.over) return end('blocked', folders.text);
   const box = await sandbox.probe();
   journal.add('box.checked', box);
   if (!box.ok) return end('blocked', `There is no sealed box on this machine, so nothing was run (${box.failures.join('; ')}).`);
 
-  const tools = createTools({job, workspace, sandbox, commandLimit: limits.commands, now, signal, onReceipt: receipt => journal.add('tool.receipt', {receipt})});
   const definitions = question ? tools.definitions.filter(tool => !WRITES.includes(tool.function.name)) : tools.definitions;
 
   /** The room for the conversation, after the tools and the next answer. */
   async function measureRoom() {
-    const about = await model.describe({signal});
+    const about = await model.describe({signal}).catch(error => { throw Error(`The model server does not answer (${error.message}).`); });
     served = about.model;
     const window = Math.min(limits.contextTokens, about.contextTokens ?? Infinity);
     const room = window - limits.answerTokens - tokens(definitions) - 300;
@@ -191,7 +194,7 @@ export async function runCodingJob({job, workspace, sandbox, model, journal, lim
       room: await measureRoom(), state, onShorten: event => journal.add('context.shortened', event),
       start: [
         {role: 'system', content: question ? QUESTIONS : INSTRUCTIONS},
-        {role: 'user', content: `${question ? 'The question' : 'The job'}:\n${job.goal}\n\nThe top folder of the repository holds:\n${workspace.list({}).text}${['question', 'docs'].includes(job.kind) ? '' : showTest(workspace, job.goal)}`},
+        {role: 'user', content: `${question ? 'The question' : 'The job'}:\n${job.goal}\n\nThe top folder of the repository holds:\n${folders.text}${['question', 'docs'].includes(job.kind) ? '' : showTest(workspace, job.goal)}`},
       ],
     });
     while (steps < limits.steps) {

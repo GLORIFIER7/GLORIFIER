@@ -75,6 +75,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: digital-me-admission
+    outputs:
+      mission: ${{ steps.admission.outputs.mission }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -86,11 +88,16 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       # Dedicated ledger-only credential; never grant GitHub write or execution privileges.
       - name: Admit verified command as blocked mission only
+        id: admission
         env:
           GITHUB_TOKEN: ${{ github.token }}
           DIGITAL_ME_ADMISSION_ENABLED: ${{ vars.DIGITAL_ME_ADMISSION_ENABLED }}
           DIGITAL_ME_ADMISSION_DATABASE_URL: ${{ secrets.DIGITAL_ME_ADMISSION_DATABASE_URL }}
-        run: ./node_modules/.bin/tsx digital-me/src/coding-admission-actions.mjs
+        # Only a mission that is new in this run is named to the coding agent.
+        run: |
+          set -euo pipefail
+          ./node_modules/.bin/tsx digital-me/src/coding-admission-actions.mjs | tee "$RUNNER_TEMP/admission.json"
+          jq -r 'select(.status == "ADMITTED_BLOCKED") | "mission=\(.missionId)"' "$RUNNER_TEMP/admission.json" >> "$GITHUB_OUTPUT"
   code:
     # The coding agent does the admitted job. Off until the owner switches it on.
     needs: admit
@@ -102,11 +109,14 @@ jobs:
     permissions:
       actions: read
       contents: read
+      issues: read
     uses: ./.github/workflows/digital-me-coding-agent.yml
     secrets:
       # GitHub gives an environment secret to a called job only when the caller names it. Here the
       # name has no value: the key lives in the digital-me-publish environment of the publish job.
       DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY: ${{ secrets.DIGITAL_ME_PUBLISH_APP_PRIVATE_KEY }}
+    with:
+      mission: ${{ needs.admit.outputs.mission }}
   admit-agent:
     permissions:
       contents: read

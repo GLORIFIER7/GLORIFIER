@@ -6,9 +6,9 @@ import test from 'node:test';
 import {publishCandidate} from '../src/coding-agent/publisher.mjs';
 import {describeChange, describeRun, plainTitle} from '../src/coding-agent/report.mjs';
 import {openWorkspace} from '../src/coding-agent/workspace.mjs';
+import {github, HEAD, ROOT} from './fixtures/coding-agent-github-stub.mjs';
 import {makeRepository} from './fixtures/coding-agent-repository.mjs';
 
-const REPO = 'GLORIFIER7/GLORIFIER', ROOT = `/repos/${REPO}`, BOT = 'glorifier-digital-me[bot]', HEAD = 'c'.repeat(40);
 const job = {id: 'mission-coding-1', kind: 'fix', goal: 'pageCount(11, 5) must be 3.', issue: 1700};
 const result = {title: 'Count a partly filled page', summary: 'It rounds up now. Thanks @someone, fixes #12.', model: 'gpt-oss-20b', steps: 9, seconds: 1800, tokens: {read: 9000, cached: 8000, written: 700},
   checks: [{name: 'src/pages.test.mjs', outcome: 'passed'}, {name: 'new tests fail without the change', outcome: 'passed'}], journalSha256: 'd'.repeat(64)};
@@ -26,31 +26,6 @@ function prepare(t, change = workspace => {
   const made = openWorkspace(first);
   change(made);
   return {candidate: made.candidate(), workspace: openWorkspace(second)};
-}
-function github({candidate, base}, changes = {}) {
-  const calls = [], branches = new Map(changes.branches ?? []), pulls = [...(changes.pulls ?? [])];
-  const commit = () => ({sha: HEAD, author: {login: BOT}, parents: [{sha: base}], commit: {verification: {verified: true, reason: 'valid'}},
-    files: candidate.files.map(({path, before, after}) => ({filename: path, status: after === null ? 'removed' : before === null ? 'added' : 'modified'})), ...changes.commit});
-  function answer(path, method, body) {
-    calls.push({path, method, body});
-    if (path.startsWith(`${ROOT}/pulls?`)) return pulls;
-    if (path.startsWith(`${ROOT}/git/matching-refs/heads/`)) return [...branches].map(([ref, sha]) => ({ref, object: {sha}}));
-    if (path === `${ROOT}/git/refs`) { branches.set(body.ref, body.sha); return {ref: body.ref, object: {sha: body.sha}}; }
-    if (path === '/graphql') return {data: {createCommitOnBranch: {commit: {oid: HEAD}}}};
-    if (path === `${ROOT}/commits/${HEAD}`) return commit();
-    if (path.startsWith(`${ROOT}/contents/`) && path.endsWith(`?ref=${HEAD}`)) {
-      const name = path.slice(`${ROOT}/contents/`.length).split('?')[0];
-      return {type: 'file', path: name, encoding: 'base64', content: changes.readBack ?? candidate.files.find(file => file.path === name).contents};
-    }
-    if (path === `${ROOT}/pulls` && method === 'POST') {
-      const pull = {number: 1701, state: 'open', draft: true, user: {login: BOT}, html_url: 'https://github.com/GLORIFIER7/GLORIFIER/pull/1701', base: {ref: 'main', repo: {full_name: REPO}}, head: {ref: body.head, sha: HEAD, repo: {full_name: REPO}}, ...changes.pull};
-      pulls.push(pull);
-      return pull;
-    }
-    throw Error(`unexpected ${method} ${path}`);
-  }
-  const api = (path, method = 'GET', body = undefined) => Promise.resolve().then(() => answer(path, method, body));
-  return {api, calls};
 }
 const publish = (prepared, api, rest = {}) => publishCandidate({api, job, result, candidate: prepared.candidate, expected: prepared.candidate.sha256, workspace: prepared.workspace, ...rest});
 
@@ -95,6 +70,14 @@ test('refuses a candidate that is not the checked one', async t => {
     await assert.rejects(publish({...prepared, candidate}, api, {expected}), message);
     assert.equal(calls.length, 0, 'nothing was sent');
   }
+});
+
+test('knows a moved file again, which GitHub reports as one renamed file', async t => {
+  const prepared = prepare(t, workspace => { workspace.remove({path: 'src/old.mjs'}); workspace.write({path: 'src/moved.mjs', content: 'old\n'}); });
+  const renamed = {files: [{filename: 'src/moved.mjs', previous_filename: 'src/old.mjs', status: 'renamed'}]};
+  assert.equal((await publish(prepared, github({...prepared, base: prepared.workspace.base}, {commit: renamed}).api)).number, 1701);
+  const other = prepare(t), wrong = {files: [{filename: 'src/new.mjs', previous_filename: 'CLAUDE.md', status: 'renamed'}, {filename: 'src/pages.mjs', status: 'modified'}]};
+  await assert.rejects(publish(other, github({...other, base: other.workspace.base}, {commit: wrong}).api), /not the checked change/);
 });
 
 test('opens no pull request when the commit is not what was asked for', async t => {

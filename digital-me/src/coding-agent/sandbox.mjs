@@ -3,6 +3,7 @@ import {constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, 
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
+import {withoutCredentials} from './policy.mjs';
 
 // Runs commands, and with them code that a model wrote, in a sealed box made by bubblewrap:
 // no network, no settings or secrets of the machine, no privileges, no other processes, and a
@@ -15,7 +16,7 @@ const ENV = {
   npm_config_offline: 'true', npm_config_update_notifier: 'false',
 };
 
-/** The complete command line of the box. Only `copy` is writable. */
+/** The complete command line of the box. Only `copy` and the empty folders /tmp and /home/agent can be written. */
 export function sandboxArguments({copy, objects, node = process.execPath, modules}) {
   const npm = join(dirname(dirname(node)), 'lib/node_modules/npm');
   return [
@@ -34,7 +35,7 @@ export function sandboxArguments({copy, objects, node = process.execPath, module
     '--bind', copy, WORK,
     ...(objects ? ['--ro-bind', objects, `${WORK}/.git/objects`] : []),
     ...(modules ? ['--ro-bind', modules, `${WORK}/node_modules`] : []),
-    '--chdir', WORK,
+    '--remount-ro', '/', '--chdir', WORK,
   ];
 }
 
@@ -66,9 +67,13 @@ function collector() {
       if (room > 0) { head = Buffer.concat([head, chunk.subarray(0, room)]); chunk = chunk.subarray(room); }
       if (chunk.length) tail = Buffer.concat([tail, chunk]).subarray(-TAIL_BYTES);
     },
+    /** What the command printed, without credentials: the model reads this, and read_file would not show them either. */
     text() {
-      const missing = total - head.length - tail.length;
-      return head.toString('utf8') + (missing > 0 ? `\n(${missing} bytes are left out here)\n` : '') + tail.toString('utf8');
+      if (total === head.length + tail.length) return withoutCredentials(Buffer.concat([head, tail]).toString('utf8'));
+      // Half a credential has no known form any more, so a word that the cut went through goes as a whole.
+      const start = head.toString('utf8').replace(/\S{1,300}$/, ''), end = tail.toString('utf8').replace(/^\S{1,300}/, '');
+      const missing = total - Buffer.byteLength(start) - Buffer.byteLength(end);
+      return `${withoutCredentials(start)}\n(${missing} bytes are left out here)\n${withoutCredentials(end)}`;
     },
   };
 }
